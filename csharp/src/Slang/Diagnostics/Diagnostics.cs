@@ -1,0 +1,153 @@
+using System.Text;
+using Slang.Text;
+
+namespace Slang.Diagnostics;
+
+/// <summary>C# 15 union for strongly-typed diagnostic arguments.</summary>
+public union DiagArg(string, long, ulong, char);
+
+public static class DiagArgExtensions
+{
+    extension(DiagArg arg)
+    {
+        public string Format() => arg switch
+        {
+            string s => s,
+            long i => i.ToString(),
+            ulong u => u.ToString(),
+            char c => c.ToString(),
+        };
+    }
+}
+
+public sealed class Diagnostic(DiagCode code, SourceLocation location)
+{
+    public DiagCode Code { get; } = code;
+    public SourceLocation Location { get; } = location;
+    public List<DiagArg> Args { get; } = [];
+    public List<SourceRange> Ranges { get; } = [];
+    public List<Diagnostic> Notes { get; } = [];
+
+    public bool IsError => Code.DefaultSeverity is DiagnosticSeverity.Error or DiagnosticSeverity.Fatal;
+
+    public Diagnostic AddArg(DiagArg arg)
+    {
+        Args.Add(arg);
+        return this;
+    }
+
+    public string FormatMessage()
+    {
+        string fmt = Code.FormatString;
+        var sb = new StringBuilder(fmt.Length + 16);
+        int nextArg = 0;
+        for (int i = 0; i < fmt.Length;)
+        {
+            if (fmt[i] == '{')
+            {
+                if (i + 1 < fmt.Length && fmt[i + 1] == '{')
+                {
+                    sb.Append('{');
+                    i += 2;
+                    continue;
+                }
+                int close = fmt.IndexOf('}', i + 1);
+                if (close >= 0)
+                {
+                    ReadOnlySpan<char> inner = fmt.AsSpan(i + 1, close - i - 1);
+                    int? idx = inner.IsEmpty
+                        ? nextArg++
+                        : int.TryParse(inner.Split(':').MoveNext() ? inner : inner, out int n) ? n : null;
+                    if (idx is int k && k >= 0 && k < Args.Count)
+                        sb.Append(Args[k].Format());
+                    else
+                        sb.Append(fmt, i, close - i + 1);
+                    i = close + 1;
+                    continue;
+                }
+            }
+            else if (fmt[i] == '}' && i + 1 < fmt.Length && fmt[i + 1] == '}')
+            {
+                sb.Append('}');
+                i += 2;
+                continue;
+            }
+            sb.Append(fmt[i++]);
+        }
+        return sb.ToString();
+    }
+}
+
+public sealed class DiagnosticCollection
+{
+    private readonly List<Diagnostic> _items = [];
+
+    public int Count => _items.Count;
+    public bool IsEmpty => _items.Count == 0;
+    public bool HasErrors => _items.Exists(static d => d.IsError);
+    public IReadOnlyList<Diagnostic> Items => _items;
+
+    public Diagnostic Add(DiagCode code, SourceLocation location)
+    {
+        var d = new Diagnostic(code, location);
+        _items.Add(d);
+        return d;
+    }
+
+    public void Add(Diagnostic diagnostic) => _items.Add(diagnostic);
+    public void Clear() => _items.Clear();
+}
+
+/// <summary>C# 15 extension indexer for DiagnosticCollection.</summary>
+public static class DiagnosticCollectionExtensions
+{
+    extension(DiagnosticCollection diagnostics)
+    {
+        public Diagnostic this[Index index] => diagnostics.Items[index];
+    }
+}
+
+public sealed class DiagnosticEngine(SourceManager sourceManager)
+{
+    private readonly Dictionary<DiagCode, DiagnosticSeverity> _severities = [];
+
+    public void SetSeverity(DiagCode code, DiagnosticSeverity severity) => _severities[code] = severity;
+
+    public DiagnosticSeverity GetSeverity(DiagCode code) =>
+        _severities.TryGetValue(code, out var sev) ? sev : code.DefaultSeverity;
+
+    public string ReportAll(DiagnosticCollection diagnostics)
+    {
+        var sb = new StringBuilder();
+        foreach (var d in diagnostics.Items)
+            FormatOne(d, sb);
+        return sb.ToString();
+    }
+
+    private void FormatOne(Diagnostic diag, StringBuilder sb)
+    {
+        var sev = GetSeverity(diag.Code);
+        if (sev == DiagnosticSeverity.Ignored)
+            return;
+
+        if (diag.Location.Valid)
+        {
+            string file = sourceManager.GetFileName(diag.Location);
+            int line = sourceManager.GetLineNumber(diag.Location);
+            int col = sourceManager.GetColumnNumber(diag.Location);
+            sb.Append($"{file}:{line}:{col}: ");
+        }
+        sb.AppendLine($"{sev.AsString()}: {diag.FormatMessage()}");
+
+        if (diag.Location.Valid && sourceManager.GetLineText(diag.Location) is string lineText)
+        {
+            int col = sourceManager.GetColumnNumber(diag.Location);
+            sb.Append("  ").AppendLine(lineText);
+            if (col > 0)
+                sb.Append("  ").Append(' ', col - 1).AppendLine("^");
+        }
+
+        foreach (var note in diag.Notes)
+            FormatOne(note, sb);
+    }
+}

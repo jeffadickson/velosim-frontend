@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <RootNamespace>Slang</RootNamespace>
+    <AssemblyName>Slang</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Pure-C# (.NET 11 / C# 15) port of the Slang SystemVerilog parsing frontend.</Description>
+  </PropertyGroup>
+</Project>

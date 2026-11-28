@@ -1,0 +1,231 @@
+using System.Text;
+using Slang.Diagnostics;
+using Slang.Parsing;
+using Slang.Syntax;
+using Slang.Text;
+
+if (args.Length == 0)
+{
+    PrintUsage();
+    return 1;
+}
+
+List<string> files = [];
+List<string> includeDirs = [];
+List<string> predefines = [];
+List<string> undefines = [];
+string? cstJsonOut = null;
+var cstJsonMode = CstJsonMode.Full;
+bool preprocessOnly = false;
+bool roundtrip = false;
+var langVer = LanguageVersion.V1800_2017;
+
+for (int i = 0; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "-h" or "--help":
+            PrintUsage();
+            return 0;
+        case "--parse-only":
+            break;
+        case "-E" or "--preprocess":
+            preprocessOnly = true;
+            break;
+        case "--roundtrip":
+            roundtrip = true;
+            break;
+        case "--cst-json":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json requires an argument"); return 1; }
+            cstJsonOut = args[i];
+            break;
+        case "--cst-json-mode":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json-mode requires an argument"); return 1; }
+            if (CstJsonMode.Parse(args[i]) is not CstJsonMode parsedMode)
+            {
+                Console.Error.WriteLine($"error: unknown --cst-json-mode '{args[i]}'");
+                return 1;
+            }
+            cstJsonMode = parsedMode;
+            break;
+        case "-I":
+            if (++i < args.Length) includeDirs.Add(args[i]);
+            break;
+        case "-D":
+            if (++i < args.Length) predefines.Add(args[i]);
+            break;
+        case "-U":
+            if (++i < args.Length) undefines.Add(args[i]);
+            break;
+        case "--std":
+            if (++i < args.Length)
+            {
+                if (LexerFacts.ParseLanguageVersion(args[i]) is not LanguageVersion v)
+                {
+                    Console.Error.WriteLine($"error: unsupported --std '{args[i]}'");
+                    return 1;
+                }
+                langVer = v;
+            }
+            break;
+        case var s when s.StartsWith("-I", StringComparison.Ordinal):
+            includeDirs.Add(s[2..]);
+            break;
+        case var s when s.StartsWith("-D", StringComparison.Ordinal):
+            predefines.Add(s[2..]);
+            break;
+        case var s when s.StartsWith("-U", StringComparison.Ordinal):
+            undefines.Add(s[2..]);
+            break;
+        case var s when s.StartsWith("--cst-json=", StringComparison.Ordinal):
+            cstJsonOut = s["--cst-json=".Length..];
+            break;
+        case var s when s.StartsWith("--cst-json-mode=", StringComparison.Ordinal):
+            var mv = s["--cst-json-mode=".Length..];
+            if (CstJsonMode.Parse(mv) is not CstJsonMode pm)
+            {
+                Console.Error.WriteLine($"error: unknown --cst-json-mode '{mv}'");
+                return 1;
+            }
+            cstJsonMode = pm;
+            break;
+        default:
+            files.Add(args[i]);
+            break;
+    }
+}
+
+var baseOpts = ParseOptions.WithLanguageVersion(langVer);
+var options = new ParseOptions
+{
+    LanguageVersion = langVer,
+    Preprocessor = new PreprocessorOptions
+    {
+        LanguageVersion = langVer,
+        LexerOptions = baseOpts.Preprocessor.LexerOptions,
+        Predefines = predefines,
+        Undefines = undefines,
+    },
+    Parser = baseOpts.Parser,
+};
+
+if (preprocessOnly)
+{
+    foreach (var f in files)
+    {
+        var sm = new SourceManager();
+        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
+        SourceBuffer buf;
+        try
+        {
+            buf = f == "-"
+                ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
+                : sm.ReadSource(f);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {f}: {ex.Message}");
+            return 1;
+        }
+        var diags = new DiagnosticCollection();
+        var pp = new Preprocessor(sm, diags, options.Preprocessor);
+        pp.PushSource(buf);
+        var sb = new StringBuilder();
+        while (true)
+        {
+            var tok = pp.Next();
+            foreach (var tr in tok.TriviaList)
+            {
+                if (tr.Kind is not (TriviaKind.Directive or TriviaKind.DisabledText))
+                    sb.Append(tr.ToText());
+            }
+            if (tok.Kind == TokenKind.EndOfFile) break;
+            sb.Append(tok.RawText);
+        }
+        Console.Write(sb.ToString());
+        if (diags.Count > 0)
+            Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
+    }
+    return 0;
+}
+
+List<SyntaxTree> trees = [with(capacity: files.Count)];
+bool hadErrors = false;
+
+foreach (var f in files)
+{
+    var sm = new SourceManager();
+    foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
+    SyntaxTree tree;
+    try
+    {
+        tree = f == "-"
+            ? SyntaxTree.FromBuffer(sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()), sm, options)
+            : SyntaxTree.FromFile(f, sm, options);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"error: {f}: {ex.Message}");
+        return 1;
+    }
+
+    if (tree.Diagnostics.Count > 0)
+        Console.Error.Write(tree.FormatDiagnostics());
+    if (tree.Diagnostics.HasErrors)
+        hadErrors = true;
+    if (roundtrip)
+        Console.Write(tree.ToSourceString());
+    trees.Add(tree);
+}
+
+if (cstJsonOut is not null)
+{
+    try
+    {
+        using Stream rawStream = cstJsonOut == "-"
+            ? Console.OpenStandardOutput()
+            : File.Create(cstJsonOut);
+        using (var writer = new FastJsonWriter(rawStream, pretty: true, bufferSize: 65536))
+        {
+            if (trees.Count == 1)
+            {
+                new CstSerializer(writer, cstJsonMode).SerializeTree(trees[0].Root, trees[0].SourceManager);
+            }
+            else
+            {
+                writer.WriteStartArray();
+                foreach (var t in trees)
+                    new CstSerializer(writer, cstJsonMode).SerializeTree(t.Root, t.SourceManager);
+                writer.WriteEndArray();
+            }
+        }
+        rawStream.WriteByte((byte)'\n');
+        rawStream.Flush();
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"error writing {cstJsonOut}: {ex.Message}");
+        return 1;
+    }
+}
+
+return hadErrors ? 1 : 0;
+
+static void PrintUsage()
+{
+    Console.Error.WriteLine(
+        """
+        Usage: slang-cs [options] <file.sv>...
+        Options:
+          --cst-json <path>        Write CST JSON to <path> ('-' for stdout)
+          --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
+          -E, --preprocess         Print preprocessed output and exit
+          -I <dir>                 Add include search directory
+          -D <name>[=<val>]        Predefine macro
+          -U <name>                Undefine macro
+          --std <ver>              1364-2005 | 1800-2017 | 1800-2023
+          --parse-only             Parse only (default)
+          --roundtrip              Print reconstructed source from CST
+          -h, --help               Show this help
+        """);
+}

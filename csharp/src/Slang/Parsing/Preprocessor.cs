@@ -1,0 +1,1027 @@
+using Slang.Diagnostics;
+using Slang.Numeric;
+using Slang.Syntax;
+using Slang.Text;
+
+namespace Slang.Parsing;
+
+public sealed class PreprocessorOptions
+{
+    public int MaxIncludeDepth { get; init; } = 1024;
+    public List<string> Predefines { get; init; } = [];
+    public List<string> Undefines { get; init; } = [];
+    public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
+    public LexerOptions LexerOptions { get; init; } = new();
+}
+
+public sealed record FormalMacroArg(string Name, IReadOnlyList<Token>? DefaultTokens);
+
+public sealed record MacroDefinition(
+    string Name,
+    IReadOnlyList<FormalMacroArg>? FormalArgs,
+    IReadOnlyList<Token> Body,
+    SourceLocation Location,
+    bool IsIntrinsic = false);
+
+/// <summary>SystemVerilog preprocessor yielding lossless tokens with directive trivia.</summary>
+public sealed class Preprocessor
+{
+    private sealed class BranchEntry(bool anyTaken, bool currentActive, bool seenElse, SourceLocation location)
+    {
+        public bool AnyTaken { get; set; } = anyTaken;
+        public bool CurrentActive { get; set; } = currentActive;
+        public bool SeenElse { get; set; } = seenElse;
+        public SourceLocation Location { get; } = location;
+    }
+
+    private sealed class ExpansionFrame(string macroName, IReadOnlyList<Token> tokens)
+    {
+        public string MacroName { get; } = macroName;
+        public IReadOnlyList<Token> Tokens { get; } = tokens;
+        public int Index { get; set; }
+    }
+
+    private readonly SourceManager _sourceManager;
+    private readonly DiagnosticCollection _diagnostics;
+    private readonly PreprocessorOptions _options;
+    private readonly Dictionary<string, MacroDefinition> _macros = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _activeMacros = [with(StringComparer.Ordinal)];
+    private readonly Stack<Lexer> _lexerStack = [];
+    private readonly Stack<ExpansionFrame> _expansionStack = [];
+    private readonly Stack<BranchEntry> _branchStack = [];
+    private readonly Stack<KeywordVersion> _keywordVersionStack = [];
+    private readonly List<Trivia> _pendingTrivia = [];
+    private readonly Stack<Token> _scratchTokens = [];
+
+    public TokenKind DefaultNetType { get; private set; } = TokenKind.WireKeyword;
+    public TokenKind UnconnectedDrive { get; private set; } = TokenKind.Unknown;
+    public TimeScale? DefaultTimeScale { get; private set; }
+    public bool InCellDefine { get; private set; }
+
+    public SourceManager SourceManager => _sourceManager;
+    public DiagnosticCollection Diagnostics => _diagnostics;
+    public PreprocessorOptions Options => _options;
+    public KeywordVersion CurrentKeywordVersion =>
+        _keywordVersionStack.Count > 0 ? _keywordVersionStack.Peek() : LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion);
+
+    public Preprocessor(SourceManager sourceManager, DiagnosticCollection diagnostics, PreprocessorOptions? options = null)
+    {
+        _sourceManager = sourceManager;
+        _diagnostics = diagnostics;
+        _options = options ?? new PreprocessorOptions();
+        _keywordVersionStack.Push(LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion));
+
+        RegisterIntrinsics();
+        ApplyPredefines();
+    }
+
+    private void RegisterIntrinsics()
+    {
+        _macros["__FILE__"] = new MacroDefinition("__FILE__", null, [], SourceLocation.NoLocation, IsIntrinsic: true);
+        _macros["__LINE__"] = new MacroDefinition("__LINE__", null, [], SourceLocation.NoLocation, IsIntrinsic: true);
+    }
+
+    private void ApplyPredefines()
+    {
+        foreach (string def in _options.Predefines)
+        {
+            int eq = def.IndexOf('=');
+            string name = (eq >= 0 ? def[..eq] : def).Trim();
+            string val = eq >= 0 ? def[(eq + 1)..] : "1";
+            if (name.Length == 0) continue;
+
+            var buf = _sourceManager.AssignTextWithName("<predefine>", $"`define {name} {val}\n");
+            PushSource(buf);
+            while (Next().Kind != TokenKind.EndOfFile) { }
+            _pendingTrivia.Clear();
+        }
+        foreach (string undef in _options.Undefines)
+            _macros.Remove(undef.Trim());
+    }
+
+    public void PushSource(SourceBuffer buffer) =>
+        _lexerStack.Push(new Lexer(buffer.Id, buffer.Data, _diagnostics, _options.LexerOptions));
+
+    public bool IsMacroDefined(string name) => _macros.ContainsKey(name);
+
+    public Token Next()
+    {
+        var tok = NextInternal();
+        if (_pendingTrivia.Count > 0)
+        {
+            var orig = tok.TriviaList;
+            var combined = new Trivia[_pendingTrivia.Count + orig.Length];
+            _pendingTrivia.CopyTo(combined, 0);
+            Array.Copy(orig, 0, combined, _pendingTrivia.Count, orig.Length);
+            _pendingTrivia.Clear();
+            return tok.WithTrivia(combined);
+        }
+        return tok;
+    }
+
+    private Token NextInternal()
+    {
+        while (true)
+        {
+            if (NextFromExpansion() is Token expTok)
+            {
+                if (expTok.Kind == TokenKind.Directive)
+                {
+                    HandleDirective(expTok);
+                    continue;
+                }
+                return expTok;
+            }
+
+            var raw = NextRawToken();
+            switch (raw.Kind)
+            {
+                case TokenKind.EndOfFile:
+                    if (_lexerStack.Count > 1)
+                    {
+                        _lexerStack.Pop();
+                        foreach (var t in raw.TriviaList)
+                            _pendingTrivia.Add(t.WithLocation(raw.Location));
+                        continue;
+                    }
+                    while (_branchStack.Count > 0)
+                        _diagnostics.Add(DiagCode.MissingEndIfDirective, _branchStack.Pop().Location);
+                    return raw;
+
+                case TokenKind.Directive:
+                    HandleDirective(raw);
+                    break;
+
+                case TokenKind.LineContinuation:
+                    _diagnostics.Add(DiagCode.MisplacedDirectiveChar, raw.Location);
+                    _pendingTrivia.AddRange(raw.TriviaList);
+                    _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, raw.RawText));
+                    break;
+
+                default:
+                    return raw;
+            }
+        }
+    }
+
+    private Token? NextFromExpansion()
+    {
+        while (_expansionStack.Count > 0)
+        {
+            var frame = _expansionStack.Peek();
+            if (frame.Index < frame.Tokens.Count)
+                return frame.Tokens[frame.Index++];
+            _activeMacros.Remove(_expansionStack.Pop().MacroName);
+        }
+        return null;
+    }
+
+    private Token NextRawToken()
+    {
+        if (_scratchTokens.Count > 0) return _scratchTokens.Pop();
+        if (_lexerStack.Count == 0) return new Token(TokenKind.EndOfFile, "", SourceLocation.NoLocation, []);
+        return _lexerStack.Peek().Lex(CurrentKeywordVersion);
+    }
+
+    private bool IsNextRawOnSameLine()
+    {
+        if (_scratchTokens.Count > 0) return _scratchTokens.Peek().IsOnSameLine;
+        return _lexerStack.Count > 0 && _lexerStack.Peek().IsNextTokenOnSameLine();
+    }
+
+    private Token? NextRawOnSameLine() => IsNextRawOnSameLine() ? NextRawToken() : null;
+
+    private bool IsNextCharOpenParen()
+    {
+        if (_scratchTokens.Count > 0 || _lexerStack.Count == 0) return false;
+        var lex = _lexerStack.Peek();
+        string? src = _sourceManager[lex.BufferId];
+        return src is not null && lex.Position < src.Length && src[lex.Position] == '(';
+    }
+
+    private Token NextMacroDefToken()
+    {
+        while (true)
+        {
+            var tok = NextRawToken();
+            if (tok.Kind == TokenKind.LineContinuation) continue;
+            return tok;
+        }
+    }
+
+    private void PushDirectiveTrivia(SyntaxNode node) => _pendingTrivia.Add(Trivia.FromDirective(node));
+
+    private void HandleDirective(Token directive)
+    {
+        var kind = directive.DirectiveKind;
+        switch (kind)
+        {
+            case SyntaxKind.DefineDirective: HandleDefine(directive); break;
+            case SyntaxKind.UndefDirective: HandleUndef(directive); break;
+            case SyntaxKind.UndefineAllDirective:
+                foreach (string k in _macros.Where(static kv => !kv.Value.IsIntrinsic).Select(static kv => kv.Key).ToList())
+                    _macros.Remove(k);
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.UndefineAllDirective, directive));
+                break;
+            case SyntaxKind.IfDefDirective or SyntaxKind.IfNDefDirective:
+                HandleIfDef(directive, kind);
+                break;
+            case SyntaxKind.ElsIfDirective: HandleElsIf(directive); break;
+            case SyntaxKind.ElseDirective: HandleElse(directive); break;
+            case SyntaxKind.EndIfDirective: HandleEndIf(directive); break;
+            case SyntaxKind.IncludeDirective: HandleInclude(directive); break;
+            case SyntaxKind.TimeScaleDirective: HandleTimeScale(directive); break;
+            case SyntaxKind.DefaultNetTypeDirective: HandleDefaultNetType(directive); break;
+            case SyntaxKind.UnconnectedDriveDirective: HandleUnconnectedDrive(directive); break;
+            case SyntaxKind.NoUnconnectedDriveDirective:
+                UnconnectedDrive = TokenKind.Unknown;
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.NoUnconnectedDriveDirective, directive));
+                break;
+            case SyntaxKind.CellDefineDirective:
+                InCellDefine = true;
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.CellDefineDirective, directive));
+                break;
+            case SyntaxKind.EndCellDefineDirective:
+                InCellDefine = false;
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.EndCellDefineDirective, directive));
+                break;
+            case SyntaxKind.ResetAllDirective:
+                DefaultNetType = TokenKind.WireKeyword;
+                UnconnectedDrive = TokenKind.Unknown;
+                DefaultTimeScale = null;
+                InCellDefine = false;
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.ResetAllDirective, directive));
+                break;
+            case SyntaxKind.BeginKeywordsDirective: HandleBeginKeywords(directive); break;
+            case SyntaxKind.EndKeywordsDirective:
+                if (_keywordVersionStack.Count > 1) _keywordVersionStack.Pop();
+                else _diagnostics.Add(DiagCode.MismatchedEndKeywordsDirective, directive.Location);
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(SyntaxKind.EndKeywordsDirective, directive));
+                break;
+            case SyntaxKind.LineDirective: HandleLineDirective(directive); break;
+            case SyntaxKind.PragmaDirective: HandlePragma(directive); break;
+            case SyntaxKind.DefaultDecayTimeDirective:
+                PushDirectiveTrivia(new DefaultDecayTimeDirectiveSyntax(directive, NextRawOnSameLine() ?? Token.Missing(TokenKind.IntegerLiteral, directive.Location)));
+                break;
+            case SyntaxKind.DefaultTriregStrengthDirective:
+                PushDirectiveTrivia(new DefaultTriregStrengthDirectiveSyntax(directive, NextRawOnSameLine() ?? Token.Missing(TokenKind.IntegerLiteral, directive.Location)));
+                break;
+            case SyntaxKind.DelayModeDistributedDirective
+                or SyntaxKind.DelayModePathDirective
+                or SyntaxKind.DelayModeUnitDirective
+                or SyntaxKind.DelayModeZeroDirective
+                or SyntaxKind.ProtectDirective
+                or SyntaxKind.EndProtectDirective
+                or SyntaxKind.ProtectedDirective
+                or SyntaxKind.EndProtectedDirective:
+                PushDirectiveTrivia(new SimpleDirectiveSyntax(kind, directive));
+                break;
+            case SyntaxKind.MacroUsage:
+                HandleMacroUsage(directive);
+                break;
+            default:
+                _diagnostics.Add(DiagCode.UnknownDirective, directive.Location).AddArg(directive.RawText);
+                _pendingTrivia.AddRange(directive.TriviaList);
+                _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, directive.RawText));
+                break;
+        }
+    }
+
+    private void HandleDefine(Token directive)
+    {
+        var nameTok = NextRawOnSameLine();
+        if (nameTok is null || (nameTok.Kind != TokenKind.Identifier && !LexerFacts.IsKeyword(nameTok.Kind)))
+        {
+            if (nameTok is not null) _scratchTokens.Push(nameTok);
+            _diagnostics.Add(DiagCode.ExpectedIdentifier, directive.Location);
+            PushDirectiveTrivia(new DefineDirectiveSyntax(directive, Token.Missing(TokenKind.Identifier, directive.Location), null, TokenList.Empty));
+            return;
+        }
+
+        string macroName = nameTok.ValueText;
+        MacroFormalArgumentListSyntax? formalSyntax = null;
+        List<FormalMacroArg>? formalDefs = null;
+
+        if (IsNextCharOpenParen())
+        {
+            var openParen = NextRawToken();
+            List<SyntaxElement<MacroFormalArgumentSyntax>> argElems = [];
+            formalDefs = [];
+            Token closeParen;
+
+            formalLoop: while (true)
+            {
+                var tok = NextMacroDefToken();
+                if (tok.Kind is TokenKind.CloseParenthesis or TokenKind.EndOfFile)
+                {
+                    closeParen = tok;
+                    break formalLoop;
+                }
+                if (tok.Kind == TokenKind.Comma)
+                {
+                    argElems.Add(tok);
+                    continue formalLoop;
+                }
+
+                string argName = tok.ValueText;
+                MacroArgumentDefaultSyntax? defaultSyntax = null;
+                List<Token>? defaultToks = null;
+
+                var peek = NextMacroDefToken();
+                Token sepTok;
+                if (peek.Kind == TokenKind.Equals)
+                {
+                    List<Token> dtoks = [];
+                    int pd = 0, bd = 0, kd = 0;
+                    while (true)
+                    {
+                        var dt = NextMacroDefToken();
+                        if (dt.Kind == TokenKind.EndOfFile) { sepTok = dt; break; }
+                        if (pd == 0 && bd == 0 && kd == 0 && dt.Kind is TokenKind.Comma or TokenKind.CloseParenthesis)
+                        {
+                            sepTok = dt;
+                            break;
+                        }
+                        switch (dt.Kind)
+                        {
+                            case TokenKind.OpenParenthesis: pd++; break;
+                            case TokenKind.CloseParenthesis: pd = Math.Max(0, pd - 1); break;
+                            case TokenKind.OpenBrace or TokenKind.ApostropheOpenBrace: bd++; break;
+                            case TokenKind.CloseBrace: bd = Math.Max(0, bd - 1); break;
+                            case TokenKind.OpenBracket: kd++; break;
+                            case TokenKind.CloseBracket: kd = Math.Max(0, kd - 1); break;
+                        }
+                        dtoks.Add(dt);
+                    }
+                    defaultToks = dtoks;
+                    defaultSyntax = new MacroArgumentDefaultSyntax(peek, new TokenList(dtoks));
+                }
+                else
+                {
+                    sepTok = peek;
+                }
+
+                formalDefs.Add(new FormalMacroArg(argName, defaultToks));
+                argElems.Add(new MacroFormalArgumentSyntax(tok, defaultSyntax));
+
+                if (sepTok.Kind == TokenKind.Comma)
+                {
+                    argElems.Add(sepTok);
+                }
+                else if (sepTok.Kind == TokenKind.CloseParenthesis)
+                {
+                    closeParen = sepTok;
+                    break formalLoop;
+                }
+                else
+                {
+                    closeParen = Token.Missing(TokenKind.CloseParenthesis, sepTok.Location);
+                    _scratchTokens.Push(sepTok);
+                    break formalLoop;
+                }
+            }
+
+            formalSyntax = new MacroFormalArgumentListSyntax(openParen, new SeparatedSyntaxList<MacroFormalArgumentSyntax>(argElems), closeParen);
+        }
+
+        List<Token> body = [];
+        List<Token> bodyForDef = [];
+        bool cont = false;
+        while (true)
+        {
+            if (!cont && !IsNextRawOnSameLine()) break;
+            var tok = NextRawToken();
+            if (tok.Kind == TokenKind.EndOfFile) { _scratchTokens.Push(tok); break; }
+            if (tok.Kind == TokenKind.LineContinuation) { body.Add(tok); cont = true; continue; }
+            cont = false;
+            bodyForDef.Add(tok);
+            body.Add(tok);
+        }
+
+        _macros[macroName] = new MacroDefinition(macroName, formalDefs, bodyForDef, nameTok.Location);
+        PushDirectiveTrivia(new DefineDirectiveSyntax(directive, nameTok, formalSyntax, new TokenList(body)));
+    }
+
+    private void HandleUndef(Token directive)
+    {
+        var name = NextRawOnSameLine();
+        if (name is null)
+        {
+            _diagnostics.Add(DiagCode.ExpectedIdentifier, directive.Location);
+            name = Token.Missing(TokenKind.Identifier, directive.Location);
+        }
+        else
+        {
+            _macros.Remove(name.ValueText);
+        }
+        PushDirectiveTrivia(new UndefDirectiveSyntax(directive, name));
+    }
+
+    // --- Conditional directives ---
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseConditionalExpr() => ParseCondOr();
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondOr()
+    {
+        var (left, val) = ParseCondAnd();
+        while (IsNextRawOnSameLine())
+        {
+            var tok = NextRawToken();
+            if (tok.Kind is TokenKind.DoubleOr or TokenKind.MinusArrow or TokenKind.LessThanMinusArrow)
+            {
+                var (right, rval) = ParseCondAnd();
+                val = tok.Kind switch
+                {
+                    TokenKind.DoubleOr => val || rval,
+                    TokenKind.MinusArrow => !val || rval,
+                    TokenKind.LessThanMinusArrow => val == rval,
+                    _ => val,
+                };
+                left = new BinaryConditionalDirectiveExpressionSyntax(left, tok, right);
+            }
+            else
+            {
+                _scratchTokens.Push(tok);
+                break;
+            }
+        }
+        return (left, val);
+    }
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondAnd()
+    {
+        var (left, val) = ParseCondPrimary();
+        while (IsNextRawOnSameLine())
+        {
+            var tok = NextRawToken();
+            if (tok.Kind == TokenKind.DoubleAnd)
+            {
+                var (right, rval) = ParseCondPrimary();
+                val = val && rval;
+                left = new BinaryConditionalDirectiveExpressionSyntax(left, tok, right);
+            }
+            else
+            {
+                _scratchTokens.Push(tok);
+                break;
+            }
+        }
+        return (left, val);
+    }
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondPrimary()
+    {
+        var tok = NextRawOnSameLine();
+        if (tok is null)
+            return (new NamedConditionalDirectiveExpressionSyntax(Token.Missing(TokenKind.Identifier, SourceLocation.NoLocation)), false);
+
+        if (tok.Kind == TokenKind.Exclamation)
+        {
+            var (op, v) = ParseCondPrimary();
+            return (new UnaryConditionalDirectiveExpressionSyntax(tok, op), !v);
+        }
+        if (tok.Kind == TokenKind.OpenParenthesis)
+        {
+            var (op, v) = ParseConditionalExpr();
+            var close = NextRawOnSameLine();
+            if (close is null || close.Kind != TokenKind.CloseParenthesis)
+            {
+                if (close is not null) _scratchTokens.Push(close);
+                close = Token.Missing(TokenKind.CloseParenthesis, tok.Location);
+            }
+            return (new ParenthesizedConditionalDirectiveExpressionSyntax(tok, op, close), v);
+        }
+        bool defined = _macros.ContainsKey(tok.ValueText);
+        return (new NamedConditionalDirectiveExpressionSyntax(tok), defined);
+    }
+
+    private void HandleIfDef(Token directive, SyntaxKind kind)
+    {
+        var (expr, condVal) = ParseConditionalExpr();
+        bool take = kind == SyntaxKind.IfNDefDirective ? !condVal : condVal;
+        _branchStack.Push(new BranchEntry(take, take, seenElse: false, directive.Location));
+
+        if (!take)
+        {
+            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            List<Token> disabledToks = disabled.Length > 0
+                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                : [];
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(kind, directive, expr, new TokenList(disabledToks)));
+            if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
+            else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
+        }
+        else
+        {
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(kind, directive, expr, TokenList.Empty));
+        }
+    }
+
+    private void HandleElsIf(Token directive)
+    {
+        var (expr, condVal) = ParseConditionalExpr();
+        bool take = false;
+        if (_branchStack.Count > 0)
+        {
+            var top = _branchStack.Peek();
+            if (top.SeenElse)
+                _diagnostics.Add(DiagCode.UnexpectedConditionalDirective, directive.Location);
+            else if (top.AnyTaken)
+                top.CurrentActive = false;
+            else if (condVal)
+            {
+                top.AnyTaken = true;
+                top.CurrentActive = true;
+                take = true;
+            }
+            else
+                top.CurrentActive = false;
+        }
+        else
+        {
+            _diagnostics.Add(DiagCode.UnexpectedConditionalDirective, directive.Location);
+        }
+
+        if (!take)
+        {
+            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            List<Token> disabledToks = disabled.Length > 0
+                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                : [];
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, new TokenList(disabledToks)));
+            if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
+            else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
+        }
+        else
+        {
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, TokenList.Empty));
+        }
+    }
+
+    private void HandleElse(Token directive)
+    {
+        bool take = false;
+        if (_branchStack.Count > 0)
+        {
+            var top = _branchStack.Peek();
+            if (top.SeenElse)
+                _diagnostics.Add(DiagCode.UnexpectedConditionalDirective, directive.Location);
+            else
+            {
+                top.SeenElse = true;
+                take = !top.AnyTaken;
+                top.AnyTaken = true;
+                top.CurrentActive = take;
+            }
+        }
+        else
+        {
+            _diagnostics.Add(DiagCode.UnexpectedConditionalDirective, directive.Location);
+        }
+
+        if (!take)
+        {
+            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            List<Token> disabledToks = disabled.Length > 0
+                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                : [];
+            PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, new TokenList(disabledToks)));
+            if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
+            else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
+        }
+        else
+        {
+            PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, TokenList.Empty));
+        }
+    }
+
+    private void HandleEndIf(Token directive)
+    {
+        if (_branchStack.Count > 0) _branchStack.Pop();
+        else _diagnostics.Add(DiagCode.UnexpectedConditionalDirective, directive.Location);
+        PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.EndIfDirective, directive, TokenList.Empty));
+    }
+
+    private void HandleInclude(Token directive)
+    {
+        var dirLoc = directive.Location;
+        var fileTok = _lexerStack.Count > 0 ? _lexerStack.Peek().LexIncludeFileName() : Token.Missing(TokenKind.IncludeFileName, dirLoc);
+
+        if (fileTok.Kind == TokenKind.Directive && fileTok.DirectiveKind == SyntaxKind.MacroUsage)
+        {
+            HandleMacroUsage(fileTok);
+            fileTok = NextFromExpansion() ?? Token.Missing(TokenKind.IncludeFileName, dirLoc);
+        }
+
+        bool isSystem = fileTok.RawText.StartsWith('<');
+        string pathStr = fileTok.Value is TextTokenValue tv
+            ? tv.Text
+            : fileTok.RawText.Length >= 2 && fileTok.RawText[0] is '"' or '<'
+                ? fileTok.RawText[1..^1]
+                : fileTok.RawText;
+
+        PushDirectiveTrivia(new IncludeDirectiveSyntax(directive, fileTok));
+
+        if (_lexerStack.Count >= _options.MaxIncludeDepth)
+        {
+            _diagnostics.Add(DiagCode.ExceededMaxIncludeDepth, dirLoc);
+            return;
+        }
+
+        if (pathStr.Length > 0)
+        {
+            try
+            {
+                var buf = _sourceManager.ReadHeader(pathStr, dirLoc, isSystem);
+                PushSource(buf);
+            }
+            catch (IOException)
+            {
+                _diagnostics.Add(DiagCode.CouldNotOpenIncludeFile, dirLoc).AddArg(pathStr);
+            }
+        }
+    }
+
+    private void HandleTimeScale(Token directive)
+    {
+        var loc = directive.Location;
+        var unitTok = ParseTimeScaleToken(loc);
+        var slash = NextRawOnSameLine();
+        if (slash is null || slash.Kind != TokenKind.Slash)
+        {
+            if (slash is not null) _scratchTokens.Push(slash);
+            slash = Token.Missing(TokenKind.Slash, loc);
+        }
+        var precTok = ParseTimeScaleToken(loc);
+
+        if (ParseTsValue(unitTok) is TimeScaleValue u && ParseTsValue(precTok) is TimeScaleValue p)
+            DefaultTimeScale = new TimeScale(u, p);
+
+        PushDirectiveTrivia(new TimeScaleDirectiveSyntax(directive, unitTok, slash, precTok));
+    }
+
+    private Token ParseTimeScaleToken(SourceLocation fallback)
+    {
+        var tok = NextRawOnSameLine();
+        if (tok is null) return Token.Missing(TokenKind.TimeLiteral, fallback);
+        if (tok.Kind == TokenKind.TimeLiteral) return tok;
+        if (tok.Kind == TokenKind.IntegerLiteral && NextRawOnSameLine() is Token next)
+        {
+            if (TimeUnit.FromSuffix(next.RawText) is TimeUnit unit)
+            {
+                double val = tok.IntValue?.AsUInt64() ?? 1;
+                return new Token(TokenKind.TimeLiteral, tok.RawText + next.ToFullString(), tok.Location, tok.TriviaList,
+                    value: new TimeTokenValue(val, unit));
+            }
+            _scratchTokens.Push(next);
+        }
+        return tok;
+    }
+
+    private static TimeScaleValue? ParseTsValue(Token tok) =>
+        tok.Value is TimeTokenValue tv ? TimeScaleValue.FromLiteral(tv.Value, tv.Unit) : null;
+
+    private void HandleDefaultNetType(Token directive)
+    {
+        var netType = NextRawOnSameLine();
+        if (netType is null)
+        {
+            _diagnostics.Add(DiagCode.ExpectedNetType, directive.Location);
+            netType = Token.Missing(TokenKind.WireKeyword, directive.Location);
+        }
+        else if (netType.RawText == "none")
+            DefaultNetType = TokenKind.Unknown;
+        else if (SyntaxFacts.IsNetType(netType.Kind))
+            DefaultNetType = netType.Kind;
+        else
+            _diagnostics.Add(DiagCode.ExpectedNetType, netType.Location);
+
+        PushDirectiveTrivia(new DefaultNetTypeDirectiveSyntax(directive, netType));
+    }
+
+    private void HandleUnconnectedDrive(Token directive)
+    {
+        var strength = NextRawOnSameLine() ?? Token.Missing(TokenKind.Pull0Keyword, directive.Location);
+        if (strength.Kind is TokenKind.Pull0Keyword or TokenKind.Pull1Keyword)
+            UnconnectedDrive = strength.Kind;
+        PushDirectiveTrivia(new UnconnectedDriveDirectiveSyntax(directive, strength));
+    }
+
+    private void HandleBeginKeywords(Token directive)
+    {
+        var ver = NextRawOnSameLine() ?? Token.Missing(TokenKind.StringLiteral, directive.Location);
+        if (ver.Kind == TokenKind.StringLiteral)
+        {
+            if (LexerFacts.GetKeywordVersion(ver.ValueText) is KeywordVersion kv)
+                _keywordVersionStack.Push(kv);
+            else
+                _diagnostics.Add(DiagCode.UnrecognizedKeywordVersion, ver.Location);
+        }
+        PushDirectiveTrivia(new BeginKeywordsDirectiveSyntax(directive, ver));
+    }
+
+    private void HandleLineDirective(Token directive)
+    {
+        var loc = directive.Location;
+        var lineNum = NextRawOnSameLine() ?? Token.Missing(TokenKind.IntegerLiteral, loc);
+        var fileName = NextRawOnSameLine() ?? Token.Missing(TokenKind.StringLiteral, loc);
+        var level = NextRawOnSameLine() ?? Token.Missing(TokenKind.IntegerLiteral, loc);
+
+        if (lineNum.IntValue?.AsUInt64() is ulong ln && fileName.Kind == TokenKind.StringLiteral)
+        {
+            byte lvl = (byte)(level.IntValue?.AsUInt64() ?? 0);
+            _sourceManager.AddLineDirective(loc, (int)ln, fileName.ValueText, lvl);
+        }
+        PushDirectiveTrivia(new LineDirectiveSyntax(directive, lineNum, fileName, level));
+    }
+
+    private void HandlePragma(Token directive)
+    {
+        var loc = directive.Location;
+        var name = NextRawOnSameLine() ?? Token.Missing(TokenKind.Identifier, loc);
+        List<SyntaxElement<PragmaExpressionSyntax>> args = [];
+        while (NextRawOnSameLine() is Token tok)
+        {
+            if (tok.Kind == TokenKind.Comma) args.Add(tok);
+            else args.Add(ParsePragmaExpr(tok));
+        }
+        PushDirectiveTrivia(new PragmaDirectiveSyntax(directive, name, new SeparatedSyntaxList<PragmaExpressionSyntax>(args)));
+    }
+
+    private PragmaExpressionSyntax ParsePragmaExpr(Token first)
+    {
+        if (first.Kind == TokenKind.OpenParenthesis)
+        {
+            List<SyntaxElement<PragmaExpressionSyntax>> vals = [];
+            Token close;
+            while (true)
+            {
+                var tok = NextRawOnSameLine();
+                if (tok is null) { close = Token.Missing(TokenKind.CloseParenthesis, first.Location); break; }
+                if (tok.Kind == TokenKind.CloseParenthesis) { close = tok; break; }
+                if (tok.Kind == TokenKind.Comma) vals.Add(tok);
+                else vals.Add(ParsePragmaExpr(tok));
+            }
+            return new ParenPragmaExpressionSyntax(first, new SeparatedSyntaxList<PragmaExpressionSyntax>(vals), close);
+        }
+        if (NextRawOnSameLine() is Token next)
+        {
+            if (next.Kind == TokenKind.Equals)
+            {
+                var valTok = NextRawOnSameLine() ?? Token.Missing(TokenKind.Identifier, next.Location);
+                return new NameValuePragmaExpressionSyntax(first, next, ParsePragmaExpr(valTok));
+            }
+            _scratchTokens.Push(next);
+        }
+        return new SimplePragmaExpressionSyntax(first);
+    }
+
+    // --- Macro Expansion ---
+
+    private void HandleMacroUsage(Token directive)
+    {
+        var loc = directive.Location;
+        string rawName = directive.RawText.TrimStart('`');
+        string name = rawName.StartsWith('\\') ? rawName[1..] : rawName;
+
+        if (!_macros.TryGetValue(name, out var def))
+        {
+            _diagnostics.Add(DiagCode.UnknownDirective, loc).AddArg(name);
+            PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
+            return;
+        }
+
+        if (def.IsIntrinsic)
+        {
+            PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
+            var expBuf = _sourceManager.CreateExpansionSource(loc, new SourceRange(loc, loc.Add(name.Length + 1)), name, false);
+            var expLoc = new SourceLocation(expBuf, 0);
+            Token tok;
+            if (name == "__FILE__")
+            {
+                string fname = _sourceManager.GetFileName(loc);
+                tok = new Token(TokenKind.StringLiteral, $"\"{fname}\"", expLoc, [], value: new TextTokenValue(fname));
+            }
+            else
+            {
+                int line = _sourceManager.GetLineNumber(loc);
+                tok = new Token(TokenKind.IntegerLiteral, line.ToString(), expLoc, [], value: new IntTokenValue(SVInt.FromUInt64(32, (ulong)line, true)));
+            }
+            _expansionStack.Push(new ExpansionFrame(name, [tok]));
+            return;
+        }
+
+        if (_activeMacros.Contains(name))
+        {
+            _diagnostics.Add(DiagCode.RecursiveMacro, loc).AddArg(name);
+            PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
+            return;
+        }
+
+        MacroActualArgumentListSyntax? actualSyntax = null;
+        List<List<Token>> actualValues = [];
+        var endLoc = loc.Add(directive.RawText.Length);
+
+        if (def.FormalArgs is not null)
+        {
+            var firstTok = NextTokenForMacroCall();
+            if (firstTok.Kind != TokenKind.OpenParenthesis)
+            {
+                _diagnostics.Add(DiagCode.ExpectedMacroArgs, firstTok.Location);
+                _scratchTokens.Push(firstTok);
+                PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
+                return;
+            }
+
+            List<SyntaxElement<MacroActualArgumentSyntax>> argElems = [];
+            List<Token> curToks = [];
+            int pd = 0, bd = 0, kd = 0;
+            Token closeParen;
+
+            argLoop: while (true)
+            {
+                var tok = NextTokenForMacroCall();
+                if (tok.Kind == TokenKind.EndOfFile)
+                {
+                    _diagnostics.Add(DiagCode.UnbalancedMacroArgDims, tok.Location).AddArg(")");
+                    closeParen = Token.Missing(TokenKind.CloseParenthesis, tok.Location);
+                    _scratchTokens.Push(tok);
+                    break argLoop;
+                }
+                if (pd == 0 && bd == 0 && kd == 0)
+                {
+                    if (tok.Kind == TokenKind.CloseParenthesis)
+                    {
+                        if (curToks.Count > 0 || argElems.Count > 0)
+                        {
+                            actualValues.Add([.. curToks]);
+                            argElems.Add(new MacroActualArgumentSyntax(new TokenList([.. curToks])));
+                            curToks.Clear();
+                        }
+                        endLoc = tok.Range.End;
+                        closeParen = tok;
+                        break argLoop;
+                    }
+                    if (tok.Kind == TokenKind.Comma)
+                    {
+                        actualValues.Add([.. curToks]);
+                        argElems.Add(new MacroActualArgumentSyntax(new TokenList([.. curToks])));
+                        curToks.Clear();
+                        argElems.Add(tok);
+                        continue argLoop;
+                    }
+                }
+                switch (tok.Kind)
+                {
+                    case TokenKind.OpenParenthesis: pd++; break;
+                    case TokenKind.CloseParenthesis: pd = Math.Max(0, pd - 1); break;
+                    case TokenKind.OpenBrace or TokenKind.ApostropheOpenBrace: bd++; break;
+                    case TokenKind.CloseBrace: bd = Math.Max(0, bd - 1); break;
+                    case TokenKind.OpenBracket: kd++; break;
+                    case TokenKind.CloseBracket: kd = Math.Max(0, kd - 1); break;
+                }
+                curToks.Add(tok);
+            }
+
+            actualSyntax = new MacroActualArgumentListSyntax(firstTok, new SeparatedSyntaxList<MacroActualArgumentSyntax>(argElems), closeParen);
+            if (actualValues.Count > def.FormalArgs.Count)
+                _diagnostics.Add(DiagCode.TooManyActualMacroArgs, loc);
+        }
+
+        PushDirectiveTrivia(new MacroUsageSyntax(directive, actualSyntax));
+
+        Dictionary<string, IReadOnlyList<Token>> argMap = [with(StringComparer.Ordinal)];
+        if (def.FormalArgs is not null)
+        {
+            for (int i = 0; i < def.FormalArgs.Count; i++)
+            {
+                var f = def.FormalArgs[i];
+                IReadOnlyList<Token> supplied = i < actualValues.Count ? actualValues[i] : [];
+                argMap[f.Name] = supplied.Count > 0 ? supplied : (f.DefaultTokens ?? []);
+            }
+        }
+
+        var expBuffer = _sourceManager.CreateExpansionSource(def.Location, new SourceRange(loc, endLoc), name, false);
+        var expanded = ExpandMacroBody(def.Body, argMap, expBuffer);
+        if (expanded.Count > 0)
+        {
+            _activeMacros.Add(name);
+            _expansionStack.Push(new ExpansionFrame(name, expanded));
+        }
+    }
+
+    private Token NextTokenForMacroCall() => NextFromExpansion() ?? NextRawToken();
+
+    private List<Token> ExpandMacroBody(IReadOnlyList<Token> body, Dictionary<string, IReadOnlyList<Token>> argMap, BufferID expBuf)
+    {
+        var kv = CurrentKeywordVersion;
+        List<Token> substituted = [with(capacity: body.Count)];
+
+        // Pass 1: substitute formal args & stringify `" ... `"
+        for (int i = 0; i < body.Count;)
+        {
+            var tok = body[i];
+            if (tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+            {
+                var closeKind = tok.Kind;
+                i++;
+                List<Token> strBody = [];
+                Token? endTok = null;
+                while (i < body.Count)
+                {
+                    if (body[i].Kind == closeKind) { endTok = body[i++]; break; }
+                    var cur = body[i++];
+                    if (cur.Kind == TokenKind.MacroPaste) continue;
+                    if (argMap.TryGetValue(cur.ValueText, out var rep))
+                    {
+                        for (int j = 0; j < rep.Count; j++)
+                            strBody.Add(j == 0 ? rep[j].WithTrivia(cur.TriviaList) : rep[j]);
+                    }
+                    else strBody.Add(cur);
+                }
+                substituted.Add(Lexer.Stringify(_options.LexerOptions, tok, strBody, endTok));
+                continue;
+            }
+
+            if ((tok.Kind == TokenKind.Identifier || LexerFacts.IsKeyword(tok.Kind))
+                && argMap.TryGetValue(tok.ValueText, out var replacement))
+            {
+                if (replacement.Count == 0)
+                    substituted.Add(new Token(TokenKind.EmptyMacroArgument, "", tok.Location, tok.TriviaList));
+                else
+                {
+                    for (int j = 0; j < replacement.Count; j++)
+                        substituted.Add(j == 0 ? replacement[j].WithTrivia(tok.TriviaList) : replacement[j]);
+                }
+            }
+            else
+            {
+                substituted.Add(tok);
+            }
+            i++;
+        }
+
+        // Pass 2: token pasting (``)
+        List<Token> pasted = [with(capacity: substituted.Count)];
+        for (int k = 0; k < substituted.Count;)
+        {
+            if (substituted[k].Kind == TokenKind.MacroPaste)
+            {
+                k++;
+                while (k < substituted.Count && substituted[k].Kind == TokenKind.EmptyMacroArgument) k++;
+                if (k < substituted.Count)
+                {
+                    var right = substituted[k++];
+                    while (pasted.Count > 0 && pasted[^1].Kind == TokenKind.EmptyMacroArgument)
+                        pasted.RemoveAt(pasted.Count - 1);
+                    if (pasted.Count > 0)
+                    {
+                        var left = pasted[^1];
+                        pasted.RemoveAt(pasted.Count - 1);
+                        List<Token> joined = [];
+                        if (Lexer.ConcatenateTokens(_options.LexerOptions, kv, left, right, joined))
+                            pasted.AddRange(joined);
+                        else { pasted.Add(left); pasted.Add(right); }
+                    }
+                    else pasted.Add(right);
+                }
+                continue;
+            }
+            pasted.Add(substituted[k++]);
+        }
+
+        // Pass 3: strip empty markers and relocate into expansion buffer
+        List<Token> output = [with(capacity: pasted.Count)];
+        int offset = 0;
+        List<Trivia> carry = [];
+        foreach (var rawTok in pasted)
+        {
+            var tok = rawTok;
+            if (tok.Kind == TokenKind.EmptyMacroArgument)
+            {
+                carry.AddRange(tok.TriviaList);
+                continue;
+            }
+            if (carry.Count > 0)
+            {
+                var orig = tok.TriviaList;
+                var merged = new Trivia[carry.Count + orig.Length];
+                carry.CopyTo(merged, 0);
+                Array.Copy(orig, 0, merged, carry.Count, orig.Length);
+                carry.Clear();
+                tok = tok.WithTrivia(merged);
+            }
+            if (output.Count == 0 && tok.TriviaList.Length > 0)
+            {
+                List<Trivia> filtered = [];
+                foreach (var t in tok.TriviaList)
+                    if (t.Kind != TriviaKind.Whitespace) filtered.Add(t);
+                tok = tok.WithTrivia(Trivia.MakeArray(filtered));
+            }
+            tok = tok.WithLocation(new SourceLocation(expBuf, offset));
+            offset += Math.Max(1, tok.RawText.Length);
+            output.Add(tok);
+        }
+        return output;
+    }
+}

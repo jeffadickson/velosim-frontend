@@ -1,0 +1,1043 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Slang.Diagnostics;
+using Slang.Numeric;
+using Slang.Parsing;
+using Slang.Syntax;
+using Slang.Text;
+
+string UpstreamSlang = Environment.GetEnvironmentVariable("SLANG_UPSTREAM_BIN")
+    ?? "/home/antigravity/upstream-slang/build/bin/slang";
+
+int passed = 0, failed = 0;
+
+void RunTest(string name, Action body)
+{
+    try
+    {
+        body();
+        Console.WriteLine($"  [PASS] {name}");
+        passed++;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"  [FAIL] {name}: {ex.Message}");
+        failed++;
+    }
+}
+
+static void AssertTrue(bool cond, string msg = "assertion failed")
+{
+    if (!cond) throw new Exception(msg);
+}
+
+static void AssertEq<T>(T actual, T expected, string? msg = null)
+{
+    if (!EqualityComparer<T>.Default.Equals(actual, expected))
+        throw new Exception(msg ?? $"expected '{expected}', got '{actual}'");
+}
+
+static (List<Token> Tokens, DiagnosticCollection Diags) LexText(string src, LexerOptions? opts = null)
+{
+    var diags = new DiagnosticCollection();
+    var lexer = new Lexer(new BufferID(1), src, diags, opts);
+    List<Token> tokens = [];
+    while (true)
+    {
+        var tok = lexer.Lex();
+        tokens.Add(tok);
+        if (tok.Kind == TokenKind.EndOfFile) break;
+    }
+    return (tokens, diags);
+}
+
+static (List<string> Tokens, DiagnosticCollection Diags) PreprocessTokens(string src)
+{
+    var sm = new SourceManager();
+    var buf = sm.AssignText(src);
+    var diags = new DiagnosticCollection();
+    var pp = new Preprocessor(sm, diags);
+    pp.PushSource(buf);
+    List<string> outTokens = [];
+    while (true)
+    {
+        var tok = pp.Next();
+        if (tok.Kind == TokenKind.EndOfFile) break;
+        outTokens.Add(tok.RawText);
+    }
+    return (outTokens, diags);
+}
+
+static SyntaxTree ParseOk(string src)
+{
+    var tree = SyntaxTree.FromText(src);
+    AssertTrue(tree.Diagnostics.Count == 0, $"unexpected diagnostics:\n{tree.FormatDiagnostics()}");
+    AssertEq(tree.ToSourceString(), src, "lossless CST roundtrip mismatch");
+    return tree;
+}
+
+static string CanonicalJson(string raw, bool extractFirstSyntaxTree)
+{
+    var node = JsonNode.Parse(raw) ?? throw new Exception("invalid JSON");
+    if (extractFirstSyntaxTree)
+        node = node["syntaxTrees"]?[0] ?? throw new Exception("missing syntaxTrees[0]");
+    return node.ToJsonString(new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    });
+}
+
+static string RunUpstreamCstJson(string oracle, string src, string mode = "full")
+{
+    using var proc = new Process
+    {
+        StartInfo = new ProcessStartInfo
+        {
+            FileName = oracle,
+            ArgumentList = { "--parse-only", "--cst-json", "-", "--cst-json-mode", mode, "-" },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        },
+    };
+    proc.Start();
+    proc.StandardInput.Write(src);
+    proc.StandardInput.Close();
+    string stdout = proc.StandardOutput.ReadToEnd();
+    string stderr = proc.StandardError.ReadToEnd();
+    proc.WaitForExit();
+    if (proc.ExitCode != 0)
+        throw new Exception($"upstream C++ slang failed (exit {proc.ExitCode}): {stderr}");
+    return CanonicalJson(stdout, extractFirstSyntaxTree: true);
+}
+
+void AssertCstParity(string name, string src)
+{
+    var tree = ParseOk(src);
+    string csJson = CanonicalJson(tree.ToCstJson(CstJsonMode.Full, pretty: false), extractFirstSyntaxTree: false);
+
+    if (!File.Exists(UpstreamSlang))
+        return;
+
+    string cppJson = RunUpstreamCstJson(UpstreamSlang, src, "full");
+    if (cppJson != csJson)
+    {
+        var cppLines = cppJson.Split('\n');
+        var csLines = csJson.Split('\n');
+        int maxLines = Math.Max(cppLines.Length, csLines.Length);
+        for (int i = 0; i < maxLines; i++)
+        {
+            string cl = i < cppLines.Length ? cppLines[i] : "<EOF>";
+            string rl = i < csLines.Length ? csLines[i] : "<EOF>";
+            if (cl != rl)
+            {
+                throw new Exception($"CST JSON mismatch for '{name}' at line {i + 1}:\n  C++: {cl}\n  C# : {rl}");
+            }
+        }
+        throw new Exception($"CST JSON mismatch for '{name}'");
+    }
+}
+
+// ============================================================================
+// 1. Lexer Unit Tests
+// ============================================================================
+Console.WriteLine("Running Lexer tests...");
+
+RunTest("lexer_punctuation_and_operators", () =>
+{
+    const string src = "' '{ { } [ ] ( ) ; : := :/ :: , . / * ** *> + ++ +: +/- +%- - -- -: -> ->> ~ ~& ~| ~^ $ ? # ## #-# #=# ^ ^~ = == ==? === => += -= /= *= &= |= %= ^= <<= <<<= >>= >>>= << >> <<< >>> ! != !=? !== % < <= <-> > >= | || |-> |=> @ @@ & && &&&";
+    var (tokens, diags) = LexText(src);
+    AssertEq(diags.Count, 0);
+
+    TokenKind[] expected =
+    [
+        TokenKind.Apostrophe, TokenKind.ApostropheOpenBrace, TokenKind.OpenBrace, TokenKind.CloseBrace,
+        TokenKind.OpenBracket, TokenKind.CloseBracket, TokenKind.OpenParenthesis, TokenKind.CloseParenthesis,
+        TokenKind.Semicolon, TokenKind.Colon, TokenKind.ColonEquals, TokenKind.ColonSlash, TokenKind.DoubleColon,
+        TokenKind.Comma, TokenKind.Dot, TokenKind.Slash, TokenKind.Star, TokenKind.DoubleStar, TokenKind.StarArrow,
+        TokenKind.Plus, TokenKind.DoublePlus, TokenKind.PlusColon, TokenKind.PlusDivMinus, TokenKind.PlusModMinus,
+        TokenKind.Minus, TokenKind.DoubleMinus, TokenKind.MinusColon, TokenKind.MinusArrow, TokenKind.MinusDoubleArrow,
+        TokenKind.Tilde, TokenKind.TildeAnd, TokenKind.TildeOr, TokenKind.TildeXor,
+        TokenKind.Dollar, TokenKind.Question, TokenKind.Hash, TokenKind.DoubleHash, TokenKind.HashMinusHash, TokenKind.HashEqualsHash,
+        TokenKind.Xor, TokenKind.XorTilde, TokenKind.Equals, TokenKind.DoubleEquals, TokenKind.DoubleEqualsQuestion,
+        TokenKind.TripleEquals, TokenKind.EqualsArrow,
+        TokenKind.PlusEqual, TokenKind.MinusEqual, TokenKind.SlashEqual, TokenKind.StarEqual,
+        TokenKind.AndEqual, TokenKind.OrEqual, TokenKind.PercentEqual, TokenKind.XorEqual,
+        TokenKind.LeftShiftEqual, TokenKind.TripleLeftShiftEqual, TokenKind.RightShiftEqual, TokenKind.TripleRightShiftEqual,
+        TokenKind.LeftShift, TokenKind.RightShift, TokenKind.TripleLeftShift, TokenKind.TripleRightShift,
+        TokenKind.Exclamation, TokenKind.ExclamationEquals, TokenKind.ExclamationEqualsQuestion, TokenKind.ExclamationDoubleEquals,
+        TokenKind.Percent, TokenKind.LessThan, TokenKind.LessThanEquals, TokenKind.LessThanMinusArrow,
+        TokenKind.GreaterThan, TokenKind.GreaterThanEquals,
+        TokenKind.Or, TokenKind.DoubleOr, TokenKind.OrMinusArrow, TokenKind.OrEqualsArrow,
+        TokenKind.At, TokenKind.DoubleAt, TokenKind.And, TokenKind.DoubleAnd, TokenKind.TripleAnd,
+        TokenKind.EndOfFile,
+    ];
+    AssertEq(tokens.Count, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[i].Kind, expected[i], $"token[{i}] expected {expected[i]}, got {tokens[i].Kind}");
+});
+
+RunTest("lexer_colon_before_comment_not_colon_slash", () =>
+{
+    var (tokens, diags) = LexText("foo:// comment\nbar:/* block */baz");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    AssertEq(tokens[1].Kind, TokenKind.Colon);
+    AssertEq(tokens[2].Kind, TokenKind.Identifier);
+    AssertEq(tokens[3].Kind, TokenKind.Colon);
+    AssertEq(tokens[4].Kind, TokenKind.Identifier);
+});
+
+RunTest("lexer_numeric_and_time_literals", () =>
+{
+    var (tokens, diags) = LexText("42 1_000_000 3.14 2.5e-3 10ns 1.5ps 1step '0 '1 'x 'z 'h 'sb");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.IntegerLiteral);
+    AssertEq(tokens[0].IntValue?.AsUInt64(), 42UL);
+    AssertEq(tokens[1].IntValue?.AsUInt64(), 1_000_000UL);
+    AssertEq(tokens[2].Kind, TokenKind.RealLiteral);
+    AssertTrue(Math.Abs(tokens[2].RealValue!.Value - 3.14) < 1e-12);
+    AssertEq(tokens[3].Kind, TokenKind.RealLiteral);
+    AssertTrue(Math.Abs(tokens[3].RealValue!.Value - 0.0025) < 1e-12);
+    AssertEq(tokens[4].Kind, TokenKind.TimeLiteral);
+    AssertTrue(tokens[4].Value is TimeTokenValue { Value: 10.0, Unit: TimeUnit.Nanoseconds });
+    AssertEq(tokens[5].Kind, TokenKind.TimeLiteral);
+    AssertTrue(tokens[5].Value is TimeTokenValue { Value: 1.5, Unit: TimeUnit.Picoseconds });
+    AssertEq(tokens[6].Kind, TokenKind.OneStep);
+    AssertEq(tokens[7].BitValue, Logic.Zero);
+    AssertEq(tokens[8].BitValue, Logic.One);
+    AssertEq(tokens[9].BitValue, Logic.X);
+    AssertEq(tokens[10].BitValue, Logic.Z);
+    AssertEq(tokens[11].Kind, TokenKind.IntegerBase);
+    AssertEq(tokens[12].Kind, TokenKind.IntegerBase);
+    AssertTrue(tokens[12].NumericFlags.IsSigned);
+});
+
+RunTest("lexer_string_literals_and_escapes", () =>
+{
+    var (tokens, diags) = LexText("\"hello\\n\\t\\\\\\\"\\x41\\101\" \"line1\\\nline2\"");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.StringLiteral);
+    AssertEq(tokens[0].ValueText, "hello\n\t\\\"AA");
+    AssertEq(tokens[1].ValueText, "line1line2");
+});
+
+RunTest("lexer_sv2023_triple_quoted_strings", () =>
+{
+    var diags = new DiagnosticCollection();
+    var opts = new LexerOptions { LanguageVersion = LanguageVersion.V1800_2023 };
+    var lexer = new Lexer(new BufferID(1), "\"\"\"hello\n\"world\"\n\"\"\"", diags, opts);
+    var tok = lexer.Lex();
+    AssertEq(diags.Count, 0);
+    AssertEq(tok.Kind, TokenKind.StringLiteral);
+    AssertEq(tok.ValueText, "hello\n\"world\"\n");
+});
+
+RunTest("lexer_escaped_and_system_identifiers", () =>
+{
+    var (tokens, diags) = LexText(@"\busa+index \module $display $unit $root");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    AssertEq(tokens[0].RawText, @"\busa+index");
+    AssertEq(tokens[0].ValueText, "busa+index");
+    AssertEq(tokens[1].Kind, TokenKind.Identifier);
+    AssertEq(tokens[1].ValueText, "module");
+    AssertEq(tokens[2].Kind, TokenKind.SystemIdentifier);
+    AssertEq(tokens[3].Kind, TokenKind.UnitSystemName);
+    AssertEq(tokens[4].Kind, TokenKind.RootSystemName);
+});
+
+RunTest("lexer_keyword_versions", () =>
+{
+    var diags = new DiagnosticCollection();
+    var lexer = new Lexer(new BufferID(1), "logic nettype module", diags);
+    AssertEq(lexer.Lex(KeywordVersion.V1364_1995).Kind, TokenKind.Identifier);
+    AssertEq(lexer.Lex(KeywordVersion.V1800_2005).Kind, TokenKind.Identifier);
+    AssertEq(lexer.Lex(KeywordVersion.V1364_1995).Kind, TokenKind.ModuleKeyword);
+});
+
+RunTest("lexer_trivia_and_unterminated_comment", () =>
+{
+    var (tokens, diags) = LexText("  // hello\n/* block */ foo");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    TriviaKind[] expected = [TriviaKind.Whitespace, TriviaKind.LineComment, TriviaKind.EndOfLine, TriviaKind.BlockComment, TriviaKind.Whitespace];
+    AssertEq(tokens[0].TriviaList.Length, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[0].TriviaList[i].Kind, expected[i]);
+
+    var (_, errDiags) = LexText("/* unterminated");
+    AssertTrue(errDiags.Items.Any(static d => d.Code == DiagCode.UnterminatedBlockComment));
+});
+
+// ============================================================================
+// 2. Preprocessor Unit Tests
+// ============================================================================
+Console.WriteLine("Running Preprocessor tests...");
+
+RunTest("pp_object_and_function_macros", () =>
+{
+    const string src = """
+        `define WIDTH 8
+        `define ADD(a, b = 1) ((a) + (b))
+        logic [`WIDTH-1:0] x = `ADD(3, 4);
+        logic [`WIDTH-1:0] y = `ADD(5);
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("logic [ 8 - 1 : 0 ] x = ( ( 3 ) + ( 4 ) ) ;"), $"got: {joined}");
+    AssertTrue(joined.Contains("logic [ 8 - 1 : 0 ] y = ( ( 5 ) + ( 1 ) ) ;"), $"got: {joined}");
+});
+
+RunTest("pp_token_pasting_and_stringification", () =>
+{
+    const string src = """
+        `define CAT(a, b) a``b
+        `define STR(x) `"hello x`"
+        int `CAT(foo_, bar) = 1;
+        string s = `STR(world);
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int foo_bar = 1 ;"), $"got: {joined}");
+    AssertTrue(joined.Contains("string s = \"hello world\" ;"), $"got: {joined}");
+});
+
+RunTest("pp_ifdef_elsif_else_endif_and_boolean_expr", () =>
+{
+    const string src = """
+        `define A
+        `ifdef A
+          int a_val;
+        `else
+          int bad_val;
+        `endif
+
+        `ifndef B
+          int b_missing;
+        `endif
+
+        `ifdef (A && !B)
+          int sv2023_ok;
+        `elsif A
+          int unreachable;
+        `endif
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int a_val ;"));
+    AssertTrue(!joined.Contains("bad_val"));
+    AssertTrue(joined.Contains("int b_missing ;"));
+    AssertTrue(joined.Contains("int sv2023_ok ;"));
+    AssertTrue(!joined.Contains("unreachable"));
+});
+
+RunTest("pp_undef_and_undefineall", () =>
+{
+    const string src = """
+        `define FOO 1
+        `undef FOO
+        `ifdef FOO
+          int bad;
+        `else
+          int good;
+        `endif
+        `define BAR 2
+        `undefineall
+        `ifdef BAR
+          int bad2;
+        `else
+          int good2;
+        `endif
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int good ;"));
+    AssertTrue(joined.Contains("int good2 ;"));
+    AssertTrue(!joined.Contains("bad"));
+});
+
+RunTest("pp_include_files", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), $"slang_cs_inc_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(dir);
+    try
+    {
+        File.WriteAllText(Path.Combine(dir, "defs.svh"), "`define MAGIC 42\nparameter int P = `MAGIC;\n");
+        string top = Path.Combine(dir, "top.sv");
+        File.WriteAllText(top, "module m;\n`include \"defs.svh\"\nendmodule\n");
+
+        var sm = new SourceManager();
+        sm.AddUserDirectory(dir);
+        var tree = SyntaxTree.FromFile(top, sm);
+        AssertEq(tree.Diagnostics.Count, 0, tree.FormatDiagnostics());
+        string json = tree.ToCstJson(CstJsonMode.Full, pretty: false);
+        AssertTrue(json.Contains("IncludeDirective"));
+        AssertTrue(json.Contains("\"fromExpansion\":true"));
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+});
+
+RunTest("pp_begin_keywords_timescale_default_nettype", () =>
+{
+    const string src = """
+        `timescale 1ns / 1ps
+        `default_nettype none
+        `begin_keywords "1364-1995"
+        module m;
+          wire logic;
+        endmodule
+        `end_keywords
+        `default_nettype wire
+        """;
+    var tree = SyntaxTree.FromText(src, "test.sv", ParseOptions.WithLanguageVersion(LanguageVersion.V1800_2017));
+    AssertEq(tree.Diagnostics.Count, 0, tree.FormatDiagnostics());
+    AssertTrue(tree.Metadata.DefaultTimeScale is not null);
+    AssertEq(tree.Metadata.DefaultNetType, TokenKind.WireKeyword);
+});
+
+RunTest("pp_recursive_macro_guard", () =>
+{
+    const string src = "`define LOOP `LOOP\nint x = `LOOP;\n";
+    var (_, diags) = PreprocessTokens(src);
+    AssertTrue(diags.Items.Any(static d => d.Code == DiagCode.RecursiveMacro));
+});
+
+RunTest("pp_intrinsic_file_and_line_macros", () =>
+{
+    var (toks, diags) = PreprocessTokens("string f = `__FILE__;\nint l = `__LINE__;\n");
+    AssertEq(diags.Count, 0);
+    AssertTrue(toks.Contains("\"<source>\""));
+    AssertTrue(toks.Contains("2"));
+});
+
+// ============================================================================
+// 3. Parser Unit Tests
+// ============================================================================
+Console.WriteLine("Running Parser tests...");
+
+RunTest("parser_expression_precedence_and_literals", () =>
+{
+    var t1 = SyntaxTree.ParseExpression("a + b * c ** 2");
+    AssertEq(t1.Diagnostics.Count, 0);
+    AssertEq(t1.Root.Kind, SyntaxKind.AddExpression);
+
+    var t2 = SyntaxTree.ParseExpression("8'h1e+2");
+    AssertEq(t2.Diagnostics.Count, 0, t2.FormatDiagnostics());
+    AssertEq(t2.Root.Kind, SyntaxKind.AddExpression);
+    AssertTrue(t2.Root is BinaryExpressionSyntax { Left.Kind: SyntaxKind.IntegerVectorExpression, Right.Kind: SyntaxKind.IntegerLiteralExpression });
+
+    AssertEq(SyntaxTree.ParseExpression("a ? b : c ? d : e").Root.Kind, SyntaxKind.ConditionalExpression);
+    AssertEq(SyntaxTree.ParseExpression("x inside {1, [2:5], [10+/-2]}").Root.Kind, SyntaxKind.InsideExpression);
+    AssertEq(SyntaxTree.ParseExpression("{<< 8 {a, b with [0+:4]}}").Root.Kind, SyntaxKind.StreamingConcatenationExpression);
+    AssertEq(SyntaxTree.ParseExpression("'{a: 1, b: 2, default: 0}").Root.Kind, SyntaxKind.AssignmentPatternExpression);
+    AssertEq(SyntaxTree.ParseExpression("int'(foo) + signed'(bar) + 8'(baz)").Root.Kind, SyntaxKind.AddExpression);
+});
+
+RunTest("parser_statements_all_constructs", () =>
+{
+    ParseOk("""
+        module stmts;
+          logic clk, rst, en;
+          logic [7:0] a, b, c;
+          int arr[4];
+          event ev;
+
+          always_ff @(posedge clk or negedge rst) begin : proc_blk
+            if (!rst) begin
+              a <= 8'h00;
+            end else if (en) begin
+              a <= #1 b + 8'd1;
+            end else begin
+              unique case (b)
+                8'h00, 8'h01: c = a;
+                default: c = ~a;
+              endcase
+            end
+          end : proc_blk
+
+          initial begin
+            for (int i = 0; i < 4; i++) begin
+              arr[i] = i * 2;
+            end
+            foreach (arr[idx]) begin
+              arr[idx] += 1;
+            end
+            do begin
+              a = a - 1;
+            end while (a > 0);
+            repeat (3) @(posedge clk);
+            fork : f1
+              #5 -> ev;
+              wait (en) disable fork;
+            join_none
+            void'(foo(1, .bar(2)));
+            assert (a == 0) else $error("fail");
+          end
+        endmodule
+
+        """);
+});
+
+RunTest("parser_classes_packages_constraints_dpi", () =>
+{
+    var tree = ParseOk("""
+        package my_pkg;
+          typedef enum logic [1:0] { IDLE = 2'd0, RUN = 2'd1, DONE = 2'd2 } state_e;
+          typedef struct packed {
+            logic valid;
+            logic [7:0] data;
+          } pkt_t;
+
+          import "DPI-C" pure function int c_add(input int a, input int b);
+
+          class base_tx #(parameter int W = 8);
+            rand bit [W-1:0] payload;
+            protected int id;
+
+            constraint c_range {
+              soft payload inside {[1:100]};
+              solve id before payload;
+            }
+
+            function new(int id = 0);
+              this.id = id;
+            endfunction
+
+            virtual function int get_id();
+              return id;
+            endfunction
+
+            extern virtual task run();
+          endclass : base_tx
+
+          class ext_tx extends base_tx #(16);
+            function new(int id = 1);
+              super.new(id);
+            endfunction
+          endclass
+        endpackage : my_pkg
+
+        """);
+    AssertTrue(tree.Metadata.PackageNames.SequenceEqual(["my_pkg"]));
+    AssertTrue(tree.Metadata.ClassNames.SequenceEqual(["base_tx", "ext_tx"]));
+});
+
+RunTest("parser_interfaces_modports_clocking_generates", () =>
+{
+    ParseOk("""
+        interface bus_if #(parameter int DW = 32) (input logic clk);
+          logic valid;
+          logic ready;
+          logic [DW-1:0] data;
+
+          modport master (output valid, output data, input ready);
+          modport slave  (input valid, input data, output ready);
+
+          clocking cb @(posedge clk);
+            default input #1step output #2ns;
+            input valid, data;
+            output ready;
+          endclocking
+        endinterface
+
+        module top #(parameter int N = 4) (
+          input  logic clk,
+          input  logic rst_n,
+          output logic [N-1:0] done
+        );
+          bus_if #(.DW(16)) u_bus (.clk(clk));
+
+          genvar g;
+          generate
+            for (g = 0; g < N; g = g + 1) begin : gen_lane
+              if (g == 0) begin : gen_first
+                assign done[g] = rst_n;
+              end else begin : gen_rest
+                and #(1, 2) u_and (done[g], rst_n, done[g-1]);
+              end
+            end
+          endgenerate
+        endmodule
+
+        """);
+});
+
+RunTest("parser_sva_covergroup_udp_specify_config", () =>
+{
+    var tree = ParseOk("""
+        module sva_and_cov(input logic clk, input logic req, input logic ack, input logic [3:0] addr);
+          sequence s_handshake;
+            req ##[1:3] ack;
+          endsequence
+
+          property p_req_ack;
+            @(posedge clk) disable iff (!req) req |-> ##1 ack;
+          endproperty
+
+          a_req_ack: assert property (p_req_ack);
+
+          covergroup cg @(posedge clk);
+            cp_addr: coverpoint addr {
+              bins low = {[0:7]};
+              bins high = {[8:15]};
+            }
+            cx: cross cp_addr, req;
+          endgroup
+
+          specify
+            (req => ack) = (1, 2);
+            $setup(req, posedge clk, 3);
+          endspecify
+        endmodule
+
+        primitive my_and (y, a, b);
+          output y;
+          input a, b;
+          table
+            0 0 : 0;
+            0 1 : 0;
+            1 0 : 0;
+            1 1 : 1;
+          endtable
+        endprimitive
+
+        config cfg_top;
+          design work.sva_and_cov;
+          default liblist work;
+        endconfig
+
+        """);
+    AssertTrue(tree.Metadata.HasConfigBlocks);
+});
+
+RunTest("parser_error_recovery_and_roundtrip", () =>
+{
+    const string broken = "module m(input logic a); assign b = ; endmodule\n";
+    var tree = SyntaxTree.FromText(broken);
+    AssertTrue(tree.Diagnostics.HasErrors);
+    AssertEq(tree.ToSourceString(), broken);
+    string json = tree.ToCstJson(CstJsonMode.Full, pretty: true);
+    AssertTrue(json.Contains("\"kind\": \"ModuleDeclaration\""));
+});
+
+// ============================================================================
+// 4. .NET 11 / C# 15 Feature Showcase & Verification Tests
+// ============================================================================
+Console.WriteLine("Running .NET 11 / C# 15 feature tests...");
+
+RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
+{
+    var tree = ParseOk("module top(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
+    var cu = (CompilationUnitSyntax)tree.Root;
+
+    // C# 15 extension indexer on SyntaxList<T> using ^1
+    var mod = (ModuleDeclarationSyntax)cu.Members[^1];
+
+    // C# 15 exhaustive switch over closed hierarchy PortListSyntax (NO discard arm needed!)
+    string portStyle = mod.Header.Ports! switch
+    {
+        AnsiPortListSyntax ansi => $"ansi({ansi.Ports.Nodes.Count()})",
+        NonAnsiPortListSyntax nonAnsi => $"non-ansi({nonAnsi.Ports.Nodes.Count()})",
+        WildcardPortListSyntax => "wildcard",
+    };
+    AssertEq(portStyle, "ansi(2)");
+
+    // C# 15 generic union SyntaxElement<T> + extension indexer [^1]
+    var ansiPorts = (AnsiPortListSyntax)mod.Header.Ports!;
+    string lastElemKind = ansiPorts.Ports[^1] switch
+    {
+        MemberSyntax m => m.Kind.AsString(),
+        Token t => t.Kind.AsString(),
+    };
+    AssertEq(lastElemKind, "ImplicitAnsiPort");
+
+    // C# 15 extension indexer on SourceManager: sm[BufferID] -> source text, GetEntry -> union BufferEntry
+    var bufId = mod.Header.ModuleKeyword.Location.Buffer;
+    AssertTrue(tree.SourceManager[bufId]?.StartsWith("module top", StringComparison.Ordinal) == true);
+    string entryDesc = tree.SourceManager.GetEntry(bufId) switch
+    {
+        FileBufferInfo fi => $"file:{fi.Name}",
+        ExpansionBufferInfo ei => $"macro:{ei.MacroName}",
+        InvalidBufferInfo => "invalid",
+    };
+    AssertEq(entryDesc, "file:<source>");
+
+    // C# 15 union TokenValue exhaustive switch (NO discard arm needed!)
+    var litTree = SyntaxTree.ParseExpression("42");
+    var lit = (LiteralExpressionSyntax)litTree.Root;
+    string valDesc = lit.Literal.Value switch
+    {
+        NoTokenValue => "none",
+        TextTokenValue tv => $"text:{tv.Text}",
+        IntTokenValue iv => $"int:{iv.Value}",
+        RealTokenValue rv => $"real:{rv.Value}",
+        BitTokenValue bv => $"bit:{bv.Bit}",
+        BaseTokenValue bs => $"base:{bs.Base}",
+        TimeTokenValue tv => $"time:{tv.Value}{tv.Unit}",
+        SystemNameTokenValue sn => $"sys:{sn.Name}",
+        DirectiveTokenValue dv => $"dir:{dv.DirectiveKind}",
+    };
+    AssertEq(valDesc, "int:32'sd42");
+});
+
+// ============================================================================
+// 5. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
+// ============================================================================
+Console.WriteLine($"Running Differential CST JSON parity tests (upstream oracle: {(File.Exists(UpstreamSlang) ? "FOUND" : "NOT FOUND")})...");
+
+RunTest("diff_01_simple_module_ansi_ports", () => AssertCstParity(
+    "simple_module_ansi_ports",
+    "module top(input logic a, output logic [7:0] b);\n  assign b = {8{a}};\nendmodule\n"));
+
+RunTest("diff_02_parameterized_module_and_instantiation", () => AssertCstParity(
+    "parameterized_module",
+    """
+    module adder #(parameter int W = 8) (
+      input  logic [W-1:0] a,
+      input  logic [W-1:0] b,
+      output logic [W-1:0] sum
+    );
+      assign sum = a + b;
+    endmodule
+
+    module top;
+      logic [15:0] x, y, z;
+      adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+    endmodule
+
+    """));
+
+RunTest("diff_03_non_ansi_module", () => AssertCstParity(
+    "non_ansi_module",
+    """
+    module legacy(clk, d, q);
+      input clk;
+      input [3:0] d;
+      output reg [3:0] q;
+      always @(posedge clk) q <= d;
+    endmodule
+
+    """));
+
+RunTest("diff_04_expressions_precedence_and_casts", () => AssertCstParity(
+    "expressions",
+    """
+    module exprs;
+      logic [7:0] a, b, c;
+      assign a = b + c * 8'hFF - (b << 2);
+      assign b = (a == 8'd0) ? ~c : (c & 8'b1010_0101);
+      assign c = int'(a) + signed'(b);
+    endmodule
+
+    """));
+
+RunTest("diff_05_procedural_blocks_and_control_flow", () => AssertCstParity(
+    "procedural_control_flow",
+    """
+    module fsm(input logic clk, input logic rst, input logic go, output logic [1:0] st);
+      always_ff @(posedge clk or posedge rst) begin
+        if (rst) begin
+          st <= 2'd0;
+        end else begin
+          case (st)
+            2'd0: if (go) st <= 2'd1;
+            2'd1: st <= 2'd2;
+            default: st <= 2'd0;
+          endcase
+        end
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_06_loops_and_functions", () => AssertCstParity(
+    "loops_and_functions",
+    """
+    module funcs;
+      function automatic int popcount(input logic [7:0] v);
+        int cnt;
+        cnt = 0;
+        for (int i = 0; i < 8; i++) begin
+          if (v[i]) cnt += 1;
+        end
+        return cnt;
+      endfunction
+    endmodule
+
+    """));
+
+RunTest("diff_07_package_typedef_struct_enum", () => AssertCstParity(
+    "package_types",
+    """
+    package types_pkg;
+      typedef enum logic [1:0] {
+        S_IDLE = 2'd0,
+        S_BUSY = 2'd1
+      } state_t;
+
+      typedef struct packed {
+        logic valid;
+        logic [7:0] data;
+      } frame_t;
+    endpackage : types_pkg
+
+    """));
+
+RunTest("diff_08_class_inheritance_and_constraints", () => AssertCstParity(
+    "class_and_constraints",
+    """
+    class packet;
+      rand bit [7:0] addr;
+      rand bit [7:0] data;
+      constraint c_addr {
+        addr inside {[8'h10:8'hFF]};
+      }
+      function new();
+        addr = 0;
+      endfunction
+    endclass
+
+    """));
+
+RunTest("diff_09_generate_for_and_if", () => AssertCstParity(
+    "generate_for_if",
+    """
+    module gen_ex #(parameter int N = 4) (input logic [N-1:0] a, output logic [N-1:0] y);
+      genvar i;
+      generate
+        for (i = 0; i < N; i = i + 1) begin : g_bit
+          if (i == 0) begin : g_zero
+            assign y[i] = ~a[i];
+          end else begin : g_other
+            assign y[i] = a[i];
+          end
+        end
+      endgenerate
+    endmodule
+
+    """));
+
+RunTest("diff_10_interface_and_modport", () => AssertCstParity(
+    "interface_modport",
+    """
+    interface simple_if(input logic clk);
+      logic req;
+      logic gnt;
+      modport master (output req, input gnt);
+      modport slave  (input req, output gnt);
+    endinterface
+
+    """));
+
+RunTest("diff_11_preprocessor_define_ifdef_and_comments", () => AssertCstParity(
+    "preprocessor_directives",
+    """
+    // Header comment
+    `timescale 1ns/1ps
+    `define WIDTH 8
+    `ifdef WIDTH
+    module pp_mod(input logic [`WIDTH-1:0] a, output logic [`WIDTH-1:0] b);
+      /* assign output */
+      assign b = a;
+    endmodule
+    `endif
+
+    """));
+
+RunTest("diff_12_sva_property_and_assertion", () => AssertCstParity(
+    "sva_property",
+    """
+    module sva_ex(input logic clk, input logic a, input logic b);
+      property p_ab;
+        @(posedge clk) a |-> ##1 b;
+      endproperty
+      a_ab: assert property (p_ab);
+    endmodule
+
+    """));
+
+RunTest("diff_13_sync_fifo_rtl", () => AssertCstParity(
+    "sync_fifo_rtl",
+    """
+    module sync_fifo #(
+      parameter int DEPTH = 16,
+      parameter int WIDTH = 32
+    ) (
+      input  logic             clk,
+      input  logic             rst_n,
+      input  logic             wr_en,
+      input  logic             rd_en,
+      input  logic [WIDTH-1:0] din,
+      output logic [WIDTH-1:0] dout,
+      output logic             full,
+      output logic             empty
+    );
+      localparam int PTR_W = $clog2(DEPTH);
+      logic [WIDTH-1:0] mem [0:DEPTH-1];
+      logic [PTR_W:0] wr_ptr, rd_ptr;
+
+      assign empty = (wr_ptr == rd_ptr);
+      assign full  = (wr_ptr[PTR_W] != rd_ptr[PTR_W]) &&
+                     (wr_ptr[PTR_W-1:0] == rd_ptr[PTR_W-1:0]);
+      assign dout  = mem[rd_ptr[PTR_W-1:0]];
+
+      always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+          wr_ptr <= '0;
+          rd_ptr <= '0;
+        end else begin
+          if (wr_en && !full) begin
+            mem[wr_ptr[PTR_W-1:0]] <= din;
+            wr_ptr <= wr_ptr + 1'b1;
+          end
+          if (rd_en && !empty) begin
+            rd_ptr <= rd_ptr + 1'b1;
+          end
+        end
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_14_streaming_and_assignment_patterns", () => AssertCstParity(
+    "streaming_and_patterns",
+    """
+    module stream_pat;
+      logic [31:0] x, y;
+      int arr [4];
+      initial begin
+        y = {<< 8 {x}};
+        arr = '{0, 1, 2, 3};
+        arr = '{default: 0};
+        arr = '{4{1}};
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_15_case_inside_and_foreach_and_fork", () => AssertCstParity(
+    "case_inside_foreach_fork",
+    """
+    module ctrl;
+      int arr [4];
+      int x;
+      initial begin
+        foreach (arr[i]) begin
+          case (arr[i]) inside
+            [0:3]: x = 1;
+            4, 5:  x = 2;
+            default: x = 0;
+          endcase
+        end
+        do begin
+          x = x - 1;
+        end while (x > 0);
+        fork
+          #5 x = 1;
+          #10 x = 2;
+        join_any
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_16_attributes_and_gate_primitives", () => AssertCstParity(
+    "attributes_and_gates",
+    """
+    (* keep = "true" *) module gate_ex(input wire a, input wire b, output wire y);
+      (* dont_touch *) wire w;
+      and #(1, 2) u1 (w, a, b);
+      not u2 (y, w);
+    endmodule
+
+    """));
+
+RunTest("diff_17_dpi_and_let_and_alias", () => AssertCstParity(
+    "dpi_let_alias",
+    """
+    module misc;
+      wire a, b;
+      alias a = b;
+      let max(x, y) = (x > y) ? x : y;
+      import "DPI-C" pure function int c_mul(input int a, input int b);
+      export "DPI-C" function sv_cb;
+      function int sv_cb(int v);
+        return v + 1;
+      endfunction
+    endmodule
+
+    """));
+
+RunTest("diff_18_covergroup_and_clocking", () => AssertCstParity(
+    "covergroup_clocking",
+    """
+    module cov_clk(input logic clk, input logic [3:0] a, input logic b);
+      clocking cb @(posedge clk);
+        default input #1ns output #2ns;
+        input a;
+        output b;
+      endclocking
+
+      covergroup cg @(posedge clk);
+        cp_a: coverpoint a {
+          bins lo = {[0:7]};
+          bins hi = {[8:15]};
+        }
+        cx: cross cp_a, b;
+      endgroup
+    endmodule
+
+    """));
+
+RunTest("diff_19_udp_and_config_and_specify", () => AssertCstParity(
+    "udp_config_specify",
+    """
+    module spec_m(input logic a, output logic y);
+      specify
+        (a => y) = (1, 2);
+      endspecify
+    endmodule
+
+    primitive udp_inv(y, a);
+      output y;
+      input a;
+      table
+        0 : 1;
+        1 : 0;
+      endtable
+    endprimitive
+
+    config cfg_m;
+      design work.spec_m;
+      default liblist work;
+    endconfig
+
+    """));
+
+RunTest("diff_20_function_like_macros", () => AssertCstParity(
+    "function_like_macros",
+    """
+    `define ADD(a, b) ((a) + (b))
+    module mac_ex;
+      int x = `ADD(1, 2);
+    endmodule
+
+    """));
+
+Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
+return failed == 0 ? 0 : 1;

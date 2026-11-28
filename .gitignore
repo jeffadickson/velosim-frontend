@@ -1,0 +1,29 @@
+# Rust
+/rust/target/
+**/target/
+**/*.rs.bk
+
+# .NET / C#
+**/bin/
+**/obj/
+**/.vs/
+**/*.user
+**/*.suo
+
+# C++ (for cpp/ clean-room implementation)
+/cpp/build/
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+
+# Python
+**/__pycache__/
+*.py[cod]
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
