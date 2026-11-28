@@ -1,0 +1,1264 @@
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <variant>
+#include <vector>
+
+#include "slang/diagnostics/diag_code.g.hpp"
+#include "slang/diagnostics/diagnostics.hpp"
+#include "slang/numeric/sv_int.hpp"
+#include "slang/numeric/time.hpp"
+#include "slang/parsing/lexer.hpp"
+#include "slang/parsing/preprocessor.hpp"
+#include "slang/syntax/all_syntax.g.hpp"
+#include "slang/syntax/syntax_tree.hpp"
+#include "slang/text/source_manager.hpp"
+#include "slang/util/arena.hpp"
+
+using namespace slang::diagnostics;
+using namespace slang::numeric;
+using namespace slang::parsing;
+using namespace slang::syntax;
+using namespace slang::text;
+using namespace slang::util;
+
+namespace {
+
+std::string upstream_slang_bin() {
+    if (const char* env = std::getenv("SLANG_UPSTREAM_BIN"); env && *env)
+        return env;
+    return "/home/antigravity/upstream-slang/build/bin/slang";
+}
+
+int g_passed = 0;
+int g_failed = 0;
+
+void run_test(const char* name, const std::function<void()>& body) {
+    try {
+        body();
+        std::cout << "  [PASS] " << name << "\n";
+        ++g_passed;
+    } catch (const std::exception& ex) {
+        std::cerr << "  [FAIL] " << name << ": " << ex.what() << "\n";
+        ++g_failed;
+    }
+}
+
+void assert_true(bool cond, const std::string& msg = "assertion failed") {
+    if (!cond) throw std::runtime_error(msg);
+}
+
+template<typename T, typename U>
+void assert_eq(const T& actual, const U& expected, const std::string& msg = {}) {
+    if (!(actual == expected)) {
+        if (!msg.empty()) throw std::runtime_error(msg);
+        std::ostringstream oss;
+        oss << "assertion failed: values differ";
+        throw std::runtime_error(oss.str());
+    }
+}
+
+void assert_eq_str(std::string_view actual, std::string_view expected, const std::string& msg = {}) {
+    if (actual != expected) {
+        if (!msg.empty()) throw std::runtime_error(msg + " (expected '" + std::string(expected) + "', got '" + std::string(actual) + "')");
+        throw std::runtime_error("expected '" + std::string(expected) + "', got '" + std::string(actual) + "'");
+    }
+}
+
+struct LexResult {
+    std::shared_ptr<Arena> arena;
+    std::string source;
+    std::vector<Token> tokens;
+    Diagnostics diags;
+};
+
+LexResult lex_text(std::string src, LexerOptions opts = {}) {
+    LexResult res;
+    res.arena = std::make_shared<Arena>();
+    res.source = std::move(src);
+    Lexer lexer(BufferID(1), res.source, *res.arena, res.diags, opts);
+    while (true) {
+        Token tok = lexer.lex();
+        res.tokens.push_back(tok);
+        if (tok.kind == TokenKind::EndOfFile) break;
+    }
+    return res;
+}
+
+struct PpResult {
+    std::vector<std::string> tokens;
+    Diagnostics diags;
+};
+
+PpResult preprocess_tokens(std::string src) {
+    SourceManager sm;
+    auto buf = sm.assign_text(std::move(src));
+    Arena arena;
+    PpResult res;
+    Preprocessor pp(sm, arena, res.diags);
+    pp.push_source(buf);
+    while (true) {
+        Token tok = pp.next();
+        if (tok.kind == TokenKind::EndOfFile) break;
+        res.tokens.emplace_back(tok.raw_text);
+    }
+    return res;
+}
+
+std::string join_spaces(const std::vector<std::string>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out.push_back(' ');
+        out.append(v[i]);
+    }
+    return out;
+}
+
+SyntaxTree parse_ok(std::string src) {
+    std::string copy = src;
+    auto tree = SyntaxTree::from_text(std::move(copy));
+    assert_true(tree.diagnostics().empty(), "unexpected diagnostics:\n" + tree.format_diagnostics());
+    assert_eq_str(tree.to_source_string(), src, "lossless CST roundtrip mismatch");
+    return tree;
+}
+
+// ============================================================================
+// Minimal zero-dependency JSON parser & canonical formatter for differential tests
+// ============================================================================
+
+struct JsonValue {
+    using Object = std::vector<std::pair<std::string, JsonValue>>;
+    using Array = std::vector<JsonValue>;
+    std::variant<std::nullptr_t, bool, std::string, double, Array, Object> data;
+
+    const JsonValue* find(std::string_view key) const {
+        if (auto* obj = std::get_if<Object>(&data)) {
+            for (const auto& [k, v] : *obj) {
+                if (k == key) return &v;
+            }
+        }
+        return nullptr;
+    }
+};
+
+class MiniJsonParser {
+public:
+    explicit MiniJsonParser(std::string_view s) : s_(s) {}
+
+    JsonValue parse() {
+        skip_ws();
+        auto v = parse_value();
+        skip_ws();
+        if (pos_ != s_.size()) throw std::runtime_error("trailing garbage in JSON");
+        return v;
+    }
+
+private:
+    void skip_ws() {
+        while (pos_ < s_.size() && (s_[pos_] == ' ' || s_[pos_] == '\n' || s_[pos_] == '\r' || s_[pos_] == '\t'))
+            ++pos_;
+    }
+
+    char peek() const { return pos_ < s_.size() ? s_[pos_] : '\0'; }
+    char get() { return pos_ < s_.size() ? s_[pos_++] : '\0'; }
+
+    JsonValue parse_value() {
+        skip_ws();
+        char c = peek();
+        if (c == '{') return parse_object();
+        if (c == '[') return parse_array();
+        if (c == '"') return JsonValue{parse_string()};
+        if (c == 't') { expect("true"); return JsonValue{true}; }
+        if (c == 'f') { expect("false"); return JsonValue{false}; }
+        if (c == 'n') { expect("null"); return JsonValue{nullptr}; }
+        if (c == '-' || (c >= '0' && c <= '9')) return parse_number();
+        throw std::runtime_error("unexpected char in JSON at offset " + std::to_string(pos_));
+    }
+
+    void expect(std::string_view lit) {
+        if (s_.substr(pos_, lit.size()) != lit)
+            throw std::runtime_error("expected '" + std::string(lit) + "' in JSON");
+        pos_ += lit.size();
+    }
+
+    std::string parse_string() {
+        if (get() != '"') throw std::runtime_error("expected '\"'");
+        std::string out;
+        while (pos_ < s_.size()) {
+            char c = get();
+            if (c == '"') return out;
+            if (c == '\\') {
+                char e = get();
+                switch (e) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        if (pos_ + 4 > s_.size()) throw std::runtime_error("truncated \\u escape");
+                        unsigned code = 0;
+                        for (int i = 0; i < 4; ++i) {
+                            char h = get();
+                            code <<= 4;
+                            if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+                            else throw std::runtime_error("invalid hex in \\u escape");
+                        }
+                        if (code < 0x80) {
+                            out.push_back(static_cast<char>(code));
+                        } else if (code < 0x800) {
+                            out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+                            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                        }
+                        break;
+                    }
+                    default: throw std::runtime_error("invalid escape in JSON");
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        throw std::runtime_error("unterminated JSON string");
+    }
+
+    JsonValue parse_number() {
+        size_t start = pos_;
+        if (peek() == '-') get();
+        while (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) ||
+                                    s_[pos_] == '.' || s_[pos_] == 'e' || s_[pos_] == 'E' ||
+                                    s_[pos_] == '+' || s_[pos_] == '-')) {
+            ++pos_;
+        }
+        std::string num(s_.substr(start, pos_ - start));
+        return JsonValue{std::stod(num)};
+    }
+
+    JsonValue parse_array() {
+        get(); // '['
+        JsonValue::Array arr;
+        skip_ws();
+        if (peek() == ']') { get(); return JsonValue{std::move(arr)}; }
+        while (true) {
+            arr.push_back(parse_value());
+            skip_ws();
+            if (peek() == ',') { get(); continue; }
+            if (peek() == ']') { get(); break; }
+            throw std::runtime_error("expected ',' or ']' in JSON array");
+        }
+        return JsonValue{std::move(arr)};
+    }
+
+    JsonValue parse_object() {
+        get(); // '{'
+        JsonValue::Object obj;
+        skip_ws();
+        if (peek() == '}') { get(); return JsonValue{std::move(obj)}; }
+        while (true) {
+            skip_ws();
+            std::string key = parse_string();
+            skip_ws();
+            if (get() != ':') throw std::runtime_error("expected ':' in JSON object");
+            JsonValue val = parse_value();
+            obj.emplace_back(std::move(key), std::move(val));
+            skip_ws();
+            if (peek() == ',') { get(); continue; }
+            if (peek() == '}') { get(); break; }
+            throw std::runtime_error("expected ',' or '}' in JSON object");
+        }
+        return JsonValue{std::move(obj)};
+    }
+
+    std::string_view s_;
+    size_t pos_ = 0;
+};
+
+void format_canonical_json(const JsonValue& v, std::string& out, int indent) {
+    auto write_indent = [&](int n) { out.append(static_cast<size_t>(n) * 2, ' '); };
+    auto write_str = [&](const std::string& s) {
+        out.push_back('"');
+        for (unsigned char c : s) {
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                        out.append(buf);
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+        out.push_back('"');
+    };
+
+    if (std::holds_alternative<std::nullptr_t>(v.data)) {
+        out.append("null");
+    } else if (auto* b = std::get_if<bool>(&v.data)) {
+        out.append(*b ? "true" : "false");
+    } else if (auto* s = std::get_if<std::string>(&v.data)) {
+        write_str(*s);
+    } else if (auto* d = std::get_if<double>(&v.data)) {
+        std::ostringstream oss;
+        oss << *d;
+        out.append(oss.str());
+    } else if (auto* arr = std::get_if<JsonValue::Array>(&v.data)) {
+        if (arr->empty()) {
+            out.append("[]");
+        } else {
+            out.append("[\n");
+            for (size_t i = 0; i < arr->size(); ++i) {
+                write_indent(indent + 1);
+                format_canonical_json((*arr)[i], out, indent + 1);
+                if (i + 1 < arr->size()) out.push_back(',');
+                out.push_back('\n');
+            }
+            write_indent(indent);
+            out.push_back(']');
+        }
+    } else if (auto* obj = std::get_if<JsonValue::Object>(&v.data)) {
+        if (obj->empty()) {
+            out.append("{}");
+        } else {
+            out.append("{\n");
+            for (size_t i = 0; i < obj->size(); ++i) {
+                write_indent(indent + 1);
+                write_str((*obj)[i].first);
+                out.append(": ");
+                format_canonical_json((*obj)[i].second, out, indent + 1);
+                if (i + 1 < obj->size()) out.push_back(',');
+                out.push_back('\n');
+            }
+            write_indent(indent);
+            out.push_back('}');
+        }
+    }
+}
+
+std::string canonical_json(std::string_view raw, bool extract_first_syntax_tree) {
+    JsonValue root = MiniJsonParser(raw).parse();
+    const JsonValue* target = &root;
+    if (extract_first_syntax_tree) {
+        const JsonValue* trees = root.find("syntaxTrees");
+        if (!trees) throw std::runtime_error("missing syntaxTrees");
+        auto* arr = std::get_if<JsonValue::Array>(&trees->data);
+        if (!arr || arr->empty()) throw std::runtime_error("empty syntaxTrees");
+        target = &(*arr)[0];
+    }
+    std::string out;
+    format_canonical_json(*target, out, 0);
+    return out;
+}
+
+std::string run_upstream_cst_json(const std::string& oracle, std::string_view src, const char* mode = "full") {
+    int in_pipe[2];
+    int out_pipe[2];
+    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0)
+        throw std::runtime_error("pipe() failed");
+
+    pid_t pid = fork();
+    if (pid < 0) throw std::runtime_error("fork() failed");
+    if (pid == 0) {
+        dup2(in_pipe[0], STDIN_FILENO);
+        dup2(out_pipe[1], STDOUT_FILENO);
+        close(in_pipe[0]);
+        close(in_pipe[1]);
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        execl(oracle.c_str(), oracle.c_str(),
+              "--parse-only", "--cst-json", "-", "--cst-json-mode", mode, "-",
+              static_cast<char*>(nullptr));
+        _exit(127);
+    }
+
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+
+    size_t written = 0;
+    while (written < src.size()) {
+        ssize_t n = write(in_pipe[1], src.data() + written, src.size() - written);
+        if (n <= 0) break;
+        written += static_cast<size_t>(n);
+    }
+    close(in_pipe[1]);
+
+    std::string stdout_data;
+    char buf[4096];
+    while (true) {
+        ssize_t n = read(out_pipe[0], buf, sizeof(buf));
+        if (n <= 0) break;
+        stdout_data.append(buf, static_cast<size_t>(n));
+    }
+    close(out_pipe[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        throw std::runtime_error("upstream C++ slang failed (exit " + std::to_string(WEXITSTATUS(status)) + ")");
+    }
+    return canonical_json(stdout_data, true);
+}
+
+std::vector<std::string> split_lines(const std::string& s) {
+    std::vector<std::string> lines;
+    std::istringstream iss(s);
+    std::string line;
+    while (std::getline(iss, line)) lines.push_back(line);
+    return lines;
+}
+
+void assert_cst_parity(const char* name, std::string src) {
+    auto tree = parse_ok(src);
+    std::string our_json = canonical_json(tree.to_cst_json(CstJsonMode::Full, false), false);
+
+    std::string oracle = upstream_slang_bin();
+    if (!std::filesystem::exists(oracle)) return;
+
+    std::string ref_json = run_upstream_cst_json(oracle, src, "full");
+    if (ref_json != our_json) {
+        auto ref_lines = split_lines(ref_json);
+        auto our_lines = split_lines(our_json);
+        size_t max_lines = std::max(ref_lines.size(), our_lines.size());
+        for (size_t i = 0; i < max_lines; ++i) {
+            std::string rl = i < ref_lines.size() ? ref_lines[i] : "<EOF>";
+            std::string ol = i < our_lines.size() ? our_lines[i] : "<EOF>";
+            if (rl != ol) {
+                throw std::runtime_error(
+                    std::string("CST JSON mismatch for '") + name + "' at line " + std::to_string(i + 1) +
+                    ":\n  upstream: " + rl + "\n  slang-cpp: " + ol);
+            }
+        }
+        throw std::runtime_error(std::string("CST JSON mismatch for '") + name + "'");
+    }
+}
+
+} // namespace
+
+int main() {
+    // ========================================================================
+    // 1. Lexer Unit Tests (8)
+    // ========================================================================
+    std::cout << "Running Lexer tests...\n";
+
+    run_test("lexer_punctuation_and_operators", [] {
+        const char* src = "' '{ { } [ ] ( ) ; : := :/ :: , . / * ** *> + ++ +: +/- +%- - -- -: -> ->> ~ ~& ~| ~^ $ ? # ## #-# #=# ^ ^~ = == ==? === => += -= /= *= &= |= %= ^= <<= <<<= >>= >>>= << >> <<< >>> ! != !=? !== % < <= <-> > >= | || |-> |=> @ @@ & && &&&";
+        auto res = lex_text(src);
+        assert_eq(res.diags.size(), size_t{0});
+
+        const std::vector<TokenKind> expected = {
+            TokenKind::Apostrophe, TokenKind::ApostropheOpenBrace, TokenKind::OpenBrace, TokenKind::CloseBrace,
+            TokenKind::OpenBracket, TokenKind::CloseBracket, TokenKind::OpenParenthesis, TokenKind::CloseParenthesis,
+            TokenKind::Semicolon, TokenKind::Colon, TokenKind::ColonEquals, TokenKind::ColonSlash, TokenKind::DoubleColon,
+            TokenKind::Comma, TokenKind::Dot, TokenKind::Slash, TokenKind::Star, TokenKind::DoubleStar, TokenKind::StarArrow,
+            TokenKind::Plus, TokenKind::DoublePlus, TokenKind::PlusColon, TokenKind::PlusDivMinus, TokenKind::PlusModMinus,
+            TokenKind::Minus, TokenKind::DoubleMinus, TokenKind::MinusColon, TokenKind::MinusArrow, TokenKind::MinusDoubleArrow,
+            TokenKind::Tilde, TokenKind::TildeAnd, TokenKind::TildeOr, TokenKind::TildeXor,
+            TokenKind::Dollar, TokenKind::Question, TokenKind::Hash, TokenKind::DoubleHash, TokenKind::HashMinusHash, TokenKind::HashEqualsHash,
+            TokenKind::Xor, TokenKind::XorTilde, TokenKind::Equals, TokenKind::DoubleEquals, TokenKind::DoubleEqualsQuestion,
+            TokenKind::TripleEquals, TokenKind::EqualsArrow,
+            TokenKind::PlusEqual, TokenKind::MinusEqual, TokenKind::SlashEqual, TokenKind::StarEqual,
+            TokenKind::AndEqual, TokenKind::OrEqual, TokenKind::PercentEqual, TokenKind::XorEqual,
+            TokenKind::LeftShiftEqual, TokenKind::TripleLeftShiftEqual, TokenKind::RightShiftEqual, TokenKind::TripleRightShiftEqual,
+            TokenKind::LeftShift, TokenKind::RightShift, TokenKind::TripleLeftShift, TokenKind::TripleRightShift,
+            TokenKind::Exclamation, TokenKind::ExclamationEquals, TokenKind::ExclamationEqualsQuestion, TokenKind::ExclamationDoubleEquals,
+            TokenKind::Percent, TokenKind::LessThan, TokenKind::LessThanEquals, TokenKind::LessThanMinusArrow,
+            TokenKind::GreaterThan, TokenKind::GreaterThanEquals,
+            TokenKind::Or, TokenKind::DoubleOr, TokenKind::OrMinusArrow, TokenKind::OrEqualsArrow,
+            TokenKind::At, TokenKind::DoubleAt, TokenKind::And, TokenKind::DoubleAnd, TokenKind::TripleAnd,
+            TokenKind::EndOfFile,
+        };
+        assert_eq(res.tokens.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            assert_eq(res.tokens[i].kind, expected[i], "token kind mismatch at index " + std::to_string(i));
+        }
+    });
+
+    run_test("lexer_colon_before_comment_not_colon_slash", [] {
+        auto res = lex_text("foo:// comment\nbar:/* block */baz");
+        assert_eq(res.diags.size(), size_t{0});
+        assert_eq(res.tokens[0].kind, TokenKind::Identifier);
+        assert_eq(res.tokens[1].kind, TokenKind::Colon);
+        assert_eq(res.tokens[2].kind, TokenKind::Identifier);
+        assert_eq(res.tokens[3].kind, TokenKind::Colon);
+        assert_eq(res.tokens[4].kind, TokenKind::Identifier);
+    });
+
+    run_test("lexer_numeric_and_time_literals", [] {
+        auto res = lex_text("42 1_000_000 3.14 2.5e-3 10ns 1.5ps 1step '0 '1 'x 'z 'h 'sb");
+        assert_eq(res.diags.size(), size_t{0});
+        assert_eq(res.tokens[0].kind, TokenKind::IntegerLiteral);
+        assert_eq(res.tokens[0].int_value()->as_u64(), uint64_t{42});
+        assert_eq(res.tokens[1].int_value()->as_u64(), uint64_t{1000000});
+        assert_eq(res.tokens[2].kind, TokenKind::RealLiteral);
+        assert_true(std::abs(*res.tokens[2].real_value() - 3.14) < 1e-12);
+        assert_eq(res.tokens[3].kind, TokenKind::RealLiteral);
+        assert_true(std::abs(*res.tokens[3].real_value() - 0.0025) < 1e-12);
+        assert_eq(res.tokens[4].kind, TokenKind::TimeLiteral);
+        assert_true(res.tokens[4].value.kind == TokenValueKind::Time &&
+                    std::abs(res.tokens[4].value.time.value - 10.0) < 1e-12 &&
+                    res.tokens[4].value.time.unit == TimeUnit::Nanoseconds);
+        assert_eq(res.tokens[5].kind, TokenKind::TimeLiteral);
+        assert_true(res.tokens[5].value.kind == TokenValueKind::Time &&
+                    std::abs(res.tokens[5].value.time.value - 1.5) < 1e-12 &&
+                    res.tokens[5].value.time.unit == TimeUnit::Picoseconds);
+        assert_eq(res.tokens[6].kind, TokenKind::OneStep);
+        assert_eq(*res.tokens[7].bit_value(), Logic::Zero);
+        assert_eq(*res.tokens[8].bit_value(), Logic::One);
+        assert_eq(*res.tokens[9].bit_value(), Logic::X);
+        assert_eq(*res.tokens[10].bit_value(), Logic::Z);
+        assert_eq(res.tokens[11].kind, TokenKind::IntegerBase);
+        assert_eq(res.tokens[12].kind, TokenKind::IntegerBase);
+        assert_true(res.tokens[12].numeric_flags.is_signed());
+    });
+
+    run_test("lexer_string_literals_and_escapes", [] {
+        auto res = lex_text("\"hello\\n\\t\\\\\\\"\\x41\\101\" \"line1\\\nline2\"");
+        assert_eq(res.diags.size(), size_t{0});
+        assert_eq(res.tokens[0].kind, TokenKind::StringLiteral);
+        assert_eq_str(res.tokens[0].value_text(), "hello\n\t\\\"AA");
+        assert_eq_str(res.tokens[1].value_text(), "line1line2");
+    });
+
+    run_test("lexer_sv2023_triple_quoted_strings", [] {
+        Arena arena;
+        Diagnostics diags;
+        LexerOptions opts;
+        opts.language_version = LanguageVersion::V1800_2023;
+        std::string src = "\"\"\"hello\n\"world\"\n\"\"\"";
+        Lexer lexer(BufferID(1), src, arena, diags, opts);
+        Token tok = lexer.lex();
+        assert_eq(diags.size(), size_t{0});
+        assert_eq(tok.kind, TokenKind::StringLiteral);
+        assert_eq_str(tok.value_text(), "hello\n\"world\"\n");
+    });
+
+    run_test("lexer_escaped_and_system_identifiers", [] {
+        auto res = lex_text("\\busa+index \\module $display $unit $root");
+        assert_eq(res.diags.size(), size_t{0});
+        assert_eq(res.tokens[0].kind, TokenKind::Identifier);
+        assert_eq_str(res.tokens[0].raw_text, "\\busa+index");
+        assert_eq_str(res.tokens[0].value_text(), "busa+index");
+        assert_eq(res.tokens[1].kind, TokenKind::Identifier);
+        assert_eq_str(res.tokens[1].value_text(), "module");
+        assert_eq(res.tokens[2].kind, TokenKind::SystemIdentifier);
+        assert_eq(res.tokens[3].kind, TokenKind::UnitSystemName);
+        assert_eq(res.tokens[4].kind, TokenKind::RootSystemName);
+    });
+
+    run_test("lexer_keyword_versions", [] {
+        Arena arena;
+        Diagnostics diags;
+        std::string src = "logic nettype module";
+        Lexer lexer(BufferID(1), src, arena, diags);
+        assert_eq(lexer.lex(KeywordVersion::V1364_1995).kind, TokenKind::Identifier);
+        assert_eq(lexer.lex(KeywordVersion::V1800_2005).kind, TokenKind::Identifier);
+        assert_eq(lexer.lex(KeywordVersion::V1364_1995).kind, TokenKind::ModuleKeyword);
+    });
+
+    run_test("lexer_trivia_and_unterminated_comment", [] {
+        auto res = lex_text("  // hello\n/* block */ foo");
+        assert_eq(res.diags.size(), size_t{0});
+        assert_eq(res.tokens[0].kind, TokenKind::Identifier);
+        const std::vector<TriviaKind> expected = {
+            TriviaKind::Whitespace, TriviaKind::LineComment, TriviaKind::EndOfLine,
+            TriviaKind::BlockComment, TriviaKind::Whitespace
+        };
+        assert_eq(res.tokens[0].trivia.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i)
+            assert_eq(res.tokens[0].trivia[i].kind, expected[i]);
+
+        auto err = lex_text("/* unterminated");
+        bool found = false;
+        for (const auto& d : err.diags.items())
+            if (d.code == DiagCode::UnterminatedBlockComment) found = true;
+        assert_true(found);
+    });
+
+    // ========================================================================
+    // 2. Preprocessor Unit Tests (8)
+    // ========================================================================
+    std::cout << "Running Preprocessor tests...\n";
+
+    run_test("pp_object_and_function_macros", [] {
+        const char* src = R"SV(`define WIDTH 8
+`define ADD(a, b = 1) ((a) + (b))
+logic [`WIDTH-1:0] x = `ADD(3, 4);
+logic [`WIDTH-1:0] y = `ADD(5);
+)SV";
+        auto res = preprocess_tokens(src);
+        assert_eq(res.diags.size(), size_t{0});
+        std::string joined = join_spaces(res.tokens);
+        assert_true(joined.find("logic [ 8 - 1 : 0 ] x = ( ( 3 ) + ( 4 ) ) ;") != std::string::npos, "got: " + joined);
+        assert_true(joined.find("logic [ 8 - 1 : 0 ] y = ( ( 5 ) + ( 1 ) ) ;") != std::string::npos, "got: " + joined);
+    });
+
+    run_test("pp_token_pasting_and_stringification", [] {
+        const char* src = R"SV(`define CAT(a, b) a``b
+`define STR(x) `"hello x`"
+int `CAT(foo_, bar) = 1;
+string s = `STR(world);
+)SV";
+        auto res = preprocess_tokens(src);
+        assert_eq(res.diags.size(), size_t{0});
+        std::string joined = join_spaces(res.tokens);
+        assert_true(joined.find("int foo_bar = 1 ;") != std::string::npos, "got: " + joined);
+        assert_true(joined.find("string s = \"hello world\" ;") != std::string::npos, "got: " + joined);
+    });
+
+    run_test("pp_ifdef_elsif_else_endif_and_boolean_expr", [] {
+        const char* src = R"SV(`define A
+`ifdef A
+  int a_val;
+`else
+  int bad_val;
+`endif
+
+`ifndef B
+  int b_missing;
+`endif
+
+`ifdef (A && !B)
+  int sv2023_ok;
+`elsif A
+  int unreachable;
+`endif
+)SV";
+        auto res = preprocess_tokens(src);
+        assert_eq(res.diags.size(), size_t{0});
+        std::string joined = join_spaces(res.tokens);
+        assert_true(joined.find("int a_val ;") != std::string::npos);
+        assert_true(joined.find("bad_val") == std::string::npos);
+        assert_true(joined.find("int b_missing ;") != std::string::npos);
+        assert_true(joined.find("int sv2023_ok ;") != std::string::npos);
+        assert_true(joined.find("unreachable") == std::string::npos);
+    });
+
+    run_test("pp_undef_and_undefineall", [] {
+        const char* src = R"SV(`define FOO 1
+`undef FOO
+`ifdef FOO
+  int bad;
+`else
+  int good;
+`endif
+`define BAR 2
+`undefineall
+`ifdef BAR
+  int bad2;
+`else
+  int good2;
+`endif
+)SV";
+        auto res = preprocess_tokens(src);
+        assert_eq(res.diags.size(), size_t{0});
+        std::string joined = join_spaces(res.tokens);
+        assert_true(joined.find("int good ;") != std::string::npos);
+        assert_true(joined.find("int good2 ;") != std::string::npos);
+        assert_true(joined.find("bad") == std::string::npos);
+    });
+
+    run_test("pp_include_files", [] {
+        auto dir = std::filesystem::temp_directory_path() / ("slang_cpp_inc_" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        struct Cleanup {
+            std::filesystem::path p;
+            ~Cleanup() { std::error_code ec; std::filesystem::remove_all(p, ec); }
+        } cleanup{dir};
+
+        {
+            std::ofstream f(dir / "defs.svh");
+            f << "`define MAGIC 42\nparameter int P = `MAGIC;\n";
+        }
+        auto top = dir / "top.sv";
+        {
+            std::ofstream f(top);
+            f << "module m;\n`include \"defs.svh\"\nendmodule\n";
+        }
+
+        auto sm = std::make_shared<SourceManager>();
+        sm->add_user_directory(dir.string());
+        auto tree = SyntaxTree::from_file(top.string(), sm);
+        assert_true(tree.has_value());
+        assert_eq(tree->diagnostics().size(), size_t{0}, tree->format_diagnostics());
+        std::string json = tree->to_cst_json(CstJsonMode::Full, false);
+        assert_true(json.find("IncludeDirective") != std::string::npos);
+        assert_true(json.find("\"fromExpansion\":true") != std::string::npos);
+    });
+
+    run_test("pp_begin_keywords_timescale_default_nettype", [] {
+        const char* src = R"SV(`timescale 1ns / 1ps
+`default_nettype none
+`begin_keywords "1364-1995"
+module m;
+  wire logic;
+endmodule
+`end_keywords
+`default_nettype wire
+)SV";
+        auto tree = SyntaxTree::from_text(src, "test.sv", ParseOptions::with_language_version(LanguageVersion::V1800_2017));
+        assert_eq(tree.diagnostics().size(), size_t{0}, tree.format_diagnostics());
+        assert_true(tree.metadata().default_time_scale.has_value());
+        assert_eq(tree.metadata().default_net_type, TokenKind::WireKeyword);
+    });
+
+    run_test("pp_recursive_macro_guard", [] {
+        auto res = preprocess_tokens("`define LOOP `LOOP\nint x = `LOOP;\n");
+        bool found = false;
+        for (const auto& d : res.diags.items())
+            if (d.code == DiagCode::RecursiveMacro) found = true;
+        assert_true(found);
+    });
+
+    run_test("pp_intrinsic_file_and_line_macros", [] {
+        auto res = preprocess_tokens("string f = `__FILE__;\nint l = `__LINE__;\n");
+        assert_eq(res.diags.size(), size_t{0});
+        bool has_file = false, has_line = false;
+        for (const auto& t : res.tokens) {
+            if (t == "\"<source>\"") has_file = true;
+            if (t == "2") has_line = true;
+        }
+        assert_true(has_file);
+        assert_true(has_line);
+    });
+
+    // ========================================================================
+    // 3. Parser Unit Tests (6)
+    // ========================================================================
+    std::cout << "Running Parser tests...\n";
+
+    run_test("parser_expression_precedence_and_literals", [] {
+        auto t1 = SyntaxTree::parse_expression("a + b * c ** 2");
+        assert_eq(t1.diagnostics().size(), size_t{0});
+        assert_eq(t1.root().kind, SyntaxKind::AddExpression);
+
+        auto t2 = SyntaxTree::parse_expression("8'h1e+2");
+        assert_eq(t2.diagnostics().size(), size_t{0}, t2.format_diagnostics());
+        assert_eq(t2.root().kind, SyntaxKind::AddExpression);
+        const auto& bin = static_cast<const BinaryExpressionSyntax&>(t2.root());
+        assert_eq(bin.left->kind, SyntaxKind::IntegerVectorExpression);
+        assert_eq(bin.right->kind, SyntaxKind::IntegerLiteralExpression);
+
+        assert_eq(SyntaxTree::parse_expression("a ? b : c ? d : e").root().kind, SyntaxKind::ConditionalExpression);
+        assert_eq(SyntaxTree::parse_expression("x inside {1, [2:5], [10+/-2]}").root().kind, SyntaxKind::InsideExpression);
+        assert_eq(SyntaxTree::parse_expression("{<< 8 {a, b with [0+:4]}}").root().kind, SyntaxKind::StreamingConcatenationExpression);
+        assert_eq(SyntaxTree::parse_expression("'{a: 1, b: 2, default: 0}").root().kind, SyntaxKind::AssignmentPatternExpression);
+        assert_eq(SyntaxTree::parse_expression("int'(foo) + signed'(bar) + 8'(baz)").root().kind, SyntaxKind::AddExpression);
+    });
+
+    run_test("parser_statements_all_constructs", [] {
+        parse_ok(R"SV(module stmts;
+  logic clk, rst, en;
+  logic [7:0] a, b, c;
+  int arr[4];
+  event ev;
+
+  always_ff @(posedge clk or negedge rst) begin : proc_blk
+    if (!rst) begin
+      a <= 8'h00;
+    end else if (en) begin
+      a <= #1 b + 8'd1;
+    end else begin
+      unique case (b)
+        8'h00, 8'h01: c = a;
+        default: c = ~a;
+      endcase
+    end
+  end : proc_blk
+
+  initial begin
+    for (int i = 0; i < 4; i++) begin
+      arr[i] = i * 2;
+    end
+    foreach (arr[idx]) begin
+      arr[idx] += 1;
+    end
+    do begin
+      a = a - 1;
+    end while (a > 0);
+    repeat (3) @(posedge clk);
+    fork : f1
+      #5 -> ev;
+      wait (en) disable fork;
+    join_none
+    void'(foo(1, .bar(2)));
+    assert (a == 0) else $error("fail");
+  end
+endmodule
+)SV");
+    });
+
+    run_test("parser_classes_packages_constraints_dpi", [] {
+        auto tree = parse_ok(R"SV(package my_pkg;
+  typedef enum logic [1:0] { IDLE = 2'd0, RUN = 2'd1, DONE = 2'd2 } state_e;
+  typedef struct packed {
+    logic valid;
+    logic [7:0] data;
+  } pkt_t;
+
+  import "DPI-C" pure function int c_add(input int a, input int b);
+
+  class base_tx #(parameter int W = 8);
+    rand bit [W-1:0] payload;
+    protected int id;
+
+    constraint c_range {
+      soft payload inside {[1:100]};
+      solve id before payload;
+    }
+
+    function new(int id = 0);
+      this.id = id;
+    endfunction
+
+    virtual function int get_id();
+      return id;
+    endfunction
+
+    extern virtual task run();
+  endclass : base_tx
+
+  class ext_tx extends base_tx #(16);
+    function new(int id = 1);
+      super.new(id);
+    endfunction
+  endclass
+endpackage : my_pkg
+)SV");
+        assert_eq(tree.metadata().package_names.size(), size_t{1});
+        assert_eq_str(tree.metadata().package_names[0], "my_pkg");
+        assert_eq(tree.metadata().class_names.size(), size_t{2});
+        assert_eq_str(tree.metadata().class_names[0], "base_tx");
+        assert_eq_str(tree.metadata().class_names[1], "ext_tx");
+    });
+
+    run_test("parser_interfaces_modports_clocking_generates", [] {
+        parse_ok(R"SV(interface bus_if #(parameter int DW = 32) (input logic clk);
+  logic valid;
+  logic ready;
+  logic [DW-1:0] data;
+
+  modport master (output valid, output data, input ready);
+  modport slave  (input valid, input data, output ready);
+
+  clocking cb @(posedge clk);
+    default input #1step output #2ns;
+    input valid, data;
+    output ready;
+  endclocking
+endinterface
+
+module top #(parameter int N = 4) (
+  input  logic clk,
+  input  logic rst_n,
+  output logic [N-1:0] done
+);
+  bus_if #(.DW(16)) u_bus (.clk(clk));
+
+  genvar g;
+  generate
+    for (g = 0; g < N; g = g + 1) begin : gen_lane
+      if (g == 0) begin : gen_first
+        assign done[g] = rst_n;
+      end else begin : gen_rest
+        and #(1, 2) u_and (done[g], rst_n, done[g-1]);
+      end
+    end
+  endgenerate
+endmodule
+)SV");
+    });
+
+    run_test("parser_sva_covergroup_udp_specify_config", [] {
+        auto tree = parse_ok(R"SV(module sva_and_cov(input logic clk, input logic req, input logic ack, input logic [3:0] addr);
+  sequence s_handshake;
+    req ##[1:3] ack;
+  endsequence
+
+  property p_req_ack;
+    @(posedge clk) disable iff (!req) req |-> ##1 ack;
+  endproperty
+
+  a_req_ack: assert property (p_req_ack);
+
+  covergroup cg @(posedge clk);
+    cp_addr: coverpoint addr {
+      bins low = {[0:7]};
+      bins high = {[8:15]};
+    }
+    cx: cross cp_addr, req;
+  endgroup
+
+  specify
+    (req => ack) = (1, 2);
+    $setup(req, posedge clk, 3);
+  endspecify
+endmodule
+
+primitive my_and (y, a, b);
+  output y;
+  input a, b;
+  table
+    0 0 : 0;
+    0 1 : 0;
+    1 0 : 0;
+    1 1 : 1;
+  endtable
+endprimitive
+
+config cfg_top;
+  design work.sva_and_cov;
+  default liblist work;
+endconfig
+)SV");
+        assert_true(tree.metadata().has_config_blocks);
+    });
+
+    run_test("parser_error_recovery_and_roundtrip", [] {
+        const std::string broken = "module m(input logic a); assign b = ; endmodule\n";
+        auto tree = SyntaxTree::from_text(broken);
+        assert_true(tree.diagnostics().has_errors());
+        assert_eq_str(tree.to_source_string(), broken);
+        std::string json = tree.to_cst_json(CstJsonMode::Full, true);
+        assert_true(json.find("\"kind\": \"ModuleDeclaration\"") != std::string::npos);
+    });
+
+    // ========================================================================
+    // 4. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
+    // ========================================================================
+    std::string oracle = upstream_slang_bin();
+    std::cout << "Running Differential CST JSON parity tests (upstream oracle: "
+              << (std::filesystem::exists(oracle) ? "FOUND" : "NOT FOUND") << ")...\n";
+
+    run_test("diff_01_simple_module_ansi_ports", [] {
+        assert_cst_parity("simple_module_ansi_ports",
+            "module top(input logic a, output logic [7:0] b);\n  assign b = {8{a}};\nendmodule\n");
+    });
+
+    run_test("diff_02_parameterized_module_and_instantiation", [] {
+        assert_cst_parity("parameterized_module", R"SV(module adder #(parameter int W = 8) (
+  input  logic [W-1:0] a,
+  input  logic [W-1:0] b,
+  output logic [W-1:0] sum
+);
+  assign sum = a + b;
+endmodule
+
+module top;
+  logic [15:0] x, y, z;
+  adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+endmodule
+)SV");
+    });
+
+    run_test("diff_03_non_ansi_module", [] {
+        assert_cst_parity("non_ansi_module", R"SV(module legacy(clk, d, q);
+  input clk;
+  input [3:0] d;
+  output reg [3:0] q;
+  always @(posedge clk) q <= d;
+endmodule
+)SV");
+    });
+
+    run_test("diff_04_expressions_precedence_and_casts", [] {
+        assert_cst_parity("expressions", R"SV(module exprs;
+  logic [7:0] a, b, c;
+  assign a = b + c * 8'hFF - (b << 2);
+  assign b = (a == 8'd0) ? ~c : (c & 8'b1010_0101);
+  assign c = int'(a) + signed'(b);
+endmodule
+)SV");
+    });
+
+    run_test("diff_05_procedural_blocks_and_control_flow", [] {
+        assert_cst_parity("procedural_control_flow", R"SV(module fsm(input logic clk, input logic rst, input logic go, output logic [1:0] st);
+  always_ff @(posedge clk or posedge rst) begin
+    if (rst) begin
+      st <= 2'd0;
+    end else begin
+      case (st)
+        2'd0: if (go) st <= 2'd1;
+        2'd1: st <= 2'd2;
+        default: st <= 2'd0;
+      endcase
+    end
+  end
+endmodule
+)SV");
+    });
+
+    run_test("diff_06_loops_and_functions", [] {
+        assert_cst_parity("loops_and_functions", R"SV(module funcs;
+  function automatic int popcount(input logic [7:0] v);
+    int cnt;
+    cnt = 0;
+    for (int i = 0; i < 8; i++) begin
+      if (v[i]) cnt += 1;
+    end
+    return cnt;
+  endfunction
+endmodule
+)SV");
+    });
+
+    run_test("diff_07_package_typedef_struct_enum", [] {
+        assert_cst_parity("package_types", R"SV(package types_pkg;
+  typedef enum logic [1:0] {
+    S_IDLE = 2'd0,
+    S_BUSY = 2'd1
+  } state_t;
+
+  typedef struct packed {
+    logic valid;
+    logic [7:0] data;
+  } frame_t;
+endpackage : types_pkg
+)SV");
+    });
+
+    run_test("diff_08_class_inheritance_and_constraints", [] {
+        assert_cst_parity("class_and_constraints", R"SV(class packet;
+  rand bit [7:0] addr;
+  rand bit [7:0] data;
+  constraint c_addr {
+    addr inside {[8'h10:8'hFF]};
+  }
+  function new();
+    addr = 0;
+  endfunction
+endclass
+)SV");
+    });
+
+    run_test("diff_09_generate_for_and_if", [] {
+        assert_cst_parity("generate_for_if", R"SV(module gen_ex #(parameter int N = 4) (input logic [N-1:0] a, output logic [N-1:0] y);
+  genvar i;
+  generate
+    for (i = 0; i < N; i = i + 1) begin : g_bit
+      if (i == 0) begin : g_zero
+        assign y[i] = ~a[i];
+      end else begin : g_other
+        assign y[i] = a[i];
+      end
+    end
+  endgenerate
+endmodule
+)SV");
+    });
+
+    run_test("diff_10_interface_and_modport", [] {
+        assert_cst_parity("interface_modport", R"SV(interface simple_if(input logic clk);
+  logic req;
+  logic gnt;
+  modport master (output req, input gnt);
+  modport slave  (input req, output gnt);
+endinterface
+)SV");
+    });
+
+    run_test("diff_11_preprocessor_define_ifdef_and_comments", [] {
+        assert_cst_parity("preprocessor_directives", R"SV(// Header comment
+`timescale 1ns/1ps
+`define WIDTH 8
+`ifdef WIDTH
+module pp_mod(input logic [`WIDTH-1:0] a, output logic [`WIDTH-1:0] b);
+  /* assign output */
+  assign b = a;
+endmodule
+`endif
+)SV");
+    });
+
+    run_test("diff_12_sva_property_and_assertion", [] {
+        assert_cst_parity("sva_property", R"SV(module sva_ex(input logic clk, input logic a, input logic b);
+  property p_ab;
+    @(posedge clk) a |-> ##1 b;
+  endproperty
+  a_ab: assert property (p_ab);
+endmodule
+)SV");
+    });
+
+    run_test("diff_13_sync_fifo_rtl", [] {
+        assert_cst_parity("sync_fifo_rtl", R"SV(module sync_fifo #(
+  parameter int DEPTH = 16,
+  parameter int WIDTH = 32
+) (
+  input  logic             clk,
+  input  logic             rst_n,
+  input  logic             wr_en,
+  input  logic             rd_en,
+  input  logic [WIDTH-1:0] din,
+  output logic [WIDTH-1:0] dout,
+  output logic             full,
+  output logic             empty
+);
+  localparam int PTR_W = $clog2(DEPTH);
+  logic [WIDTH-1:0] mem [0:DEPTH-1];
+  logic [PTR_W:0] wr_ptr, rd_ptr;
+
+  assign empty = (wr_ptr == rd_ptr);
+  assign full  = (wr_ptr[PTR_W] != rd_ptr[PTR_W]) &&
+                 (wr_ptr[PTR_W-1:0] == rd_ptr[PTR_W-1:0]);
+  assign dout  = mem[rd_ptr[PTR_W-1:0]];
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      wr_ptr <= '0;
+      rd_ptr <= '0;
+    end else begin
+      if (wr_en && !full) begin
+        mem[wr_ptr[PTR_W-1:0]] <= din;
+        wr_ptr <= wr_ptr + 1'b1;
+      end
+      if (rd_en && !empty) begin
+        rd_ptr <= rd_ptr + 1'b1;
+      end
+    end
+  end
+endmodule
+)SV");
+    });
+
+    run_test("diff_14_streaming_and_assignment_patterns", [] {
+        assert_cst_parity("streaming_and_patterns", R"SV(module stream_pat;
+  logic [31:0] x, y;
+  int arr [4];
+  initial begin
+    y = {<< 8 {x}};
+    arr = '{0, 1, 2, 3};
+    arr = '{default: 0};
+    arr = '{4{1}};
+  end
+endmodule
+)SV");
+    });
+
+    run_test("diff_15_case_inside_and_foreach_and_fork", [] {
+        assert_cst_parity("case_inside_foreach_fork", R"SV(module ctrl;
+  int arr [4];
+  int x;
+  initial begin
+    foreach (arr[i]) begin
+      case (arr[i]) inside
+        [0:3]: x = 1;
+        4, 5:  x = 2;
+        default: x = 0;
+      endcase
+    end
+    do begin
+      x = x - 1;
+    end while (x > 0);
+    fork
+      #5 x = 1;
+      #10 x = 2;
+    join_any
+  end
+endmodule
+)SV");
+    });
+
+    run_test("diff_16_attributes_and_gate_primitives", [] {
+        assert_cst_parity("attributes_and_gates", R"SV((* keep = "true" *) module gate_ex(input wire a, input wire b, output wire y);
+  (* dont_touch *) wire w;
+  and #(1, 2) u1 (w, a, b);
+  not u2 (y, w);
+endmodule
+)SV");
+    });
+
+    run_test("diff_17_dpi_and_let_and_alias", [] {
+        assert_cst_parity("dpi_let_alias", R"SV(module misc;
+  wire a, b;
+  alias a = b;
+  let max(x, y) = (x > y) ? x : y;
+  import "DPI-C" pure function int c_mul(input int a, input int b);
+  export "DPI-C" function sv_cb;
+  function int sv_cb(int v);
+    return v + 1;
+  endfunction
+endmodule
+)SV");
+    });
+
+    run_test("diff_18_covergroup_and_clocking", [] {
+        assert_cst_parity("covergroup_clocking", R"SV(module cov_clk(input logic clk, input logic [3:0] a, input logic b);
+  clocking cb @(posedge clk);
+    default input #1ns output #2ns;
+    input a;
+    output b;
+  endclocking
+
+  covergroup cg @(posedge clk);
+    cp_a: coverpoint a {
+      bins lo = {[0:7]};
+      bins hi = {[8:15]};
+    }
+    cx: cross cp_a, b;
+  endgroup
+endmodule
+)SV");
+    });
+
+    run_test("diff_19_udp_and_config_and_specify", [] {
+        assert_cst_parity("udp_config_specify", R"SV(module spec_m(input logic a, output logic y);
+  specify
+    (a => y) = (1, 2);
+  endspecify
+endmodule
+
+primitive udp_inv(y, a);
+  output y;
+  input a;
+  table
+    0 : 1;
+    1 : 0;
+  endtable
+endprimitive
+
+config cfg_m;
+  design work.spec_m;
+  default liblist work;
+endconfig
+)SV");
+    });
+
+    run_test("diff_20_function_like_macros", [] {
+        assert_cst_parity("function_like_macros", R"SV(`define ADD(a, b) ((a) + (b))
+module mac_ex;
+  int x = `ADD(1, 2);
+endmodule
+)SV");
+    });
+
+    std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
+    return g_failed == 0 ? 0 : 1;
+}

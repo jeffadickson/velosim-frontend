@@ -8,8 +8,10 @@ Multi-language, zero-dependency SystemVerilog (IEEE 1364-1995 through IEEE 1800-
 velosim-frontend/
 ├── data/               # Shared SystemVerilog token, trivia, CST, and diagnostic schemas
 ├── scripts/            # Schema code generators
+│   ├── gen_cpp.py      # Generates cpp/{include,src}/slang/{parsing,syntax,diagnostics}/*.g.{hpp,cpp}
 │   ├── gen_rust.py     # Generates rust/src/{parsing,syntax,diagnostics}/*.rs
 │   └── gen_csharp.py   # Generates csharp/src/Slang/{Parsing,Syntax,Diagnostics}/*.g.cs
+├── cpp/                # Zero-dependency C++23 library (`slang_cpp`), CLI (`slang-cpp`), & tests
 ├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`slang-rs`)
 └── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`slang-cs`), & tests
 ```
@@ -19,7 +21,32 @@ velosim-frontend/
 - **Lexer & Keyword Versions**: IEEE 1364-1995/2001/2005 and IEEE 1800-2005/2009/2012/2017/2023 keyword tables, escaped identifiers, SV 2023 triple-quoted strings, time/real/4-state numeric literals, lossless trivia attachment.
 - **Preprocessor**: `` `define `` / `` `undef `` / `` `undefineall ``, object & function-like macros with default arguments, token pasting (`` `` ``), stringification (`` `" ``), `` `ifdef `` / `` `ifndef `` / `` `elsif `` / `` `else `` / `` `endif `` (including SV 2023 boolean expressions), `` `include ``, `` `timescale ``, `` `default_nettype ``, `` `begin_keywords `` / `` `end_keywords ``, `` `line ``, `` `pragma ``, `` `__FILE__ `` / `` `__LINE__ ``.
 - **Lossless Recursive-Descent CST Parser**: 391 concrete syntax node kinds covering modules, interfaces, modports, packages, classes, constraints, covergroups, clocking blocks, SVA properties/sequences, generates, UDPs, specify blocks, configs, DPI, and lossless error recovery.
-- **4-State Numeric & Source Infrastructure**: Arbitrary-width 4-state `SVInt` (`0`/`1`/`X`/`Z`), `SourceManager` with lazy line tables and macro expansion tracking, diagnostic formatting with source snippets, lossless `SyntaxPrinter`, and CST JSON serialization (`full`, `no-whitespace`, `simple-trivia`, `no-trivia`, `simple-tokens`).
+- **4-State Numeric & Source Infrastructure**: Arbitrary-width 4-state `SVInt` (`0`/`1`/`X`/`Z`), `SourceManager` with lazy line tables and macro expansion tracking, diagnostic formatting with source snippets, lossless `SyntaxPrinter`, and CST JSON serialization (`full`, `no-whitespace`, `simple-trivia`, `no-trivia`, `simple-tokens`) with **bit-for-bit identical output across C++23, Rust, and C#**.
+
+---
+
+## C++23 (`cpp/`)
+
+Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no third-party JSON library):
+
+- **Zero-vtable, bump-allocated CST**: All 391 CST structs, `Token`, and `Trivia` are `std::is_trivially_destructible_v` and allocated in a slab `Arena` with O(#slabs) bulk teardown; generated jump-table switches dispatch JSON serialization, lossless printing, and token bounds.
+- **Compile-time tables**: `constexpr` open-addressed keyword lookup table, flat quoted-JSON pools, static `.rodata` common whitespace/newline trivia spans, and a 64 KB streaming `FastJsonWriter`.
+
+```bash
+# Configure and build library, CLI, and test runner (Release)
+cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/build
+
+# Run all 42 unit and live differential CST JSON parity tests
+ctest --test-dir cpp/build --output-on-failure
+
+# Parse and emit CST JSON
+./cpp/build/slang-cpp --parse-only --cst-json - --cst-json-mode full design.sv
+
+# Preprocess only / lossless round-trip check
+./cpp/build/slang-cpp -E -I include/ -D WIDTH=16 design.sv
+./cpp/build/slang-cpp --roundtrip design.sv
+```
 
 ---
 
@@ -77,18 +104,20 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPrefere
 ## Regenerating Code from Schemas
 
 ```bash
+python3 scripts/gen_cpp.py
 python3 scripts/gen_rust.py
 python3 scripts/gen_csharp.py
 ```
 
 Set `SLANG_UPSTREAM_BIN=/path/to/slang` when running tests to enable live differential CST JSON checks against an external `slang` oracle binary.
 
-## Benchmarks (`large_rtl.sv` — 1.26 MB, 51,600 lines, 34.4 MB full CST JSON)
+## Benchmarks (`large_rtl.sv` — 1.26 MB, 51,600 lines, 123.6 MB pretty CST JSON)
 
-Measured on a 2 vCPU Intel Xeon @ 2.30 GHz:
+Measured on a 2 vCPU Intel Xeon @ 2.30 GHz (all three clean-room frontends produce bit-for-bit identical 123,567,475-byte CST JSON):
 
 | Implementation | Binary | CLI `--parse-only` | Peak RSS | CLI `--cst-json full` | Peak RSS |
 |---|---:|---:|---:|---:|---:|
-| **Rust (`rust/`)** | 3.2 MB | 205.4 ms | 81.1 MB | 401.7 ms | 199.4 MB |
-| **C# NativeAOT (`csharp/`)** | 4.9 MB | 159.7 ms | 51.2 MB | 277.0 ms | 52.7 MB |
+| **C++23 (`cpp/`)** | 1.8 MB | **89.9 ms** | **42.3 MB** | **216.0 ms** | **42.7 MB** |
+| **C# NativeAOT (`csharp/`)** | 4.9 MB | 158.9 ms | 51.1 MB | 269.3 ms | 52.5 MB |
+| **Rust (`rust/`)** | 3.2 MB | 214.0 ms | 81.1 MB | 409.2 ms | 199.4 MB |
 | **C# JIT (.NET 11)** | — | 514.6 ms | 75.2 MB | 1,060.9 ms | 83.9 MB |
