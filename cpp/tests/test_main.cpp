@@ -1699,6 +1699,243 @@ endmodule
         assert_eq_str(ops[1]->name(), "sh");
     });
 
+    run_test("uhdm_type_params_and_multidim_packed", [] {
+        auto tree = parse_ok(R"SV(typedef struct packed {
+    logic [7:0] a;
+    logic [7:0] b;
+} pair_t;
+
+module sub #(parameter type T = logic [7:0]) (
+    input  T x,
+    output logic [$bits(T)-1:0] y
+);
+    assign y = x;
+endmodule
+
+module top (
+    input  logic [3:0][7:0] p,
+    input  pair_t in_pair,
+    output logic [7:0] byte2,
+    output logic [15:0] out_pair
+);
+    assign byte2 = p[2];
+    sub #(.T(pair_t)) u0 (.x(in_pair), .y(out_pair));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "top";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        bool found_p = false;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "p") {
+                assert_eq(v->get_int(UhdmVpi::VpiSize), int64_t{32});
+                found_p = true;
+            }
+        }
+        assert_true(found_p, "expected 32-bit flattened multi-dim packed p");
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{1});
+        auto* rhs = cas[0]->get_field_ref("Rhs");
+        assert_eq(rhs->object_type(), UhdmObjectType::PartSelect);
+        assert_eq_str(rhs->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:23");
+        assert_eq_str(rhs->get_field_ref("Right_range")->get_field_string("VpiValue"), "UINT:16");
+        assert_true(reloaded.get_factory(UhdmObjectType::TypeParameter).size() >= 1, "expected TypeParameter node");
+        auto mods = top->many(UhdmVpi::VpiModule);
+        assert_eq(mods.size(), size_t{1});
+        bool found_sub_y = false;
+        for (auto* v : mods[0]->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "y") {
+                assert_eq(v->get_int(UhdmVpi::VpiSize), int64_t{16});
+                found_sub_y = true;
+            }
+        }
+        assert_true(found_sub_y, "expected 16-bit $bits(T) output y in child instance");
+    });
+
+    run_test("uhdm_sys_query_funcs_const_func_and_enum_ranges", [] {
+        auto tree = parse_ok(R"SV(package audit_pkg;
+    localparam int PW = 6;
+    typedef enum logic [2:0] { IDLE = 0, RUN[3] = 2 } state_t;
+    function automatic int add1(input int v);
+        return v + 1;
+    endfunction
+endpackage
+
+module top (
+    input  logic [7:0] bus,
+    output logic [7:0] out_v
+);
+    import audit_pkg::PW;
+    import audit_pkg::RUN2;
+    function automatic int double_it(input int v);
+        return v * 2;
+    endfunction
+    localparam int L = $left(bus);
+    localparam int R = $right(bus);
+    localparam int S = $size(bus);
+    localparam int B = $bits(bus);
+    localparam int C = $countones(8'b10110010);
+    localparam int O = $onehot(4'b0100);
+    localparam int E = RUN2;
+    localparam int F1 = double_it(PW);
+    localparam int F2 = audit_pkg::add1(PW);
+    assign out_v = bus;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "top";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        std::map<std::string, std::string> pvals;
+        for (auto* p : top->many(UhdmVpi::VpiParamAssign)) {
+            auto* lhs = p->get_field_ref("Lhs");
+            auto* rhs = p->get_field_ref("Rhs");
+            if (lhs && rhs) pvals[std::string(lhs->name())] = std::string(rhs->get_field_string("VpiValue"));
+        }
+        assert_eq_str(pvals["L"], "INT:7");
+        assert_eq_str(pvals["R"], "INT:0");
+        assert_eq_str(pvals["S"], "INT:8");
+        assert_eq_str(pvals["B"], "INT:8");
+        assert_eq_str(pvals["C"], "INT:4");
+        assert_eq_str(pvals["O"], "INT:1");
+        assert_eq_str(pvals["E"], "INT:4");
+        assert_eq_str(pvals["F1"], "INT:12");
+        assert_eq_str(pvals["F2"], "INT:7");
+    });
+
+    run_test("uhdm_inside_assign_pattern_streaming_and_port_defaults", [] {
+        auto tree = parse_ok(R"SV(typedef struct packed {
+    logic [7:0] hi;
+    logic [7:0] lo;
+} s_t;
+
+module sub_def (
+    input  logic [7:0] a = 8'hAA,
+    output logic [7:0] y
+);
+    assign y = a;
+endmodule
+
+module top (
+    input  logic [3:0]  a,
+    input  logic [7:0]  b,
+    input  logic [31:0] x,
+    output logic        in_hit,
+    output logic [3:0]  ci_out,
+    output s_t          st_out,
+    output logic [31:0] rev_out,
+    output logic [7:0]  def_out
+);
+    assign in_hit = a inside {4'd0, [4'd4:4'd7], 4'd9};
+    always_comb begin
+        case (a) inside
+            [4'd2:4'd4]: ci_out = 4'd1;
+            default:     ci_out = 4'd0;
+        endcase
+    end
+    assign st_out = s_t'{lo: 8'h5A, hi: b};
+    assign rev_out = {<< 8 {x}};
+    sub_def u_def (.y(def_out));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "top";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{3});
+        // in_hit: inside lowered to VpiLogOrOp
+        assert_eq(cas[0]->get_field_ref("Rhs")->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiLogOrOp});
+        // st_out: reordered to {hi (b), lo (8'h5A)}
+        auto* st_rhs = cas[1]->get_field_ref("Rhs");
+        assert_eq(st_rhs->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiConcatOp});
+        auto st_ops = st_rhs->many(UhdmVpi::VpiOperand);
+        assert_eq(st_ops.size(), size_t{2});
+        assert_eq_str(st_ops[0]->name(), "b");
+        assert_eq_str(st_ops[1]->get_field_string("VpiValue"), "HEX:5a");
+        // rev_out: {<< 8 {x}} -> 4 byte PartSelects [7:0], [15:8], [23:16], [31:24]
+        auto* rev_rhs = cas[2]->get_field_ref("Rhs");
+        assert_eq(rev_rhs->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiConcatOp});
+        auto rev_ops = rev_rhs->many(UhdmVpi::VpiOperand);
+        assert_eq(rev_ops.size(), size_t{4});
+        assert_eq_str(rev_ops[0]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:7");
+        assert_eq_str(rev_ops[3]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:31");
+        // case inside expanded [2:4] -> 3 case item expressions
+        auto citems = reloaded.get_factory(UhdmObjectType::CaseItem);
+        assert_true(citems.size() >= 1, "expected CaseItem");
+        assert_eq(citems[0]->many(UhdmVpi::VpiExpr).size(), size_t{3});
+        // ANSI port default value bound to High_conn of sub_def.a
+        auto sub_mods = top->many(UhdmVpi::VpiModule);
+        assert_eq(sub_mods.size(), size_t{1});
+        bool bound_default = false;
+        for (auto* p : sub_mods[0]->many(UhdmVpi::VpiPort)) {
+            if (p->name() == "a") {
+                auto* hc = p->get_field_ref("High_conn");
+                assert_true(hc != nullptr, "expected High_conn default for unconnected port a");
+                assert_eq_str(hc->get_field_string("VpiValue"), "HEX:aa");
+                bound_default = true;
+            }
+        }
+        assert_true(bound_default, "expected port a with bound default");
+    });
+
+    run_test("uhdm_foreach_do_while_immediate_assert_and_sv2023_diag", [] {
+        auto tree = parse_ok(R"SV(module top (
+    input  logic [7:0] a,
+    output logic [7:0] sum
+);
+    logic [7:0] arr [0:3];
+    localparam int ARR_SZ = $size(arr);
+    localparam int ARR_BITS = $bits(arr);
+    always_comb begin
+        sum = 8'd0;
+        foreach (arr[i]) begin
+            arr[i] = a + i[7:0];
+            sum = sum + arr[i];
+        end
+        do begin
+            if (a == 8'd0) break;
+            if (a == 8'd1) continue;
+            sum = sum + 8'd1;
+        end while (1'b0);
+        p_nz: assert (a != 8'hFF);
+        assume (a != 8'hFE);
+        cover (a == 8'h00);
+    end
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        assert_true(reloaded.get_factory(UhdmObjectType::ForStmt).size() >= 1, "expected foreach->ForStmt");
+        assert_true(reloaded.get_factory(UhdmObjectType::DoWhile).size() >= 1, "expected DoWhile");
+        assert_true(reloaded.get_factory(UhdmObjectType::BreakStmt).size() >= 1, "expected BreakStmt");
+        assert_true(reloaded.get_factory(UhdmObjectType::ContinueStmt).size() >= 1, "expected ContinueStmt");
+        assert_true(reloaded.get_factory(UhdmObjectType::ImmediateAssert).size() == 1, "expected ImmediateAssert");
+        assert_true(reloaded.get_factory(UhdmObjectType::ImmediateAssume).size() == 1, "expected ImmediateAssume");
+        assert_true(reloaded.get_factory(UhdmObjectType::ImmediateCover).size() == 1, "expected ImmediateCover");
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        std::map<std::string, std::string> pvals;
+        for (auto* p : top->many(UhdmVpi::VpiParamAssign)) {
+            auto* lhs = p->get_field_ref("Lhs");
+            auto* rhs = p->get_field_ref("Rhs");
+            if (lhs && rhs) pvals[std::string(lhs->name())] = std::string(rhs->get_field_string("VpiValue"));
+        }
+        assert_eq_str(pvals["ARR_SZ"], "INT:4");
+        assert_eq_str(pvals["ARR_BITS"], "INT:32");
+
+        // Verify WrongLanguageVersion diagnostic formats version argument instead of '{}'
+        auto bad = SyntaxTree::from_text(R"SV(module m; localparam string S = """hi"""; endmodule)SV");
+        std::string diag_str = bad.format_diagnostics();
+        assert_true(diag_str.find("version 1800-2017") != std::string::npos,
+                    "expected formatted version 1800-2017 in diagnostic, got: " + diag_str);
+        assert_true(diag_str.find("{}") == std::string::npos,
+                    "unexpected unformatted '{}' placeholder in diagnostic: " + diag_str);
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

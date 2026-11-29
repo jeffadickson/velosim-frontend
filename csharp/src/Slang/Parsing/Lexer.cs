@@ -705,7 +705,10 @@ public sealed class Lexer
         if (Peek(0) == '"' && Peek(1) == '"')
         {
             if (Options.LanguageVersion < LanguageVersion.V1800_2023)
-                AddDiag(DiagCode.WrongLanguageVersion, _markPos);
+            {
+                string ver = Options.LanguageVersion == LanguageVersion.V1364_2005 ? "1364-2005" : "1800-2017";
+                _diagnostics.Add(DiagCode.WrongLanguageVersion, new SourceLocation(_bufferId, _markPos)).AddArg(ver);
+            }
             triple = true;
             Advance(2);
         }

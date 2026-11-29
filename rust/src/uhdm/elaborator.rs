@@ -80,6 +80,8 @@ struct BindEntry<'a> {
 
 #[derive(Clone)]
 struct ArrayDim {
+    left: i64,
+    right: i64,
     low: i64,
     stride: i64,
 }
@@ -87,7 +89,7 @@ struct ArrayDim {
 #[derive(Clone)]
 struct ArrayDimInfo {
     dims: Vec<ArrayDim>,
-    _total_depth: i64,
+    total_depth: i64,
 }
 
 #[derive(Clone, Default)]
@@ -175,6 +177,10 @@ struct ElaboratorImpl<'a> {
     pkg_typedefs: HashMap<String, HashMap<String, UhdmNodeId>>,
     pkg_enum_consts: HashMap<String, HashMap<String, i64>>,
     pkg_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
+    pkg_func_decls: HashMap<String, HashMap<String, &'a FunctionDeclarationSyntax>>,
+    mod_func_decls: HashMap<UhdmNodeId, HashMap<String, &'a FunctionDeclarationSyntax>>,
+    packed_dims_by_ts: HashMap<UhdmNodeId, Vec<(i64, i64)>>,
+    port_defaults: HashMap<UhdmNodeId, (&'a SyntaxNode, &'a SourceManager)>,
     top_typedefs: HashMap<String, UhdmNodeId>,
     top_enum_consts: HashMap<String, i64>,
     top_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
@@ -200,6 +206,10 @@ impl<'a> ElaboratorImpl<'a> {
             pkg_typedefs: HashMap::new(),
             pkg_enum_consts: HashMap::new(),
             pkg_struct_members: HashMap::new(),
+            pkg_func_decls: HashMap::new(),
+            mod_func_decls: HashMap::new(),
+            packed_dims_by_ts: HashMap::new(),
+            port_defaults: HashMap::new(),
             top_typedefs: HashMap::new(),
             top_enum_consts: HashMap::new(),
             top_struct_members: HashMap::new(),
@@ -400,7 +410,7 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                     if self.packages.contains_key(pn) {
                         let mut tmp = ScopeContext::default();
-                        self.import_package_into(pn, &mut tmp);
+                        self.import_package_into(pn, "*", &mut tmp);
                         return tmp.lookup_param(sname);
                     }
                 }
@@ -469,42 +479,501 @@ impl<'a> ElaboratorImpl<'a> {
                     SyntaxNode::IdentifierName(id) => id.identifier.value_text(),
                     _ => "",
                 };
-                if callee == "$clog2" {
-                    if let Some(args) = &inv.arguments {
-                        if let Some(first_arg) = args.parameters.nodes().next() {
-                            if let SyntaxNode::OrderedArgument(oa) = first_arg {
-                                if let Some(inner) = Self::unwrap_prop_expr(&oa.expr) {
-                                    if let Some(v) = self.eval_const(inner, scope) {
-                                        return Some(Self::eval_clog2(v));
+                if let SyntaxNode::ScopedName(sc) = inv.left.as_ref() {
+                    if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(f)) =
+                        (sc.left.as_ref(), sc.right.as_ref())
+                    {
+                        let pn = p.identifier.value_text();
+                        let fn_name = f.identifier.value_text();
+                        if !self.pkg_params.contains_key(pn) && self.packages.contains_key(pn) {
+                            let mut tmp = ScopeContext::default();
+                            self.import_package_into(pn, "*", &mut tmp);
+                        }
+                        if let Some(fd) = self
+                            .pkg_func_decls
+                            .get(pn)
+                            .and_then(|m| m.get(fn_name))
+                            .copied()
+                        {
+                            let mut args = Vec::new();
+                            if let Some(a_list) = &inv.arguments {
+                                for a in a_list.parameters.nodes() {
+                                    if let SyntaxNode::OrderedArgument(oa) = a {
+                                        let inner = Self::unwrap_prop_expr(&oa.expr)?;
+                                        args.push(self.eval_const(inner, scope)?);
                                     }
                                 }
                             }
+                            let mut pscope = ScopeContext::default();
+                            self.import_package_into(pn, "*", &mut pscope);
+                            return self.eval_const_func(fd, &args, &pscope, 0);
                         }
                     }
                 }
-                if callee == "$bits" {
-                    if let Some(args) = &inv.arguments {
-                        if let Some(first_arg) = args.parameters.nodes().next() {
-                            if let SyntaxNode::OrderedArgument(oa) = first_arg {
-                                if let Some(inner) = Self::unwrap_prop_expr(&oa.expr) {
-                                    if let SyntaxNode::IdentifierName(id) = inner {
-                                        let nm = id.identifier.value_text();
-                                        if let Some(ts) = scope
-                                            .lookup_typedef(nm)
-                                            .or_else(|| scope.lookup_var_typespec(nm))
-                                        {
-                                            return Some(self.typespec_width(ts));
-                                        }
-                                    }
+                let inner0 = inv
+                    .arguments
+                    .as_ref()
+                    .and_then(|a| a.parameters.nodes().next())
+                    .and_then(|a| match a {
+                        SyntaxNode::OrderedArgument(oa) => Self::unwrap_prop_expr(&oa.expr),
+                        _ => None,
+                    });
+                if callee == "$clog2" {
+                    if let Some(inner) = inner0 {
+                        if let Some(v) = self.eval_const(inner, scope) {
+                            return Some(Self::eval_clog2(v));
+                        }
+                    }
+                } else if callee == "$bits" {
+                    if let Some(inner) = inner0 {
+                        return self.eval_bits_of_expr(inner, scope);
+                    }
+                } else if matches!(
+                    callee,
+                    "$left" | "$right" | "$high" | "$low" | "$size" | "$increment"
+                ) {
+                    if let Some(SyntaxNode::IdentifierName(id)) = inner0 {
+                        let nm = id.identifier.value_text();
+                        let bounds: Option<(i64, i64)> = if let Some(ad) = scope.lookup_array_dims(nm)
+                        {
+                            ad.dims.first().map(|d| (d.left, d.right))
+                        } else if let Some(ts) = scope
+                            .lookup_var_typespec(nm)
+                            .or_else(|| scope.lookup_typedef(nm))
+                        {
+                            Some(self.typespec_bounds(ts))
+                        } else {
+                            None
+                        };
+                        if let Some((l, r)) = bounds {
+                            return Some(match callee {
+                                "$left" => l,
+                                "$right" => r,
+                                "$high" => l.max(r),
+                                "$low" => l.min(r),
+                                "$size" => (l - r).abs() + 1,
+                                "$increment" => if l >= r { 1 } else { -1 },
+                                _ => 0,
+                            });
+                        }
+                    }
+                } else if matches!(callee, "$signed" | "$unsigned") {
+                    if let Some(inner) = inner0 {
+                        return self.eval_const(inner, scope);
+                    }
+                } else if callee == "$countones" {
+                    if let Some(v) = inner0.and_then(|e| self.eval_const(e, scope)) {
+                        return Some((v as u64).count_ones() as i64);
+                    }
+                } else if callee == "$onehot" {
+                    if let Some(v) = inner0.and_then(|e| self.eval_const(e, scope)) {
+                        return Some(if (v as u64).count_ones() == 1 { 1 } else { 0 });
+                    }
+                } else if callee == "$onehot0" {
+                    if let Some(v) = inner0.and_then(|e| self.eval_const(e, scope)) {
+                        return Some(if (v as u64).count_ones() <= 1 { 1 } else { 0 });
+                    }
+                } else if !callee.is_empty() && !callee.starts_with('$') {
+                    let fd = self
+                        .current_module_id
+                        .and_then(|mid| self.mod_func_decls.get(&mid))
+                        .and_then(|m| m.get(callee))
+                        .copied();
+                    if let Some(fd) = fd {
+                        let mut args = Vec::new();
+                        if let Some(a_list) = &inv.arguments {
+                            for a in a_list.parameters.nodes() {
+                                if let SyntaxNode::OrderedArgument(oa) = a {
+                                    let inner = Self::unwrap_prop_expr(&oa.expr)?;
+                                    args.push(self.eval_const(inner, scope)?);
                                 }
                             }
                         }
+                        return self.eval_const_func(fd, &args, scope, 0);
                     }
                 }
                 None
             }
             SyntaxNode::CastExpression(ce) => self.eval_const(&ce.right.expression, scope),
+            SyntaxNode::SignedCastExpression(sce) => self.eval_const(&sce.inner.expression, scope),
             _ => None,
+        }
+    }
+
+    fn typespec_bounds(&self, ts_id: UhdmNodeId) -> (i64, i64) {
+        let ts = self.db.node(ts_id);
+        let ranges = ts.get_list_field("Ranges");
+        if let Some(&r0) = ranges.first() {
+            let r = self.db.node(r0);
+            let l = r
+                .get_ref_field("Left_expr")
+                .and_then(|c| self.const_int_value(c))
+                .unwrap_or(0);
+            let ri = r
+                .get_ref_field("Right_expr")
+                .and_then(|c| self.const_int_value(c))
+                .unwrap_or(0);
+            return (l, ri);
+        }
+        (self.typespec_width(ts_id) - 1, 0)
+    }
+
+    fn is_data_type_node(node: &SyntaxNode) -> bool {
+        matches!(
+            node,
+            SyntaxNode::IntegerType(_)
+                | SyntaxNode::ImplicitType(_)
+                | SyntaxNode::NamedType(_)
+                | SyntaxNode::StructUnionType(_)
+                | SyntaxNode::EnumType(_)
+                | SyntaxNode::KeywordType(_)
+        )
+    }
+
+    fn eval_bits_of_expr(&mut self, expr: &SyntaxNode, scope: &ScopeContext) -> Option<i64> {
+        match expr {
+            SyntaxNode::IdentifierName(id) => {
+                let nm = id.identifier.value_text();
+                if let Some(ad) = scope.lookup_array_dims(nm) {
+                    let elem_w = scope
+                        .lookup_var_typespec(nm)
+                        .map(|ts| {
+                            let n = self.db.node(ts);
+                            if n.object_type() == UhdmObjectType::ArrayTypespec {
+                                n.get_ref_field("Elem_typespec")
+                                    .map(|e| self.typespec_width(e))
+                                    .unwrap_or(1)
+                            } else {
+                                self.typespec_width(ts)
+                            }
+                        })
+                        .unwrap_or(1);
+                    return Some(elem_w * ad.total_depth);
+                }
+                if let Some(ts) = scope
+                    .lookup_typedef(nm)
+                    .or_else(|| scope.lookup_var_typespec(nm))
+                {
+                    return Some(self.typespec_width(ts));
+                }
+                None
+            }
+            SyntaxNode::ScopedName(sn) => {
+                if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(s)) =
+                    (sn.left.as_ref(), sn.right.as_ref())
+                {
+                    let pn = p.identifier.value_text();
+                    let sym = s.identifier.value_text();
+                    if !self.pkg_typedefs.contains_key(pn) && self.packages.contains_key(pn) {
+                        let mut tmp = ScopeContext::default();
+                        self.import_package_into(pn, "*", &mut tmp);
+                    }
+                    if let Some(&ts) = self.pkg_typedefs.get(pn).and_then(|m| m.get(sym)) {
+                        return Some(self.typespec_width(ts));
+                    }
+                }
+                None
+            }
+            dt if Self::is_data_type_node(dt) => {
+                let mut tmp = scope.clone();
+                let dummy_sm = SourceManager::new();
+                let ts = self.lower_typespec(Some(dt), &mut tmp, None, &dummy_sm, "");
+                Some(self.typespec_width(ts))
+            }
+            _ => None,
+        }
+    }
+
+    fn name_text(node: &SyntaxNode) -> String {
+        match node {
+            SyntaxNode::IdentifierName(id) => id.identifier.value_text().to_string(),
+            SyntaxNode::ScopedName(sn) => {
+                format!("{}{}", Self::name_text(&sn.left), sn.separator.raw_text)
+                    + &Self::name_text(&sn.right)
+            }
+            _ => node.to_source_string().trim().to_string(),
+        }
+    }
+
+    fn eval_const_func(
+        &mut self,
+        fd: &FunctionDeclarationSyntax,
+        args: &[i64],
+        outer_scope: &ScopeContext,
+        depth: usize,
+    ) -> Option<i64> {
+        if depth > 16 {
+            return None;
+        }
+        let fname = Self::name_text(&fd.prototype.name);
+        let mut fscope = ScopeContext::child(outer_scope);
+        fscope.params.insert(fname.clone(), 0);
+        let mut arg_idx = 0usize;
+        if let Some(pl) = &fd.prototype.port_list {
+            for fp_node in pl.ports.nodes() {
+                if let SyntaxNode::FunctionPort(fp) = fp_node {
+                    let pname = fp.declarator.name.value_text().to_string();
+                    let val = if arg_idx < args.len() {
+                        args[arg_idx]
+                    } else if let Some(init) = &fp.declarator.initializer {
+                        self.eval_const(&init.expr, &fscope).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    fscope.params.insert(pname, val);
+                    arg_idx += 1;
+                }
+            }
+        }
+        let mut steps = 0usize;
+        let mut ret_val: Option<i64> = None;
+        for item in fd.items.iter() {
+            if self.exec_const_stmt(item, &fname, &mut fscope, &mut steps, &mut ret_val) == 1 {
+                break;
+            }
+        }
+        ret_val.or_else(|| fscope.params.get(&fname).copied())
+    }
+
+    // Returns: 0 = Normal, 1 = Return, 2 = Break, 3 = Continue
+    fn exec_const_stmt(
+        &mut self,
+        item: &SyntaxNode,
+        fname: &str,
+        fscope: &mut ScopeContext,
+        steps: &mut usize,
+        ret_val: &mut Option<i64>,
+    ) -> u8 {
+        *steps += 1;
+        if *steps > 2048 {
+            return 1;
+        }
+        match item {
+            SyntaxNode::DataDeclaration(dd) => {
+                for d in dd.declarators.nodes() {
+                    let v = d
+                        .initializer
+                        .as_ref()
+                        .and_then(|i| self.eval_const(&i.expr, fscope))
+                        .unwrap_or(0);
+                    fscope.params.insert(d.name.value_text().to_string(), v);
+                }
+                0
+            }
+            SyntaxNode::ParameterDeclarationStatement(pds) => {
+                if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
+                    for d in pd.declarators.nodes() {
+                        if let Some(v) = d
+                            .initializer
+                            .as_ref()
+                            .and_then(|i| self.eval_const(&i.expr, fscope))
+                        {
+                            fscope.params.insert(d.name.value_text().to_string(), v);
+                        }
+                    }
+                }
+                0
+            }
+            SyntaxNode::BlockStatement(blk) => {
+                for sub in blk.items.iter() {
+                    let fl = self.exec_const_stmt(sub, fname, fscope, steps, ret_val);
+                    if fl != 0 {
+                        return fl;
+                    }
+                }
+                0
+            }
+            SyntaxNode::ReturnStatement(rs) => {
+                *ret_val = if let Some(rv) = &rs.return_value {
+                    self.eval_const(rv, fscope)
+                } else {
+                    fscope.params.get(fname).copied()
+                };
+                1
+            }
+            SyntaxNode::JumpStatement(js) => {
+                if js.break_or_continue.kind == TokenKind::BreakKeyword {
+                    2
+                } else {
+                    3
+                }
+            }
+            SyntaxNode::ExpressionStatement(es) => {
+                self.exec_const_expr(&es.expr, fscope);
+                0
+            }
+            SyntaxNode::ConditionalStatement(cs) => {
+                if let Some(c0) = cs.predicate.conditions.nodes().next() {
+                    if let Some(cv) = self.eval_const(&c0.expr, fscope) {
+                        if cv != 0 {
+                            return self.exec_const_stmt(
+                                &cs.statement,
+                                fname,
+                                fscope,
+                                steps,
+                                ret_val,
+                            );
+                        } else if let Some(ec) = &cs.else_clause {
+                            return self.exec_const_stmt(&ec.clause, fname, fscope, steps, ret_val);
+                        }
+                    }
+                }
+                0
+            }
+            SyntaxNode::ForLoopStatement(fl) => {
+                for init_n in fl.initializers.nodes() {
+                    match init_n {
+                        SyntaxNode::ForVariableDeclaration(fvd) => {
+                            let v = fvd
+                                .declarator
+                                .initializer
+                                .as_ref()
+                                .and_then(|i| self.eval_const(&i.expr, fscope))
+                                .unwrap_or(0);
+                            fscope
+                                .params
+                                .insert(fvd.declarator.name.value_text().to_string(), v);
+                        }
+                        other => self.exec_const_expr(other, fscope),
+                    }
+                }
+                while *steps < 2048 {
+                    if let Some(stop) = &fl.stop_expr {
+                        match self.eval_const(stop, fscope) {
+                            Some(v) if v != 0 => {}
+                            _ => break,
+                        }
+                    }
+                    let bf = self.exec_const_stmt(&fl.statement, fname, fscope, steps, ret_val);
+                    if bf == 1 {
+                        return 1;
+                    }
+                    if bf == 2 {
+                        break;
+                    }
+                    for st in fl.steps.nodes() {
+                        self.exec_const_expr(st, fscope);
+                    }
+                }
+                0
+            }
+            SyntaxNode::LoopStatement(lp) => {
+                if lp.repeat_or_while.kind == TokenKind::WhileKeyword {
+                    while *steps < 2048 {
+                        match self.eval_const(&lp.expr, fscope) {
+                            Some(v) if v != 0 => {}
+                            _ => break,
+                        }
+                        let bf = self.exec_const_stmt(&lp.statement, fname, fscope, steps, ret_val);
+                        if bf == 1 {
+                            return 1;
+                        }
+                        if bf == 2 {
+                            break;
+                        }
+                    }
+                } else if let Some(cnt) = self.eval_const(&lp.expr, fscope) {
+                    for _ in 0..cnt {
+                        if *steps >= 2048 {
+                            break;
+                        }
+                        let bf = self.exec_const_stmt(&lp.statement, fname, fscope, steps, ret_val);
+                        if bf == 1 {
+                            return 1;
+                        }
+                        if bf == 2 {
+                            break;
+                        }
+                    }
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    fn exec_const_expr(&mut self, e: &SyntaxNode, fscope: &mut ScopeContext) {
+        match e {
+            SyntaxNode::PostfixUnaryExpression(pu) => {
+                if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
+                    let nm = id.identifier.value_text().to_string();
+                    let delta = if pu.kind == SyntaxKind::PostincrementExpression {
+                        1
+                    } else {
+                        -1
+                    };
+                    let cur = fscope.lookup_param(&nm).unwrap_or(0);
+                    fscope.params.insert(nm, cur + delta);
+                }
+            }
+            SyntaxNode::PrefixUnaryExpression(pu)
+                if matches!(
+                    pu.kind,
+                    SyntaxKind::UnaryPreincrementExpression
+                        | SyntaxKind::UnaryPredecrementExpression
+                ) =>
+            {
+                if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
+                    let nm = id.identifier.value_text().to_string();
+                    let delta = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
+                        1
+                    } else {
+                        -1
+                    };
+                    let cur = fscope.lookup_param(&nm).unwrap_or(0);
+                    fscope.params.insert(nm, cur + delta);
+                }
+            }
+            SyntaxNode::BinaryExpression(bin) => {
+                if let SyntaxNode::IdentifierName(id) = bin.left.as_ref() {
+                    let nm = id.identifier.value_text().to_string();
+                    if let Some(rv) = self.eval_const(&bin.right, fscope) {
+                        let lv = fscope.lookup_param(&nm).unwrap_or(0);
+                        let nv = match bin.kind {
+                            SyntaxKind::AssignmentExpression => rv,
+                            SyntaxKind::AddAssignmentExpression => lv.wrapping_add(rv),
+                            SyntaxKind::SubtractAssignmentExpression => lv.wrapping_sub(rv),
+                            SyntaxKind::MultiplyAssignmentExpression => lv.wrapping_mul(rv),
+                            SyntaxKind::DivideAssignmentExpression => {
+                                if rv != 0 {
+                                    lv / rv
+                                } else {
+                                    0
+                                }
+                            }
+                            SyntaxKind::ModAssignmentExpression => {
+                                if rv != 0 {
+                                    lv % rv
+                                } else {
+                                    0
+                                }
+                            }
+                            SyntaxKind::AndAssignmentExpression => lv & rv,
+                            SyntaxKind::OrAssignmentExpression => lv | rv,
+                            SyntaxKind::XorAssignmentExpression => lv ^ rv,
+                            SyntaxKind::LogicalLeftShiftAssignmentExpression
+                            | SyntaxKind::ArithmeticLeftShiftAssignmentExpression
+                                if (0..64).contains(&rv) =>
+                            {
+                                ((lv as u64) << (rv as u32)) as i64
+                            }
+                            SyntaxKind::LogicalRightShiftAssignmentExpression
+                                if (0..64).contains(&rv) =>
+                            {
+                                ((lv as u64) >> (rv as u32)) as i64
+                            }
+                            SyntaxKind::ArithmeticRightShiftAssignmentExpression
+                                if (0..64).contains(&rv) =>
+                            {
+                                lv >> (rv as u32)
+                            }
+                            _ => return,
+                        };
+                        fscope.params.insert(nm, nv);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -677,10 +1146,22 @@ impl<'a> ElaboratorImpl<'a> {
                     if it.signing.kind == TokenKind::SignedKeyword {
                         self.db.node_mut(ts).set_bool("VpiSigned", true);
                     }
+                    let mut dims: Vec<(i64, i64)> = Vec::new();
                     for d in it.dimensions.iter() {
-                        let (l, r) = self.eval_dim_range(d, scope);
+                        dims.push(self.eval_dim_range(d, scope));
+                    }
+                    if dims.len() == 1 {
+                        let (l, r) = dims[0];
                         let rng = self.make_range(l, r, Some(ts));
                         self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                    } else if dims.len() >= 2 {
+                        let mut total_w = 1i64;
+                        for &(l, r) in &dims {
+                            total_w = total_w.saturating_mul((l - r).abs() + 1);
+                        }
+                        let rng = self.make_range(total_w - 1, 0, Some(ts));
+                        self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                        self.packed_dims_by_ts.insert(ts, dims);
                     }
                     ts
                 }
@@ -717,10 +1198,22 @@ impl<'a> ElaboratorImpl<'a> {
                 if imp.signing.kind == TokenKind::SignedKeyword {
                     self.db.node_mut(ts).set_bool("VpiSigned", true);
                 }
+                let mut dims: Vec<(i64, i64)> = Vec::new();
                 for d in imp.dimensions.iter() {
-                    let (l, r) = self.eval_dim_range(d, scope);
+                    dims.push(self.eval_dim_range(d, scope));
+                }
+                if dims.len() == 1 {
+                    let (l, r) = dims[0];
                     let rng = self.make_range(l, r, Some(ts));
                     self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                } else if dims.len() >= 2 {
+                    let mut total_w = 1i64;
+                    for &(l, r) in &dims {
+                        total_w = total_w.saturating_mul((l - r).abs() + 1);
+                    }
+                    let rng = self.make_range(total_w - 1, 0, Some(ts));
+                    self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                    self.packed_dims_by_ts.insert(ts, dims);
                 }
                 ts
             }
@@ -742,7 +1235,7 @@ impl<'a> ElaboratorImpl<'a> {
                             if !self.pkg_typedefs.contains_key(pn) && self.packages.contains_key(pn)
                             {
                                 let mut tmp = ScopeContext::default();
-                                self.import_package_into(pn, &mut tmp);
+                                self.import_package_into(pn, "*", &mut tmp);
                             }
                             if let Some(m) = self.pkg_typedefs.get(pn) {
                                 found = m.get(sname).copied();
@@ -824,27 +1317,46 @@ impl<'a> ElaboratorImpl<'a> {
                     b
                 };
                 self.db.node_mut(ts).set_ref("Base_typespec", bts);
+                let bts_width = self.typespec_width(bts);
                 let mut next_val = 0i64;
                 for d in en.members.nodes() {
-                    let val = if let Some(init) = &d.initializer {
-                        self.eval_const(&init.expr, scope).unwrap_or(next_val)
+                    if let Some(init) = &d.initializer {
+                        if let Some(v) = self.eval_const(&init.expr, scope) {
+                            next_val = v;
+                        }
+                    }
+                    let base_name = d.name.value_text().to_string();
+                    let names: Vec<String> = if let Some(dim0) = d.dimensions.iter().next() {
+                        let (s_idx, e_idx) = self.eval_dim_range(dim0, scope);
+                        let step = if s_idx <= e_idx { 1 } else { -1 };
+                        let mut out = Vec::new();
+                        let mut idx = s_idx;
+                        for _ in 0..1024 {
+                            out.push(format!("{base_name}{idx}"));
+                            if idx == e_idx {
+                                break;
+                            }
+                            idx += step;
+                        }
+                        out
                     } else {
-                        next_val
+                        vec![base_name]
                     };
-                    next_val = val + 1;
-                    let ec = self.db.create(UhdmObjectType::EnumConst);
-                    self.db.node_mut(ec).parent = Some(ts);
-                    self.set_loc_token(ec, &d.name, sm);
-                    let ename = d.name.value_text().to_string();
-                    let bts_width = self.typespec_width(bts);
-                    let n = self.db.node_mut(ec);
-                    n.set_string("VpiName", &ename);
-                    n.set_int("VpiConstType", VPI_INT_CONST as i64);
-                    n.set_string("VpiValue", format!("INT:{val}"));
-                    n.set_string("VpiDecompile", val.to_string());
-                    n.set_int("VpiSize", bts_width);
-                    self.db.node_mut(ts).add_list_ref("Enum_consts", ec);
-                    scope.enum_consts.insert(ename, val);
+                    for ename in names {
+                        let val = next_val;
+                        next_val += 1;
+                        let ec = self.db.create(UhdmObjectType::EnumConst);
+                        self.db.node_mut(ec).parent = Some(ts);
+                        self.set_loc_token(ec, &d.name, sm);
+                        let n = self.db.node_mut(ec);
+                        n.set_string("VpiName", &ename);
+                        n.set_int("VpiConstType", VPI_INT_CONST as i64);
+                        n.set_string("VpiValue", format!("INT:{val}"));
+                        n.set_string("VpiDecompile", val.to_string());
+                        n.set_int("VpiSize", bts_width);
+                        self.db.node_mut(ts).add_list_ref("Enum_consts", ec);
+                        scope.enum_consts.insert(ename, val);
+                    }
                 }
                 ts
             }
@@ -909,24 +1421,36 @@ impl<'a> ElaboratorImpl<'a> {
             for d in unpacked_dims.iter() {
                 eval_ranges.push(self.eval_dim_range(d, scope));
             }
-            if self.opts.flatten_multidim_arrays && eval_ranges.len() > 1 {
-                let mut dims = vec![ArrayDim { low: 0, stride: 1 }; eval_ranges.len()];
+            if !eval_ranges.is_empty() {
+                let mut dims = vec![
+                    ArrayDim {
+                        left: 0,
+                        right: 0,
+                        low: 0,
+                        stride: 1,
+                    };
+                    eval_ranges.len()
+                ];
                 let mut stride = 1i64;
                 for i in (0..eval_ranges.len()).rev() {
                     let (l, r) = eval_ranges[i];
                     let len = (l - r).abs() + 1;
                     dims[i] = ArrayDim {
+                        left: l,
+                        right: r,
                         low: l.min(r),
                         stride,
                     };
                     stride = stride.saturating_mul(len);
                 }
-                flat_range = Some((0, (stride - 1).max(0)));
+                if self.opts.flatten_multidim_arrays && eval_ranges.len() > 1 {
+                    flat_range = Some((0, (stride - 1).max(0)));
+                }
                 scope.array_dims.insert(
                     name.to_string(),
                     ArrayDimInfo {
                         dims,
-                        _total_depth: stride,
+                        total_depth: stride,
                     },
                 );
             }
@@ -1052,10 +1576,47 @@ impl<'a> ElaboratorImpl<'a> {
         sig
     }
 
-    fn import_package_into(&mut self, pkg_name: &str, scope: &mut ScopeContext) {
+    fn try_resolve_type_expr(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: Option<UhdmNodeId>,
+        sm: &SourceManager,
+    ) -> Option<UhdmNodeId> {
+        match expr {
+            SyntaxNode::IdentifierName(id) => {
+                let nm = id.identifier.value_text();
+                scope
+                    .lookup_typedef(nm)
+                    .or_else(|| self.top_typedefs.get(nm).copied())
+            }
+            SyntaxNode::ScopedName(sn) => {
+                if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(s)) =
+                    (sn.left.as_ref(), sn.right.as_ref())
+                {
+                    let pn = p.identifier.value_text();
+                    let sym = s.identifier.value_text();
+                    if !self.pkg_typedefs.contains_key(pn) && self.packages.contains_key(pn) {
+                        let mut tmp = ScopeContext::default();
+                        self.import_package_into(pn, "*", &mut tmp);
+                    }
+                    return self.pkg_typedefs.get(pn).and_then(|m| m.get(sym).copied());
+                }
+                None
+            }
+            dt if Self::is_data_type_node(dt) => {
+                Some(self.lower_typespec(Some(dt), scope, parent, sm, ""))
+            }
+            _ => None,
+        }
+    }
+
+    fn import_package_into(&mut self, pkg_name: &str, item_name: &str, scope: &mut ScopeContext) {
+        let all = item_name.is_empty() || item_name == "*";
         if !self.pkg_params.contains_key(pkg_name) {
             if let Some(&pdef) = self.packages.get(pkg_name) {
                 let mut pscope = ScopeContext::default();
+                let mut pfuncs: HashMap<String, &'a FunctionDeclarationSyntax> = HashMap::new();
                 let pnode = self.db.create(UhdmObjectType::Package);
                 self.db.node_mut(pnode).parent = Some(self.design_id);
                 self.db.node_mut(pnode).set_string("VpiName", pkg_name);
@@ -1090,6 +1651,12 @@ impl<'a> ElaboratorImpl<'a> {
                             pscope.typedefs.insert(tname, ts);
                             self.db.node_mut(pnode).add_list_ref("Typespecs", ts);
                         }
+                        SyntaxNode::FunctionDeclaration(fd) => {
+                            let fname = Self::name_text(&fd.prototype.name);
+                            if !fname.is_empty() {
+                                pfuncs.insert(fname, fd);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1098,6 +1665,7 @@ impl<'a> ElaboratorImpl<'a> {
                     .insert(pkg_name.to_string(), pscope.typedefs);
                 self.pkg_enum_consts
                     .insert(pkg_name.to_string(), pscope.enum_consts);
+                self.pkg_func_decls.insert(pkg_name.to_string(), pfuncs);
                 for (k, v) in pscope.struct_members {
                     self.pkg_struct_members.insert(k, v);
                 }
@@ -1105,17 +1673,33 @@ impl<'a> ElaboratorImpl<'a> {
         }
         if let Some(m) = self.pkg_params.get(pkg_name) {
             for (k, &v) in m {
-                scope.params.insert(k.clone(), v);
+                if all || k == item_name {
+                    scope.params.insert(k.clone(), v);
+                }
             }
         }
         if let Some(m) = self.pkg_typedefs.get(pkg_name) {
             for (k, &v) in m {
-                scope.typedefs.insert(k.clone(), v);
+                if all || k == item_name {
+                    scope.typedefs.insert(k.clone(), v);
+                }
             }
         }
         if let Some(m) = self.pkg_enum_consts.get(pkg_name) {
             for (k, &v) in m {
-                scope.enum_consts.insert(k.clone(), v);
+                if all || k == item_name {
+                    scope.enum_consts.insert(k.clone(), v);
+                }
+            }
+        }
+        if let Some(mid) = self.current_module_id {
+            if let Some(pf) = self.pkg_func_decls.get(pkg_name) {
+                let entry = self.mod_func_decls.entry(mid).or_default();
+                for (k, &v) in pf {
+                    if all || k == item_name {
+                        entry.insert(k.clone(), v);
+                    }
+                }
             }
         }
         for (&k, v) in &self.pkg_struct_members {
@@ -1249,6 +1833,7 @@ impl<'a> ElaboratorImpl<'a> {
         };
 
         let top_overrides = self.opts.param_overrides.clone();
+        let empty_type_ov: HashMap<String, UhdmNodeId> = HashMap::new();
         for top_name in &tops {
             if let Some(&mdef) = self.modules.get(top_name) {
                 let mut root_scope = top_scope.clone();
@@ -1257,6 +1842,8 @@ impl<'a> ElaboratorImpl<'a> {
                     top_name,
                     top_name,
                     &top_overrides,
+                    &[],
+                    &empty_type_ov,
                     &[],
                     true,
                     self.design_id,
@@ -1284,6 +1871,8 @@ impl<'a> ElaboratorImpl<'a> {
                     bw_name,
                     bw_name,
                     &HashMap::new(),
+                    &[],
+                    &empty_type_ov,
                     &[],
                     false,
                     self.design_id,
@@ -1421,6 +2010,31 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    fn emit_type_param(
+        &mut self,
+        parent: UhdmNodeId,
+        name: &str,
+        ts: UhdmNodeId,
+        is_local: bool,
+        tok: &Token,
+        scope: &mut ScopeContext,
+        sm: &SourceManager,
+    ) {
+        scope.typedefs.insert(name.to_string(), ts);
+        let tp = self.db.create(UhdmObjectType::TypeParameter);
+        self.db.node_mut(tp).parent = Some(parent);
+        self.set_loc_token(tp, tok, sm);
+        {
+            let tn = self.db.node_mut(tp);
+            tn.set_string("VpiName", name);
+            if is_local {
+                tn.set_bool("VpiLocalParam", true);
+            }
+            tn.set_ref("Typespec", ts);
+        }
+        self.db.node_mut(parent).add_list_ref("Parameters", tp);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn elaborate_module(
         &mut self,
@@ -1429,6 +2043,8 @@ impl<'a> ElaboratorImpl<'a> {
         hier_path: &str,
         named_overrides: &HashMap<String, i64>,
         pos_overrides: &[i64],
+        named_type_overrides: &HashMap<String, UhdmNodeId>,
+        pos_type_overrides: &[Option<UhdmNodeId>],
         is_top: bool,
         parent: UhdmNodeId,
         outer_scope: &mut ScopeContext,
@@ -1465,11 +2081,15 @@ impl<'a> ElaboratorImpl<'a> {
         // 0. Header package imports
         for imp in md.header.imports.iter() {
             for item in imp.items.nodes() {
-                self.import_package_into(item.package.value_text(), &mut scope);
+                self.import_package_into(
+                    item.package.value_text(),
+                    item.item.value_text(),
+                    &mut scope,
+                );
             }
         }
 
-        // 1. Parameter port list
+        // 1. Parameter port list (value + type parameters)
         let mut pos_idx = 0usize;
         if let Some(plist) = &md.header.parameters {
             for pnode in plist.declarations.nodes() {
@@ -1499,16 +2119,62 @@ impl<'a> ElaboratorImpl<'a> {
                         }
                         self.emit_param(mod_id, &pname, val, is_local, &decl.name, &mut scope, sm);
                     }
+                } else if let SyntaxNode::TypeParameterDeclaration(tpd) = pnode {
+                    let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
+                    for decl in tpd.declarators.nodes() {
+                        let pname = decl.name.value_text().to_string();
+                        let ts = if !is_local {
+                            if let Some(&ov) = named_type_overrides.get(&pname) {
+                                ov
+                            } else if pos_idx < pos_type_overrides.len()
+                                && pos_type_overrides[pos_idx].is_some()
+                            {
+                                pos_type_overrides[pos_idx].unwrap()
+                            } else {
+                                self.lower_typespec(
+                                    decl.assignment.as_ref().map(|a| a.type_.as_ref()),
+                                    &mut scope,
+                                    Some(mod_id),
+                                    sm,
+                                    &pname,
+                                )
+                            }
+                        } else {
+                            self.lower_typespec(
+                                decl.assignment.as_ref().map(|a| a.type_.as_ref()),
+                                &mut scope,
+                                Some(mod_id),
+                                sm,
+                                &pname,
+                            )
+                        };
+                        if !is_local {
+                            pos_idx += 1;
+                        }
+                        self.emit_type_param(
+                            mod_id,
+                            &pname,
+                            ts,
+                            is_local,
+                            &decl.name,
+                            &mut scope,
+                            sm,
+                        );
+                    }
                 }
             }
         }
 
-        // 2. Body package imports, typedefs, and parameters (first pass)
+        // 2a. Pre-register body imports, typedefs, and function ASTs
         for mem in md.members.iter() {
             match mem {
                 SyntaxNode::PackageImportDeclaration(pid) => {
                     for item in pid.items.nodes() {
-                        self.import_package_into(item.package.value_text(), &mut scope);
+                        self.import_package_into(
+                            item.package.value_text(),
+                            item.item.value_text(),
+                            &mut scope,
+                        );
                     }
                 }
                 SyntaxNode::TypedefDeclaration(td) => {
@@ -1518,43 +2184,20 @@ impl<'a> ElaboratorImpl<'a> {
                     scope.typedefs.insert(tname, ts);
                     self.db.node_mut(mod_id).add_list_ref("Typespecs", ts);
                 }
-                SyntaxNode::ParameterDeclarationStatement(pds) => {
-                    if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
-                        let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
-                        for decl in pd.declarators.nodes() {
-                            let pname = decl.name.value_text().to_string();
-                            let val = if !is_local {
-                                if let Some(&ov) = named_overrides.get(&pname) {
-                                    ov
-                                } else {
-                                    decl.initializer
-                                        .as_ref()
-                                        .and_then(|init| self.eval_const(&init.expr, &scope))
-                                        .unwrap_or(0)
-                                }
-                            } else {
-                                decl.initializer
-                                    .as_ref()
-                                    .and_then(|init| self.eval_const(&init.expr, &scope))
-                                    .unwrap_or(0)
-                            };
-                            self.emit_param(
-                                mod_id,
-                                &pname,
-                                val,
-                                is_local,
-                                &decl.name,
-                                &mut scope,
-                                sm,
-                            );
-                        }
+                SyntaxNode::FunctionDeclaration(fd) => {
+                    let fname = Self::name_text(&fd.prototype.name);
+                    if !fname.is_empty() {
+                        self.mod_func_decls
+                            .entry(mod_id)
+                            .or_default()
+                            .insert(fname, fd);
                     }
                 }
                 _ => {}
             }
         }
 
-        // 3. ANSI ports
+        // 2b. ANSI ports (before body localparams so $bits/$left/$size(port) work)
         let mut non_ansi_port_names: Vec<String> = Vec::new();
         if let Some(ports_node) = &md.header.ports {
             match ports_node.as_ref() {
@@ -1614,6 +2257,9 @@ impl<'a> ElaboratorImpl<'a> {
                                 pn.set_ref("Low_conn", lc);
                             }
                             self.attach_attributes(port, &iap.attributes, &scope, sm);
+                            if let Some(init) = &iap.declarator.initializer {
+                                self.port_defaults.insert(port, (&init.expr, sm));
+                            }
                             self.db.node_mut(mod_id).add_list_ref("Ports", port);
                         }
                     }
@@ -1633,7 +2279,7 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
-        // 4. Declarations (port declarations, data declarations, net declarations)
+        // 4. Declarations in source order (body parameters/localparams, port declarations, data declarations, net declarations)
         let mut non_ansi_ports: HashMap<
             String,
             (
@@ -1645,6 +2291,65 @@ impl<'a> ElaboratorImpl<'a> {
         > = HashMap::new();
         for mem in md.members.iter() {
             match mem {
+                SyntaxNode::ParameterDeclarationStatement(pds) => {
+                    if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
+                        let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
+                        for decl in pd.declarators.nodes() {
+                            let pname = decl.name.value_text().to_string();
+                            let val = if !is_local {
+                                if let Some(&ov) = named_overrides.get(&pname) {
+                                    ov
+                                } else {
+                                    decl.initializer
+                                        .as_ref()
+                                        .and_then(|init| self.eval_const(&init.expr, &scope))
+                                        .unwrap_or(0)
+                                }
+                            } else {
+                                decl.initializer
+                                    .as_ref()
+                                    .and_then(|init| self.eval_const(&init.expr, &scope))
+                                    .unwrap_or(0)
+                            };
+                            self.emit_param(mod_id, &pname, val, is_local, &decl.name, &mut scope, sm);
+                        }
+                    } else if let SyntaxNode::TypeParameterDeclaration(tpd) = pds.parameter.as_ref() {
+                        let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
+                        for decl in tpd.declarators.nodes() {
+                            let pname = decl.name.value_text().to_string();
+                            let ts = if !is_local {
+                                if let Some(&ov) = named_type_overrides.get(&pname) {
+                                    ov
+                                } else {
+                                    self.lower_typespec(
+                                        decl.assignment.as_ref().map(|a| a.type_.as_ref()),
+                                        &mut scope,
+                                        Some(mod_id),
+                                        sm,
+                                        &pname,
+                                    )
+                                }
+                            } else {
+                                self.lower_typespec(
+                                    decl.assignment.as_ref().map(|a| a.type_.as_ref()),
+                                    &mut scope,
+                                    Some(mod_id),
+                                    sm,
+                                    &pname,
+                                )
+                            };
+                            self.emit_type_param(
+                                mod_id,
+                                &pname,
+                                ts,
+                                is_local,
+                                &decl.name,
+                                &mut scope,
+                                sm,
+                            );
+                        }
+                    }
+                }
                 SyntaxNode::PortDeclaration(pd) => {
                     let (dir_tok, is_net, dt) = match pd.header.as_ref() {
                         SyntaxNode::VariablePortHeader(vph) => {
@@ -1759,21 +2464,29 @@ impl<'a> ElaboratorImpl<'a> {
         let p = self.db.create(UhdmObjectType::Parameter);
         self.db.node_mut(p).parent = Some(parent);
         self.set_loc_token(p, tok, sm);
+        let int_ts = self.db.create(UhdmObjectType::IntTypespec);
+        self.db.node_mut(int_ts).parent = Some(p);
+        self.db.node_mut(int_ts).set_bool("VpiSigned", true);
+        let rhs = self.make_int_const(val, 32);
+        self.db.node_mut(rhs).parent = Some(p);
         {
             let pn = self.db.node_mut(p);
             pn.set_string("VpiName", name);
             if is_local {
                 pn.set_bool("VpiLocalParam", true);
             }
+            pn.set_bool("VpiSigned", true);
+            pn.set_int("VpiSize", 32);
+            pn.set_ref("Typespec", int_ts);
+            pn.set_ref("Expr", rhs);
         }
         let pa = self.db.create(UhdmObjectType::ParamAssign);
         self.db.node_mut(pa).parent = Some(parent);
         self.set_loc_token(pa, tok, sm);
-        let rhs = self.make_int_const(val, 32);
-        self.db.node_mut(rhs).parent = Some(pa);
         self.db.node_mut(pa).set_ref("Lhs", p);
         self.db.node_mut(pa).set_ref("Rhs", rhs);
         self.db.node_mut(parent).add_list_ref("Param_assigns", pa);
+        self.db.node_mut(parent).add_list_ref("Parameters", p);
         scope.decls.insert(name.to_string(), p);
     }
 
@@ -2038,18 +2751,31 @@ impl<'a> ElaboratorImpl<'a> {
 
         let mut named_ov = HashMap::new();
         let mut pos_ov = Vec::new();
+        let mut named_type_ov = HashMap::new();
+        let mut pos_type_ov: Vec<Option<UhdmNodeId>> = Vec::new();
         if let Some(pva) = &hi.parameters {
             for pa in pva.parameters.nodes() {
                 match pa {
                     SyntaxNode::OrderedParamAssignment(oa) => {
                         if let Some(v) = self.eval_const(&oa.expr, scope) {
                             pos_ov.push(v);
+                            pos_type_ov.push(None);
+                        } else if let Some(ts) =
+                            self.try_resolve_type_expr(&oa.expr, scope, Some(parent), sm)
+                        {
+                            pos_ov.push(0);
+                            pos_type_ov.push(Some(ts));
                         }
                     }
                     SyntaxNode::NamedParamAssignment(na) => {
                         if let Some(e) = &na.expr {
+                            let pname = na.name.value_text().to_string();
                             if let Some(v) = self.eval_const(e, scope) {
-                                named_ov.insert(na.name.value_text().to_string(), v);
+                                named_ov.insert(pname, v);
+                            } else if let Some(ts) =
+                                self.try_resolve_type_expr(e, scope, Some(parent), sm)
+                            {
+                                named_type_ov.insert(pname, ts);
                             }
                         }
                     }
@@ -2071,6 +2797,8 @@ impl<'a> ElaboratorImpl<'a> {
                 &child_hier,
                 &named_ov,
                 &pos_ov,
+                &named_type_ov,
+                &pos_type_ov,
                 false,
                 parent,
                 scope,
@@ -2137,6 +2865,16 @@ impl<'a> ElaboratorImpl<'a> {
                         }
                     }
                     _ => {}
+                }
+            }
+
+            // IEEE 1800 §23.2.2.2: bind ANSI default values on unconnected input ports
+            for &pid in &sub_ports {
+                if self.db.node(pid).get_ref_field("High_conn").is_none() {
+                    if let Some(&(def_expr, def_sm)) = self.port_defaults.get(&pid) {
+                        let hc = self.lower_expr(def_expr, scope, pid, def_sm);
+                        self.db.node_mut(pid).set_ref("High_conn", hc);
+                    }
                 }
             }
 
@@ -2561,8 +3299,36 @@ impl<'a> ElaboratorImpl<'a> {
                             self.db.node_mut(ci).parent = Some(node);
                             self.set_loc(ci, item, sm);
                             for e in sc.expressions.nodes() {
-                                let ce = self.lower_expr(e, scope, ci, sm);
-                                self.db.node_mut(ci).add_list_ref("VpiExprs", ce);
+                                if let SyntaxNode::ValueRangeExpression(vre) = e {
+                                    if let (Some(lv), Some(rv)) = (
+                                        self.eval_const(&vre.left, scope),
+                                        self.eval_const(&vre.right, scope),
+                                    ) {
+                                        if (rv - lv).abs() <= 256 {
+                                            let step = if lv <= rv { 1 } else { -1 };
+                                            let mut v = lv;
+                                            loop {
+                                                let c = if v < 0 {
+                                                    self.make_int_const(v, 32)
+                                                } else {
+                                                    self.make_uint_const(v, 32)
+                                                };
+                                                self.db.node_mut(c).parent = Some(ci);
+                                                self.db.node_mut(ci).add_list_ref("VpiExprs", c);
+                                                if v == rv {
+                                                    break;
+                                                }
+                                                v += step;
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    let ce = self.lower_expr(&vre.left, scope, ci, sm);
+                                    self.db.node_mut(ci).add_list_ref("VpiExprs", ce);
+                                } else {
+                                    let ce = self.lower_expr(e, scope, ci, sm);
+                                    self.db.node_mut(ci).add_list_ref("VpiExprs", ce);
+                                }
                             }
                             if let Some(st) = self.lower_stmt(&sc.clause, scope, ci, sm) {
                                 self.db.node_mut(ci).set_ref("Stmt", st);
@@ -2699,6 +3465,158 @@ impl<'a> ElaboratorImpl<'a> {
                 let node = self.db.create(obj);
                 self.db.node_mut(node).parent = Some(parent);
                 self.set_loc(node, stmt, sm);
+                Some(node)
+            }
+            SyntaxNode::ForeachLoopStatement(fe) => {
+                let first_var = fe.loop_list.loop_variables.nodes().next();
+                let Some(fv) = first_var else {
+                    return self.lower_stmt(&fe.statement, scope, parent, sm);
+                };
+                let arr_name = match fe.loop_list.array_name.as_ref() {
+                    SyntaxNode::IdentifierName(id) => id.identifier.value_text().to_string(),
+                    other => other.to_source_string().trim().to_string(),
+                };
+                let (left_b, right_b) = if let Some(ad) = scope.lookup_array_dims(&arr_name) {
+                    if !ad.dims.is_empty() {
+                        (ad.dims[0].left, ad.dims[0].right)
+                    } else {
+                        (0, 0)
+                    }
+                } else if let Some(ts) = scope.lookup_var_typespec(&arr_name) {
+                    self.typespec_bounds(ts)
+                } else {
+                    (0, 0)
+                };
+                let vname = match fv {
+                    SyntaxNode::IdentifierName(id) => id.identifier.value_text().to_string(),
+                    other => {
+                        let t = other.to_source_string().trim().to_string();
+                        if t.is_empty() { "_fe_i".to_string() } else { t }
+                    }
+                };
+                let node = self.db.create(UhdmObjectType::ForStmt);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, stmt, sm);
+                let mut lscope = ScopeContext::child(scope);
+                let mod_owner = self.current_module_id.unwrap_or(node);
+                let int_ts = self.db.create(UhdmObjectType::IntTypespec);
+                self.db.node_mut(int_ts).parent = Some(mod_owner);
+                self.db.node_mut(int_ts).set_bool("VpiSigned", true);
+                let empty_dims: SyntaxList<VariableDimensionSyntax> = SyntaxList::default();
+                let sig = self.create_signal(
+                    &vname,
+                    int_ts,
+                    &empty_dims,
+                    false,
+                    &mut lscope,
+                    mod_owner,
+                    None,
+                    sm,
+                );
+
+                let init_a = self.db.create(UhdmObjectType::Assignment);
+                self.db.node_mut(init_a).parent = Some(node);
+                self.db.node_mut(init_a).set_bool("VpiBlocking", true);
+                let init_lhs = self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(init_lhs).parent = Some(init_a);
+                self.db.node_mut(init_lhs).set_string("VpiName", &vname);
+                self.db.node_mut(init_lhs).set_ref("Actual_group", sig);
+                let init_rhs = if left_b < 0 {
+                    self.make_int_const(left_b, 32)
+                } else {
+                    self.make_uint_const(left_b, 32)
+                };
+                self.db.node_mut(init_rhs).parent = Some(init_a);
+                self.db.node_mut(init_a).set_ref("Lhs", init_lhs);
+                self.db.node_mut(init_a).set_ref("Rhs", init_rhs);
+                self.db.node_mut(node).add_list_ref("VpiForInitStmts", init_a);
+                self.db.node_mut(node).set_ref("VpiForInitStmt", init_a);
+
+                let asc = left_b <= right_b;
+                let cond = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(cond).parent = Some(node);
+                self.db.node_mut(cond).set_int(
+                    "VpiOpType",
+                    if asc { VPI_LE_OP as i64 } else { VPI_GE_OP as i64 },
+                );
+                let cond_lhs = self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(cond_lhs).parent = Some(cond);
+                self.db.node_mut(cond_lhs).set_string("VpiName", &vname);
+                self.db.node_mut(cond_lhs).set_ref("Actual_group", sig);
+                let bound_c = if right_b < 0 {
+                    self.make_int_const(right_b, 32)
+                } else {
+                    self.make_uint_const(right_b, 32)
+                };
+                self.db.node_mut(bound_c).parent = Some(cond);
+                self.db.node_mut(cond).add_list_ref("Operands", cond_lhs);
+                self.db.node_mut(cond).add_list_ref("Operands", bound_c);
+                self.db.node_mut(node).set_ref("VpiCondition", cond);
+
+                let inc_a = self.db.create(UhdmObjectType::Assignment);
+                self.db.node_mut(inc_a).parent = Some(node);
+                self.db.node_mut(inc_a).set_bool("VpiBlocking", true);
+                let inc_lhs = self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(inc_lhs).parent = Some(inc_a);
+                self.db.node_mut(inc_lhs).set_string("VpiName", &vname);
+                self.db.node_mut(inc_lhs).set_ref("Actual_group", sig);
+                let step_op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(step_op).parent = Some(inc_a);
+                self.db.node_mut(step_op).set_int(
+                    "VpiOpType",
+                    if asc { VPI_ADD_OP as i64 } else { VPI_SUB_OP as i64 },
+                );
+                let step_lhs = self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(step_lhs).parent = Some(step_op);
+                self.db.node_mut(step_lhs).set_string("VpiName", &vname);
+                self.db.node_mut(step_lhs).set_ref("Actual_group", sig);
+                let one_c = self.make_uint_const(1, 32);
+                self.db.node_mut(one_c).parent = Some(step_op);
+                self.db.node_mut(step_op).add_list_ref("Operands", step_lhs);
+                self.db.node_mut(step_op).add_list_ref("Operands", one_c);
+                self.db.node_mut(inc_a).set_ref("Lhs", inc_lhs);
+                self.db.node_mut(inc_a).set_ref("Rhs", step_op);
+                self.db.node_mut(node).add_list_ref("VpiForIncStmts", inc_a);
+                self.db.node_mut(node).set_ref("VpiForIncStmt", inc_a);
+
+                if let Some(body) = self.lower_stmt(&fe.statement, &mut lscope, node, sm) {
+                    self.db.node_mut(node).set_ref("VpiStmt", body);
+                }
+                Some(node)
+            }
+            SyntaxNode::ImmediateAssertionStatement(ia) => {
+                let ot = match ia.kind {
+                    SyntaxKind::ImmediateAssertStatement => UhdmObjectType::ImmediateAssert,
+                    SyntaxKind::ImmediateAssumeStatement => UhdmObjectType::ImmediateAssume,
+                    _ => UhdmObjectType::ImmediateCover,
+                };
+                let node = self.db.create(ot);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, stmt, sm);
+                if let Some(lbl) = &ia.label {
+                    if !lbl.name.is_empty() {
+                        self.db
+                            .node_mut(node)
+                            .set_string("VpiName", lbl.name.value_text());
+                    }
+                }
+                self.attach_attributes(node, &ia.attributes, scope, sm);
+                let e = self.lower_expr(&ia.expr.expression, scope, node, sm);
+                self.db.node_mut(node).set_ref("Expr", e);
+                if let Some(st) = &ia.action.statement {
+                    if !matches!(st.as_ref(), SyntaxNode::EmptyStatement(_)) {
+                        if let Some(s) = self.lower_stmt(st, scope, node, sm) {
+                            self.db.node_mut(node).set_ref("Stmt", s);
+                        }
+                    }
+                }
+                if ot != UhdmObjectType::ImmediateCover {
+                    if let Some(ec) = &ia.action.else_clause {
+                        if let Some(es) = self.lower_stmt(&ec.clause, scope, node, sm) {
+                            self.db.node_mut(node).set_ref("Else_stmt", es);
+                        }
+                    }
+                }
                 Some(node)
             }
             _ => None,
@@ -3181,6 +4099,95 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
+        // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16])
+        if start_idx == 0 && !base_name.is_empty() && !selectors.is_empty() {
+            if let Some(SyntaxNode::BitSelect(bs0)) = selectors[0].selector.as_deref() {
+                if let Some(ts_id) = scope.lookup_var_typespec(base_name) {
+                    if let Some(pdims) = self.packed_dims_by_ts.get(&ts_id).cloned() {
+                        if pdims.len() >= 2 {
+                            let mut elem_w = 1i64;
+                            for &(l, r) in &pdims[1..] {
+                                elem_w *= (l - r).abs() + 1;
+                            }
+                            let low0 = pdims[0].0.min(pdims[0].1);
+                            if let Some(iv) = self.eval_const(&bs0.expr, scope) {
+                                let lo = (iv - low0) * elem_w;
+                                let hi = lo + elem_w - 1;
+                                let ps = self.db.create(UhdmObjectType::PartSelect);
+                                self.db.node_mut(ps).parent = Some(parent);
+                                if let Some(inner) = selectors[0].selector.as_deref() {
+                                    self.set_loc(ps, inner, sm);
+                                }
+                                self.db.node_mut(ps).set_string("VpiName", base_name);
+                                if let Some(act) = base_actual {
+                                    self.db.node_mut(ps).set_ref("Actual_group", act);
+                                }
+                                self.db.node_mut(ps).set_bool("VpiConstantSelect", true);
+                                let lc = self.make_uint_const(hi, 32);
+                                self.db.node_mut(lc).parent = Some(ps);
+                                let rc = self.make_uint_const(lo, 32);
+                                self.db.node_mut(rc).parent = Some(ps);
+                                self.db.node_mut(ps).set_ref("Left_range", lc);
+                                self.db.node_mut(ps).set_ref("Right_range", rc);
+                                base_actual = Some(ps);
+                                cur_name.clear();
+                                result = Some(ps);
+                                start_idx = 1;
+                            } else {
+                                let ips = self.db.create(UhdmObjectType::IndexedPartSelect);
+                                self.db.node_mut(ips).parent = Some(parent);
+                                if let Some(inner) = selectors[0].selector.as_deref() {
+                                    self.set_loc(ips, inner, sm);
+                                }
+                                self.db.node_mut(ips).set_string("VpiName", base_name);
+                                if let Some(act) = base_actual {
+                                    self.db.node_mut(ips).set_ref("Actual_group", act);
+                                }
+                                self.db
+                                    .node_mut(ips)
+                                    .set_int("VpiIndexedPartSelectType", VPI_POS_INDEXED as i64);
+                                let mut base_e = self.lower_expr(&bs0.expr, scope, ips, sm);
+                                if low0 != 0 {
+                                    let sub = self.db.create(UhdmObjectType::Operation);
+                                    self.db.node_mut(sub).parent = Some(ips);
+                                    self.db
+                                        .node_mut(sub)
+                                        .set_int("VpiOpType", VPI_SUB_OP as i64);
+                                    self.db.node_mut(base_e).parent = Some(sub);
+                                    let l0c = self.make_uint_const(low0, 32);
+                                    self.db.node_mut(l0c).parent = Some(sub);
+                                    self.db.node_mut(sub).add_list_ref("Operands", base_e);
+                                    self.db.node_mut(sub).add_list_ref("Operands", l0c);
+                                    base_e = sub;
+                                }
+                                if elem_w != 1 {
+                                    let mul = self.db.create(UhdmObjectType::Operation);
+                                    self.db.node_mut(mul).parent = Some(ips);
+                                    self.db
+                                        .node_mut(mul)
+                                        .set_int("VpiOpType", VPI_MULT_OP as i64);
+                                    self.db.node_mut(base_e).parent = Some(mul);
+                                    let ew = self.make_uint_const(elem_w, 32);
+                                    self.db.node_mut(ew).parent = Some(mul);
+                                    self.db.node_mut(mul).add_list_ref("Operands", base_e);
+                                    self.db.node_mut(mul).add_list_ref("Operands", ew);
+                                    base_e = mul;
+                                }
+                                let we = self.make_uint_const(elem_w, 32);
+                                self.db.node_mut(we).parent = Some(ips);
+                                self.db.node_mut(ips).set_ref("Base_expr", base_e);
+                                self.db.node_mut(ips).set_ref("Width_expr", we);
+                                base_actual = Some(ips);
+                                cur_name.clear();
+                                result = Some(ips);
+                                start_idx = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         for sel in &selectors[start_idx..] {
             let Some(inner) = sel.selector.as_deref() else {
                 continue;
@@ -3424,6 +4431,7 @@ impl<'a> ElaboratorImpl<'a> {
                     .raw_text()
                     .chars()
                     .filter(|&ch| ch != '_')
+                    .map(|ch| ch.to_ascii_lowercase())
                     .collect();
                 let (ctype, prefix) = if base_txt.contains('h') {
                     (VPI_HEX_CONST, "HEX")
@@ -3732,32 +4740,326 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxNode::CastExpression(ce) => {
                 self.lower_expr(&ce.right.expression, scope, parent, sm)
             }
-            SyntaxNode::AssignmentPatternExpression(ap) => {
+            SyntaxNode::SignedCastExpression(sce) => {
+                self.lower_expr(&sce.inner.expression, scope, parent, sm)
+            }
+            SyntaxNode::InsideExpression(ie) => {
+                let mut acc: Option<UhdmNodeId> = None;
+                for item in ie.ranges.value_ranges.nodes() {
+                    let term = if let SyntaxNode::ValueRangeExpression(vre) = item {
+                        let ge = self.db.create(UhdmObjectType::Operation);
+                        self.db
+                            .node_mut(ge)
+                            .set_int("VpiOpType", VPI_GE_OP as i64);
+                        let lhs_ge = self.lower_expr(&ie.expr, scope, ge, sm);
+                        let rhs_ge = self.lower_expr(&vre.left, scope, ge, sm);
+                        self.db.node_mut(ge).add_list_ref("Operands", lhs_ge);
+                        self.db.node_mut(ge).add_list_ref("Operands", rhs_ge);
+
+                        let le = self.db.create(UhdmObjectType::Operation);
+                        self.db
+                            .node_mut(le)
+                            .set_int("VpiOpType", VPI_LE_OP as i64);
+                        let lhs_le = self.lower_expr(&ie.expr, scope, le, sm);
+                        let rhs_le = self.lower_expr(&vre.right, scope, le, sm);
+                        self.db.node_mut(le).add_list_ref("Operands", lhs_le);
+                        self.db.node_mut(le).add_list_ref("Operands", rhs_le);
+
+                        let and_op = self.db.create(UhdmObjectType::Operation);
+                        self.db
+                            .node_mut(and_op)
+                            .set_int("VpiOpType", VPI_LOG_AND_OP as i64);
+                        self.db.node_mut(ge).parent = Some(and_op);
+                        self.db.node_mut(le).parent = Some(and_op);
+                        self.db.node_mut(and_op).add_list_ref("Operands", ge);
+                        self.db.node_mut(and_op).add_list_ref("Operands", le);
+                        and_op
+                    } else {
+                        let eq = self.db.create(UhdmObjectType::Operation);
+                        self.db
+                            .node_mut(eq)
+                            .set_int("VpiOpType", VPI_WILD_EQ_OP as i64);
+                        let lhs = self.lower_expr(&ie.expr, scope, eq, sm);
+                        let rhs = self.lower_expr(item, scope, eq, sm);
+                        self.db.node_mut(eq).add_list_ref("Operands", lhs);
+                        self.db.node_mut(eq).add_list_ref("Operands", rhs);
+                        eq
+                    };
+                    acc = match acc {
+                        None => Some(term),
+                        Some(prev) => {
+                            let or_op = self.db.create(UhdmObjectType::Operation);
+                            self.db
+                                .node_mut(or_op)
+                                .set_int("VpiOpType", VPI_LOG_OR_OP as i64);
+                            self.db.node_mut(prev).parent = Some(or_op);
+                            self.db.node_mut(term).parent = Some(or_op);
+                            self.db.node_mut(or_op).add_list_ref("Operands", prev);
+                            self.db.node_mut(or_op).add_list_ref("Operands", term);
+                            Some(or_op)
+                        }
+                    };
+                }
+                let res = acc.unwrap_or_else(|| self.make_uint_const(0, 1));
+                self.db.node_mut(res).parent = Some(parent);
+                self.set_loc(res, expr, sm);
+                res
+            }
+            SyntaxNode::AssignmentPatternExpression(ap) => match ap.pattern.as_ref() {
+                SyntaxNode::SimpleAssignmentPattern(sap) => {
+                    let active: Vec<&SyntaxNode> = sap
+                        .items
+                        .nodes()
+                        .filter(|e| !self.is_zero_width_expr(e, scope))
+                        .collect();
+                    if active.is_empty() {
+                        let z = self.make_uint_const(0, 0);
+                        self.db.node_mut(z).parent = Some(parent);
+                        self.set_loc(z, expr, sm);
+                        z
+                    } else if active.len() == 1 {
+                        self.lower_expr(active[0], scope, parent, sm)
+                    } else {
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(parent);
+                        self.set_loc(op, expr, sm);
+                        self.db
+                            .node_mut(op)
+                            .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                        for e in active {
+                            let le = self.lower_expr(e, scope, op, sm);
+                            self.db.node_mut(op).add_list_ref("Operands", le);
+                        }
+                        op
+                    }
+                }
+                SyntaxNode::ReplicatedAssignmentPattern(rap) => {
+                    let cnt_v = self.eval_const(&rap.count_expr, scope);
+                    if cnt_v.is_some_and(|r| r <= 0) {
+                        let z = self.make_uint_const(0, 0);
+                        self.db.node_mut(z).parent = Some(parent);
+                        self.set_loc(z, expr, sm);
+                        return z;
+                    }
+                    let active: Vec<&SyntaxNode> = rap
+                        .items
+                        .nodes()
+                        .filter(|e| !self.is_zero_width_expr(e, scope))
+                        .collect();
+                    if active.is_empty() {
+                        let z = self.make_uint_const(0, 0);
+                        self.db.node_mut(z).parent = Some(parent);
+                        self.set_loc(z, expr, sm);
+                        return z;
+                    }
+                    if cnt_v == Some(1) {
+                        if active.len() == 1 {
+                            return self.lower_expr(active[0], scope, parent, sm);
+                        }
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(parent);
+                        self.set_loc(op, expr, sm);
+                        self.db
+                            .node_mut(op)
+                            .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                        for e in active {
+                            let le = self.lower_expr(e, scope, op, sm);
+                            self.db.node_mut(op).add_list_ref("Operands", le);
+                        }
+                        return op;
+                    }
+                    let op = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(op).parent = Some(parent);
+                    self.set_loc(op, expr, sm);
+                    self.db
+                        .node_mut(op)
+                        .set_int("VpiOpType", VPI_MULTI_CONCAT_OP as i64);
+                    let cnt = if let Some(rc) = cnt_v {
+                        let c = self.make_uint_const(rc, 32);
+                        self.db.node_mut(c).parent = Some(op);
+                        c
+                    } else {
+                        self.lower_expr(&rap.count_expr, scope, op, sm)
+                    };
+                    self.db.node_mut(op).add_list_ref("Operands", cnt);
+                    let body = if active.len() == 1 {
+                        self.lower_expr(active[0], scope, op, sm)
+                    } else {
+                        let cop = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(cop).parent = Some(op);
+                        self.set_loc(cop, expr, sm);
+                        self.db
+                            .node_mut(cop)
+                            .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                        for e in active {
+                            let le = self.lower_expr(e, scope, cop, sm);
+                            self.db.node_mut(cop).add_list_ref("Operands", le);
+                        }
+                        cop
+                    };
+                    self.db.node_mut(op).add_list_ref("Operands", body);
+                    op
+                }
+                SyntaxNode::StructuredAssignmentPattern(stap) => {
+                    let mut default_expr: Option<&SyntaxNode> = None;
+                    let mut named: Vec<(String, &SyntaxNode)> = Vec::new();
+                    for item in stap.items.nodes() {
+                        if let SyntaxNode::IdentifierName(id) = item.key.as_ref() {
+                            named.push((
+                                id.identifier.value_text().to_string(),
+                                item.expr.as_ref(),
+                            ));
+                        } else {
+                            default_expr = Some(item.expr.as_ref());
+                        }
+                    }
+                    if named.is_empty() {
+                        if let Some(de) = default_expr {
+                            return self.lower_expr(de, scope, parent, sm);
+                        }
+                    }
+                    let mut ordered: Vec<&SyntaxNode> = Vec::new();
+                    if let Some(ty) = &ap.type_ {
+                        let ts_id = self.lower_typespec(Some(ty), scope, Some(parent), sm, "");
+                        if self.db.node(ts_id).object_type() == UhdmObjectType::StructTypespec {
+                            let mems: Vec<UhdmNodeId> =
+                                self.db.node(ts_id).get_list_field("Members").to_vec();
+                            for m_id in mems {
+                                let mname = self
+                                    .db
+                                    .node(m_id)
+                                    .get_string_field("VpiName")
+                                    .unwrap_or("")
+                                    .to_string();
+                                let mut chosen = default_expr;
+                                for (k, e) in &named {
+                                    if k == &mname {
+                                        chosen = Some(*e);
+                                        break;
+                                    }
+                                }
+                                if let Some(ch) = chosen {
+                                    ordered.push(ch);
+                                }
+                            }
+                        }
+                    }
+                    if ordered.is_empty() {
+                        for (_, e) in &named {
+                            ordered.push(*e);
+                        }
+                    }
+                    if ordered.is_empty() {
+                        let c = self.make_uint_const(0, 32);
+                        self.db.node_mut(c).parent = Some(parent);
+                        self.set_loc(c, expr, sm);
+                        c
+                    } else if ordered.len() == 1 {
+                        self.lower_expr(ordered[0], scope, parent, sm)
+                    } else {
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(parent);
+                        self.set_loc(op, expr, sm);
+                        self.db
+                            .node_mut(op)
+                            .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                        for e in ordered {
+                            let le = self.lower_expr(e, scope, op, sm);
+                            self.db.node_mut(op).add_list_ref("Operands", le);
+                        }
+                        op
+                    }
+                }
+                _ => {
+                    let c = self.make_uint_const(0, 32);
+                    self.db.node_mut(c).parent = Some(parent);
+                    self.set_loc(c, expr, sm);
+                    c
+                }
+            },
+            SyntaxNode::StreamingConcatenationExpression(sce) => {
+                let is_reverse = sce.operator_token.raw_text == "<<";
+                let items: Vec<&SyntaxNode> = sce
+                    .expressions
+                    .nodes()
+                    .map(|se| se.expression.as_ref())
+                    .collect();
+                if items.is_empty() {
+                    let z = self.make_uint_const(0, 0);
+                    self.db.node_mut(z).parent = Some(parent);
+                    self.set_loc(z, expr, sm);
+                    return z;
+                }
+                if is_reverse && items.len() == 1 {
+                    let mut slice_w = 1i64;
+                    if let Some(ss) = &sce.slice_size {
+                        if let Some(sv) = self.eval_const(ss, scope) {
+                            if sv > 0 {
+                                slice_w = sv;
+                            }
+                        } else if let Some(bw) = self.eval_bits_of_expr(ss, scope) {
+                            if bw > 0 {
+                                slice_w = bw;
+                            }
+                        }
+                    }
+                    if let Some(total_w) = self.eval_bits_of_expr(items[0], scope) {
+                        if total_w > slice_w
+                            && total_w % slice_w == 0
+                            && total_w / slice_w <= 64
+                        {
+                            let n_slices = total_w / slice_w;
+                            let op = self.db.create(UhdmObjectType::Operation);
+                            self.db.node_mut(op).parent = Some(parent);
+                            self.set_loc(op, expr, sm);
+                            self.db
+                                .node_mut(op)
+                                .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                            let (bname, bactual) =
+                                if let SyntaxNode::IdentifierName(id) = items[0] {
+                                    let bn = id.identifier.value_text().to_string();
+                                    let ba = scope.lookup_decl(&bn);
+                                    (bn, ba)
+                                } else {
+                                    (String::new(), None)
+                                };
+                            for s in 0..n_slices {
+                                let lo = s * slice_w;
+                                let hi = lo + slice_w - 1;
+                                let ps = self.db.create(UhdmObjectType::PartSelect);
+                                self.db.node_mut(ps).parent = Some(op);
+                                self.set_loc(ps, expr, sm);
+                                self.db.node_mut(ps).set_string("VpiName", &bname);
+                                let act = match bactual {
+                                    Some(a) => a,
+                                    None => self.lower_expr(items[0], scope, ps, sm),
+                                };
+                                self.db.node_mut(ps).set_ref("Actual_group", act);
+                                self.db.node_mut(ps).set_bool("VpiConstantSelect", true);
+                                let lc = self.make_uint_const(hi, 32);
+                                self.db.node_mut(lc).parent = Some(ps);
+                                let rc = self.make_uint_const(lo, 32);
+                                self.db.node_mut(rc).parent = Some(ps);
+                                self.db.node_mut(ps).set_ref("Left_range", lc);
+                                self.db.node_mut(ps).set_ref("Right_range", rc);
+                                self.db.node_mut(op).add_list_ref("Operands", ps);
+                            }
+                            return op;
+                        }
+                    }
+                }
+                if items.len() == 1 {
+                    return self.lower_expr(items[0], scope, parent, sm);
+                }
                 let op = self.db.create(UhdmObjectType::Operation);
                 self.db.node_mut(op).parent = Some(parent);
                 self.set_loc(op, expr, sm);
                 self.db
                     .node_mut(op)
-                    .set_int("VpiOpType", VPI_ASSIGNMENT_PATTERN_OP as i64);
-                match ap.pattern.as_ref() {
-                    SyntaxNode::SimpleAssignmentPattern(sap) => {
-                        for item in sap.items.nodes() {
-                            let e = self.lower_expr(item, scope, op, sm);
-                            self.db.node_mut(op).add_list_ref("Operands", e);
-                        }
-                    }
-                    SyntaxNode::StructuredAssignmentPattern(stap) => {
-                        for item in stap.items.nodes() {
-                            let tp = self.db.create(UhdmObjectType::TaggedPattern);
-                            self.db.node_mut(tp).parent = Some(op);
-                            let key = item.key.to_source_string().trim().to_string();
-                            self.db.node_mut(tp).set_string("VpiName", &key);
-                            let e = self.lower_expr(&item.expr, scope, tp, sm);
-                            self.db.node_mut(tp).set_ref("Pattern", e);
-                            self.db.node_mut(op).add_list_ref("Operands", tp);
-                        }
-                    }
-                    _ => {}
+                    .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+                for e in items {
+                    let le = self.lower_expr(e, scope, op, sm);
+                    self.db.node_mut(op).add_list_ref("Operands", le);
                 }
                 op
             }

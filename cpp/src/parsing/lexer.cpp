@@ -630,8 +630,12 @@ Token Lexer::lex_escape_sequence(bool is_macro_name) {
 Token Lexer::lex_string_literal() {
     bool triple = false;
     if (peek(0) == '"' && peek(1) == '"') {
-        if (options_.language_version < LanguageVersion::V1800_2023)
-            add_diag(DiagCode::WrongLanguageVersion, mark_pos_);
+        if (options_.language_version < LanguageVersion::V1800_2023) {
+            const char* ver = options_.language_version == LanguageVersion::V1364_2005 ? "1364-2005" : "1800-2017";
+            diagnostics_.add(DiagCode::WrongLanguageVersion,
+                             SourceLocation{buffer_id_, static_cast<uint32_t>(mark_pos_)})
+                .add_arg(std::string(ver));
+        }
         triple = true;
         advance(2);
     }

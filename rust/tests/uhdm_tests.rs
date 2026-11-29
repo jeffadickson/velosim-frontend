@@ -565,3 +565,310 @@ endmodule
     assert_eq!(reloaded.node(ops[0]).get_string_field("VpiValue"), Some("UINT:1"));
     assert_eq!(reloaded.node(ops[1]).get_string(VPI_NAME), Some("sh"));
 }
+
+#[test]
+fn uhdm_type_params_and_multidim_packed() {
+    let tree = parse_ok(
+        r#"typedef struct packed {
+    logic [7:0] a;
+    logic [7:0] b;
+} pair_t;
+
+module sub #(parameter type T = logic [7:0]) (
+    input  T x,
+    output logic [$bits(T)-1:0] y
+);
+    assign y = x;
+endmodule
+
+module top (
+    input  logic [3:0][7:0] p,
+    input  pair_t in_pair,
+    output logic [7:0] byte2,
+    output logic [15:0] out_pair
+);
+    assign byte2 = p[2];
+    sub #(.T(pair_t)) u0 (.x(in_pair), .y(out_pair));
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut found_p = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        if v.get_string(VPI_NAME) == Some("p") {
+            assert_eq!(v.get_int(VPI_SIZE), Some(32));
+            found_p = true;
+        }
+    }
+    assert!(found_p, "expected 32-bit flattened multi-dim packed p");
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 1);
+    let rhs = reloaded.node(reloaded.node(cas[0]).get_ref_field("Rhs").unwrap());
+    assert_eq!(rhs.object_type(), UhdmObjectType::PartSelect);
+    assert_eq!(
+        reloaded
+            .node(rhs.get_ref_field("Left_range").unwrap())
+            .get_string_field("VpiValue"),
+        Some("UINT:23")
+    );
+    assert_eq!(
+        reloaded
+            .node(rhs.get_ref_field("Right_range").unwrap())
+            .get_string_field("VpiValue"),
+        Some("UINT:16")
+    );
+    assert!(
+        reloaded
+            .all_nodes()
+            .iter()
+            .any(|n| n.object_type() == UhdmObjectType::TypeParameter),
+        "expected TypeParameter node"
+    );
+    let mods = top.many(VPI_MODULE);
+    assert_eq!(mods.len(), 1);
+    let sub = reloaded.node(mods[0]);
+    let mut found_sub_y = false;
+    for &vid in sub.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        if v.get_string(VPI_NAME) == Some("y") {
+            assert_eq!(v.get_int(VPI_SIZE), Some(16));
+            found_sub_y = true;
+        }
+    }
+    assert!(found_sub_y, "expected 16-bit $bits(T) output y in child instance");
+}
+
+#[test]
+fn uhdm_sys_query_funcs_const_func_and_enum_ranges() {
+    let tree = parse_ok(
+        r#"package audit_pkg;
+    localparam int PW = 6;
+    typedef enum logic [2:0] { IDLE = 0, RUN[3] = 2 } state_t;
+    function automatic int add1(input int v);
+        return v + 1;
+    endfunction
+endpackage
+
+module top (
+    input  logic [7:0] bus,
+    output logic [7:0] out_v
+);
+    import audit_pkg::PW;
+    import audit_pkg::RUN2;
+    function automatic int double_it(input int v);
+        return v * 2;
+    endfunction
+    localparam int L = $left(bus);
+    localparam int R = $right(bus);
+    localparam int S = $size(bus);
+    localparam int B = $bits(bus);
+    localparam int C = $countones(8'b10110010);
+    localparam int O = $onehot(4'b0100);
+    localparam int E = RUN2;
+    localparam int F1 = double_it(PW);
+    localparam int F2 = audit_pkg::add1(PW);
+    assign out_v = bus;
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut pvals = std::collections::HashMap::new();
+    for &pid in top.many(VPI_PARAM_ASSIGN) {
+        let p = reloaded.node(pid);
+        if let (Some(lid), Some(rid)) = (p.get_ref_field("Lhs"), p.get_ref_field("Rhs")) {
+            if let (Some(k), Some(v)) = (
+                reloaded.node(lid).get_string(VPI_NAME),
+                reloaded.node(rid).get_string_field("VpiValue"),
+            ) {
+                pvals.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    assert_eq!(pvals.get("L").map(String::as_str), Some("INT:7"));
+    assert_eq!(pvals.get("R").map(String::as_str), Some("INT:0"));
+    assert_eq!(pvals.get("S").map(String::as_str), Some("INT:8"));
+    assert_eq!(pvals.get("B").map(String::as_str), Some("INT:8"));
+    assert_eq!(pvals.get("C").map(String::as_str), Some("INT:4"));
+    assert_eq!(pvals.get("O").map(String::as_str), Some("INT:1"));
+    assert_eq!(pvals.get("E").map(String::as_str), Some("INT:4"));
+    assert_eq!(pvals.get("F1").map(String::as_str), Some("INT:12"));
+    assert_eq!(pvals.get("F2").map(String::as_str), Some("INT:7"));
+}
+
+#[test]
+fn uhdm_inside_assign_pattern_streaming_and_port_defaults() {
+    let tree = parse_ok(
+        r#"typedef struct packed {
+    logic [7:0] hi;
+    logic [7:0] lo;
+} s_t;
+
+module sub_def (
+    input  logic [7:0] a = 8'hAA,
+    output logic [7:0] y
+);
+    assign y = a;
+endmodule
+
+module top (
+    input  logic [3:0]  a,
+    input  logic [7:0]  b,
+    input  logic [31:0] x,
+    output logic        in_hit,
+    output logic [3:0]  ci_out,
+    output s_t          st_out,
+    output logic [31:0] rev_out,
+    output logic [7:0]  def_out
+);
+    assign in_hit = a inside {4'd0, [4'd4:4'd7], 4'd9};
+    always_comb begin
+        case (a) inside
+            [4'd2:4'd4]: ci_out = 4'd1;
+            default:     ci_out = 4'd0;
+        endcase
+    end
+    assign st_out = s_t'{lo: 8'h5A, hi: b};
+    assign rev_out = {<< 8 {x}};
+    sub_def u_def (.y(def_out));
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 3);
+    assert_eq!(
+        reloaded
+            .node(reloaded.node(cas[0]).get_ref_field("Rhs").unwrap())
+            .get_int(VPI_OP_TYPE),
+        Some(VPI_LOG_OR_OP as i64)
+    );
+    let st_rhs = reloaded.node(reloaded.node(cas[1]).get_ref_field("Rhs").unwrap());
+    assert_eq!(st_rhs.get_int(VPI_OP_TYPE), Some(VPI_CONCAT_OP as i64));
+    let st_ops = st_rhs.many(VPI_OPERAND);
+    assert_eq!(st_ops.len(), 2);
+    assert_eq!(reloaded.node(st_ops[0]).get_string(VPI_NAME), Some("b"));
+    assert_eq!(
+        reloaded.node(st_ops[1]).get_string_field("VpiValue"),
+        Some("HEX:5a")
+    );
+    let rev_rhs = reloaded.node(reloaded.node(cas[2]).get_ref_field("Rhs").unwrap());
+    assert_eq!(rev_rhs.get_int(VPI_OP_TYPE), Some(VPI_CONCAT_OP as i64));
+    let rev_ops = rev_rhs.many(VPI_OPERAND);
+    assert_eq!(rev_ops.len(), 4);
+    assert_eq!(
+        reloaded
+            .node(reloaded.node(rev_ops[0]).get_ref_field("Left_range").unwrap())
+            .get_string_field("VpiValue"),
+        Some("UINT:7")
+    );
+    assert_eq!(
+        reloaded
+            .node(reloaded.node(rev_ops[3]).get_ref_field("Left_range").unwrap())
+            .get_string_field("VpiValue"),
+        Some("UINT:31")
+    );
+    let citems: Vec<_> = reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::CaseItem)
+        .collect();
+    assert!(!citems.is_empty());
+    assert_eq!(citems[0].many(VPI_EXPR).len(), 3);
+    let sub_mods = top.many(VPI_MODULE);
+    assert_eq!(sub_mods.len(), 1);
+    let mut bound_default = false;
+    for &pid in reloaded.node(sub_mods[0]).many(VPI_PORT) {
+        let p = reloaded.node(pid);
+        if p.get_string(VPI_NAME) == Some("a") {
+            let hc = reloaded.node(p.get_ref_field("High_conn").expect("default High_conn"));
+            assert_eq!(hc.get_string_field("VpiValue"), Some("HEX:aa"));
+            bound_default = true;
+        }
+    }
+    assert!(bound_default, "expected port a with bound default");
+}
+
+#[test]
+fn uhdm_foreach_do_while_immediate_assert_and_sv2023_diag() {
+    let tree = parse_ok(
+        r#"module top (
+    input  logic [7:0] a,
+    output logic [7:0] sum
+);
+    logic [7:0] arr [0:3];
+    localparam int ARR_SZ = $size(arr);
+    localparam int ARR_BITS = $bits(arr);
+    always_comb begin
+        sum = 8'd0;
+        foreach (arr[i]) begin
+            arr[i] = a + i[7:0];
+            sum = sum + arr[i];
+        end
+        do begin
+            if (a == 8'd0) break;
+            if (a == 8'd1) continue;
+            sum = sum + 8'd1;
+        end while (1'b0);
+        p_nz: assert (a != 8'hFF);
+        assume (a != 8'hFE);
+        cover (a == 8'h00);
+    end
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let count = |ot: UhdmObjectType| {
+        reloaded
+            .all_nodes()
+            .iter()
+            .filter(|n| n.object_type() == ot)
+            .count()
+    };
+    assert!(count(UhdmObjectType::ForStmt) >= 1, "expected foreach->ForStmt");
+    assert!(count(UhdmObjectType::DoWhile) >= 1, "expected DoWhile");
+    assert!(count(UhdmObjectType::BreakStmt) >= 1, "expected BreakStmt");
+    assert!(count(UhdmObjectType::ContinueStmt) >= 1, "expected ContinueStmt");
+    assert_eq!(count(UhdmObjectType::ImmediateAssert), 1);
+    assert_eq!(count(UhdmObjectType::ImmediateAssume), 1);
+    assert_eq!(count(UhdmObjectType::ImmediateCover), 1);
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut pvals = std::collections::HashMap::new();
+    for &pid in top.many(VPI_PARAM_ASSIGN) {
+        let p = reloaded.node(pid);
+        if let (Some(lid), Some(rid)) = (p.get_ref_field("Lhs"), p.get_ref_field("Rhs")) {
+            if let (Some(k), Some(v)) = (
+                reloaded.node(lid).get_string(VPI_NAME),
+                reloaded.node(rid).get_string_field("VpiValue"),
+            ) {
+                pvals.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    assert_eq!(pvals.get("ARR_SZ").map(String::as_str), Some("INT:4"));
+    assert_eq!(pvals.get("ARR_BITS").map(String::as_str), Some("INT:32"));
+
+    let bad = SyntaxTree::from_text(r#"module m; localparam string S = """hi"""; endmodule"#);
+    let diag_str = bad.format_diagnostics();
+    assert!(
+        diag_str.contains("version 1800-2017"),
+        "expected formatted version 1800-2017, got: {diag_str}"
+    );
+    assert!(
+        !diag_str.contains("{}"),
+        "unexpected unformatted placeholder in diag: {diag_str}"
+    );
+}

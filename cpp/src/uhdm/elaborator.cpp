@@ -31,6 +31,7 @@ struct TypeInfo {
     int64_t left = 0;
     int64_t right = 0;
     UhdmObjectType var_kind = UhdmObjectType::LogicVar;
+    std::vector<std::pair<int64_t, int64_t>> packed_dims; // populated when >= 2 packed dimensions
 };
 
 struct EnumConstInfo {
@@ -62,6 +63,7 @@ struct ScopeContext {
     std::unordered_map<std::string, TypeInfo> typedefs;    // typedef name -> TypeInfo
     std::unordered_map<std::string, EnumConstInfo> enums;  // enum literal name -> info
     std::unordered_map<std::string, UhdmNode*> functions;  // function/task name -> UhdmNode*
+    std::unordered_map<std::string, const FunctionDeclarationSyntax*> func_decls; // for IEEE 1800 §13.4 const func eval
     std::unordered_map<std::string, UhdmNode*> struct_members; // "struct_ptr_key::member" -> typespec_member
     std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
 
@@ -94,6 +96,11 @@ struct ScopeContext {
     UhdmNode* lookup_function(const std::string& name) const {
         if (auto it = functions.find(name); it != functions.end()) return it->second;
         return parent ? parent->lookup_function(name) : nullptr;
+    }
+
+    const FunctionDeclarationSyntax* lookup_func_decl(const std::string& name) const {
+        if (auto it = func_decls.find(name); it != func_decls.end()) return it->second;
+        return parent ? parent->lookup_func_decl(name) : nullptr;
     }
 
     const ArrayDimInfo* lookup_array_dims(const std::string& name) const {
@@ -505,7 +512,7 @@ private:
                     }
                     if (auto it = packages_.find(pkg_name); it != packages_.end()) {
                         ScopeContext tmp;
-                        import_package_into(pkg_name, tmp);
+                        import_package_into(pkg_name, "*", tmp);
                         return tmp.lookup_param(sym_name);
                     }
                 }
@@ -589,24 +596,103 @@ private:
                 if (!c) return std::nullopt;
                 return *c != 0 ? eval_const(cond->left, scope) : eval_const(cond->right, scope);
             }
+            case SyntaxKind::CastExpression:
+                return eval_const(static_cast<const CastExpressionSyntax*>(expr)->right
+                                      ? static_cast<const CastExpressionSyntax*>(expr)->right->expression
+                                      : nullptr, scope);
+            case SyntaxKind::SignedCastExpression:
+                return eval_const(static_cast<const SignedCastExpressionSyntax*>(expr)->inner
+                                      ? static_cast<const SignedCastExpressionSyntax*>(expr)->inner->expression
+                                      : nullptr, scope);
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
-                std::string_view fn;
+                std::string fn;
                 if (inv->left && inv->left->kind == SyntaxKind::SystemName)
-                    fn = static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text();
+                    fn = std::string(static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text());
                 else if (inv->left && inv->left->kind == SyntaxKind::IdentifierName)
-                    fn = static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text();
+                    fn = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
+                else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(inv->left);
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                        std::string pkg_name(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        std::string fn_name(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                        ScopeContext tmp;
+                        import_package_into(pkg_name, "*", tmp);
+                        if (const auto* fdecl = tmp.lookup_func_decl(fn_name)) {
+                            std::vector<int64_t> args;
+                            if (inv->arguments) {
+                                for (const auto* a : inv->arguments->parameters) {
+                                    if (a->kind == SyntaxKind::OrderedArgument) {
+                                        auto v = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
+                                        if (!v) return std::nullopt;
+                                        args.push_back(*v);
+                                    }
+                                }
+                            }
+                            return eval_const_func(fdecl, args, tmp, 0);
+                        }
+                    }
+                }
                 auto* arg0 = inv->arguments ? inv->arguments->parameters.first_node() : nullptr;
-                if (fn == "$clog2" && arg0 && arg0->kind == SyntaxKind::OrderedArgument) {
-                    auto* oa = static_cast<const OrderedArgumentSyntax*>(arg0);
-                    if (auto v = eval_const(unwrap_prop_expr(oa->expr), scope))
+                const ExpressionSyntax* inner0 = (arg0 && arg0->kind == SyntaxKind::OrderedArgument)
+                    ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg0)->expr)
+                    : nullptr;
+                if (fn == "$clog2" && inner0) {
+                    if (auto v = eval_const(inner0, scope))
                         return eval_clog2(*v);
-                } else if (fn == "$bits" && arg0 && arg0->kind == SyntaxKind::OrderedArgument) {
-                    auto* oa = static_cast<const OrderedArgumentSyntax*>(arg0);
-                    if (const auto* inner = unwrap_prop_expr(oa->expr); inner && inner->kind == SyntaxKind::IdentifierName) {
-                        std::string nm(static_cast<const IdentifierNameSyntax*>(inner)->identifier.value_text());
-                        if (auto* dt = scope.lookup_decl_type(nm)) return dt->width;
-                        if (auto* td = scope.lookup_typedef(nm)) return td->width;
+                } else if (fn == "$bits" && inner0) {
+                    if (auto bw = eval_bits_of_expr(inner0, scope))
+                        return bw;
+                } else if ((fn == "$left" || fn == "$right" || fn == "$high" || fn == "$low" || fn == "$size" || fn == "$increment") && inner0) {
+                    if (inner0->kind == SyntaxKind::IdentifierName) {
+                        std::string nm(static_cast<const IdentifierNameSyntax*>(inner0)->identifier.value_text());
+                        int64_t l = 0, r = 0;
+                        bool found = false;
+                        if (auto* ad = scope.lookup_array_dims(nm); ad && !ad->dims.empty()) {
+                            l = ad->dims[0].left; r = ad->dims[0].right; found = true;
+                        } else if (auto* dt = scope.lookup_decl_type(nm)) {
+                            if (dt->has_explicit_range) { l = dt->left; r = dt->right; }
+                            else { l = dt->width - 1; r = 0; }
+                            found = true;
+                        } else if (auto* td = scope.lookup_typedef(nm)) {
+                            if (td->has_explicit_range) { l = td->left; r = td->right; }
+                            else { l = td->width - 1; r = 0; }
+                            found = true;
+                        }
+                        if (found) {
+                            if (fn == "$left") return l;
+                            if (fn == "$right") return r;
+                            if (fn == "$high") return std::max(l, r);
+                            if (fn == "$low") return std::min(l, r);
+                            if (fn == "$size") return std::abs(l - r) + 1;
+                            if (fn == "$increment") return l >= r ? 1 : -1;
+                        }
+                    }
+                } else if ((fn == "$signed" || fn == "$unsigned") && inner0) {
+                    return eval_const(inner0, scope);
+                } else if (fn == "$countones" && inner0) {
+                    if (auto v = eval_const(inner0, scope))
+                        return static_cast<int64_t>(std::popcount(static_cast<uint64_t>(*v)));
+                } else if (fn == "$onehot" && inner0) {
+                    if (auto v = eval_const(inner0, scope))
+                        return std::popcount(static_cast<uint64_t>(*v)) == 1 ? 1 : 0;
+                } else if (fn == "$onehot0" && inner0) {
+                    if (auto v = eval_const(inner0, scope))
+                        return std::popcount(static_cast<uint64_t>(*v)) <= 1 ? 1 : 0;
+                } else if (!fn.empty() && fn[0] != '$') {
+                    if (const auto* fdecl = scope.lookup_func_decl(fn)) {
+                        std::vector<int64_t> args;
+                        if (inv->arguments) {
+                            for (const auto* a : inv->arguments->parameters) {
+                                if (a->kind == SyntaxKind::OrderedArgument) {
+                                    auto v = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
+                                    if (!v) return std::nullopt;
+                                    args.push_back(*v);
+                                }
+                            }
+                        }
+                        return eval_const_func(fdecl, args, scope, 0);
                     }
                 }
                 return std::nullopt;
@@ -614,6 +700,273 @@ private:
             default:
                 return std::nullopt;
         }
+    }
+
+    static bool is_data_type_kind(SyntaxKind k) noexcept {
+        switch (k) {
+            case SyntaxKind::ImplicitType:
+            case SyntaxKind::LogicType:
+            case SyntaxKind::RegType:
+            case SyntaxKind::BitType:
+            case SyntaxKind::ByteType:
+            case SyntaxKind::ShortIntType:
+            case SyntaxKind::IntType:
+            case SyntaxKind::LongIntType:
+            case SyntaxKind::IntegerType:
+            case SyntaxKind::TimeType:
+            case SyntaxKind::StructType:
+            case SyntaxKind::UnionType:
+            case SyntaxKind::EnumType:
+            case SyntaxKind::NamedType:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    std::optional<int64_t> eval_bits_of_expr(const ExpressionSyntax* expr, const ScopeContext& scope) {
+        if (!expr) return std::nullopt;
+        if (expr->kind == SyntaxKind::IdentifierName) {
+            std::string nm(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+            if (auto* ad = scope.lookup_array_dims(nm)) {
+                int64_t elem_w = 1;
+                if (auto* dt = scope.lookup_decl_type(nm)) elem_w = dt->width;
+                return elem_w * ad->total_depth;
+            }
+            if (auto* dt = scope.lookup_decl_type(nm)) return dt->width;
+            if (auto* td = scope.lookup_typedef(nm)) return td->width;
+            return std::nullopt;
+        }
+        if (expr->kind == SyntaxKind::ScopedName) {
+            const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
+            if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                ScopeContext tmp;
+                import_package_into(pn, "*", tmp);
+                if (auto* td = tmp.lookup_typedef(tn)) return td->width;
+            }
+            return std::nullopt;
+        }
+        if (is_data_type_kind(expr->kind)) {
+            ScopeContext tmp = scope;
+            TypeInfo ti = resolve_data_type(static_cast<const DataTypeSyntax*>(expr), tmp, nullptr, nullptr);
+            return ti.width;
+        }
+        return std::nullopt;
+    }
+
+    enum class ConstFlow { Normal, Return, Break, Continue };
+
+    std::optional<int64_t> eval_const_func(const FunctionDeclarationSyntax* fd,
+                                           const std::vector<int64_t>& args,
+                                           const ScopeContext& outer_scope,
+                                           int depth) {
+        if (!fd || !fd->prototype || depth > 16) return std::nullopt;
+        std::string fname = extract_name_text(fd->prototype->name);
+        ScopeContext fscope;
+        fscope.parent = const_cast<ScopeContext*>(&outer_scope);
+        fscope.params[fname] = 0;
+
+        size_t arg_idx = 0;
+        if (fd->prototype->portList) {
+            for (const auto* fp_base : fd->prototype->portList->ports) {
+                if (fp_base->kind == SyntaxKind::FunctionPort) {
+                    const auto* fp = static_cast<const FunctionPortSyntax*>(fp_base);
+                    if (fp->declarator) {
+                        std::string pname(fp->declarator->name.value_text());
+                        int64_t val = 0;
+                        if (arg_idx < args.size()) val = args[arg_idx];
+                        else if (fp->declarator->initializer && fp->declarator->initializer->expr) {
+                            if (auto dv = eval_const(fp->declarator->initializer->expr, fscope)) val = *dv;
+                        }
+                        fscope.params[pname] = val;
+                        ++arg_idx;
+                    }
+                }
+            }
+        }
+        int steps = 0;
+        std::optional<int64_t> ret_val;
+        auto exec_stmt = [&](auto&& self, const SyntaxNode* item) -> ConstFlow {
+            if (!item || ++steps > 2048) return ConstFlow::Return;
+            switch (item->kind) {
+                case SyntaxKind::DataDeclaration: {
+                    const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
+                    for (const auto* d : dd->declarators) {
+                        int64_t init_v = 0;
+                        if (d->initializer && d->initializer->expr)
+                            if (auto v = eval_const(d->initializer->expr, fscope)) init_v = *v;
+                        fscope.params[std::string(d->name.value_text())] = init_v;
+                    }
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::ParameterDeclarationStatement: {
+                    const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(item);
+                    if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                        const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                        for (const auto* d : pd->declarators) {
+                            if (d->initializer && d->initializer->expr)
+                                if (auto v = eval_const(d->initializer->expr, fscope))
+                                    fscope.params[std::string(d->name.value_text())] = *v;
+                        }
+                    }
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::SequentialBlockStatement: {
+                    const auto* blk = static_cast<const BlockStatementSyntax*>(item);
+                    for (const auto* sub : blk->items) {
+                        ConstFlow fl = self(self, sub);
+                        if (fl != ConstFlow::Normal) return fl;
+                    }
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::ReturnStatement: {
+                    const auto* rs = static_cast<const ReturnStatementSyntax*>(item);
+                    if (rs->returnValue) ret_val = eval_const(rs->returnValue, fscope);
+                    else ret_val = fscope.params[fname];
+                    return ConstFlow::Return;
+                }
+                case SyntaxKind::JumpStatement: {
+                    const auto* js = static_cast<const JumpStatementSyntax*>(item);
+                    return js->breakOrContinue.kind == TokenKind::BreakKeyword ? ConstFlow::Break : ConstFlow::Continue;
+                }
+                case SyntaxKind::ExpressionStatement: {
+                    const auto* es = static_cast<const ExpressionStatementSyntax*>(item);
+                    const auto* e = es->expr;
+                    if (!e) return ConstFlow::Normal;
+                    if (e->kind == SyntaxKind::PostincrementExpression || e->kind == SyntaxKind::UnaryPreincrementExpression ||
+                        e->kind == SyntaxKind::PostdecrementExpression || e->kind == SyntaxKind::UnaryPredecrementExpression) {
+                        const ExpressionSyntax* opnd = (e->kind == SyntaxKind::PostincrementExpression || e->kind == SyntaxKind::PostdecrementExpression)
+                            ? static_cast<const PostfixUnaryExpressionSyntax*>(e)->operand
+                            : static_cast<const PrefixUnaryExpressionSyntax*>(e)->operand;
+                        if (opnd && opnd->kind == SyntaxKind::IdentifierName) {
+                            std::string nm(static_cast<const IdentifierNameSyntax*>(opnd)->identifier.value_text());
+                            int64_t delta = (e->kind == SyntaxKind::PostincrementExpression || e->kind == SyntaxKind::UnaryPreincrementExpression) ? 1 : -1;
+                            fscope.params[nm] = fscope.lookup_param(nm).value_or(0) + delta;
+                        }
+                        return ConstFlow::Normal;
+                    }
+                    if (e->kind == SyntaxKind::AssignmentExpression || compound_assign_op(e->kind) != 0) {
+                        const auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+                        if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
+                            std::string nm(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
+                            auto rv = eval_const(bin->right, fscope);
+                            if (rv) {
+                                int64_t lv = fscope.lookup_param(nm).value_or(0);
+                                int64_t nv = *rv;
+                                switch (e->kind) {
+                                    case SyntaxKind::AddAssignmentExpression: nv = lv + *rv; break;
+                                    case SyntaxKind::SubtractAssignmentExpression: nv = lv - *rv; break;
+                                    case SyntaxKind::MultiplyAssignmentExpression: nv = lv * *rv; break;
+                                    case SyntaxKind::DivideAssignmentExpression: nv = (*rv != 0) ? lv / *rv : 0; break;
+                                    case SyntaxKind::ModAssignmentExpression: nv = (*rv != 0) ? lv % *rv : 0; break;
+                                    case SyntaxKind::AndAssignmentExpression: nv = lv & *rv; break;
+                                    case SyntaxKind::OrAssignmentExpression: nv = lv | *rv; break;
+                                    case SyntaxKind::XorAssignmentExpression: nv = lv ^ *rv; break;
+                                    case SyntaxKind::LogicalLeftShiftAssignmentExpression:
+                                    case SyntaxKind::ArithmeticLeftShiftAssignmentExpression:
+                                        nv = (*rv >= 0 && *rv < 64) ? static_cast<int64_t>(static_cast<uint64_t>(lv) << *rv) : 0; break;
+                                    case SyntaxKind::LogicalRightShiftAssignmentExpression:
+                                        nv = (*rv >= 0 && *rv < 64) ? static_cast<int64_t>(static_cast<uint64_t>(lv) >> *rv) : 0; break;
+                                    case SyntaxKind::ArithmeticRightShiftAssignmentExpression:
+                                        nv = (*rv >= 0 && *rv < 64) ? (lv >> *rv) : 0; break;
+                                    default: break;
+                                }
+                                fscope.params[nm] = nv;
+                            }
+                        }
+                    }
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::ConditionalStatement: {
+                    const auto* cs = static_cast<const ConditionalStatementSyntax*>(item);
+                    auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr;
+                    auto cv = c0 ? eval_const(c0->expr, fscope) : std::nullopt;
+                    if (!cv) return ConstFlow::Normal;
+                    if (*cv != 0) return self(self, cs->statement);
+                    if (cs->elseClause && cs->elseClause->clause) return self(self, cs->elseClause->clause);
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::ForLoopStatement: {
+                    const auto* fl = static_cast<const ForLoopStatementSyntax*>(item);
+                    for (const auto* init_n : fl->initializers) {
+                        if (init_n->kind == SyntaxKind::ForVariableDeclaration) {
+                            const auto* fvd = static_cast<const ForVariableDeclarationSyntax*>(init_n);
+                            int64_t v = 0;
+                            if (fvd->declarator && fvd->declarator->initializer && fvd->declarator->initializer->expr)
+                                if (auto iv = eval_const(fvd->declarator->initializer->expr, fscope)) v = *iv;
+                            if (fvd->declarator) fscope.params[std::string(fvd->declarator->name.value_text())] = v;
+                        } else if (init_n->kind == SyntaxKind::AssignmentExpression) {
+                            const auto* bin = static_cast<const BinaryExpressionSyntax*>(init_n);
+                            if (bin->left && bin->left->kind == SyntaxKind::IdentifierName)
+                                if (auto iv = eval_const(bin->right, fscope))
+                                    fscope.params[std::string(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text())] = *iv;
+                        }
+                    }
+                    while (steps < 2048) {
+                        if (fl->stopExpr) {
+                            auto c = eval_const(fl->stopExpr, fscope);
+                            if (!c || *c == 0) break;
+                        }
+                        ConstFlow bf = self(self, fl->statement);
+                        if (bf == ConstFlow::Return) return ConstFlow::Return;
+                        if (bf == ConstFlow::Break) break;
+                        for (const auto* st : fl->steps) {
+                            if (st->kind == SyntaxKind::PostincrementExpression || st->kind == SyntaxKind::UnaryPreincrementExpression ||
+                                st->kind == SyntaxKind::PostdecrementExpression || st->kind == SyntaxKind::UnaryPredecrementExpression) {
+                                const ExpressionSyntax* opnd = (st->kind == SyntaxKind::PostincrementExpression || st->kind == SyntaxKind::PostdecrementExpression)
+                                    ? static_cast<const PostfixUnaryExpressionSyntax*>(st)->operand
+                                    : static_cast<const PrefixUnaryExpressionSyntax*>(st)->operand;
+                                if (opnd && opnd->kind == SyntaxKind::IdentifierName) {
+                                    std::string nm(static_cast<const IdentifierNameSyntax*>(opnd)->identifier.value_text());
+                                    int64_t delta = (st->kind == SyntaxKind::PostincrementExpression || st->kind == SyntaxKind::UnaryPreincrementExpression) ? 1 : -1;
+                                    fscope.params[nm] = fscope.lookup_param(nm).value_or(0) + delta;
+                                }
+                            } else if (st->kind == SyntaxKind::AssignmentExpression || compound_assign_op(st->kind) != 0) {
+                                const auto* bin = static_cast<const BinaryExpressionSyntax*>(st);
+                                if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
+                                    std::string nm(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
+                                    if (auto rv = eval_const(bin->right, fscope)) {
+                                        int64_t lv = fscope.lookup_param(nm).value_or(0);
+                                        if (st->kind == SyntaxKind::AddAssignmentExpression) fscope.params[nm] = lv + *rv;
+                                        else if (st->kind == SyntaxKind::SubtractAssignmentExpression) fscope.params[nm] = lv - *rv;
+                                        else fscope.params[nm] = *rv;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return ConstFlow::Normal;
+                }
+                case SyntaxKind::LoopStatement: {
+                    const auto* lp = static_cast<const LoopStatementSyntax*>(item);
+                    if (lp->repeatOrWhile.kind == TokenKind::WhileKeyword) {
+                        while (steps < 2048) {
+                            auto c = eval_const(lp->expr, fscope);
+                            if (!c || *c == 0) break;
+                            ConstFlow bf = self(self, lp->statement);
+                            if (bf == ConstFlow::Return) return ConstFlow::Return;
+                            if (bf == ConstFlow::Break) break;
+                        }
+                    } else if (auto cnt = eval_const(lp->expr, fscope)) {
+                        for (int64_t k = 0; k < *cnt && steps < 2048; ++k) {
+                            ConstFlow bf = self(self, lp->statement);
+                            if (bf == ConstFlow::Return) return ConstFlow::Return;
+                            if (bf == ConstFlow::Break) break;
+                        }
+                    }
+                    return ConstFlow::Normal;
+                }
+                default:
+                    return ConstFlow::Normal;
+            }
+        };
+        for (const auto* item : fd->items) {
+            if (exec_stmt(exec_stmt, item) == ConstFlow::Return) break;
+        }
+        return ret_val.has_value() ? ret_val : std::optional<int64_t>(fscope.params[fname]);
     }
 
     static std::optional<int64_t> parse_int_text(std::string_view sv) {
@@ -725,16 +1078,7 @@ private:
                 UhdmNode* ts = db_.create(UhdmObjectType::LogicTypespec);
                 ts->parent = owner;
                 ts->set_bool("VpiSigned", info.is_signed);
-                if (!imp->dimensions.empty()) {
-                    if (auto rng = eval_dim_range(imp->dimensions[0], scope)) {
-                        info.has_explicit_range = true;
-                        info.left = rng->first;
-                        info.right = rng->second;
-                        info.width = std::abs(rng->first - rng->second) + 1;
-                        ts->set_bool("VpiVector", true);
-                        ts->add_list_ref("Ranges", make_range(rng->first, rng->second, ts));
-                    }
-                }
+                apply_packed_dims(imp->dimensions, scope, ts, info);
                 info.typespec = ts;
                 info.var_kind = UhdmObjectType::LogicVar;
                 return info;
@@ -750,16 +1094,7 @@ private:
                 ts->parent = owner;
                 set_loc(ts, dt, sm);
                 ts->set_bool("VpiSigned", info.is_signed);
-                if (!it->dimensions.empty()) {
-                    if (auto rng = eval_dim_range(it->dimensions[0], scope)) {
-                        info.has_explicit_range = true;
-                        info.left = rng->first;
-                        info.right = rng->second;
-                        info.width = std::abs(rng->first - rng->second) + 1;
-                        ts->set_bool("VpiVector", true);
-                        ts->add_list_ref("Ranges", make_range(rng->first, rng->second, ts));
-                    }
-                }
+                apply_packed_dims(it->dimensions, scope, ts, info);
                 info.typespec = ts;
                 info.var_kind = is_bit ? UhdmObjectType::BitVar : UhdmObjectType::LogicVar;
                 return info;
@@ -842,12 +1177,7 @@ private:
                 }
                 ts->set_ref("Base_typespec", wrap_ref_typespec(base_ti.typespec, ts));
                 int64_t next_val = 0;
-                for (const auto* decl : en->members) {
-                    if (decl->initializer && decl->initializer->expr) {
-                        if (auto v = eval_const(decl->initializer->expr, scope))
-                            next_val = *v;
-                    }
-                    std::string ename(decl->name.value_text());
+                auto add_enum_const = [&](const std::string& ename, const DeclaratorSyntax* decl) {
                     UhdmNode* ec = db_.create(UhdmObjectType::EnumConst);
                     ec->parent = ts;
                     set_loc(ec, decl, sm);
@@ -858,6 +1188,27 @@ private:
                     ts->add_list_ref("Enum_consts", ec);
                     scope.enums[ename] = EnumConstInfo{ename, next_val, base_ti.width, ec};
                     ++next_val;
+                };
+                for (const auto* decl : en->members) {
+                    if (decl->initializer && decl->initializer->expr) {
+                        if (auto v = eval_const(decl->initializer->expr, scope))
+                            next_val = *v;
+                    }
+                    std::string base_name(decl->name.value_text());
+                    if (!decl->dimensions.empty()) {
+                        if (auto rng = eval_dim_range(decl->dimensions[0], scope)) {
+                            int64_t start_i = rng->first;
+                            int64_t end_i = rng->second;
+                            int64_t step = (start_i <= end_i) ? 1 : -1;
+                            int64_t count = 0;
+                            for (int64_t idx = start_i; count < 1024; idx += step, ++count) {
+                                add_enum_const(base_name + std::to_string(idx), decl);
+                                if (idx == end_i) break;
+                            }
+                            continue;
+                        }
+                    }
+                    add_enum_const(base_name, decl);
                 }
                 info.typespec = ts;
                 info.width = base_ti.width;
@@ -878,7 +1229,7 @@ private:
                         std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
                         std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
                         ScopeContext tmp;
-                        import_package_into(pn, tmp);
+                        import_package_into(pn, "*", tmp);
                         if (const auto* td = tmp.lookup_typedef(tn)) return *td;
                     }
                 }
@@ -897,6 +1248,61 @@ private:
         }
     }
 
+    void apply_packed_dims(SyntaxList<VariableDimensionSyntax> dimensions, const ScopeContext& scope,
+                           UhdmNode* ts, TypeInfo& info) {
+        if (dimensions.empty()) return;
+        std::vector<std::pair<int64_t, int64_t>> dims;
+        for (const auto* dim : dimensions) {
+            if (auto rng = eval_dim_range(dim, scope))
+                dims.push_back(*rng);
+        }
+        if (dims.empty()) return;
+        if (dims.size() == 1) {
+            info.has_explicit_range = true;
+            info.left = dims[0].first;
+            info.right = dims[0].second;
+            info.width = std::abs(dims[0].first - dims[0].second) + 1;
+            ts->set_bool("VpiVector", true);
+            ts->add_list_ref("Ranges", make_range(dims[0].first, dims[0].second, ts));
+        } else {
+            int64_t total_width = 1;
+            for (const auto& [l, r] : dims) total_width *= (std::abs(l - r) + 1);
+            info.has_explicit_range = true;
+            info.left = total_width - 1;
+            info.right = 0;
+            info.width = total_width;
+            info.packed_dims = std::move(dims);
+            ts->set_bool("VpiVector", true);
+            ts->add_list_ref("Ranges", make_range(total_width - 1, 0, ts));
+        }
+    }
+
+    std::optional<TypeInfo> try_resolve_type_expr(const ExpressionSyntax* expr, ScopeContext& scope,
+                                                  UhdmNode* owner, const text::SourceManager* sm) {
+        if (!expr) return std::nullopt;
+        if (expr->kind == SyntaxKind::IdentifierName) {
+            std::string nm(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+            if (const auto* td = scope.lookup_typedef(nm)) return *td;
+            return std::nullopt;
+        }
+        if (expr->kind == SyntaxKind::ScopedName) {
+            const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
+            if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                ScopeContext tmp;
+                import_package_into(pn, "*", tmp);
+                if (const auto* td = tmp.lookup_typedef(tn)) return *td;
+            }
+            return std::nullopt;
+        }
+        if (is_data_type_kind(expr->kind)) {
+            return resolve_data_type(static_cast<const DataTypeSyntax*>(expr), scope, owner, sm);
+        }
+        return std::nullopt;
+    }
+
     static std::string extract_name_text(const NameSyntax* name) {
         if (!name) return {};
         if (name->kind == SyntaxKind::IdentifierName)
@@ -912,10 +1318,14 @@ private:
     // Package Import
     // ------------------------------------------------------------------------
 
-    void import_package_into(const std::string& pkg_name, ScopeContext& target) {
+    void import_package_into(const std::string& pkg_name, const std::string& item_name, ScopeContext& target) {
         auto it = packages_.find(pkg_name);
         if (it == packages_.end()) return;
         const auto& def = it->second;
+        bool all = item_name.empty() || item_name == "*";
+        ScopeContext pkg_scope;
+        pkg_scope.scope_node = target.scope_node;
+        pkg_scope.parent = &root_scope_;
         for (const auto* m : def.syntax->members) {
             if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
                 const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
@@ -923,10 +1333,12 @@ private:
                     const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
                     for (const auto* d : pd->declarators) {
                         if (d->initializer && d->initializer->expr) {
-                            if (auto v = eval_const(d->initializer->expr, target)) {
+                            if (auto v = eval_const(d->initializer->expr, pkg_scope)) {
                                 std::string pname(d->name.value_text());
-                                target.params[pname] = *v;
+                                pkg_scope.params[pname] = *v;
                                 pkg_params_[pkg_name][pname] = *v;
+                                if (all || item_name == pname)
+                                    target.params[pname] = *v;
                             }
                         }
                     }
@@ -934,16 +1346,45 @@ private:
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
-                TypeInfo ti = resolve_data_type(td->type, target, target.scope_node, def.sm);
+                TypeInfo ti = resolve_data_type(td->type, pkg_scope, target.scope_node, def.sm);
                 if (ti.typespec) ti.typespec->set_string("VpiName", tname);
-                target.typedefs[tname] = ti;
+                pkg_scope.typedefs[tname] = ti;
+                if (all || item_name == tname)
+                    target.typedefs[tname] = ti;
+            } else if (m->kind == SyntaxKind::FunctionDeclaration) {
+                const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
+                std::string fname = extract_name_text(fd->prototype->name);
+                if (!fname.empty()) {
+                    pkg_scope.func_decls[fname] = fd;
+                    if (all || item_name == fname)
+                        target.func_decls[fname] = fd;
+                }
             }
+        }
+        for (const auto& [ename, einfo] : pkg_scope.enums) {
+            pkg_params_[pkg_name][ename] = einfo.value;
+            if (all || item_name == ename)
+                target.enums[ename] = einfo;
         }
     }
 
     // ------------------------------------------------------------------------
     // Module Elaboration
     // ------------------------------------------------------------------------
+
+    void emit_type_parameter(ScopeContext& scope, UhdmNode* owner, const TypeAssignmentSyntax* decl,
+                             const std::string& pname, const TypeInfo& ti, bool is_local,
+                             const text::SourceManager* sm) {
+        scope.typedefs[pname] = ti;
+        UhdmNode* tp = db_.create(UhdmObjectType::TypeParameter);
+        tp->parent = owner;
+        set_loc(tp, decl, sm);
+        tp->set_string("VpiName", pname);
+        tp->set_string("VpiFullName", scope.hier_path + "." + pname);
+        tp->set_bool("VpiLocalParam", is_local);
+        if (ti.typespec) tp->set_ref("Typespec", wrap_ref_typespec(ti.typespec, tp));
+        owner->add_list_ref("Parameters", tp);
+    }
 
     UhdmNode* elaborate_module(
         const ModuleDef& def,
@@ -953,7 +1394,9 @@ private:
         UhdmNode* parent_node,
         const std::unordered_map<std::string, int64_t>& named_overrides,
         const std::vector<int64_t>& ordered_overrides,
-        int32_t depth)
+        int32_t depth,
+        const std::unordered_map<std::string, TypeInfo>& named_type_overrides = {},
+        const std::vector<std::optional<TypeInfo>>& ordered_type_overrides = {})
     {
         if (depth > options_.max_depth) {
             errors_.push_back("module instantiation depth exceeded at " + hier_path);
@@ -980,58 +1423,16 @@ private:
         // 1. Package imports in module header
         for (const auto* imp : mod->header->imports) {
             for (const auto* item : imp->items)
-                import_package_into(std::string(item->package.value_text()), scope);
+                import_package_into(std::string(item->package.value_text()),
+                                    std::string(item->item.value_text()), scope);
         }
 
-        // 2. Header parameter port list
+        // 2. Header parameter port list (value + type parameters)
         size_t param_pos = 0;
         if (mod->header->parameters) {
             for (const auto* pbase : mod->header->parameters->declarations) {
-                if (pbase->kind != SyntaxKind::ParameterDeclaration) continue;
-                const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pbase);
-                bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
-                for (const auto* decl : pd->declarators) {
-                    std::string pname(decl->name.value_text());
-                    int64_t val = 0;
-                    bool overridden = false;
-                    if (!is_local) {
-                        if (auto it = named_overrides.find(pname); it != named_overrides.end()) {
-                            val = it->second;
-                            overridden = true;
-                        } else if (param_pos < ordered_overrides.size()) {
-                            val = ordered_overrides[param_pos];
-                            overridden = true;
-                        }
-                        ++param_pos;
-                    }
-                    if (!overridden && decl->initializer && decl->initializer->expr) {
-                        if (auto ev = eval_const(decl->initializer->expr, scope))
-                            val = *ev;
-                    }
-                    emit_parameter(scope, inst, pd->type, decl, pname, val, is_local, overridden, sm);
-                }
-            }
-        }
-
-        // 3. First pass on body members: imports, typedefs, parameters/localparams
-        for (const auto* m : mod->members) {
-            if (m->kind == SyntaxKind::PackageImportDeclaration) {
-                const auto* imp = static_cast<const PackageImportDeclarationSyntax*>(m);
-                for (const auto* item : imp->items)
-                    import_package_into(std::string(item->package.value_text()), scope);
-            } else if (m->kind == SyntaxKind::TypedefDeclaration) {
-                const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
-                std::string tname(td->name.value_text());
-                TypeInfo ti = resolve_data_type(td->type, scope, inst, sm);
-                if (ti.typespec) {
-                    ti.typespec->set_string("VpiName", tname);
-                    inst->add_list_ref("Typespecs", ti.typespec);
-                }
-                scope.typedefs[tname] = ti;
-            } else if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
-                const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
-                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
-                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                if (pbase->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pbase);
                     bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
                     for (const auto* decl : pd->declarators) {
                         std::string pname(decl->name.value_text());
@@ -1053,11 +1454,56 @@ private:
                         }
                         emit_parameter(scope, inst, pd->type, decl, pname, val, is_local, overridden, sm);
                     }
+                } else if (pbase->kind == SyntaxKind::TypeParameterDeclaration) {
+                    const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pbase);
+                    bool is_local = (tpd->keyword.kind == TokenKind::LocalParamKeyword);
+                    for (const auto* decl : tpd->declarators) {
+                        std::string pname(decl->name.value_text());
+                        TypeInfo ti;
+                        bool overridden = false;
+                        if (!is_local) {
+                            if (auto it = named_type_overrides.find(pname); it != named_type_overrides.end()) {
+                                ti = it->second;
+                                overridden = true;
+                            } else if (param_pos < ordered_type_overrides.size() && ordered_type_overrides[param_pos]) {
+                                ti = *ordered_type_overrides[param_pos];
+                                overridden = true;
+                            }
+                            ++param_pos;
+                        }
+                        if (!overridden && decl->assignment && decl->assignment->type) {
+                            ti = resolve_data_type(decl->assignment->type, scope, inst, sm);
+                        }
+                        emit_type_parameter(scope, inst, decl, pname, ti, is_local, sm);
+                    }
                 }
             }
         }
 
-        // 4. Ports (ANSI or Non-ANSI)
+        // 3a. Pre-register body imports, typedefs, and function ASTs (for constant function evaluation)
+        for (const auto* m : mod->members) {
+            if (m->kind == SyntaxKind::PackageImportDeclaration) {
+                const auto* imp = static_cast<const PackageImportDeclarationSyntax*>(m);
+                for (const auto* item : imp->items)
+                    import_package_into(std::string(item->package.value_text()),
+                                        std::string(item->item.value_text()), scope);
+            } else if (m->kind == SyntaxKind::TypedefDeclaration) {
+                const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
+                std::string tname(td->name.value_text());
+                TypeInfo ti = resolve_data_type(td->type, scope, inst, sm);
+                if (ti.typespec) {
+                    ti.typespec->set_string("VpiName", tname);
+                    inst->add_list_ref("Typespecs", ti.typespec);
+                }
+                scope.typedefs[tname] = ti;
+            } else if (m->kind == SyntaxKind::FunctionDeclaration) {
+                const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
+                std::string fname = extract_name_text(fd->prototype->name);
+                if (!fname.empty()) scope.func_decls[fname] = fd;
+            }
+        }
+
+        // 3b. Header Ports (ANSI ports elaborated BEFORE body localparams so $bits/$left/$size(port) work)
         std::vector<UhdmNode*> ordered_ports;
         std::unordered_map<std::string, UhdmNode*> port_map;
         if (mod->header->ports) {
@@ -1091,6 +1537,9 @@ private:
                     attach_attributes(sig, iap->attributes, scope, sm);
                     UhdmNode* port = create_port(inst, pname, cur_dir, sig, cur_ti, port_idx++, iap, sm);
                     attach_attributes(port, iap->attributes, scope, sm);
+                    if (iap->declarator->initializer && iap->declarator->initializer->expr) {
+                        port_defaults_[port] = {iap->declarator->initializer->expr, sm};
+                    }
                     ordered_ports.push_back(port);
                     port_map[pname] = port;
                 }
@@ -1116,10 +1565,60 @@ private:
             }
         }
 
-        // 5. Pass 2 on body members: port declarations, nets, variables, functions/tasks
+        // 5. Pass 2 on body members in source order: body parameters/localparams, port declarations, nets, variables, functions/tasks
         bool has_task_funcs = false;
         for (const auto* m : mod->members) {
             switch (m->kind) {
+                case SyntaxKind::ParameterDeclarationStatement: {
+                    const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
+                    if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                        const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                        bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
+                        for (const auto* decl : pd->declarators) {
+                            std::string pname(decl->name.value_text());
+                            int64_t val = 0;
+                            bool overridden = false;
+                            if (!is_local) {
+                                if (auto it = named_overrides.find(pname); it != named_overrides.end()) {
+                                    val = it->second;
+                                    overridden = true;
+                                } else if (param_pos < ordered_overrides.size()) {
+                                    val = ordered_overrides[param_pos];
+                                    overridden = true;
+                                }
+                                ++param_pos;
+                            }
+                            if (!overridden && decl->initializer && decl->initializer->expr) {
+                                if (auto ev = eval_const(decl->initializer->expr, scope))
+                                    val = *ev;
+                            }
+                            emit_parameter(scope, inst, pd->type, decl, pname, val, is_local, overridden, sm);
+                        }
+                    } else if (pds->parameter && pds->parameter->kind == SyntaxKind::TypeParameterDeclaration) {
+                        const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pds->parameter);
+                        bool is_local = (tpd->keyword.kind == TokenKind::LocalParamKeyword);
+                        for (const auto* decl : tpd->declarators) {
+                            std::string pname(decl->name.value_text());
+                            TypeInfo ti;
+                            bool overridden = false;
+                            if (!is_local) {
+                                if (auto it = named_type_overrides.find(pname); it != named_type_overrides.end()) {
+                                    ti = it->second;
+                                    overridden = true;
+                                } else if (param_pos < ordered_type_overrides.size() && ordered_type_overrides[param_pos]) {
+                                    ti = *ordered_type_overrides[param_pos];
+                                    overridden = true;
+                                }
+                                ++param_pos;
+                            }
+                            if (!overridden && decl->assignment && decl->assignment->type) {
+                                ti = resolve_data_type(decl->assignment->type, scope, inst, sm);
+                            }
+                            emit_type_parameter(scope, inst, decl, pname, ti, is_local, sm);
+                        }
+                    }
+                    break;
+                }
                 case SyntaxKind::PortDeclaration: {
                     const auto* pd = static_cast<const PortDeclarationSyntax*>(m);
                     int64_t dir = UhdmVpi::VpiInput;
@@ -1691,16 +2190,26 @@ private:
 
         std::unordered_map<std::string, int64_t> named_overrides;
         std::vector<int64_t> ordered_overrides;
+        std::unordered_map<std::string, TypeInfo> named_type_overrides;
+        std::vector<std::optional<TypeInfo>> ordered_type_overrides;
         if (hi->parameters) {
             for (const auto* pa : hi->parameters->parameters) {
                 if (pa->kind == SyntaxKind::NamedParamAssignment) {
                     const auto* npa = static_cast<const NamedParamAssignmentSyntax*>(pa);
+                    std::string pname(npa->name.value_text());
                     if (auto v = eval_const(npa->expr, parent))
-                        named_overrides[std::string(npa->name.value_text())] = *v;
+                        named_overrides[pname] = *v;
+                    else if (auto ti = try_resolve_type_expr(npa->expr, parent, parent_node, sm))
+                        named_type_overrides[pname] = *ti;
                 } else if (pa->kind == SyntaxKind::OrderedParamAssignment) {
                     const auto* opa = static_cast<const OrderedParamAssignmentSyntax*>(pa);
-                    if (auto v = eval_const(opa->expr, parent))
+                    if (auto v = eval_const(opa->expr, parent)) {
                         ordered_overrides.push_back(*v);
+                        ordered_type_overrides.push_back(std::nullopt);
+                    } else if (auto ti = try_resolve_type_expr(opa->expr, parent, parent_node, sm)) {
+                        ordered_overrides.push_back(0);
+                        ordered_type_overrides.push_back(*ti);
+                    }
                 }
             }
         }
@@ -1709,7 +2218,8 @@ private:
             std::string inst_name = inst_syn->decl ? std::string(inst_syn->decl->name.value_text()) : mod_type;
             std::string child_path = parent.hier_path + "." + inst_name;
             UhdmNode* child = elaborate_module(it->second, inst_name, child_path, /*is_top=*/false,
-                                               parent_node, named_overrides, ordered_overrides, depth + 1);
+                                               parent_node, named_overrides, ordered_overrides, depth + 1,
+                                               named_type_overrides, ordered_type_overrides);
             if (!child) continue;
             parent_node->add_list_ref("Modules", child);
 
@@ -1754,6 +2264,16 @@ private:
                                 port->set_ref("High_conn", make_ref_obj(pname, d, port));
                             }
                         }
+                    }
+                }
+            }
+
+            // IEEE 1800 §23.2.2.2: bind ANSI default value on unconnected input ports
+            for (auto* port : child_ports) {
+                if (port->one(UhdmVpi::VpiHighConn) == nullptr) {
+                    if (auto dit = port_defaults_.find(port); dit != port_defaults_.end()) {
+                        UhdmNode* hc = lower_expr(dit->second.first, parent, port, dit->second.second);
+                        port->set_ref("High_conn", hc);
                     }
                 }
             }
@@ -1841,7 +2361,7 @@ private:
                 if (auto rng = eval_dim_range(dim, scope))
                     eval_ranges.push_back(*rng);
             }
-            if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
+            if (!eval_ranges.empty()) {
                 ArrayDimInfo adi;
                 adi.dims.resize(eval_ranges.size());
                 int64_t stride = 1;
@@ -1853,11 +2373,13 @@ private:
                     stride *= len;
                 }
                 adi.total_depth = stride;
-                arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
+                if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
+                    arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
+                } else {
+                    for (const auto& rng : eval_ranges)
+                        arr->add_list_ref("Ranges", make_range(rng.first, rng.second, arr));
+                }
                 scope.array_dims[name] = std::move(adi);
-            } else {
-                for (const auto& rng : eval_ranges)
-                    arr->add_list_ref("Ranges", make_range(rng.first, rng.second, arr));
             }
             UhdmNode* elem = create_var_node(ti, name, arr, sm);
             set_loc(elem, decl, sm);
@@ -2065,8 +2587,26 @@ private:
                     set_loc(ci, item, sm);
                     if (item->kind == SyntaxKind::StandardCaseItem) {
                         const auto* sci = static_cast<const StandardCaseItemSyntax*>(item);
-                        for (const auto* e : sci->expressions)
-                            ci->add_list_ref("VpiExprs", lower_expr(e, scope, ci, sm));
+                        for (const auto* e : sci->expressions) {
+                            if (e->kind == SyntaxKind::ValueRangeExpression) {
+                                const auto* vre = static_cast<const ValueRangeExpressionSyntax*>(e);
+                                auto lv = eval_const(vre->left, scope);
+                                auto rv = eval_const(vre->right, scope);
+                                if (lv && rv && std::abs(*rv - *lv) <= 256) {
+                                    int64_t step = (*lv <= *rv) ? 1 : -1;
+                                    for (int64_t v = *lv; ; v += step) {
+                                        UhdmNode* c = make_uint_const(v, 32, v < 0);
+                                        c->parent = ci;
+                                        ci->add_list_ref("VpiExprs", c);
+                                        if (v == *rv) break;
+                                    }
+                                } else {
+                                    ci->add_list_ref("VpiExprs", lower_expr(vre->left, scope, ci, sm));
+                                }
+                            } else {
+                                ci->add_list_ref("VpiExprs", lower_expr(e, scope, ci, sm));
+                            }
+                        }
                         if (UhdmNode* st = lower_stmt(static_cast<const StatementSyntax*>(sci->clause), scope, ci, sm))
                             ci->set_ref("Stmt", st);
                     } else if (item->kind == SyntaxKind::DefaultCaseItem) {
@@ -2121,6 +2661,86 @@ private:
                     node->set_ref("VpiStmt", body);
                 return node;
             }
+            case SyntaxKind::ForeachLoopStatement: {
+                const auto* fe = static_cast<const ForeachLoopStatementSyntax*>(stmt);
+                if (!fe->loopList || fe->loopList->loopVariables.empty())
+                    return lower_stmt(fe->statement, scope, parent, sm);
+                std::string arr_name;
+                if (fe->loopList->arrayName && fe->loopList->arrayName->kind == SyntaxKind::IdentifierName)
+                    arr_name = std::string(static_cast<const IdentifierNameSyntax*>(fe->loopList->arrayName)->identifier.value_text());
+                int64_t left_b = 0, right_b = 0;
+                if (auto* ad = scope.lookup_array_dims(arr_name); ad && !ad->dims.empty()) {
+                    left_b = ad->dims[0].left;
+                    right_b = ad->dims[0].right;
+                } else if (auto* dt = scope.lookup_decl_type(arr_name)) {
+                    left_b = dt->has_explicit_range ? dt->left : (dt->width - 1);
+                    right_b = dt->has_explicit_range ? dt->right : 0;
+                }
+                std::string vname = extract_name_text(fe->loopList->loopVariables.first_node());
+                if (vname.empty()) vname = "_fe_i";
+                UhdmNode* node = db_.create(UhdmObjectType::ForStmt);
+                node->parent = parent;
+                set_loc(node, fe, sm);
+                ScopeContext loop_scope;
+                loop_scope.scope_node = node;
+                loop_scope.parent = &scope;
+                loop_scope.hier_path = scope.hier_path;
+                UhdmNode* mod_owner = node;
+                for (const ScopeContext* sc = &scope; sc; sc = sc->parent) {
+                    if (sc->scope_node && sc->scope_node->object_type() == UhdmObjectType::ModuleInst) {
+                        mod_owner = sc->scope_node;
+                        break;
+                    }
+                }
+                TypeInfo int_ti;
+                int_ti.width = 32;
+                int_ti.is_signed = true;
+                int_ti.is_two_state = true;
+                int_ti.var_kind = UhdmObjectType::IntVar;
+                int_ti.typespec = db_.create(UhdmObjectType::IntTypespec);
+                int_ti.typespec->parent = mod_owner;
+                int_ti.typespec->set_bool("VpiSigned", true);
+                UhdmNode* v = emit_signal_decl(loop_scope, mod_owner, vname, int_ti, false, nullptr, true, sm);
+
+                UhdmNode* init_a = db_.create(UhdmObjectType::Assignment);
+                init_a->parent = node;
+                init_a->set_bool("VpiBlocking", true);
+                init_a->set_ref("Lhs", make_ref_obj(vname, v, init_a));
+                UhdmNode* init_c = make_uint_const(left_b, 32, left_b < 0);
+                init_c->parent = init_a;
+                init_a->set_ref("Rhs", init_c);
+                node->add_list_ref("VpiForInitStmts", init_a);
+                node->set_ref("VpiForInitStmt", init_a);
+
+                bool asc = (left_b <= right_b);
+                UhdmNode* cond = db_.create(UhdmObjectType::Operation);
+                cond->parent = node;
+                cond->set_int("VpiOpType", asc ? UhdmVpi::VpiLeOp : UhdmVpi::VpiGeOp);
+                cond->add_list_ref("Operands", make_ref_obj(vname, v, cond));
+                UhdmNode* bound_c = make_uint_const(right_b, 32, right_b < 0);
+                bound_c->parent = cond;
+                cond->add_list_ref("Operands", bound_c);
+                node->set_ref("VpiCondition", cond);
+
+                UhdmNode* inc_a = db_.create(UhdmObjectType::Assignment);
+                inc_a->parent = node;
+                inc_a->set_bool("VpiBlocking", true);
+                inc_a->set_ref("Lhs", make_ref_obj(vname, v, inc_a));
+                UhdmNode* step_op = db_.create(UhdmObjectType::Operation);
+                step_op->parent = inc_a;
+                step_op->set_int("VpiOpType", asc ? UhdmVpi::VpiAddOp : UhdmVpi::VpiSubOp);
+                step_op->add_list_ref("Operands", make_ref_obj(vname, v, step_op));
+                UhdmNode* one_c = make_uint_const(1, 32, false);
+                one_c->parent = step_op;
+                step_op->add_list_ref("Operands", one_c);
+                inc_a->set_ref("Rhs", step_op);
+                node->add_list_ref("VpiForIncStmts", inc_a);
+                node->set_ref("VpiForIncStmt", inc_a);
+
+                if (UhdmNode* body = lower_stmt(fe->statement, loop_scope, node, sm))
+                    node->set_ref("VpiStmt", body);
+                return node;
+            }
             case SyntaxKind::LoopStatement: {
                 const auto* lp = static_cast<const LoopStatementSyntax*>(stmt);
                 UhdmNode* node = db_.create(lp->repeatOrWhile.kind == TokenKind::WhileKeyword
@@ -2130,6 +2750,60 @@ private:
                 node->set_ref("VpiCondition", lower_expr(lp->expr, scope, node, sm));
                 if (UhdmNode* body = lower_stmt(lp->statement, scope, node, sm))
                     node->set_ref("VpiStmt", body);
+                return node;
+            }
+            case SyntaxKind::DoWhileStatement: {
+                const auto* dw = static_cast<const DoWhileStatementSyntax*>(stmt);
+                UhdmNode* node = db_.create(UhdmObjectType::DoWhile);
+                node->parent = parent;
+                set_loc(node, dw, sm);
+                node->set_ref("VpiCondition", lower_expr(dw->expr, scope, node, sm));
+                if (UhdmNode* body = lower_stmt(dw->statement, scope, node, sm))
+                    node->set_ref("VpiStmt", body);
+                return node;
+            }
+            case SyntaxKind::ForeverStatement: {
+                const auto* fs = static_cast<const ForeverStatementSyntax*>(stmt);
+                UhdmNode* node = db_.create(UhdmObjectType::ForeverStmt);
+                node->parent = parent;
+                set_loc(node, fs, sm);
+                if (UhdmNode* body = lower_stmt(fs->statement, scope, node, sm))
+                    node->set_ref("VpiStmt", body);
+                return node;
+            }
+            case SyntaxKind::JumpStatement: {
+                const auto* js = static_cast<const JumpStatementSyntax*>(stmt);
+                UhdmNode* node = db_.create(js->breakOrContinue.kind == TokenKind::BreakKeyword
+                                            ? UhdmObjectType::BreakStmt : UhdmObjectType::ContinueStmt);
+                node->parent = parent;
+                set_loc(node, js, sm);
+                return node;
+            }
+            case SyntaxKind::ImmediateAssertStatement:
+            case SyntaxKind::ImmediateAssumeStatement:
+            case SyntaxKind::ImmediateCoverStatement: {
+                const auto* ia = static_cast<const ImmediateAssertionStatementSyntax*>(stmt);
+                UhdmObjectType ot = stmt->kind == SyntaxKind::ImmediateAssertStatement
+                    ? UhdmObjectType::ImmediateAssert
+                    : (stmt->kind == SyntaxKind::ImmediateAssumeStatement
+                        ? UhdmObjectType::ImmediateAssume
+                        : UhdmObjectType::ImmediateCover);
+                UhdmNode* node = db_.create(ot);
+                node->parent = parent;
+                set_loc(node, ia, sm);
+                if (ia->label && !ia->label->name.is_empty())
+                    node->set_string("VpiName", std::string(ia->label->name.value_text()));
+                attach_attributes(node, ia->attributes, scope, sm);
+                if (ia->expr && ia->expr->expression)
+                    node->set_ref("Expr", lower_expr(ia->expr->expression, scope, node, sm));
+                if (ia->action) {
+                    if (ia->action->statement && ia->action->statement->kind != SyntaxKind::EmptyStatement)
+                        if (UhdmNode* s = lower_stmt(ia->action->statement, scope, node, sm))
+                            node->set_ref("Stmt", s);
+                    if (ot != UhdmObjectType::ImmediateCover && ia->action->elseClause && ia->action->elseClause->clause)
+                        if (UhdmNode* es = lower_stmt(static_cast<const StatementSyntax*>(ia->action->elseClause->clause), scope, node, sm))
+                            node->set_ref("Else_stmt", es);
+                }
                 return node;
             }
             case SyntaxKind::ReturnStatement: {
@@ -2531,6 +3205,179 @@ private:
                 const auto* sce = static_cast<const SignedCastExpressionSyntax*>(expr);
                 return lower_expr(sce->inner ? sce->inner->expression : nullptr, scope, parent, sm);
             }
+            case SyntaxKind::InsideExpression: {
+                const auto* ie = static_cast<const InsideExpressionSyntax*>(expr);
+                UhdmNode* acc = nullptr;
+                if (ie->ranges) {
+                    for (const auto* item : ie->ranges->valueRanges) {
+                        UhdmNode* term = nullptr;
+                        if (item->kind == SyntaxKind::ValueRangeExpression) {
+                            const auto* vre = static_cast<const ValueRangeExpressionSyntax*>(item);
+                            UhdmNode* ge = db_.create(UhdmObjectType::Operation);
+                            ge->set_int("VpiOpType", UhdmVpi::VpiGeOp);
+                            ge->add_list_ref("Operands", lower_expr(ie->expr, scope, ge, sm));
+                            ge->add_list_ref("Operands", lower_expr(vre->left, scope, ge, sm));
+                            UhdmNode* le = db_.create(UhdmObjectType::Operation);
+                            le->set_int("VpiOpType", UhdmVpi::VpiLeOp);
+                            le->add_list_ref("Operands", lower_expr(ie->expr, scope, le, sm));
+                            le->add_list_ref("Operands", lower_expr(vre->right, scope, le, sm));
+                            term = db_.create(UhdmObjectType::Operation);
+                            term->set_int("VpiOpType", UhdmVpi::VpiLogAndOp);
+                            ge->parent = term;
+                            le->parent = term;
+                            term->add_list_ref("Operands", ge);
+                            term->add_list_ref("Operands", le);
+                        } else {
+                            term = db_.create(UhdmObjectType::Operation);
+                            term->set_int("VpiOpType", UhdmVpi::VpiWildEqOp);
+                            term->add_list_ref("Operands", lower_expr(ie->expr, scope, term, sm));
+                            term->add_list_ref("Operands", lower_expr(item, scope, term, sm));
+                        }
+                        if (!acc) {
+                            acc = term;
+                        } else {
+                            UhdmNode* or_op = db_.create(UhdmObjectType::Operation);
+                            or_op->set_int("VpiOpType", UhdmVpi::VpiLogOrOp);
+                            acc->parent = or_op;
+                            term->parent = or_op;
+                            or_op->add_list_ref("Operands", acc);
+                            or_op->add_list_ref("Operands", term);
+                            acc = or_op;
+                        }
+                    }
+                }
+                if (!acc) acc = make_uint_const(0, 1, false);
+                acc->parent = parent;
+                set_loc(acc, ie, sm);
+                return acc;
+            }
+            case SyntaxKind::AssignmentPatternExpression: {
+                const auto* ape = static_cast<const AssignmentPatternExpressionSyntax*>(expr);
+                if (!ape->pattern) return make_uint_const(0);
+                if (ape->pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
+                    const auto* sp = static_cast<const SimpleAssignmentPatternSyntax*>(ape->pattern);
+                    return lower_concat_list(sp->items, ape, scope, parent, sm);
+                }
+                if (ape->pattern->kind == SyntaxKind::ReplicatedAssignmentPattern) {
+                    const auto* rp = static_cast<const ReplicatedAssignmentPatternSyntax*>(ape->pattern);
+                    auto cnt_v = eval_const(rp->countExpr, scope);
+                    if (cnt_v && *cnt_v <= 0) {
+                        UhdmNode* z = make_uint_const(0, 0, false);
+                        z->parent = parent;
+                        set_loc(z, ape, sm);
+                        return z;
+                    }
+                    if (cnt_v && *cnt_v == 1)
+                        return lower_concat_list(rp->items, ape, scope, parent, sm);
+                    UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                    op->parent = parent;
+                    set_loc(op, ape, sm);
+                    op->set_int("VpiOpType", UhdmVpi::VpiMultiConcatOp);
+                    UhdmNode* cnt = cnt_v ? make_uint_const(*cnt_v) : lower_expr(rp->countExpr, scope, op, sm);
+                    cnt->parent = op;
+                    op->add_list_ref("Operands", cnt);
+                    op->add_list_ref("Operands", lower_concat_list(rp->items, ape, scope, op, sm));
+                    return op;
+                }
+                if (ape->pattern->kind == SyntaxKind::StructuredAssignmentPattern) {
+                    const auto* stp = static_cast<const StructuredAssignmentPatternSyntax*>(ape->pattern);
+                    const ExpressionSyntax* default_expr = nullptr;
+                    std::vector<std::pair<std::string, const ExpressionSyntax*>> named;
+                    for (const auto* item : stp->items) {
+                        if (!item || !item->expr) continue;
+                        if (item->key && item->key->kind == SyntaxKind::IdentifierName) {
+                            std::string k(static_cast<const IdentifierNameSyntax*>(item->key)->identifier.value_text());
+                            named.emplace_back(std::move(k), item->expr);
+                        } else {
+                            default_expr = item->expr;
+                        }
+                    }
+                    if (named.empty() && default_expr)
+                        return lower_expr(default_expr, scope, parent, sm);
+                    // Reorder named fields to match explicit struct type if provided
+                    std::vector<const ExpressionSyntax*> ordered;
+                    if (ape->type) {
+                        TypeInfo ti = resolve_data_type(ape->type, scope, parent, sm);
+                        if (ti.typespec && ti.typespec->object_type() == UhdmObjectType::StructTypespec) {
+                            for (auto* mem : ti.typespec->get_field_list("Members")) {
+                                const ExpressionSyntax* chosen = default_expr;
+                                for (const auto& [k, e] : named) {
+                                    if (k == mem->name()) { chosen = e; break; }
+                                }
+                                if (chosen) ordered.push_back(chosen);
+                            }
+                        }
+                    }
+                    if (ordered.empty()) {
+                        for (const auto& [_, e] : named) ordered.push_back(e);
+                    }
+                    if (ordered.size() == 1) return lower_expr(ordered[0], scope, parent, sm);
+                    UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                    op->parent = parent;
+                    set_loc(op, ape, sm);
+                    op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+                    for (const auto* e : ordered)
+                        op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
+                    return op;
+                }
+                return make_uint_const(0);
+            }
+            case SyntaxKind::StreamingConcatenationExpression: {
+                const auto* sce = static_cast<const StreamingConcatenationExpressionSyntax*>(expr);
+                bool is_reverse = (sce->operatorToken.raw_text == "<<");
+                std::vector<const ExpressionSyntax*> items;
+                for (const auto* se : sce->expressions) {
+                    if (se && se->expression) items.push_back(se->expression);
+                }
+                if (items.empty()) return make_uint_const(0, 0, false);
+                if (is_reverse && items.size() == 1) {
+                    int64_t slice_w = 1;
+                    if (sce->sliceSize) {
+                        if (auto sv = eval_const(sce->sliceSize, scope); sv && *sv > 0) slice_w = *sv;
+                        else if (auto bw = eval_bits_of_expr(sce->sliceSize, scope); bw && *bw > 0) slice_w = *bw;
+                    }
+                    if (auto total_w = eval_bits_of_expr(items[0], scope);
+                        total_w && *total_w > slice_w && (*total_w % slice_w == 0) && (*total_w / slice_w <= 64)) {
+                        int64_t n_slices = *total_w / slice_w;
+                        UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                        op->parent = parent;
+                        set_loc(op, sce, sm);
+                        op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+                        std::string bname;
+                        UhdmNode* bactual = nullptr;
+                        if (items[0]->kind == SyntaxKind::IdentifierName) {
+                            bname = std::string(static_cast<const IdentifierNameSyntax*>(items[0])->identifier.value_text());
+                            bactual = scope.lookup_decl(bname);
+                        }
+                        for (int64_t s = 0; s < n_slices; ++s) {
+                            int64_t lo = s * slice_w;
+                            int64_t hi = lo + slice_w - 1;
+                            UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
+                            ps->parent = op;
+                            set_loc(ps, sce, sm);
+                            ps->set_string("VpiName", bname);
+                            ps->set_ref("Actual_group", bactual ? bactual : lower_expr(items[0], scope, ps, sm));
+                            ps->set_bool("VpiConstantSelect", true);
+                            UhdmNode* lc = make_uint_const(hi);
+                            lc->parent = ps;
+                            UhdmNode* rc = make_uint_const(lo);
+                            rc->parent = ps;
+                            ps->set_ref("Left_range", lc);
+                            ps->set_ref("Right_range", rc);
+                            op->add_list_ref("Operands", ps);
+                        }
+                        return op;
+                    }
+                }
+                if (items.size() == 1) return lower_expr(items[0], scope, parent, sm);
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, sce, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+                for (const auto* e : items)
+                    op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
+                return op;
+            }
             default: {
                 if (int64_t uop = unary_vpi_op(expr->kind); uop != 0) {
                     const auto* u = static_cast<const PrefixUnaryExpressionSyntax*>(expr);
@@ -2756,27 +3603,91 @@ private:
                                       UhdmNode* parent, const text::SourceManager* sm) {
         size_t idx = 0;
         UhdmNode* res = base_actual;
-        if (options_.flatten_multidim_arrays && !base_name.empty()) {
-            if (const ArrayDimInfo* adi = scope.lookup_array_dims(base_name)) {
-                size_t nd = adi->dims.size();
-                if (nd >= 2 && sels.size() >= nd) {
-                    bool all_bit = true;
-                    for (size_t i = 0; i < nd; ++i) {
-                        if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
-                            all_bit = false;
-                            break;
+        if (!base_name.empty()) {
+            if (options_.flatten_multidim_arrays) {
+                if (const ArrayDimInfo* adi = scope.lookup_array_dims(base_name)) {
+                    size_t nd = adi->dims.size();
+                    if (nd >= 2 && sels.size() >= nd) {
+                        bool all_bit = true;
+                        for (size_t i = 0; i < nd; ++i) {
+                            if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
+                                all_bit = false;
+                                break;
+                            }
+                        }
+                        if (all_bit) {
+                            UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
+                            node->parent = parent;
+                            set_loc(node, loc_syn, sm);
+                            node->set_string("VpiName", base_name);
+                            node->set_ref("Actual_group", base_actual);
+                            UhdmNode* flat_idx = lower_flattened_array_index(*adi, sels.first(nd), scope, node, sm);
+                            node->set_ref("VpiIndex", flat_idx);
+                            res = node;
+                            idx = nd;
                         }
                     }
-                    if (all_bit) {
-                        UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
-                        node->parent = parent;
-                        set_loc(node, loc_syn, sm);
-                        node->set_string("VpiName", base_name);
-                        node->set_ref("Actual_group", base_actual);
-                        UhdmNode* flat_idx = lower_flattened_array_index(*adi, sels.first(nd), scope, node, sm);
-                        node->set_ref("VpiIndex", flat_idx);
-                        res = node;
-                        idx = nd;
+                }
+            }
+            // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16])
+            if (idx == 0 && !sels.empty() && sels[0] && sels[0]->selector &&
+                sels[0]->selector->kind == SyntaxKind::BitSelect) {
+                if (const TypeInfo* dt = scope.lookup_decl_type(base_name); dt && dt->packed_dims.size() >= 2) {
+                    int64_t elem_w = 1;
+                    for (size_t d = 1; d < dt->packed_dims.size(); ++d)
+                        elem_w *= (std::abs(dt->packed_dims[d].first - dt->packed_dims[d].second) + 1);
+                    int64_t low0 = std::min(dt->packed_dims[0].first, dt->packed_dims[0].second);
+                    const auto* bs0 = static_cast<const BitSelectSyntax*>(sels[0]->selector);
+                    if (auto iv = eval_const(bs0->expr, scope)) {
+                        int64_t lo = (*iv - low0) * elem_w;
+                        int64_t hi = lo + elem_w - 1;
+                        UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
+                        ps->parent = parent;
+                        set_loc(ps, loc_syn, sm);
+                        ps->set_string("VpiName", base_name);
+                        ps->set_ref("Actual_group", base_actual);
+                        ps->set_bool("VpiConstantSelect", true);
+                        UhdmNode* lc = make_uint_const(hi);
+                        lc->parent = ps;
+                        UhdmNode* rc = make_uint_const(lo);
+                        rc->parent = ps;
+                        ps->set_ref("Left_range", lc);
+                        ps->set_ref("Right_range", rc);
+                        res = ps;
+                        idx = 1;
+                    } else {
+                        UhdmNode* ips = db_.create(UhdmObjectType::IndexedPartSelect);
+                        ips->parent = parent;
+                        set_loc(ips, loc_syn, sm);
+                        ips->set_string("VpiName", base_name);
+                        ips->set_ref("Actual_group", base_actual);
+                        ips->set_int("VpiIndexedPartSelectType", UhdmVpi::VpiPosIndexed);
+                        UhdmNode* idx_expr = lower_expr(bs0->expr, scope, ips, sm);
+                        if (low0 != 0) {
+                            UhdmNode* sub = db_.create(UhdmObjectType::Operation);
+                            sub->parent = ips;
+                            sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                            idx_expr->parent = sub;
+                            sub->add_list_ref("Operands", idx_expr);
+                            UhdmNode* lc = make_uint_const(low0);
+                            lc->parent = sub;
+                            sub->add_list_ref("Operands", lc);
+                            idx_expr = sub;
+                        }
+                        UhdmNode* mul = db_.create(UhdmObjectType::Operation);
+                        mul->parent = ips;
+                        mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
+                        idx_expr->parent = mul;
+                        mul->add_list_ref("Operands", idx_expr);
+                        UhdmNode* ew = make_uint_const(elem_w);
+                        ew->parent = mul;
+                        mul->add_list_ref("Operands", ew);
+                        ips->set_ref("Base_expr", mul);
+                        UhdmNode* wc = make_uint_const(elem_w);
+                        wc->parent = ips;
+                        ips->set_ref("Width_expr", wc);
+                        res = ips;
+                        idx = 1;
                     }
                 }
             }
@@ -2990,6 +3901,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> pkg_params_;
     std::vector<PendingNetInit> pending_net_inits_;
     std::vector<BindEntry> bind_entries_;
+    std::unordered_map<UhdmNode*, std::pair<const ExpressionSyntax*, const text::SourceManager*>> port_defaults_;
     ScopeContext root_scope_;
     uint64_t gen_counter_ = 0;
 };

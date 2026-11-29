@@ -28,7 +28,7 @@ velosim-frontend/
 - **Clean-Room Elaborated UHDM & Cap'n Proto `.uhdm` Codec**:
   - Zero-dependency Cap'n Proto packed stream (`0x00`/`0xFF`/bitmap packing), multi-segment reader, and single-segment writer wire-compatible with `chipsalliance/UHDM` (pinned `7c42de40`) and `VeloSim.Uhdm` (`UhdmDatabase.Load`, `UhdmInspector`, `UhdmNormalizer`, `UhdmRtlLowerer`).
   - Full 231-class / 208-factory in-memory `UhdmDatabase` & `UhdmNode` with VPI-compatible traversal (`one`, `many`, `get_int`, `get_bool`, `get_string`).
-  - Elaborator (`UhdmElaborator`) performing module hierarchy unrolling, **single-unit multi-file compilation (`--single-unit`)** for cross-file macro sharing (e.g., OpenTitan `prim_assert.sv`), **top-module parameter overrides (`-G`/`--param NAME=VAL`)**, **auto-elaboration of portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (`*_bind_fpv`) alongside `--top`**, **flattening of multi-dimensional unpacked arrays into 1D memories with linearized indexing**, **native Yosys `always @($global_clock)` support** (synthesizing a deduplicated `(* gclk *) logic __vf_gbl_clk`), constant evaluation (including `$clog2`/`$bits`, IEEE 1800 Power `**` folding, dynamic `2 ** x -> 1 << x` lowering, and constant `if`-branch short-circuiting), safe zero-width/zero-count concat & replicate (`{0{...}}`), `generate` `for`/`if`/`case` expansion, package & compilation-unit `typedef` resolution (packed structs/unions/enums, unpacked arrays/memories), port binding, continuous assigns, procedural blocks (`always_ff`/`always_comb`/`always_latch`/`initial`/`final`), IEEE 1800 qualifiers & attributes (`unique`/`priority`/`(* full_case *)`/`(* parallel_case *)`/`(* gclk *)`/`(* anyconst *)`/`(* anyseq *)` on modules, statements, ports, nets, and variables), functions/tasks, and expressions — verified end-to-end against `VeloSim`'s RTL lowerer with **100% identical lowered RTL across C++23, Rust, and C#** (and bit-for-bit identical `.uhdm` archives between C++23 and C#).
+  - Elaborator (`UhdmElaborator`) performing module hierarchy unrolling, **single-unit multi-file compilation (`--single-unit`)** for cross-file macro sharing (e.g., OpenTitan `prim_assert.sv`), **top-module parameter overrides (`-G`/`--param NAME=VAL`)**, **IEEE 1800 `parameter type` & type parameter overrides**, **auto-elaboration of portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (`*_bind_fpv`) alongside `--top`**, **flattening of multi-dimensional unpacked arrays into 1D memories with linearized indexing**, **multi-dimensional packed arrays with constant & dynamic slice lowering (`logic [3:0][7:0]`)**, **native Yosys `always @($global_clock)` support** (synthesizing a deduplicated `(* gclk *) logic __vf_gbl_clk`), constant evaluation (including `$clog2`, `$bits`, `$left`/`$right`/`$high`/`$low`/`$size`/`$increment`, `$signed`/`$unsigned`, `$countones`/`$onehot`/`$onehot0`, bounded IEEE 1800 §13.4 constant function evaluation, Power `**` folding, dynamic `2 ** x -> 1 << x` lowering, and constant `if`-branch short-circuiting), safe zero-width/zero-count concat & replicate (`{0{...}}`), `generate` `for`/`if`/`case` expansion, package wildcard & selective imports (`import pkg::SYM;`), enum name ranges (`RUN[3] = 2`), compilation-unit `typedef` resolution (packed structs/unions/enums, unpacked arrays/memories), ANSI port default value binding, `inside` / `case (...) inside` lowering, packed & field-reordered assignment patterns (`s_t'{...}`), streaming concatenation (`{>> ...}` / `{<< N {...}}`), continuous assigns, procedural blocks (`always_ff`/`always_comb`/`always_latch`/`initial`/`final`), loops & control flow (`for`/`foreach`/`while`/`do..while`/`repeat`/`forever`/`break`/`continue`/`return`), immediate assertions (`assert`/`assume`/`cover`), IEEE 1800 qualifiers & attributes (`unique`/`priority`/`(* full_case *)`/`(* parallel_case *)`/`(* gclk *)`/`(* anyconst *)`/`(* anyseq *)` on modules, statements, ports, nets, and variables), functions/tasks, and expressions — verified end-to-end against `VeloSim`'s RTL lowerer with **100% identical lowered RTL across C++23, Rust, and C#** (and bit-for-bit identical `.uhdm` archives between C++23 and C#).
 
 ---
 
@@ -44,7 +44,7 @@ Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no Cap'
 cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build
 
-# Run all 55 unit, UHDM, and live differential CST JSON parity tests
+# Run all 59 unit, UHDM, IEEE 1800 compliance, and live differential CST JSON parity tests
 ctest --test-dir cpp/build --output-on-failure
 
 # Parse and emit CST JSON
@@ -67,7 +67,7 @@ Zero external crate dependencies.
 ```bash
 cd rust
 
-# Run all 55 unit, UHDM, and differential CST tests
+# Run all 59 unit, UHDM, IEEE 1800 compliance, and differential CST tests
 cargo test
 
 # Build release CLI (thin LTO)
@@ -101,7 +101,7 @@ cd csharp
 # Build library, CLI, and test runner
 dotnet build -c Release Slang.slnx
 
-# Run all 56 unit, C# 15 feature, UHDM, and differential CST tests
+# Run all 60 unit, C# 15 feature, UHDM, IEEE 1800 compliance, and differential CST tests
 dotnet run -c Release --project tests/Slang.Tests/Slang.Tests.csproj
 
 # Run CLI (JIT) — CST JSON or VeloSim-compatible .uhdm

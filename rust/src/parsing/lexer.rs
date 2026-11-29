@@ -1138,7 +1138,18 @@ impl<'a> Lexer<'a> {
         let mut triple_quoted = false;
         if self.peek(0) == b'"' && self.peek(1) == b'"' {
             if self.options.language_version < LanguageVersion::V1800_2023 {
-                self.add_diag(DiagCode::WrongLanguageVersion, self.mark_pos);
+                let ver = if self.options.language_version == LanguageVersion::V1364_2005 {
+                    "1364-2005"
+                } else {
+                    "1800-2017"
+                };
+                self.diagnostics
+                    .add(
+                        DiagCode::WrongLanguageVersion,
+                        SourceLocation::new(self.buffer_id, self.mark_pos),
+                    )
+                    .args
+                    .push(ver.into());
             }
             triple_quoted = true;
             self.advance(2);

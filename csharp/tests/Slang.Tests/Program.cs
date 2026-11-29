@@ -1491,5 +1491,245 @@ RunTest("uhdm_const_if_shortcircuit_pow2_shift_and_param_override", () =>
     AssertEq(ops[1].Name, "sh");
 });
 
+RunTest("uhdm_type_params_and_multidim_packed", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic [7:0] a;
+            logic [7:0] b;
+        } pair_t;
+
+        module sub #(parameter type T = logic [7:0]) (
+            input  T x,
+            output logic [$bits(T)-1:0] y
+        );
+            assign y = x;
+        endmodule
+
+        module top (
+            input  logic [3:0][7:0] p,
+            input  pair_t in_pair,
+            output logic [7:0] byte2,
+            output logic [15:0] out_pair
+        );
+            assign byte2 = p[2];
+            sub #(.T(pair_t)) u0 (.x(in_pair), .y(out_pair));
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundP = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "p")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 32L);
+            foundP = true;
+        }
+    }
+    AssertTrue(foundP, "expected 32-bit flattened multi-dim packed p");
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 1);
+    var rhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhs?.ObjectType, UhdmObjectType.PartSelect);
+    AssertEq(rhs?.GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:23");
+    AssertEq(rhs?.GetFieldRef("Right_range")?.GetFieldString("VpiValue"), "UINT:16");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.TypeParameter).Count >= 1, "expected TypeParameter node");
+    var mods = top.Many(UhdmVpi.VpiModule);
+    AssertEq(mods.Count, 1);
+    bool foundSubY = false;
+    foreach (var v in mods[0].Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "y")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L);
+            foundSubY = true;
+        }
+    }
+    AssertTrue(foundSubY, "expected 16-bit $bits(T) output y in child instance");
+});
+
+RunTest("uhdm_sys_query_funcs_const_func_and_enum_ranges", () =>
+{
+    var tree = ParseOk("""
+        package audit_pkg;
+            localparam int PW = 6;
+            typedef enum logic [2:0] { IDLE = 0, RUN[3] = 2 } state_t;
+            function automatic int add1(input int v);
+                return v + 1;
+            endfunction
+        endpackage
+
+        module top (
+            input  logic [7:0] bus,
+            output logic [7:0] out_v
+        );
+            import audit_pkg::PW;
+            import audit_pkg::RUN2;
+            function automatic int double_it(input int v);
+                return v * 2;
+            endfunction
+            localparam int L = $left(bus);
+            localparam int R = $right(bus);
+            localparam int S = $size(bus);
+            localparam int B = $bits(bus);
+            localparam int C = $countones(8'b10110010);
+            localparam int O = $onehot(4'b0100);
+            localparam int E = RUN2;
+            localparam int F1 = double_it(PW);
+            localparam int F2 = audit_pkg::add1(PW);
+            assign out_v = bus;
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var pvals = new Dictionary<string, string>();
+    foreach (var p in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        var lhs = p.GetFieldRef("Lhs");
+        var rhs = p.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null)
+            pvals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(pvals["L"], "INT:7");
+    AssertEq(pvals["R"], "INT:0");
+    AssertEq(pvals["S"], "INT:8");
+    AssertEq(pvals["B"], "INT:8");
+    AssertEq(pvals["C"], "INT:4");
+    AssertEq(pvals["O"], "INT:1");
+    AssertEq(pvals["E"], "INT:4");
+    AssertEq(pvals["F1"], "INT:12");
+    AssertEq(pvals["F2"], "INT:7");
+});
+
+RunTest("uhdm_inside_assign_pattern_streaming_and_port_defaults", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic [7:0] hi;
+            logic [7:0] lo;
+        } s_t;
+
+        module sub_def (
+            input  logic [7:0] a = 8'hAA,
+            output logic [7:0] y
+        );
+            assign y = a;
+        endmodule
+
+        module top (
+            input  logic [3:0]  a,
+            input  logic [7:0]  b,
+            input  logic [31:0] x,
+            output logic        in_hit,
+            output logic [3:0]  ci_out,
+            output s_t          st_out,
+            output logic [31:0] rev_out,
+            output logic [7:0]  def_out
+        );
+            assign in_hit = a inside {4'd0, [4'd4:4'd7], 4'd9};
+            always_comb begin
+                case (a) inside
+                    [4'd2:4'd4]: ci_out = 4'd1;
+                    default:     ci_out = 4'd0;
+                endcase
+            end
+            assign st_out = s_t'{lo: 8'h5A, hi: b};
+            assign rev_out = {<< 8 {x}};
+            sub_def u_def (.y(def_out));
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 3);
+    AssertEq(cas[0].GetFieldRef("Rhs")?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiLogOrOp);
+    var stRhs = cas[1].GetFieldRef("Rhs")!;
+    AssertEq(stRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var stOps = stRhs.Many(UhdmVpi.VpiOperand);
+    AssertEq(stOps.Count, 2);
+    AssertEq(stOps[0].Name, "b");
+    AssertEq(stOps[1].GetFieldString("VpiValue"), "HEX:5a");
+    var revRhs = cas[2].GetFieldRef("Rhs")!;
+    AssertEq(revRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var revOps = revRhs.Many(UhdmVpi.VpiOperand);
+    AssertEq(revOps.Count, 4);
+    AssertEq(revOps[0].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:7");
+    AssertEq(revOps[3].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
+    var citems = reloaded.GetFactory(UhdmObjectType.CaseItem);
+    AssertTrue(citems.Count >= 1, "expected CaseItem");
+    AssertEq(citems[0].Many(UhdmVpi.VpiExpr).Count, 3);
+    var subMods = top.Many(UhdmVpi.VpiModule);
+    AssertEq(subMods.Count, 1);
+    bool boundDefault = false;
+    foreach (var p in subMods[0].Many(UhdmVpi.VpiPort))
+    {
+        if (p.Name == "a")
+        {
+            var hc = p.GetFieldRef("High_conn");
+            AssertTrue(hc is not null, "expected High_conn default for unconnected port a");
+            AssertEq(hc!.GetFieldString("VpiValue"), "HEX:aa");
+            boundDefault = true;
+        }
+    }
+    AssertTrue(boundDefault, "expected port a with bound default");
+});
+
+RunTest("uhdm_foreach_do_while_immediate_assert_and_sv2023_diag", () =>
+{
+    var tree = ParseOk("""
+        module top (
+            input  logic [7:0] a,
+            output logic [7:0] sum
+        );
+            logic [7:0] arr [0:3];
+            localparam int ARR_SZ = $size(arr);
+            localparam int ARR_BITS = $bits(arr);
+            always_comb begin
+                sum = 8'd0;
+                foreach (arr[i]) begin
+                    arr[i] = a + i[7:0];
+                    sum = sum + arr[i];
+                end
+                do begin
+                    if (a == 8'd0) break;
+                    if (a == 8'd1) continue;
+                    sum = sum + 8'd1;
+                end while (1'b0);
+                p_nz: assert (a != 8'hFF);
+                assume (a != 8'hFE);
+                cover (a == 8'h00);
+            end
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.ForStmt).Count >= 1, "expected foreach->ForStmt");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.DoWhile).Count >= 1, "expected DoWhile");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.BreakStmt).Count >= 1, "expected BreakStmt");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.ContinueStmt).Count >= 1, "expected ContinueStmt");
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateAssert).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateAssume).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateCover).Count, 1);
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var pvals = new Dictionary<string, string>();
+    foreach (var p in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        var lhs = p.GetFieldRef("Lhs");
+        var rhs = p.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null)
+            pvals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(pvals["ARR_SZ"], "INT:4");
+    AssertEq(pvals["ARR_BITS"], "INT:32");
+
+    var bad = SyntaxTree.FromText("module m; localparam string S = \"\"\"hi\"\"\"; endmodule");
+    string diagStr = bad.FormatDiagnostics();
+    AssertTrue(diagStr.Contains("version 1800-2017"), $"expected version 1800-2017 in diag, got: {diagStr}");
+    AssertTrue(!diagStr.Contains("{}"), $"unexpected unformatted placeholder in diag: {diagStr}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
