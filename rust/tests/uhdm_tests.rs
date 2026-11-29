@@ -872,3 +872,122 @@ endmodule
         "unexpected unformatted placeholder in diag: {diag_str}"
     );
 }
+
+#[test]
+fn uhdm_const_user_func_folding_and_lfsr_matrix() {
+    let tree = parse_ok(
+        r#"module mini_lfsr #(
+    parameter LFSR_WIDTH = 32,
+    parameter LFSR_POLY = 32'h04c11db7,
+    parameter LFSR_CONFIG = "GALOIS",
+    parameter DATA_WIDTH = 64,
+    parameter STYLE = "AUTO"
+) (
+    input  wire [7:0] dyn_in,
+    output wire [7:0] dyn_out,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m0,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m1,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m2,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m3
+);
+    localparam STYLE_INT = (STYLE == "AUTO") ? "REDUCTION" : STYLE;
+
+    function [LFSR_WIDTH+DATA_WIDTH-1:0] lfsr_mask(input [31:0] index);
+        reg [LFSR_WIDTH-1:0] lfsr_mask_state [LFSR_WIDTH-1:0];
+        reg [DATA_WIDTH-1:0] lfsr_mask_data [LFSR_WIDTH-1:0];
+        reg [LFSR_WIDTH-1:0] state_val;
+        reg [DATA_WIDTH-1:0] data_val;
+        reg [DATA_WIDTH-1:0] data_mask;
+        integer i, j;
+        begin
+            for (i = 0; i < LFSR_WIDTH; i = i + 1) begin
+                lfsr_mask_state[i] = 0;
+                lfsr_mask_state[i][i] = 1'b1;
+                lfsr_mask_data[i] = 0;
+            end
+            for (data_mask = {1'b1, {DATA_WIDTH-1{1'b0}}}; data_mask != 0; data_mask = data_mask >> 1) begin
+                if (LFSR_CONFIG == "GALOIS") begin
+                    state_val = lfsr_mask_state[LFSR_WIDTH-1];
+                    data_val = lfsr_mask_data[LFSR_WIDTH-1] ^ data_mask;
+                    for (j = LFSR_WIDTH-1; j > 0; j = j - 1) begin
+                        if (LFSR_POLY & (1 << j)) begin
+                            lfsr_mask_state[j] = lfsr_mask_state[j-1] ^ state_val;
+                            lfsr_mask_data[j] = lfsr_mask_data[j-1] ^ data_val;
+                        end else begin
+                            lfsr_mask_state[j] = lfsr_mask_state[j-1];
+                            lfsr_mask_data[j] = lfsr_mask_data[j-1];
+                        end
+                    end
+                    lfsr_mask_state[0] = state_val;
+                    lfsr_mask_data[0] = data_val;
+                end
+            end
+            lfsr_mask = {lfsr_mask_data[index], lfsr_mask_state[index]};
+        end
+    endfunction
+
+    function [7:0] add1(input [7:0] x);
+        add1 = x + 8'd1;
+    endfunction
+
+    assign dyn_out = add1(dyn_in);
+
+    wire [LFSR_WIDTH+DATA_WIDTH-1:0] masks [0:3];
+    genvar n;
+    generate
+        if (STYLE_INT == "REDUCTION") begin : gen_red
+            for (n = 0; n < 4; n = n + 1) begin : loop_n
+                wire [LFSR_WIDTH+DATA_WIDTH-1:0] mask = lfsr_mask(n);
+                assign masks[n] = mask;
+            end
+        end
+    endgenerate
+
+    assign m0 = masks[0];
+    assign m1 = masks[1];
+    assign m2 = masks[2];
+    assign m3 = masks[3];
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "mini_lfsr".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+
+    let calls: Vec<_> = reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::FuncCall)
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].get_string(VPI_NAME), Some("add1"));
+
+    let mut folded_hex = Vec::new();
+    for ca in reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::ContAssign)
+    {
+        if let (Some(lid), Some(rid)) = (ca.get_ref_field("Lhs"), ca.get_ref_field("Rhs")) {
+            let lhs = reloaded.node(lid);
+            let rhs = reloaded.node(rid);
+            if lhs.get_string(VPI_NAME) == Some("mask")
+                && rhs.object_type() == UhdmObjectType::Constant
+            {
+                assert_eq!(rhs.get_int_field("VpiSize"), Some(96));
+                assert_eq!(rhs.get_int_field("VpiConstType"), Some(VPI_HEX_CONST as i64));
+                folded_hex.push(rhs.get_string_field("VpiValue").unwrap_or("").to_string());
+            }
+        }
+    }
+    assert_eq!(
+        folded_hex,
+        vec![
+            "HEX:b4e5b025f7011641b4e5b025",
+            "HEX:dd2ed06e19033ac3dd2ed06e",
+            "HEX:eb810f9c50763c70eb810f9",
+            "HEX:1d7021f38a0ec78e1d7021f3",
+        ]
+    );
+}

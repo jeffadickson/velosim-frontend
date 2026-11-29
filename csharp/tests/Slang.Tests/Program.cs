@@ -1731,5 +1731,107 @@ RunTest("uhdm_foreach_do_while_immediate_assert_and_sv2023_diag", () =>
     AssertTrue(!diagStr.Contains("{}"), $"unexpected unformatted placeholder in diag: {diagStr}");
 });
 
+RunTest("uhdm_const_user_func_folding_and_lfsr_matrix", () =>
+{
+    var tree = ParseOk("""
+        module mini_lfsr #(
+            parameter LFSR_WIDTH = 32,
+            parameter LFSR_POLY = 32'h04c11db7,
+            parameter LFSR_CONFIG = "GALOIS",
+            parameter DATA_WIDTH = 64,
+            parameter STYLE = "AUTO"
+        ) (
+            input  wire [7:0] dyn_in,
+            output wire [7:0] dyn_out,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m0,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m1,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m2,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m3
+        );
+            localparam STYLE_INT = (STYLE == "AUTO") ? "REDUCTION" : STYLE;
+
+            function [LFSR_WIDTH+DATA_WIDTH-1:0] lfsr_mask(input [31:0] index);
+                reg [LFSR_WIDTH-1:0] lfsr_mask_state [LFSR_WIDTH-1:0];
+                reg [DATA_WIDTH-1:0] lfsr_mask_data [LFSR_WIDTH-1:0];
+                reg [LFSR_WIDTH-1:0] state_val;
+                reg [DATA_WIDTH-1:0] data_val;
+                reg [DATA_WIDTH-1:0] data_mask;
+                integer i, j;
+                begin
+                    for (i = 0; i < LFSR_WIDTH; i = i + 1) begin
+                        lfsr_mask_state[i] = 0;
+                        lfsr_mask_state[i][i] = 1'b1;
+                        lfsr_mask_data[i] = 0;
+                    end
+                    for (data_mask = {1'b1, {DATA_WIDTH-1{1'b0}}}; data_mask != 0; data_mask = data_mask >> 1) begin
+                        if (LFSR_CONFIG == "GALOIS") begin
+                            state_val = lfsr_mask_state[LFSR_WIDTH-1];
+                            data_val = lfsr_mask_data[LFSR_WIDTH-1] ^ data_mask;
+                            for (j = LFSR_WIDTH-1; j > 0; j = j - 1) begin
+                                if (LFSR_POLY & (1 << j)) begin
+                                    lfsr_mask_state[j] = lfsr_mask_state[j-1] ^ state_val;
+                                    lfsr_mask_data[j] = lfsr_mask_data[j-1] ^ data_val;
+                                end else begin
+                                    lfsr_mask_state[j] = lfsr_mask_state[j-1];
+                                    lfsr_mask_data[j] = lfsr_mask_data[j-1];
+                                end
+                            end
+                            lfsr_mask_state[0] = state_val;
+                            lfsr_mask_data[0] = data_val;
+                        end
+                    end
+                    lfsr_mask = {lfsr_mask_data[index], lfsr_mask_state[index]};
+                end
+            endfunction
+
+            function [7:0] add1(input [7:0] x);
+                add1 = x + 8'd1;
+            endfunction
+
+            assign dyn_out = add1(dyn_in);
+
+            wire [LFSR_WIDTH+DATA_WIDTH-1:0] masks [0:3];
+            genvar n;
+            generate
+                if (STYLE_INT == "REDUCTION") begin : gen_red
+                    for (n = 0; n < 4; n = n + 1) begin : loop_n
+                        wire [LFSR_WIDTH+DATA_WIDTH-1:0] mask = lfsr_mask(n);
+                        assign masks[n] = mask;
+                    end
+                end
+            endgenerate
+
+            assign m0 = masks[0];
+            assign m1 = masks[1];
+            assign m2 = masks[2];
+            assign m3 = masks[3];
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "mini_lfsr" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+
+    var calls = reloaded.GetFactory(UhdmObjectType.FuncCall);
+    AssertEq(calls.Count, 1);
+    AssertEq(calls[0].Name, "add1");
+
+    var foldedHex = new List<string>();
+    foreach (var ca in reloaded.GetFactory(UhdmObjectType.ContAssign))
+    {
+        var lhs = ca.GetFieldRef("Lhs");
+        var rhs = ca.GetFieldRef("Rhs");
+        if (lhs is not null && lhs.Name == "mask" && rhs is not null && rhs.ObjectType == UhdmObjectType.Constant)
+        {
+            AssertEq(rhs.GetInt(UhdmVpi.VpiSize), 96L);
+            AssertEq(rhs.GetInt(UhdmVpi.VpiConstType), (long)UhdmVpi.VpiHexConst);
+            foldedHex.Add(rhs.GetFieldString("VpiValue"));
+        }
+    }
+    AssertEq(foldedHex.Count, 4);
+    AssertEq(foldedHex[0], "HEX:b4e5b025f7011641b4e5b025");
+    AssertEq(foldedHex[1], "HEX:dd2ed06e19033ac3dd2ed06e");
+    AssertEq(foldedHex[2], "HEX:eb810f9c50763c70eb810f9");
+    AssertEq(foldedHex[3], "HEX:1d7021f38a0ec78e1d7021f3");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

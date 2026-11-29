@@ -78,6 +78,487 @@ struct BindEntry<'a> {
     sm: &'a SourceManager,
 }
 
+#[derive(Clone, Debug)]
+struct ConstBits {
+    width: u32,
+    is_signed: bool,
+    nw: usize,
+    small: [u64; 4],
+    big: Vec<u64>,
+}
+
+impl Default for ConstBits {
+    fn default() -> Self {
+        Self {
+            width: 32,
+            is_signed: false,
+            nw: 1,
+            small: [0; 4],
+            big: Vec::new(),
+        }
+    }
+}
+
+impl ConstBits {
+    fn words(&self) -> &[u64] {
+        if self.nw <= 4 {
+            &self.small[..self.nw]
+        } else {
+            &self.big[..self.nw]
+        }
+    }
+
+    fn words_mut(&mut self) -> &mut [u64] {
+        if self.nw <= 4 {
+            &mut self.small[..self.nw]
+        } else {
+            &mut self.big[..self.nw]
+        }
+    }
+
+    fn zero(width: u32, is_signed: bool) -> Self {
+        let w = width.clamp(1, 65536);
+        let nw = (w as usize).div_ceil(64);
+        let big = if nw > 4 { vec![0u64; nw] } else { Vec::new() };
+        Self {
+            width: w,
+            is_signed,
+            nw,
+            small: [0; 4],
+            big,
+        }
+    }
+
+    fn from_u64(v: u64, width: u32, is_signed: bool) -> Self {
+        let mut r = Self::zero(width, is_signed);
+        r.words_mut()[0] = v;
+        r.mask_top();
+        r
+    }
+
+    fn from_i64(v: i64, width: u32, is_signed: bool) -> Self {
+        let mut r = Self::zero(width, is_signed);
+        let fill = if v < 0 { !0u64 } else { 0u64 };
+        for w in r.words_mut().iter_mut() {
+            *w = fill;
+        }
+        r.words_mut()[0] = v as u64;
+        r.mask_top();
+        r
+    }
+
+    fn mask_top(&mut self) {
+        let rem = self.width & 63;
+        if rem != 0 && self.nw > 0 {
+            let mask = (1u64 << rem) - 1;
+            let last = self.nw - 1;
+            self.words_mut()[last] &= mask;
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.words().iter().all(|&w| w == 0)
+    }
+
+    fn is_negative(&self) -> bool {
+        self.is_signed && self.width > 0 && self.get_bit(self.width - 1)
+    }
+
+    fn get_bit(&self, idx: u32) -> bool {
+        if idx >= self.width {
+            return false;
+        }
+        let wi = (idx / 64) as usize;
+        ((self.words()[wi] >> (idx & 63)) & 1) != 0
+    }
+
+    fn set_bit(&mut self, idx: u32, val: bool) {
+        if idx >= self.width {
+            return;
+        }
+        let wi = (idx / 64) as usize;
+        let bit = 1u64 << (idx & 63);
+        if val {
+            self.words_mut()[wi] |= bit;
+        } else {
+            self.words_mut()[wi] &= !bit;
+        }
+    }
+
+    fn to_u64(&self) -> u64 {
+        if self.nw == 0 {
+            0
+        } else {
+            self.words()[0]
+        }
+    }
+
+    fn to_i64(&self) -> i64 {
+        let mut v = self.to_u64();
+        if self.is_signed && self.width > 0 && self.width < 64 && self.get_bit(self.width - 1) {
+            v |= !0u64 << self.width;
+        }
+        v as i64
+    }
+
+    fn resize(&self, new_w: u32, new_signed: bool) -> Self {
+        let w = new_w.clamp(1, 65536);
+        let mut r = Self::zero(w, new_signed);
+        let copy = self.nw.min(r.nw);
+        for i in 0..copy {
+            r.words_mut()[i] = self.words()[i];
+        }
+        if w > self.width && self.is_negative() {
+            let rem = self.width & 63;
+            let top = (self.width / 64) as usize;
+            if rem != 0 && top < r.nw {
+                r.words_mut()[top] |= !0u64 << rem;
+            }
+            for i in (top + usize::from(rem != 0))..r.nw {
+                r.words_mut()[i] = !0u64;
+            }
+        }
+        r.mask_top();
+        r
+    }
+
+    fn bit_not(&self) -> Self {
+        let mut r = Self::zero(self.width, self.is_signed);
+        for i in 0..self.nw {
+            r.words_mut()[i] = !self.words()[i];
+        }
+        r.mask_top();
+        r
+    }
+
+    fn bit_and(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        for i in 0..r.nw {
+            r.words_mut()[i] = a.words()[i] & b.words()[i];
+        }
+        r.mask_top();
+        r
+    }
+
+    fn bit_or(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        for i in 0..r.nw {
+            r.words_mut()[i] = a.words()[i] | b.words()[i];
+        }
+        r.mask_top();
+        r
+    }
+
+    fn bit_xor(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        for i in 0..r.nw {
+            r.words_mut()[i] = a.words()[i] ^ b.words()[i];
+        }
+        r.mask_top();
+        r
+    }
+
+    fn add(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        let mut carry = 0u64;
+        for i in 0..r.nw {
+            let aw = a.words()[i];
+            let bw = b.words()[i];
+            let (s1, c1) = aw.overflowing_add(bw);
+            let (s2, c2) = s1.overflowing_add(carry);
+            r.words_mut()[i] = s2;
+            carry = u64::from(c1 || c2);
+        }
+        r.mask_top();
+        r
+    }
+
+    fn sub(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        let mut borrow = 0u64;
+        for i in 0..r.nw {
+            let aw = a.words()[i];
+            let bw = b.words()[i];
+            let (d1, b1) = aw.overflowing_sub(bw);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            r.words_mut()[i] = d2;
+            borrow = u64::from(b1 || b2);
+        }
+        r.mask_top();
+        r
+    }
+
+    fn neg(&self) -> Self {
+        Self::zero(self.width, self.is_signed).sub(self)
+    }
+
+    fn mul(&self, o: &Self) -> Self {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let mut r = Self::zero(w, sg);
+        for i in 0..r.nw {
+            let mut carry = 0u128;
+            let aw = a.words()[i] as u128;
+            for j in 0..(r.nw - i) {
+                let prod = aw * (b.words()[j] as u128) + (r.words()[i + j] as u128) + carry;
+                r.words_mut()[i + j] = prod as u64;
+                carry = prod >> 64;
+            }
+        }
+        r.mask_top();
+        r
+    }
+
+    fn shl(&self, shift: u32) -> Self {
+        let mut r = Self::zero(self.width, self.is_signed);
+        if shift >= self.width {
+            return r;
+        }
+        let ws = (shift / 64) as usize;
+        let bs = shift & 63;
+        for i in (ws..self.nw).rev() {
+            let mut v = self.words()[i - ws] << bs;
+            if bs != 0 && i > ws {
+                v |= self.words()[i - ws - 1] >> (64 - bs);
+            }
+            r.words_mut()[i] = v;
+        }
+        r.mask_top();
+        r
+    }
+
+    fn lshr(&self, shift: u32) -> Self {
+        let mut r = Self::zero(self.width, self.is_signed);
+        if shift >= self.width {
+            return r;
+        }
+        let ws = (shift / 64) as usize;
+        let bs = shift & 63;
+        for i in 0..(self.nw - ws) {
+            let mut v = self.words()[i + ws] >> bs;
+            if bs != 0 && i + ws + 1 < self.nw {
+                v |= self.words()[i + ws + 1] << (64 - bs);
+            }
+            r.words_mut()[i] = v;
+        }
+        r.mask_top();
+        r
+    }
+
+    fn ashr(&self, shift: u32) -> Self {
+        if !self.is_negative() {
+            return self.lshr(shift);
+        }
+        if shift >= self.width {
+            let mut r = Self::zero(self.width, self.is_signed);
+            for w in r.words_mut().iter_mut() {
+                *w = !0u64;
+            }
+            r.mask_top();
+            return r;
+        }
+        let mut r = self.lshr(shift);
+        let fill_from = self.width - shift;
+        for b in fill_from..self.width {
+            r.set_bit(b, true);
+        }
+        r.mask_top();
+        r
+    }
+
+    fn cmp_unsigned(&self, o: &Self) -> i32 {
+        let w = self.width.max(o.width);
+        let a = self.resize(w, false);
+        let b = o.resize(w, false);
+        for i in (0..a.nw).rev() {
+            if a.words()[i] != b.words()[i] {
+                return if a.words()[i] < b.words()[i] { -1 } else { 1 };
+            }
+        }
+        0
+    }
+
+    fn cmp_val(&self, o: &Self) -> i32 {
+        let w = self.width.max(o.width);
+        let sg = self.is_signed && o.is_signed;
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        if sg {
+            let na = a.is_negative();
+            let nb = b.is_negative();
+            if na != nb {
+                return if na { -1 } else { 1 };
+            }
+        }
+        a.cmp_unsigned(&b)
+    }
+
+    fn eq_val(&self, o: &Self) -> bool {
+        self.cmp_val(o) == 0
+    }
+
+    fn slice(&self, hi: i64, lo: i64) -> Self {
+        if hi < lo {
+            return Self::zero(1, false);
+        }
+        let w = ((hi - lo + 1) as u32).clamp(1, 65536);
+        let mut r = Self::zero(w, false);
+        for b in 0..w {
+            let src = lo + b as i64;
+            if src >= 0 && (src as u32) < self.width && self.get_bit(src as u32) {
+                r.set_bit(b, true);
+            }
+        }
+        r
+    }
+
+    fn set_slice(&mut self, hi: i64, lo: i64, rhs: &Self) {
+        if hi < lo {
+            return;
+        }
+        let w = ((hi - lo + 1) as u32).clamp(1, 65536);
+        for b in 0..w {
+            let dst = lo + b as i64;
+            if dst >= 0 && (dst as u32) < self.width {
+                self.set_bit(dst as u32, rhs.get_bit(b));
+            }
+        }
+    }
+
+    fn concat(parts: &[ConstBits]) -> Self {
+        let mut total = 0u32;
+        for p in parts {
+            total = total.saturating_add(p.width);
+        }
+        if total == 0 {
+            return Self::zero(1, false);
+        }
+        let mut r = Self::zero(total, false);
+        let mut pos = 0u32;
+        for p in parts.iter().rev() {
+            for b in 0..p.width {
+                if p.get_bit(b) {
+                    r.set_bit(pos + b, true);
+                }
+            }
+            pos += p.width;
+        }
+        r
+    }
+
+    fn popcount(&self) -> u32 {
+        self.words().iter().map(|w| w.count_ones()).sum()
+    }
+
+    fn reduce_and(&self) -> bool {
+        self.popcount() == self.width
+    }
+
+    fn reduce_or(&self) -> bool {
+        !self.is_zero()
+    }
+
+    fn reduce_xor(&self) -> bool {
+        (self.popcount() & 1) != 0
+    }
+
+    fn to_hex_string(&self) -> String {
+        let nibbles = (self.width as usize).div_ceil(4);
+        let mut out = String::with_capacity(nibbles);
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for n in (0..nibbles).rev() {
+            let bit_lo = (n * 4) as u32;
+            let mut v = 0u8;
+            for k in 0..4u32 {
+                if bit_lo + k < self.width && self.get_bit(bit_lo + k) {
+                    v |= 1u8 << k;
+                }
+            }
+            if !out.is_empty() || v != 0 || n == 0 {
+                out.push(HEX[v as usize] as char);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone)]
+struct LocalConstArray {
+    dims: Vec<(i64, i64)>,
+    strides: Vec<usize>,
+    elems: Vec<ConstBits>,
+}
+
+impl LocalConstArray {
+    fn new(elem_width: u32, elem_signed: bool, dims: Vec<(i64, i64)>) -> Self {
+        let mut strides = vec![1usize; dims.len()];
+        let mut total = 1usize;
+        for i in (0..dims.len()).rev() {
+            strides[i] = total;
+            let sz = ((dims[i].0 - dims[i].1).abs() + 1).max(1) as usize;
+            total = total.saturating_mul(sz).min(131072);
+        }
+        Self {
+            dims,
+            strides,
+            elems: vec![ConstBits::zero(elem_width, elem_signed); total],
+        }
+    }
+
+    fn flat_index(&self, indices: &[i64]) -> Option<usize> {
+        if indices.len() != self.dims.len() {
+            return None;
+        }
+        let mut flat = 0usize;
+        for (i, &idx) in indices.iter().enumerate() {
+            let (l, r) = self.dims[i];
+            let lo = l.min(r);
+            let hi = l.max(r);
+            if idx < lo || idx > hi {
+                return None;
+            }
+            let off = if l <= r { (idx - l) as usize } else { (l - idx) as usize };
+            flat += off * self.strides[i];
+        }
+        (flat < self.elems.len()).then_some(flat)
+    }
+}
+
+struct ConstEvalFrame {
+    scalars: HashMap<String, ConstBits>,
+    arrays: HashMap<String, LocalConstArray>,
+    return_name: String,
+    return_val: Option<ConstBits>,
+    steps: usize,
+    aborted: bool,
+}
+
+impl ConstEvalFrame {
+    const MAX_STEPS: usize = 500_000;
+}
+
 #[derive(Clone)]
 struct ArrayDim {
     left: i64,
@@ -95,6 +576,8 @@ struct ArrayDimInfo {
 #[derive(Clone, Default)]
 struct ScopeContext {
     params: HashMap<String, i64>,
+    wide_params: HashMap<String, ConstBits>,
+    string_params: HashMap<String, String>,
     decls: HashMap<String, UhdmNodeId>,
     typedefs: HashMap<String, UhdmNodeId>,
     var_typespecs: HashMap<String, UhdmNodeId>,
@@ -120,6 +603,24 @@ impl ScopeContext {
             return Some(v);
         }
         self.parent.as_deref().and_then(|p| p.lookup_param(name))
+    }
+
+    fn lookup_wide_param(&self, name: &str) -> Option<ConstBits> {
+        if let Some(v) = self.wide_params.get(name) {
+            return Some(v.clone());
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_wide_param(name))
+    }
+
+    fn lookup_string_param(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.string_params.get(name) {
+            return Some(v.clone());
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_string_param(name))
     }
 
     fn lookup_decl(&self, name: &str) -> Option<UhdmNodeId> {
@@ -188,6 +689,7 @@ struct ElaboratorImpl<'a> {
     bind_entries: Vec<BindEntry<'a>>,
     current_module_id: Option<UhdmNodeId>,
     module_gclk: HashMap<UhdmNodeId, UhdmNodeId>,
+    gen_counter: usize,
 }
 
 impl<'a> ElaboratorImpl<'a> {
@@ -217,6 +719,7 @@ impl<'a> ElaboratorImpl<'a> {
             bind_entries: Vec::new(),
             current_module_id: None,
             module_gclk: HashMap::new(),
+            gen_counter: 0,
         }
     }
 
@@ -350,7 +853,34 @@ impl<'a> ElaboratorImpl<'a> {
         clean.parse::<i64>().ok()
     }
 
-    fn parse_vector_literal(vec: &IntegerVectorExpressionSyntax) -> Option<i64> {
+    fn eval_const_string(&mut self, expr: &SyntaxNode, scope: &ScopeContext) -> Option<String> {
+        match expr {
+            SyntaxNode::ParenthesizedExpression(pe) => self.eval_const_string(&pe.expression, scope),
+            SyntaxNode::LiteralExpression(lit) if lit.kind == SyntaxKind::StringLiteralExpression => {
+                let raw = lit.literal.raw_text();
+                if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+                    Some(raw[1..raw.len() - 1].to_string())
+                } else {
+                    Some(lit.literal.value_text().to_string())
+                }
+            }
+            SyntaxNode::IdentifierName(id) => {
+                scope.lookup_string_param(id.identifier.value_text())
+            }
+            SyntaxNode::ConditionalExpression(ce) => {
+                let first_cond = ce.predicate.conditions.nodes().next()?;
+                let cv = self.eval_const(&first_cond.expr, scope)?;
+                if cv != 0 {
+                    self.eval_const_string(&ce.left, scope)
+                } else {
+                    self.eval_const_string(&ce.right, scope)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_vector_literal_bits(vec: &IntegerVectorExpressionSyntax) -> Option<ConstBits> {
         let base_txt = vec.base.raw_text().to_ascii_lowercase();
         let val_txt: String = vec
             .value
@@ -358,7 +888,17 @@ impl<'a> ElaboratorImpl<'a> {
             .chars()
             .filter(|&c| c != '_')
             .collect();
-        let radix = if base_txt.contains('h') {
+        if val_txt.is_empty()
+            || val_txt.contains('x')
+            || val_txt.contains('X')
+            || val_txt.contains('z')
+            || val_txt.contains('Z')
+            || val_txt.contains('?')
+        {
+            return None;
+        }
+        let is_signed = base_txt.contains('s');
+        let radix: u32 = if base_txt.contains('h') {
             16
         } else if base_txt.contains('b') {
             2
@@ -367,15 +907,53 @@ impl<'a> ElaboratorImpl<'a> {
         } else {
             10
         };
-        if val_txt.contains('x')
-            || val_txt.contains('X')
-            || val_txt.contains('z')
-            || val_txt.contains('Z')
-            || val_txt.contains('?')
-        {
-            return None;
+        let explicit_w: Option<u32> = if vec.size.kind != TokenKind::Unknown {
+            Self::parse_int_text(vec.size.raw_text()).and_then(|v| (v > 0).then_some(v as u32))
+        } else {
+            None
+        };
+        let width: u32 = explicit_w
+            .unwrap_or_else(|| {
+                let bits = match radix {
+                    2 => val_txt.len() as u32,
+                    8 => (val_txt.len() as u32) * 3,
+                    16 => (val_txt.len() as u32) * 4,
+                    _ => 32,
+                };
+                bits.max(32)
+            })
+            .clamp(1, 65536);
+
+        let mut acc = ConstBits::zero(width, is_signed);
+        let radix_bits = ConstBits::from_u64(radix as u64, width, false);
+        for ch in val_txt.chars() {
+            let d = ch.to_digit(radix)?;
+            if radix == 2 {
+                acc = acc.shl(1);
+                if d != 0 {
+                    acc.set_bit(0, true);
+                }
+            } else if radix == 8 {
+                acc = acc.shl(3);
+                acc.words_mut()[0] |= d as u64;
+                acc.mask_top();
+            } else if radix == 16 {
+                acc = acc.shl(4);
+                acc.words_mut()[0] |= d as u64;
+                acc.mask_top();
+            } else {
+                acc = acc.mul(&radix_bits);
+                let db = ConstBits::from_u64(d as u64, width, false);
+                acc = acc.add(&db);
+            }
         }
-        i64::from_str_radix(&val_txt, radix).ok()
+        acc.is_signed = is_signed;
+        acc.mask_top();
+        Some(acc)
+    }
+
+    fn parse_vector_literal(vec: &IntegerVectorExpressionSyntax) -> Option<i64> {
+        Self::parse_vector_literal_bits(vec).map(|b| b.to_i64())
     }
 
     fn eval_const(&mut self, expr: &SyntaxNode, scope: &ScopeContext) -> Option<i64> {
@@ -427,6 +1005,26 @@ impl<'a> ElaboratorImpl<'a> {
                 }
             }
             SyntaxNode::BinaryExpression(b) => {
+                if matches!(
+                    b.kind,
+                    SyntaxKind::EqualityExpression
+                        | SyntaxKind::CaseEqualityExpression
+                        | SyntaxKind::InequalityExpression
+                        | SyntaxKind::CaseInequalityExpression
+                ) {
+                    if let (Some(ls), Some(rs)) = (
+                        self.eval_const_string(&b.left, scope),
+                        self.eval_const_string(&b.right, scope),
+                    ) {
+                        let eq = ls == rs;
+                        return Some(match b.kind {
+                            SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression => {
+                                i64::from(eq)
+                            }
+                            _ => i64::from(!eq),
+                        });
+                    }
+                }
                 let lv = self.eval_const(&b.left, scope)?;
                 let rv = self.eval_const(&b.right, scope)?;
                 match b.kind {
@@ -695,80 +1293,741 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
-    fn eval_const_func(
+    fn resolve_type_width_const(&mut self, dt: &SyntaxNode, scope: &ScopeContext) -> (u32, bool) {
+        match dt {
+            SyntaxNode::IntegerType(it) => {
+                let mut sg = it.signing.kind == TokenKind::SignedKeyword;
+                match it.kind {
+                    SyntaxKind::LogicType | SyntaxKind::RegType | SyntaxKind::BitType => {
+                        let mut total = 1i64;
+                        for d in it.dimensions.iter() {
+                            let (l, r) = self.eval_dim_range(d, scope);
+                            total = total.saturating_mul((l - r).abs() + 1);
+                        }
+                        (total.clamp(1, 65536) as u32, sg)
+                    }
+                    SyntaxKind::ByteType => {
+                        if it.signing.kind != TokenKind::UnsignedKeyword {
+                            sg = true;
+                        }
+                        (8, sg)
+                    }
+                    SyntaxKind::ShortIntType => {
+                        if it.signing.kind != TokenKind::UnsignedKeyword {
+                            sg = true;
+                        }
+                        (16, sg)
+                    }
+                    SyntaxKind::LongIntType => {
+                        if it.signing.kind != TokenKind::UnsignedKeyword {
+                            sg = true;
+                        }
+                        (64, sg)
+                    }
+                    SyntaxKind::TimeType => (64, sg),
+                    _ => {
+                        if it.signing.kind != TokenKind::UnsignedKeyword {
+                            sg = true;
+                        }
+                        (32, sg)
+                    }
+                }
+            }
+            SyntaxNode::ImplicitType(imp) => {
+                let sg = imp.signing.kind == TokenKind::SignedKeyword;
+                let mut total = 1i64;
+                for d in imp.dimensions.iter() {
+                    let (l, r) = self.eval_dim_range(d, scope);
+                    total = total.saturating_mul((l - r).abs() + 1);
+                }
+                (total.clamp(1, 65536) as u32, sg)
+            }
+            SyntaxNode::NamedType(nt) => {
+                let nm = Self::name_text(&nt.name);
+                if let Some(ts) = scope.lookup_typedef(&nm) {
+                    let w = self.typespec_width(ts).clamp(1, 65536) as u32;
+                    let sg = self.db.node(ts).get_bool_field("VpiSigned");
+                    return (w, sg);
+                }
+                (32, false)
+            }
+            _ => (32, false),
+        }
+    }
+
+    fn eval_const_bits(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &ScopeContext,
+        frame: Option<&mut ConstEvalFrame>,
+        depth: usize,
+    ) -> Option<ConstBits> {
+        if let Some(fr) = frame.as_deref() {
+            if fr.aborted {
+                return None;
+            }
+        }
+        match expr {
+            SyntaxNode::ParenthesizedExpression(pe) => {
+                self.eval_const_bits(&pe.expression, scope, frame, depth)
+            }
+            SyntaxNode::LiteralExpression(lit) => match lit.kind {
+                SyntaxKind::IntegerLiteralExpression => {
+                    let v = if let Some(u) = lit.literal.int_value().and_then(|iv| iv.as_u64()) {
+                        u as i64
+                    } else {
+                        Self::parse_int_text(lit.literal.raw_text())?
+                    };
+                    Some(ConstBits::from_i64(v, 32, true))
+                }
+                SyntaxKind::UnbasedUnsizedLiteralExpression => match lit.literal.raw_text() {
+                    "'0" => Some(ConstBits::from_u64(0, 1, false)),
+                    "'1" => Some(ConstBits::from_u64(1, 1, false)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            SyntaxNode::IntegerVectorExpression(vec) => Self::parse_vector_literal_bits(vec),
+            SyntaxNode::IdentifierName(id) => {
+                let nm = id.identifier.value_text();
+                if let Some(fr) = frame.as_deref() {
+                    if let Some(v) = fr.scalars.get(nm) {
+                        return Some(v.clone());
+                    }
+                }
+                if let Some(wb) = scope.lookup_wide_param(nm) {
+                    return Some(wb);
+                }
+                if let Some(pv) = scope.lookup_param(nm) {
+                    return Some(ConstBits::from_i64(pv, 32, true));
+                }
+                None
+            }
+            SyntaxNode::ScopedName(sn) => {
+                if let (SyntaxNode::IdentifierName(pkg), SyntaxNode::IdentifierName(sym)) =
+                    (sn.left.as_ref(), sn.right.as_ref())
+                {
+                    let pn = pkg.identifier.value_text();
+                    let sname = sym.identifier.value_text();
+                    if let Some(pm) = self.pkg_params.get(pn) {
+                        if let Some(&pv) = pm.get(sname) {
+                            return Some(ConstBits::from_i64(pv, 32, true));
+                        }
+                    }
+                    if self.packages.contains_key(pn) {
+                        let mut tmp = ScopeContext::default();
+                        self.import_package_into(pn, "*", &mut tmp);
+                        if let Some(wb) = tmp.lookup_wide_param(sname) {
+                            return Some(wb);
+                        }
+                        if let Some(pv) = tmp.lookup_param(sname) {
+                            return Some(ConstBits::from_i64(pv, 32, true));
+                        }
+                    }
+                }
+                None
+            }
+            SyntaxNode::IdentifierSelectName(isn) => {
+                let sels: Vec<&ElementSelectSyntax> = isn.selectors.iter().collect();
+                self.eval_select_chain_bits(isn.identifier.value_text(), None, &sels, scope, frame, depth)
+            }
+            SyntaxNode::ElementSelectExpression(_) => {
+                let mut sels: Vec<&ElementSelectSyntax> = Vec::new();
+                let mut cur: &SyntaxNode = expr;
+                while let SyntaxNode::ElementSelectExpression(es) = cur {
+                    sels.push(es.select.as_ref());
+                    cur = es.left.as_ref();
+                }
+                sels.reverse();
+                match cur {
+                    SyntaxNode::IdentifierName(id) => {
+                        self.eval_select_chain_bits(id.identifier.value_text(), None, &sels, scope, frame, depth)
+                    }
+                    other => {
+                        self.eval_select_chain_bits("", Some(other), &sels, scope, frame, depth)
+                    }
+                }
+            }
+            SyntaxNode::ConcatenationExpression(cc) => {
+                let mut parts: Vec<ConstBits> = Vec::new();
+                let mut f = frame;
+                for item in cc.expressions.nodes() {
+                    if self.is_zero_width_expr(item, scope) {
+                        continue;
+                    }
+                    if let SyntaxNode::MultipleConcatenationExpression(mc) = item {
+                        let cnt = self
+                            .eval_const_bits(&mc.expression, scope, f.as_deref_mut(), depth)?
+                            .to_i64();
+                        if cnt <= 0 {
+                            continue;
+                        }
+                    }
+                    let pb = self.eval_const_bits(item, scope, f.as_deref_mut(), depth)?;
+                    parts.push(pb);
+                }
+                if parts.is_empty() {
+                    return Some(ConstBits::zero(1, false));
+                }
+                Some(ConstBits::concat(&parts))
+            }
+            SyntaxNode::MultipleConcatenationExpression(mc) => {
+                let mut f = frame;
+                let cnt = self
+                    .eval_const_bits(&mc.expression, scope, f.as_deref_mut(), depth)?
+                    .to_i64();
+                if cnt <= 0 {
+                    return Some(ConstBits::zero(1, false));
+                }
+                let inner = self.eval_const_bits(
+                    &SyntaxNode::ConcatenationExpression(mc.concatenation.clone()),
+                    scope,
+                    f,
+                    depth,
+                )?;
+                let mut parts = Vec::with_capacity(cnt as usize);
+                for _ in 0..cnt {
+                    parts.push(inner.clone());
+                }
+                Some(ConstBits::concat(&parts))
+            }
+            SyntaxNode::PrefixUnaryExpression(un) => {
+                let uv = self.eval_const_bits(&un.operand, scope, frame, depth)?;
+                match un.kind {
+                    SyntaxKind::UnaryPlusExpression => Some(uv),
+                    SyntaxKind::UnaryMinusExpression => Some(uv.neg()),
+                    SyntaxKind::UnaryLogicalNotExpression => {
+                        Some(ConstBits::from_u64(u64::from(uv.is_zero()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseNotExpression => Some(uv.bit_not()),
+                    SyntaxKind::UnaryBitwiseAndExpression => {
+                        Some(ConstBits::from_u64(u64::from(uv.reduce_and()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseNandExpression => {
+                        Some(ConstBits::from_u64(u64::from(!uv.reduce_and()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseOrExpression => {
+                        Some(ConstBits::from_u64(u64::from(uv.reduce_or()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseNorExpression => {
+                        Some(ConstBits::from_u64(u64::from(!uv.reduce_or()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseXorExpression => {
+                        Some(ConstBits::from_u64(u64::from(uv.reduce_xor()), 1, false))
+                    }
+                    SyntaxKind::UnaryBitwiseXnorExpression => {
+                        Some(ConstBits::from_u64(u64::from(!uv.reduce_xor()), 1, false))
+                    }
+                    _ => None,
+                }
+            }
+            SyntaxNode::BinaryExpression(b) => {
+                if matches!(
+                    b.kind,
+                    SyntaxKind::EqualityExpression
+                        | SyntaxKind::CaseEqualityExpression
+                        | SyntaxKind::InequalityExpression
+                        | SyntaxKind::CaseInequalityExpression
+                ) {
+                    if let (Some(ls), Some(rs)) = (
+                        self.eval_const_string(&b.left, scope),
+                        self.eval_const_string(&b.right, scope),
+                    ) {
+                        let eq = ls == rs;
+                        let v = match b.kind {
+                            SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression => {
+                                u64::from(eq)
+                            }
+                            _ => u64::from(!eq),
+                        };
+                        return Some(ConstBits::from_u64(v, 1, false));
+                    }
+                }
+                let mut f = frame;
+                let lv = self.eval_const_bits(&b.left, scope, f.as_deref_mut(), depth)?;
+                if b.kind == SyntaxKind::LogicalAndExpression && lv.is_zero() {
+                    return Some(ConstBits::from_u64(0, 1, false));
+                }
+                if b.kind == SyntaxKind::LogicalOrExpression && !lv.is_zero() {
+                    return Some(ConstBits::from_u64(1, 1, false));
+                }
+                let rv = self.eval_const_bits(&b.right, scope, f, depth)?;
+                match b.kind {
+                    SyntaxKind::AddExpression => Some(lv.add(&rv)),
+                    SyntaxKind::SubtractExpression => Some(lv.sub(&rv)),
+                    SyntaxKind::MultiplyExpression => Some(lv.mul(&rv)),
+                    SyntaxKind::DivideExpression => {
+                        let d = rv.to_i64();
+                        (d != 0).then(|| {
+                            ConstBits::from_i64(
+                                lv.to_i64() / d,
+                                lv.width.max(rv.width),
+                                lv.is_signed && rv.is_signed,
+                            )
+                        })
+                    }
+                    SyntaxKind::ModExpression => {
+                        let d = rv.to_i64();
+                        (d != 0).then(|| {
+                            ConstBits::from_i64(
+                                lv.to_i64() % d,
+                                lv.width.max(rv.width),
+                                lv.is_signed && rv.is_signed,
+                            )
+                        })
+                    }
+                    SyntaxKind::PowerExpression => {
+                        let p = Self::eval_power(lv.to_i64(), rv.to_i64())?;
+                        Some(ConstBits::from_i64(p, lv.width, lv.is_signed))
+                    }
+                    SyntaxKind::BinaryAndExpression => Some(lv.bit_and(&rv)),
+                    SyntaxKind::BinaryOrExpression => Some(lv.bit_or(&rv)),
+                    SyntaxKind::BinaryXorExpression => Some(lv.bit_xor(&rv)),
+                    SyntaxKind::BinaryXnorExpression => Some(lv.bit_xor(&rv).bit_not()),
+                    SyntaxKind::LogicalShiftLeftExpression
+                    | SyntaxKind::ArithmeticShiftLeftExpression => {
+                        let sh = rv.to_u64().min(65536) as u32;
+                        Some(lv.shl(sh))
+                    }
+                    SyntaxKind::LogicalShiftRightExpression => {
+                        let sh = rv.to_u64().min(65536) as u32;
+                        Some(lv.lshr(sh))
+                    }
+                    SyntaxKind::ArithmeticShiftRightExpression => {
+                        let sh = rv.to_u64().min(65536) as u32;
+                        Some(lv.ashr(sh))
+                    }
+                    SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression => {
+                        Some(ConstBits::from_u64(u64::from(lv.eq_val(&rv)), 1, false))
+                    }
+                    SyntaxKind::InequalityExpression | SyntaxKind::CaseInequalityExpression => {
+                        Some(ConstBits::from_u64(u64::from(!lv.eq_val(&rv)), 1, false))
+                    }
+                    SyntaxKind::LessThanExpression => {
+                        Some(ConstBits::from_u64(u64::from(lv.cmp_val(&rv) < 0), 1, false))
+                    }
+                    SyntaxKind::LessThanEqualExpression => {
+                        Some(ConstBits::from_u64(u64::from(lv.cmp_val(&rv) <= 0), 1, false))
+                    }
+                    SyntaxKind::GreaterThanExpression => {
+                        Some(ConstBits::from_u64(u64::from(lv.cmp_val(&rv) > 0), 1, false))
+                    }
+                    SyntaxKind::GreaterThanEqualExpression => {
+                        Some(ConstBits::from_u64(u64::from(lv.cmp_val(&rv) >= 0), 1, false))
+                    }
+                    SyntaxKind::LogicalAndExpression => Some(ConstBits::from_u64(
+                        u64::from(!lv.is_zero() && !rv.is_zero()),
+                        1,
+                        false,
+                    )),
+                    SyntaxKind::LogicalOrExpression => Some(ConstBits::from_u64(
+                        u64::from(!lv.is_zero() || !rv.is_zero()),
+                        1,
+                        false,
+                    )),
+                    _ => None,
+                }
+            }
+            SyntaxNode::ConditionalExpression(ce) => {
+                let first_cond = ce.predicate.conditions.nodes().next()?;
+                let mut f = frame;
+                let cv = self.eval_const_bits(&first_cond.expr, scope, f.as_deref_mut(), depth)?;
+                if !cv.is_zero() {
+                    self.eval_const_bits(&ce.left, scope, f, depth)
+                } else {
+                    self.eval_const_bits(&ce.right, scope, f, depth)
+                }
+            }
+            SyntaxNode::CastExpression(ce) => {
+                let mut f = frame;
+                let inner = self.eval_const_bits(&ce.right.expression, scope, f.as_deref_mut(), depth)?;
+                if let Some(w) = self.eval_const(&ce.left, scope) {
+                    if w > 0 {
+                        return Some(inner.resize(w as u32, inner.is_signed));
+                    }
+                }
+                Some(inner)
+            }
+            SyntaxNode::SignedCastExpression(sce) => {
+                let mut inner = self.eval_const_bits(&sce.inner.expression, scope, frame, depth)?;
+                inner.is_signed = sce.signing.kind == TokenKind::SignedKeyword;
+                Some(inner)
+            }
+            SyntaxNode::InvocationExpression(inv) => {
+                let callee = match inv.left.as_ref() {
+                    SyntaxNode::SystemName(sn) => sn.system_identifier.value_text(),
+                    SyntaxNode::IdentifierName(id) => id.identifier.value_text(),
+                    _ => "",
+                };
+                if callee.starts_with('$') {
+                    let inner0 = inv
+                        .arguments
+                        .as_ref()
+                        .and_then(|a| a.parameters.nodes().next())
+                        .and_then(|a| match a {
+                            SyntaxNode::OrderedArgument(oa) => Self::unwrap_prop_expr(&oa.expr),
+                            _ => None,
+                        });
+                    if callee == "$signed" || callee == "$unsigned" {
+                        let inner = inner0?;
+                        let mut v = self.eval_const_bits(inner, scope, frame, depth)?;
+                        v.is_signed = callee == "$signed";
+                        return Some(v);
+                    }
+                    if callee == "$clog2" {
+                        let inner = inner0?;
+                        let v = self.eval_const_bits(inner, scope, frame, depth)?;
+                        return Some(ConstBits::from_i64(Self::eval_clog2(v.to_i64()), 32, true));
+                    }
+                    if callee == "$countones" {
+                        let inner = inner0?;
+                        let v = self.eval_const_bits(inner, scope, frame, depth)?;
+                        return Some(ConstBits::from_u64(v.popcount() as u64, 32, false));
+                    }
+                    if callee == "$onehot" {
+                        let inner = inner0?;
+                        let v = self.eval_const_bits(inner, scope, frame, depth)?;
+                        return Some(ConstBits::from_u64(u64::from(v.popcount() == 1), 1, false));
+                    }
+                    if callee == "$onehot0" {
+                        let inner = inner0?;
+                        let v = self.eval_const_bits(inner, scope, frame, depth)?;
+                        return Some(ConstBits::from_u64(u64::from(v.popcount() <= 1), 1, false));
+                    }
+                    if let Some(iv) = self.eval_const(expr, scope) {
+                        return Some(ConstBits::from_i64(iv, 32, true));
+                    }
+                    return None;
+                }
+                self.try_fold_const_call(inv, scope, frame, depth)
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_select_chain_bits(
+        &mut self,
+        base_name: &str,
+        base_node: Option<&SyntaxNode>,
+        sels: &[&ElementSelectSyntax],
+        scope: &ScopeContext,
+        mut frame: Option<&mut ConstEvalFrame>,
+        depth: usize,
+    ) -> Option<ConstBits> {
+        let mut sel_idx = 0usize;
+        let mut cur_val: ConstBits = if !base_name.is_empty() {
+            let arr_dims = frame
+                .as_deref()
+                .and_then(|fr| fr.arrays.get(base_name))
+                .map(|a| a.dims.len());
+            if let Some(ndims) = arr_dims {
+                if sels.len() < ndims {
+                    return None;
+                }
+                let mut idxs = Vec::with_capacity(ndims);
+                for s in &sels[..ndims] {
+                    let selector = s.selector.as_deref()?;
+                    let SyntaxNode::BitSelect(bs) = selector else {
+                        return None;
+                    };
+                    let iv = self
+                        .eval_const_bits(&bs.expr, scope, frame.as_deref_mut(), depth)?
+                        .to_i64();
+                    idxs.push(iv);
+                }
+                let fr = frame.as_deref()?;
+                let arr = fr.arrays.get(base_name)?;
+                let fi = arr.flat_index(&idxs)?;
+                sel_idx = ndims;
+                arr.elems[fi].clone()
+            } else if let Some(v) = frame.as_deref().and_then(|fr| fr.scalars.get(base_name)) {
+                v.clone()
+            } else if let Some(wb) = scope.lookup_wide_param(base_name) {
+                wb
+            } else if let Some(pv) = scope.lookup_param(base_name) {
+                ConstBits::from_i64(pv, 32, true)
+            } else {
+                return None;
+            }
+        } else {
+            let bn = base_node?;
+            self.eval_const_bits(bn, scope, frame.as_deref_mut(), depth)?
+        };
+
+        for s in &sels[sel_idx..] {
+            let selector = s.selector.as_deref()?;
+            match selector {
+                SyntaxNode::BitSelect(bs) => {
+                    let idx = self
+                        .eval_const_bits(&bs.expr, scope, frame.as_deref_mut(), depth)?
+                        .to_i64();
+                    let bit = if idx >= 0 && (idx as u32) < cur_val.width {
+                        cur_val.get_bit(idx as u32)
+                    } else {
+                        false
+                    };
+                    cur_val = ConstBits::from_u64(u64::from(bit), 1, false);
+                }
+                SyntaxNode::RangeSelect(rs) => {
+                    let lv = self
+                        .eval_const_bits(&rs.left, scope, frame.as_deref_mut(), depth)?
+                        .to_i64();
+                    let rv = self
+                        .eval_const_bits(&rs.right, scope, frame.as_deref_mut(), depth)?
+                        .to_i64();
+                    let (hi, lo) = match rs.kind {
+                        SyntaxKind::SimpleRangeSelect => (lv.max(rv), lv.min(rv)),
+                        SyntaxKind::AscendingRangeSelect => (lv + rv - 1, lv),
+                        _ => (lv, lv - rv + 1),
+                    };
+                    cur_val = cur_val.slice(hi, lo);
+                }
+                _ => return None,
+            }
+        }
+        Some(cur_val)
+    }
+
+    fn try_fold_const_call(
+        &mut self,
+        inv: &InvocationExpressionSyntax,
+        scope: &ScopeContext,
+        mut caller_frame: Option<&mut ConstEvalFrame>,
+        depth: usize,
+    ) -> Option<ConstBits> {
+        if depth > 16 {
+            return None;
+        }
+        if matches!(inv.left.as_ref(), SyntaxNode::SystemName(_)) {
+            return None;
+        }
+
+        let (fd, fn_scope): (&'a FunctionDeclarationSyntax, Option<ScopeContext>) =
+            match inv.left.as_ref() {
+                SyntaxNode::ScopedName(sc) => {
+                    if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(f)) =
+                        (sc.left.as_ref(), sc.right.as_ref())
+                    {
+                        let pn = p.identifier.value_text();
+                        let fn_name = f.identifier.value_text();
+                        if !self.pkg_params.contains_key(pn) && self.packages.contains_key(pn) {
+                            let mut tmp = ScopeContext::default();
+                            self.import_package_into(pn, "*", &mut tmp);
+                        }
+                        let fd = self
+                            .pkg_func_decls
+                            .get(pn)
+                            .and_then(|m| m.get(fn_name))
+                            .copied()?;
+                        let mut pscope = ScopeContext::default();
+                        self.import_package_into(pn, "*", &mut pscope);
+                        (fd, Some(pscope))
+                    } else {
+                        return None;
+                    }
+                }
+                SyntaxNode::IdentifierName(id) => {
+                    let callee = id.identifier.value_text();
+                    if callee.is_empty() || callee.starts_with('$') {
+                        return None;
+                    }
+                    let fd = self
+                        .current_module_id
+                        .and_then(|mid| self.mod_func_decls.get(&mid))
+                        .and_then(|m| m.get(callee))
+                        .copied()?;
+                    (fd, None)
+                }
+                _ => return None,
+            };
+
+        let mut args: Vec<ConstBits> = Vec::new();
+        if let Some(a_list) = &inv.arguments {
+            for a in a_list.parameters.nodes() {
+                if let SyntaxNode::OrderedArgument(oa) = a {
+                    let inner = Self::unwrap_prop_expr(&oa.expr)?;
+                    let av = self.eval_const_bits(inner, scope, caller_frame.as_deref_mut(), depth)?;
+                    args.push(av);
+                } else {
+                    return None;
+                }
+            }
+        }
+
+        if let Some(ps) = fn_scope {
+            self.eval_const_func_bits(fd, &args, &ps, depth + 1)
+        } else {
+            self.eval_const_func_bits(fd, &args, scope, depth + 1)
+        }
+    }
+
+    fn eval_const_func_bits(
         &mut self,
         fd: &FunctionDeclarationSyntax,
-        args: &[i64],
+        args: &[ConstBits],
         outer_scope: &ScopeContext,
         depth: usize,
-    ) -> Option<i64> {
+    ) -> Option<ConstBits> {
         if depth > 16 {
             return None;
         }
         let fname = Self::name_text(&fd.prototype.name);
-        let mut fscope = ScopeContext::child(outer_scope);
-        fscope.params.insert(fname.clone(), 0);
+        let (ret_w, ret_signed) = self.resolve_type_width_const(&fd.prototype.return_type, outer_scope);
+
+        let mut frame = ConstEvalFrame {
+            scalars: HashMap::new(),
+            arrays: HashMap::new(),
+            return_name: fname.clone(),
+            return_val: None,
+            steps: 0,
+            aborted: false,
+        };
+        frame
+            .scalars
+            .insert(fname.clone(), ConstBits::zero(ret_w, ret_signed));
+
         let mut arg_idx = 0usize;
         if let Some(pl) = &fd.prototype.port_list {
+            let mut last_w = 32u32;
+            let mut last_s = false;
             for fp_node in pl.ports.nodes() {
                 if let SyntaxNode::FunctionPort(fp) = fp_node {
+                    if fp.direction.kind == TokenKind::OutputKeyword
+                        || fp.direction.kind == TokenKind::InOutKeyword
+                        || fp.direction.kind == TokenKind::RefKeyword
+                    {
+                        return None;
+                    }
+                    let (pw, ps) = fp
+                        .data_type
+                        .as_deref()
+                        .map(|dt| self.resolve_type_width_const(dt, outer_scope))
+                        .unwrap_or((32, false));
+                    let is_plain_implicit = match fp.data_type.as_deref() {
+                        None => true,
+                        Some(SyntaxNode::ImplicitType(imp)) => {
+                            imp.dimensions.is_empty() && imp.signing.kind == TokenKind::Unknown
+                        }
+                        _ => false,
+                    };
+                    let (eff_w, eff_s) = if is_plain_implicit && arg_idx > 0 {
+                        (last_w, last_s)
+                    } else {
+                        last_w = pw;
+                        last_s = ps;
+                        (pw, ps)
+                    };
                     let pname = fp.declarator.name.value_text().to_string();
                     let val = if arg_idx < args.len() {
-                        args[arg_idx]
+                        args[arg_idx].resize(eff_w, eff_s)
                     } else if let Some(init) = &fp.declarator.initializer {
-                        self.eval_const(&init.expr, &fscope).unwrap_or(0)
+                        self.eval_const_bits(&init.expr, outer_scope, Some(&mut frame), depth)?
+                            .resize(eff_w, eff_s)
                     } else {
-                        0
+                        ConstBits::zero(eff_w, eff_s)
                     };
-                    fscope.params.insert(pname, val);
+                    frame.scalars.insert(pname, val);
                     arg_idx += 1;
                 }
             }
         }
-        let mut steps = 0usize;
-        let mut ret_val: Option<i64> = None;
+
+        let mut fscope = outer_scope.child();
         for item in fd.items.iter() {
-            if self.exec_const_stmt(item, &fname, &mut fscope, &mut steps, &mut ret_val) == 1 {
+            if frame.aborted {
+                return None;
+            }
+            let fl = self.exec_const_stmt_bits(item, &mut fscope, &mut frame, depth);
+            if frame.aborted {
+                return None;
+            }
+            if fl == 1 {
                 break;
             }
         }
-        ret_val.or_else(|| fscope.params.get(&fname).copied())
+        if frame.aborted {
+            return None;
+        }
+        if let Some(rv) = frame.return_val {
+            return Some(rv.resize(ret_w, ret_signed));
+        }
+        frame
+            .scalars
+            .get(&fname)
+            .map(|v| v.resize(ret_w, ret_signed))
     }
 
     // Returns: 0 = Normal, 1 = Return, 2 = Break, 3 = Continue
-    fn exec_const_stmt(
+    fn exec_const_stmt_bits(
         &mut self,
         item: &SyntaxNode,
-        fname: &str,
         fscope: &mut ScopeContext,
-        steps: &mut usize,
-        ret_val: &mut Option<i64>,
+        frame: &mut ConstEvalFrame,
+        depth: usize,
     ) -> u8 {
-        *steps += 1;
-        if *steps > 2048 {
+        frame.steps += 1;
+        if frame.steps > ConstEvalFrame::MAX_STEPS {
+            frame.aborted = true;
             return 1;
         }
         match item {
             SyntaxNode::DataDeclaration(dd) => {
+                let (ew, es) = self.resolve_type_width_const(&dd.type_, fscope);
                 for d in dd.declarators.nodes() {
-                    let v = d
-                        .initializer
-                        .as_ref()
-                        .and_then(|i| self.eval_const(&i.expr, fscope))
-                        .unwrap_or(0);
-                    fscope.params.insert(d.name.value_text().to_string(), v);
+                    let nm = d.name.value_text().to_string();
+                    if !d.dimensions.is_empty() {
+                        let mut dims = Vec::new();
+                        for dim in d.dimensions.iter() {
+                            dims.push(self.eval_dim_range(dim, fscope));
+                        }
+                        frame
+                            .arrays
+                            .insert(nm, LocalConstArray::new(ew, es, dims));
+                    } else {
+                        let v = if let Some(init) = &d.initializer {
+                            if let Some(iv) = self.eval_const_bits(&init.expr, fscope, Some(frame), depth) {
+                                iv.resize(ew, es)
+                            } else {
+                                ConstBits::zero(ew, es)
+                            }
+                        } else {
+                            ConstBits::zero(ew, es)
+                        };
+                        frame.scalars.insert(nm, v);
+                    }
+                }
+                0
+            }
+            SyntaxNode::PortDeclaration(pd) => {
+                let dt = match pd.header.as_ref() {
+                    SyntaxNode::VariablePortHeader(vph) => Some(vph.data_type.as_ref()),
+                    SyntaxNode::NetPortHeader(nph) => Some(nph.data_type.as_ref()),
+                    _ => None,
+                };
+                let (ew, es) = dt
+                    .map(|t| self.resolve_type_width_const(t, fscope))
+                    .unwrap_or((32, false));
+                for d in pd.declarators.nodes() {
+                    let nm = d.name.value_text().to_string();
+                    if !frame.scalars.contains_key(&nm) {
+                        frame.scalars.insert(nm, ConstBits::zero(ew, es));
+                    }
                 }
                 0
             }
             SyntaxNode::ParameterDeclarationStatement(pds) => {
                 if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
                     for d in pd.declarators.nodes() {
-                        if let Some(v) = d
-                            .initializer
-                            .as_ref()
-                            .and_then(|i| self.eval_const(&i.expr, fscope))
-                        {
-                            fscope.params.insert(d.name.value_text().to_string(), v);
+                        if let Some(init) = &d.initializer {
+                            let nm = d.name.value_text().to_string();
+                            if let Some(sv) = self.eval_const_string(&init.expr, fscope) {
+                                fscope.string_params.insert(nm, sv);
+                            } else if let Some(bv) =
+                                self.eval_const_bits(&init.expr, fscope, Some(frame), depth)
+                            {
+                                fscope.params.insert(nm.clone(), bv.to_i64());
+                                fscope.wide_params.insert(nm, bv);
+                            }
                         }
                     }
                 }
@@ -776,18 +2035,18 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::BlockStatement(blk) => {
                 for sub in blk.items.iter() {
-                    let fl = self.exec_const_stmt(sub, fname, fscope, steps, ret_val);
-                    if fl != 0 {
+                    let fl = self.exec_const_stmt_bits(sub, fscope, frame, depth);
+                    if frame.aborted || fl != 0 {
                         return fl;
                     }
                 }
                 0
             }
             SyntaxNode::ReturnStatement(rs) => {
-                *ret_val = if let Some(rv) = &rs.return_value {
-                    self.eval_const(rv, fscope)
+                frame.return_val = if let Some(rv) = &rs.return_value {
+                    self.eval_const_bits(rv, fscope, Some(frame), depth)
                 } else {
-                    fscope.params.get(fname).copied()
+                    frame.scalars.get(&frame.return_name).cloned()
                 };
                 1
             }
@@ -798,25 +2057,66 @@ impl<'a> ElaboratorImpl<'a> {
                     3
                 }
             }
+            SyntaxNode::EmptyStatement(_) => 0,
             SyntaxNode::ExpressionStatement(es) => {
-                self.exec_const_expr(&es.expr, fscope);
+                if let SyntaxNode::InvocationExpression(inv) = es.expr.as_ref() {
+                    if let SyntaxNode::SystemName(sn) = inv.left.as_ref() {
+                        let sys = sn.system_identifier.value_text();
+                        if matches!(sys, "$error" | "$fatal" | "$finish") {
+                            frame.aborted = true;
+                            return 1;
+                        }
+                        return 0;
+                    }
+                }
+                self.exec_const_assign_bits(&es.expr, fscope, frame, depth);
                 0
             }
             SyntaxNode::ConditionalStatement(cs) => {
-                if let Some(c0) = cs.predicate.conditions.nodes().next() {
-                    if let Some(cv) = self.eval_const(&c0.expr, fscope) {
-                        if cv != 0 {
-                            return self.exec_const_stmt(
-                                &cs.statement,
-                                fname,
-                                fscope,
-                                steps,
-                                ret_val,
-                            );
-                        } else if let Some(ec) = &cs.else_clause {
-                            return self.exec_const_stmt(&ec.clause, fname, fscope, steps, ret_val);
+                let Some(c0) = cs.predicate.conditions.nodes().next() else {
+                    frame.aborted = true;
+                    return 1;
+                };
+                let Some(cv) = self.eval_const_bits(&c0.expr, fscope, Some(frame), depth) else {
+                    frame.aborted = true;
+                    return 1;
+                };
+                if !cv.is_zero() {
+                    self.exec_const_stmt_bits(&cs.statement, fscope, frame, depth)
+                } else if let Some(ec) = &cs.else_clause {
+                    self.exec_const_stmt_bits(&ec.clause, fscope, frame, depth)
+                } else {
+                    0
+                }
+            }
+            SyntaxNode::CaseStatement(cs) => {
+                let Some(sel) = self.eval_const_bits(&cs.expr, fscope, Some(frame), depth) else {
+                    frame.aborted = true;
+                    return 1;
+                };
+                let mut default_stmt: Option<&SyntaxNode> = None;
+                for ci in cs.items.iter() {
+                    match ci {
+                        SyntaxNode::StandardCaseItem(sc) => {
+                            for ce in sc.expressions.nodes() {
+                                if let Some(cv) = self.eval_const_bits(ce, fscope, Some(frame), depth)
+                                {
+                                    if sel.eq_val(&cv) {
+                                        return self.exec_const_stmt_bits(
+                                            &sc.clause, fscope, frame, depth,
+                                        );
+                                    }
+                                }
+                            }
                         }
+                        SyntaxNode::DefaultCaseItem(dc) => {
+                            default_stmt = Some(dc.clause.as_ref());
+                        }
+                        _ => {}
                     }
+                }
+                if let Some(ds) = default_stmt {
+                    return self.exec_const_stmt_bits(ds, fscope, frame, depth);
                 }
                 0
             }
@@ -824,61 +2124,88 @@ impl<'a> ElaboratorImpl<'a> {
                 for init_n in fl.initializers.nodes() {
                     match init_n {
                         SyntaxNode::ForVariableDeclaration(fvd) => {
+                            let (vw, vs) = fvd
+                                .type_
+                                .as_deref()
+                                .map(|dt| self.resolve_type_width_const(dt, fscope))
+                                .unwrap_or((32, true));
                             let v = fvd
                                 .declarator
                                 .initializer
                                 .as_ref()
-                                .and_then(|i| self.eval_const(&i.expr, fscope))
-                                .unwrap_or(0);
-                            fscope
-                                .params
+                                .and_then(|i| {
+                                    self.eval_const_bits(&i.expr, fscope, Some(frame), depth)
+                                })
+                                .map(|b| b.resize(vw, vs))
+                                .unwrap_or_else(|| ConstBits::zero(vw, vs));
+                            frame
+                                .scalars
                                 .insert(fvd.declarator.name.value_text().to_string(), v);
                         }
-                        other => self.exec_const_expr(other, fscope),
+                        other => self.exec_const_assign_bits(other, fscope, frame, depth),
+                    }
+                    if frame.aborted {
+                        return 1;
                     }
                 }
-                while *steps < 2048 {
+                while !frame.aborted && frame.steps < ConstEvalFrame::MAX_STEPS {
                     if let Some(stop) = &fl.stop_expr {
-                        match self.eval_const(stop, fscope) {
-                            Some(v) if v != 0 => {}
-                            _ => break,
+                        match self.eval_const_bits(stop, fscope, Some(frame), depth) {
+                            Some(v) if !v.is_zero() => {}
+                            Some(_) => break,
+                            None => {
+                                frame.aborted = true;
+                                return 1;
+                            }
                         }
                     }
-                    let bf = self.exec_const_stmt(&fl.statement, fname, fscope, steps, ret_val);
-                    if bf == 1 {
+                    let bf = self.exec_const_stmt_bits(&fl.statement, fscope, frame, depth);
+                    if frame.aborted || bf == 1 {
                         return 1;
                     }
                     if bf == 2 {
                         break;
                     }
                     for st in fl.steps.nodes() {
-                        self.exec_const_expr(st, fscope);
+                        self.exec_const_assign_bits(st, fscope, frame, depth);
+                        if frame.aborted {
+                            return 1;
+                        }
                     }
                 }
                 0
             }
             SyntaxNode::LoopStatement(lp) => {
                 if lp.repeat_or_while.kind == TokenKind::WhileKeyword {
-                    while *steps < 2048 {
-                        match self.eval_const(&lp.expr, fscope) {
-                            Some(v) if v != 0 => {}
-                            _ => break,
+                    while !frame.aborted && frame.steps < ConstEvalFrame::MAX_STEPS {
+                        match self.eval_const_bits(&lp.expr, fscope, Some(frame), depth) {
+                            Some(v) if !v.is_zero() => {}
+                            Some(_) => break,
+                            None => {
+                                frame.aborted = true;
+                                return 1;
+                            }
                         }
-                        let bf = self.exec_const_stmt(&lp.statement, fname, fscope, steps, ret_val);
-                        if bf == 1 {
+                        let bf = self.exec_const_stmt_bits(&lp.statement, fscope, frame, depth);
+                        if frame.aborted || bf == 1 {
                             return 1;
                         }
                         if bf == 2 {
                             break;
                         }
                     }
-                } else if let Some(cnt) = self.eval_const(&lp.expr, fscope) {
+                } else {
+                    let Some(cnt_b) = self.eval_const_bits(&lp.expr, fscope, Some(frame), depth) else {
+                        frame.aborted = true;
+                        return 1;
+                    };
+                    let cnt = cnt_b.to_i64();
                     for _ in 0..cnt {
-                        if *steps >= 2048 {
+                        if frame.aborted || frame.steps >= ConstEvalFrame::MAX_STEPS {
                             break;
                         }
-                        let bf = self.exec_const_stmt(&lp.statement, fname, fscope, steps, ret_val);
-                        if bf == 1 {
+                        let bf = self.exec_const_stmt_bits(&lp.statement, fscope, frame, depth);
+                        if frame.aborted || bf == 1 {
                             return 1;
                         }
                         if bf == 2 {
@@ -888,22 +2215,90 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 0
             }
-            _ => 0,
+            SyntaxNode::DoWhileStatement(dw) => {
+                while !frame.aborted && frame.steps < ConstEvalFrame::MAX_STEPS {
+                    let bf = self.exec_const_stmt_bits(&dw.statement, fscope, frame, depth);
+                    if frame.aborted || bf == 1 {
+                        return 1;
+                    }
+                    if bf == 2 {
+                        break;
+                    }
+                    match self.eval_const_bits(&dw.expr, fscope, Some(frame), depth) {
+                        Some(v) if !v.is_zero() => {}
+                        Some(_) => break,
+                        None => {
+                            frame.aborted = true;
+                            return 1;
+                        }
+                    }
+                }
+                0
+            }
+            _ => {
+                frame.aborted = true;
+                1
+            }
         }
     }
 
-    fn exec_const_expr(&mut self, e: &SyntaxNode, fscope: &mut ScopeContext) {
+    fn apply_compound_op(kind: SyntaxKind, lv: &ConstBits, rv: &ConstBits) -> Option<ConstBits> {
+        let nv = match kind {
+            SyntaxKind::AssignmentExpression | SyntaxKind::NonblockingAssignmentExpression => {
+                rv.resize(lv.width, lv.is_signed)
+            }
+            SyntaxKind::AddAssignmentExpression => lv.add(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::SubtractAssignmentExpression => lv.sub(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::MultiplyAssignmentExpression => lv.mul(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::DivideAssignmentExpression => {
+                let d = rv.to_i64();
+                ConstBits::from_i64(if d != 0 { lv.to_i64() / d } else { 0 }, lv.width, lv.is_signed)
+            }
+            SyntaxKind::ModAssignmentExpression => {
+                let d = rv.to_i64();
+                ConstBits::from_i64(if d != 0 { lv.to_i64() % d } else { 0 }, lv.width, lv.is_signed)
+            }
+            SyntaxKind::AndAssignmentExpression => lv.bit_and(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::OrAssignmentExpression => lv.bit_or(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::XorAssignmentExpression => lv.bit_xor(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::LogicalLeftShiftAssignmentExpression
+            | SyntaxKind::ArithmeticLeftShiftAssignmentExpression => {
+                lv.shl(rv.to_u64().min(65536) as u32)
+            }
+            SyntaxKind::LogicalRightShiftAssignmentExpression => {
+                lv.lshr(rv.to_u64().min(65536) as u32)
+            }
+            SyntaxKind::ArithmeticRightShiftAssignmentExpression => {
+                lv.ashr(rv.to_u64().min(65536) as u32)
+            }
+            _ => return None,
+        };
+        Some(nv)
+    }
+
+    fn exec_const_assign_bits(
+        &mut self,
+        e: &SyntaxNode,
+        fscope: &ScopeContext,
+        frame: &mut ConstEvalFrame,
+        depth: usize,
+    ) {
         match e {
             SyntaxNode::PostfixUnaryExpression(pu) => {
                 if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
                     let nm = id.identifier.value_text().to_string();
-                    let delta = if pu.kind == SyntaxKind::PostincrementExpression {
-                        1
+                    let cur = frame
+                        .scalars
+                        .get(&nm)
+                        .cloned()
+                        .unwrap_or_else(|| ConstBits::zero(32, true));
+                    let one = ConstBits::from_u64(1, cur.width, cur.is_signed);
+                    let nv = if pu.kind == SyntaxKind::PostincrementExpression {
+                        cur.add(&one)
                     } else {
-                        -1
+                        cur.sub(&one)
                     };
-                    let cur = fscope.lookup_param(&nm).unwrap_or(0);
-                    fscope.params.insert(nm, cur + delta);
+                    frame.scalars.insert(nm, nv);
                 }
             }
             SyntaxNode::PrefixUnaryExpression(pu)
@@ -915,66 +2310,240 @@ impl<'a> ElaboratorImpl<'a> {
             {
                 if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
                     let nm = id.identifier.value_text().to_string();
-                    let delta = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
-                        1
+                    let cur = frame
+                        .scalars
+                        .get(&nm)
+                        .cloned()
+                        .unwrap_or_else(|| ConstBits::zero(32, true));
+                    let one = ConstBits::from_u64(1, cur.width, cur.is_signed);
+                    let nv = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
+                        cur.add(&one)
                     } else {
-                        -1
+                        cur.sub(&one)
                     };
-                    let cur = fscope.lookup_param(&nm).unwrap_or(0);
-                    fscope.params.insert(nm, cur + delta);
+                    frame.scalars.insert(nm, nv);
                 }
             }
             SyntaxNode::BinaryExpression(bin) => {
-                if let SyntaxNode::IdentifierName(id) = bin.left.as_ref() {
-                    let nm = id.identifier.value_text().to_string();
-                    if let Some(rv) = self.eval_const(&bin.right, fscope) {
-                        let lv = fscope.lookup_param(&nm).unwrap_or(0);
-                        let nv = match bin.kind {
-                            SyntaxKind::AssignmentExpression => rv,
-                            SyntaxKind::AddAssignmentExpression => lv.wrapping_add(rv),
-                            SyntaxKind::SubtractAssignmentExpression => lv.wrapping_sub(rv),
-                            SyntaxKind::MultiplyAssignmentExpression => lv.wrapping_mul(rv),
-                            SyntaxKind::DivideAssignmentExpression => {
-                                if rv != 0 {
-                                    lv / rv
-                                } else {
-                                    0
-                                }
-                            }
-                            SyntaxKind::ModAssignmentExpression => {
-                                if rv != 0 {
-                                    lv % rv
-                                } else {
-                                    0
-                                }
-                            }
-                            SyntaxKind::AndAssignmentExpression => lv & rv,
-                            SyntaxKind::OrAssignmentExpression => lv | rv,
-                            SyntaxKind::XorAssignmentExpression => lv ^ rv,
-                            SyntaxKind::LogicalLeftShiftAssignmentExpression
-                            | SyntaxKind::ArithmeticLeftShiftAssignmentExpression
-                                if (0..64).contains(&rv) =>
-                            {
-                                ((lv as u64) << (rv as u32)) as i64
-                            }
-                            SyntaxKind::LogicalRightShiftAssignmentExpression
-                                if (0..64).contains(&rv) =>
-                            {
-                                ((lv as u64) >> (rv as u32)) as i64
-                            }
-                            SyntaxKind::ArithmeticRightShiftAssignmentExpression
-                                if (0..64).contains(&rv) =>
-                            {
-                                lv >> (rv as u32)
-                            }
-                            _ => return,
-                        };
-                        fscope.params.insert(nm, nv);
+                let Some(rv) = self.eval_const_bits(&bin.right, fscope, Some(frame), depth) else {
+                    frame.aborted = true;
+                    return;
+                };
+                match bin.left.as_ref() {
+                    SyntaxNode::IdentifierName(id) => {
+                        let nm = id.identifier.value_text().to_string();
+                        let lv = frame
+                            .scalars
+                            .get(&nm)
+                            .cloned()
+                            .unwrap_or_else(|| ConstBits::zero(32, true));
+                        if let Some(nv) = Self::apply_compound_op(bin.kind, &lv, &rv) {
+                            frame.scalars.insert(nm, nv);
+                        } else {
+                            frame.aborted = true;
+                        }
+                    }
+                    SyntaxNode::IdentifierSelectName(isn) => {
+                        let sels: Vec<&ElementSelectSyntax> = isn.selectors.iter().collect();
+                        self.exec_select_assign_bits(
+                            isn.identifier.value_text(),
+                            &sels,
+                            bin.kind,
+                            &rv,
+                            fscope,
+                            frame,
+                            depth,
+                        );
+                    }
+                    SyntaxNode::ElementSelectExpression(_) => {
+                        let mut sels: Vec<&ElementSelectSyntax> = Vec::new();
+                        let mut cur = bin.left.as_ref();
+                        while let SyntaxNode::ElementSelectExpression(es) = cur {
+                            sels.push(es.select.as_ref());
+                            cur = es.left.as_ref();
+                        }
+                        sels.reverse();
+                        if let SyntaxNode::IdentifierName(id) = cur {
+                            self.exec_select_assign_bits(
+                                id.identifier.value_text(),
+                                &sels,
+                                bin.kind,
+                                &rv,
+                                fscope,
+                                frame,
+                                depth,
+                            );
+                        } else {
+                            frame.aborted = true;
+                        }
+                    }
+                    _ => {
+                        frame.aborted = true;
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_select_assign_bits(
+        &mut self,
+        base_name: &str,
+        sels: &[&ElementSelectSyntax],
+        op_kind: SyntaxKind,
+        rv: &ConstBits,
+        fscope: &ScopeContext,
+        frame: &mut ConstEvalFrame,
+        depth: usize,
+    ) {
+        if let Some(ndims) = frame.arrays.get(base_name).map(|a| a.dims.len()) {
+            if sels.len() < ndims {
+                frame.aborted = true;
+                return;
+            }
+            let mut idxs = Vec::with_capacity(ndims);
+            for s in &sels[..ndims] {
+                let Some(SyntaxNode::BitSelect(bs)) = s.selector.as_deref() else {
+                    frame.aborted = true;
+                    return;
+                };
+                let Some(iv) = self.eval_const_bits(&bs.expr, fscope, Some(frame), depth) else {
+                    frame.aborted = true;
+                    return;
+                };
+                idxs.push(iv.to_i64());
+            }
+            let fi = frame
+                .arrays
+                .get(base_name)
+                .and_then(|a| a.flat_index(&idxs));
+            let Some(fi) = fi else {
+                return;
+            };
+            if sels.len() == ndims {
+                let lv = frame.arrays.get(base_name).unwrap().elems[fi].clone();
+                if let Some(nv) = Self::apply_compound_op(op_kind, &lv, rv) {
+                    frame.arrays.get_mut(base_name).unwrap().elems[fi] = nv;
+                } else {
+                    frame.aborted = true;
+                }
+                return;
+            }
+            if sels.len() == ndims + 1 {
+                let Some(sel) = sels[ndims].selector.as_deref() else {
+                    frame.aborted = true;
+                    return;
+                };
+                match sel {
+                    SyntaxNode::BitSelect(bs) => {
+                        let Some(bidx) = self.eval_const_bits(&bs.expr, fscope, Some(frame), depth)
+                        else {
+                            frame.aborted = true;
+                            return;
+                        };
+                        let bi = bidx.to_i64();
+                        let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
+                        if bi >= 0 && (bi as u32) < elem.width {
+                            let cur_b = ConstBits::from_u64(u64::from(elem.get_bit(bi as u32)), 1, false);
+                            if let Some(nv) = Self::apply_compound_op(op_kind, &cur_b, rv) {
+                                elem.set_bit(bi as u32, nv.get_bit(0));
+                            }
+                        }
+                    }
+                    SyntaxNode::RangeSelect(rs) => {
+                        let (Some(lv), Some(rv_r)) = (
+                            self.eval_const_bits(&rs.left, fscope, Some(frame), depth),
+                            self.eval_const_bits(&rs.right, fscope, Some(frame), depth),
+                        ) else {
+                            frame.aborted = true;
+                            return;
+                        };
+                        let l = lv.to_i64();
+                        let r = rv_r.to_i64();
+                        let (hi, lo) = match rs.kind {
+                            SyntaxKind::SimpleRangeSelect => (l.max(r), l.min(r)),
+                            SyntaxKind::AscendingRangeSelect => (l + r - 1, l),
+                            _ => (l, l - r + 1),
+                        };
+                        let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
+                        let cur_s = elem.slice(hi, lo);
+                        if let Some(nv) = Self::apply_compound_op(op_kind, &cur_s, rv) {
+                            elem.set_slice(hi, lo, &nv);
+                        }
+                    }
+                    _ => frame.aborted = true,
+                }
+                return;
+            }
+            frame.aborted = true;
+            return;
+        }
+
+        if frame.scalars.contains_key(base_name) && sels.len() == 1 {
+            let Some(sel) = sels[0].selector.as_deref() else {
+                frame.aborted = true;
+                return;
+            };
+            match sel {
+                SyntaxNode::BitSelect(bs) => {
+                    let Some(bidx) = self.eval_const_bits(&bs.expr, fscope, Some(frame), depth)
+                    else {
+                        frame.aborted = true;
+                        return;
+                    };
+                    let bi = bidx.to_i64();
+                    let target = frame.scalars.get_mut(base_name).unwrap();
+                    if bi >= 0 && (bi as u32) < target.width {
+                        let cur_b =
+                            ConstBits::from_u64(u64::from(target.get_bit(bi as u32)), 1, false);
+                        if let Some(nv) = Self::apply_compound_op(op_kind, &cur_b, rv) {
+                            target.set_bit(bi as u32, nv.get_bit(0));
+                        }
+                    }
+                }
+                SyntaxNode::RangeSelect(rs) => {
+                    let (Some(lv), Some(rv_r)) = (
+                        self.eval_const_bits(&rs.left, fscope, Some(frame), depth),
+                        self.eval_const_bits(&rs.right, fscope, Some(frame), depth),
+                    ) else {
+                        frame.aborted = true;
+                        return;
+                    };
+                    let l = lv.to_i64();
+                    let r = rv_r.to_i64();
+                    let (hi, lo) = match rs.kind {
+                        SyntaxKind::SimpleRangeSelect => (l.max(r), l.min(r)),
+                        SyntaxKind::AscendingRangeSelect => (l + r - 1, l),
+                        _ => (l, l - r + 1),
+                    };
+                    let target = frame.scalars.get_mut(base_name).unwrap();
+                    let cur_s = target.slice(hi, lo);
+                    if let Some(nv) = Self::apply_compound_op(op_kind, &cur_s, rv) {
+                        target.set_slice(hi, lo, &nv);
+                    }
+                }
+                _ => frame.aborted = true,
+            }
+            return;
+        }
+
+        frame.aborted = true;
+    }
+
+    fn eval_const_func(
+        &mut self,
+        fd: &FunctionDeclarationSyntax,
+        args: &[i64],
+        outer_scope: &ScopeContext,
+        depth: usize,
+    ) -> Option<i64> {
+        let bargs: Vec<ConstBits> = args
+            .iter()
+            .map(|&v| ConstBits::from_i64(v, 32, true))
+            .collect();
+        self.eval_const_func_bits(fd, &bargs, outer_scope, depth)
+            .map(|b| b.to_i64())
     }
 
     fn typespec_width(&self, ts_id: UhdmNodeId) -> i64 {
@@ -1077,6 +2646,24 @@ impl<'a> ElaboratorImpl<'a> {
         }
         n.set_string("VpiDecompile", value.to_string());
         n.set_int("VpiSize", size as i64);
+        c
+    }
+
+    fn make_bits_const(&mut self, bits: &ConstBits) -> UhdmNodeId {
+        let c = self.db.create(UhdmObjectType::Constant);
+        let n = self.db.node_mut(c);
+        n.set_int("VpiSize", bits.width as i64);
+        if bits.width <= 32 && bits.is_signed {
+            let v = bits.to_i64();
+            n.set_int("VpiConstType", VPI_INT_CONST as i64);
+            n.set_string("VpiValue", format!("INT:{v}"));
+            n.set_string("VpiDecompile", v.to_string());
+        } else {
+            let hex = bits.to_hex_string();
+            n.set_int("VpiConstType", VPI_HEX_CONST as i64);
+            n.set_string("VpiValue", format!("HEX:{hex}"));
+            n.set_string("VpiDecompile", format!("{}'h{hex}", bits.width));
+        }
         c
     }
 
@@ -1833,6 +3420,8 @@ impl<'a> ElaboratorImpl<'a> {
         };
 
         let top_overrides = self.opts.param_overrides.clone();
+        let empty_str_ov: HashMap<String, String> = HashMap::new();
+        let empty_bits_ov: HashMap<String, ConstBits> = HashMap::new();
         let empty_type_ov: HashMap<String, UhdmNodeId> = HashMap::new();
         for top_name in &tops {
             if let Some(&mdef) = self.modules.get(top_name) {
@@ -1842,6 +3431,10 @@ impl<'a> ElaboratorImpl<'a> {
                     top_name,
                     top_name,
                     &top_overrides,
+                    &[],
+                    &empty_str_ov,
+                    &[],
+                    &empty_bits_ov,
                     &[],
                     &empty_type_ov,
                     &[],
@@ -1871,6 +3464,10 @@ impl<'a> ElaboratorImpl<'a> {
                     bw_name,
                     bw_name,
                     &HashMap::new(),
+                    &[],
+                    &empty_str_ov,
+                    &[],
+                    &empty_bits_ov,
                     &[],
                     &empty_type_ov,
                     &[],
@@ -2043,6 +3640,10 @@ impl<'a> ElaboratorImpl<'a> {
         hier_path: &str,
         named_overrides: &HashMap<String, i64>,
         pos_overrides: &[i64],
+        named_str_overrides: &HashMap<String, String>,
+        pos_str_overrides: &[Option<String>],
+        named_bits_overrides: &HashMap<String, ConstBits>,
+        pos_bits_overrides: &[Option<ConstBits>],
         named_type_overrides: &HashMap<String, UhdmNodeId>,
         pos_type_overrides: &[Option<UhdmNodeId>],
         is_top: bool,
@@ -2072,6 +3673,8 @@ impl<'a> ElaboratorImpl<'a> {
 
         let mut scope = ScopeContext {
             params: outer_scope.params.clone(),
+            wide_params: outer_scope.wide_params.clone(),
+            string_params: outer_scope.string_params.clone(),
             typedefs: self.top_typedefs.clone(),
             enum_consts: self.top_enum_consts.clone(),
             struct_members: self.top_struct_members.clone(),
@@ -2097,27 +3700,106 @@ impl<'a> ElaboratorImpl<'a> {
                     let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
                     for decl in pd.declarators.nodes() {
                         let pname = decl.name.value_text().to_string();
-                        let val = if !is_local {
-                            if let Some(&ov) = named_overrides.get(&pname) {
-                                ov
-                            } else if pos_idx < pos_overrides.len() {
-                                pos_overrides[pos_idx]
-                            } else {
-                                decl.initializer
-                                    .as_ref()
-                                    .and_then(|init| self.eval_const(&init.expr, &scope))
-                                    .unwrap_or(0)
-                            }
-                        } else {
-                            decl.initializer
-                                .as_ref()
-                                .and_then(|init| self.eval_const(&init.expr, &scope))
-                                .unwrap_or(0)
-                        };
+                        let cur_pos = pos_idx;
                         if !is_local {
                             pos_idx += 1;
                         }
-                        self.emit_param(mod_id, &pname, val, is_local, &decl.name, &mut scope, sm);
+                        if !is_local {
+                            if let Some(sov) = named_str_overrides.get(&pname) {
+                                scope.string_params.insert(pname, sov.clone());
+                                continue;
+                            }
+                            if let Some(Some(psov)) = pos_str_overrides.get(cur_pos) {
+                                scope.string_params.insert(pname, psov.clone());
+                                continue;
+                            }
+                            if let Some(bov) = named_bits_overrides.get(&pname) {
+                                self.emit_param(
+                                    mod_id,
+                                    &pname,
+                                    bov.to_i64(),
+                                    Some(bov),
+                                    is_local,
+                                    &decl.name,
+                                    &mut scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                            if let Some(Some(pbov)) = pos_bits_overrides.get(cur_pos) {
+                                self.emit_param(
+                                    mod_id,
+                                    &pname,
+                                    pbov.to_i64(),
+                                    Some(pbov),
+                                    is_local,
+                                    &decl.name,
+                                    &mut scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                            if let Some(&ov) = named_overrides.get(&pname) {
+                                self.emit_param(
+                                    mod_id,
+                                    &pname,
+                                    ov,
+                                    None,
+                                    is_local,
+                                    &decl.name,
+                                    &mut scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                            if cur_pos < pos_overrides.len() {
+                                self.emit_param(
+                                    mod_id,
+                                    &pname,
+                                    pos_overrides[cur_pos],
+                                    None,
+                                    is_local,
+                                    &decl.name,
+                                    &mut scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                        }
+                        if let Some(init) = &decl.initializer {
+                            if let Some(sv) = self.eval_const_string(&init.expr, &scope) {
+                                scope.string_params.insert(pname, sv);
+                                continue;
+                            }
+                            if let Some(bv) = self.eval_const_bits(&init.expr, &scope, None, 0) {
+                                self.emit_param(
+                                    mod_id,
+                                    &pname,
+                                    bv.to_i64(),
+                                    Some(&bv),
+                                    is_local,
+                                    &decl.name,
+                                    &mut scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                        }
+                        let val = decl
+                            .initializer
+                            .as_ref()
+                            .and_then(|init| self.eval_const(&init.expr, &scope))
+                            .unwrap_or(0);
+                        self.emit_param(
+                            mod_id,
+                            &pname,
+                            val,
+                            None,
+                            is_local,
+                            &decl.name,
+                            &mut scope,
+                            sm,
+                        );
                     }
                 } else if let SyntaxNode::TypeParameterDeclaration(tpd) = pnode {
                     let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
@@ -2296,22 +3978,72 @@ impl<'a> ElaboratorImpl<'a> {
                         let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
                         for decl in pd.declarators.nodes() {
                             let pname = decl.name.value_text().to_string();
-                            let val = if !is_local {
-                                if let Some(&ov) = named_overrides.get(&pname) {
-                                    ov
-                                } else {
-                                    decl.initializer
-                                        .as_ref()
-                                        .and_then(|init| self.eval_const(&init.expr, &scope))
-                                        .unwrap_or(0)
+                            if !is_local {
+                                if let Some(sov) = named_str_overrides.get(&pname) {
+                                    scope.string_params.insert(pname, sov.clone());
+                                    continue;
                                 }
-                            } else {
-                                decl.initializer
-                                    .as_ref()
-                                    .and_then(|init| self.eval_const(&init.expr, &scope))
-                                    .unwrap_or(0)
-                            };
-                            self.emit_param(mod_id, &pname, val, is_local, &decl.name, &mut scope, sm);
+                                if let Some(bov) = named_bits_overrides.get(&pname) {
+                                    self.emit_param(
+                                        mod_id,
+                                        &pname,
+                                        bov.to_i64(),
+                                        Some(bov),
+                                        is_local,
+                                        &decl.name,
+                                        &mut scope,
+                                        sm,
+                                    );
+                                    continue;
+                                }
+                                if let Some(&ov) = named_overrides.get(&pname) {
+                                    self.emit_param(
+                                        mod_id,
+                                        &pname,
+                                        ov,
+                                        None,
+                                        is_local,
+                                        &decl.name,
+                                        &mut scope,
+                                        sm,
+                                    );
+                                    continue;
+                                }
+                            }
+                            if let Some(init) = &decl.initializer {
+                                if let Some(sv) = self.eval_const_string(&init.expr, &scope) {
+                                    scope.string_params.insert(pname, sv);
+                                    continue;
+                                }
+                                if let Some(bv) = self.eval_const_bits(&init.expr, &scope, None, 0) {
+                                    self.emit_param(
+                                        mod_id,
+                                        &pname,
+                                        bv.to_i64(),
+                                        Some(&bv),
+                                        is_local,
+                                        &decl.name,
+                                        &mut scope,
+                                        sm,
+                                    );
+                                    continue;
+                                }
+                            }
+                            let val = decl
+                                .initializer
+                                .as_ref()
+                                .and_then(|init| self.eval_const(&init.expr, &scope))
+                                .unwrap_or(0);
+                            self.emit_param(
+                                mod_id,
+                                &pname,
+                                val,
+                                None,
+                                is_local,
+                                &decl.name,
+                                &mut scope,
+                                sm,
+                            );
                         }
                     } else if let SyntaxNode::TypeParameterDeclaration(tpd) = pds.parameter.as_ref() {
                         let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
@@ -2450,24 +4182,37 @@ impl<'a> ElaboratorImpl<'a> {
         mod_id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_param(
         &mut self,
         parent: UhdmNodeId,
         name: &str,
         val: i64,
+        wide_val: Option<&ConstBits>,
         is_local: bool,
         tok: &Token,
         scope: &mut ScopeContext,
         sm: &SourceManager,
     ) {
         scope.params.insert(name.to_string(), val);
+        if let Some(wb) = wide_val {
+            scope.wide_params.insert(name.to_string(), wb.clone());
+        }
         let p = self.db.create(UhdmObjectType::Parameter);
         self.db.node_mut(p).parent = Some(parent);
         self.set_loc_token(p, tok, sm);
         let int_ts = self.db.create(UhdmObjectType::IntTypespec);
         self.db.node_mut(int_ts).parent = Some(p);
         self.db.node_mut(int_ts).set_bool("VpiSigned", true);
-        let rhs = self.make_int_const(val, 32);
+        let (rhs, psize) = if let Some(wb) = wide_val {
+            if wb.width > 32 {
+                (self.make_bits_const(wb), wb.width as i64)
+            } else {
+                (self.make_int_const(val, 32), 32)
+            }
+        } else {
+            (self.make_int_const(val, 32), 32)
+        };
         self.db.node_mut(rhs).parent = Some(p);
         {
             let pn = self.db.node_mut(p);
@@ -2476,7 +4221,7 @@ impl<'a> ElaboratorImpl<'a> {
                 pn.set_bool("VpiLocalParam", true);
             }
             pn.set_bool("VpiSigned", true);
-            pn.set_int("VpiSize", 32);
+            pn.set_int("VpiSize", psize);
             pn.set_ref("Typespec", int_ts);
             pn.set_ref("Expr", rhs);
         }
@@ -2751,26 +4496,49 @@ impl<'a> ElaboratorImpl<'a> {
 
         let mut named_ov = HashMap::new();
         let mut pos_ov = Vec::new();
+        let mut named_str_ov: HashMap<String, String> = HashMap::new();
+        let mut pos_str_ov: Vec<Option<String>> = Vec::new();
+        let mut named_bits_ov: HashMap<String, ConstBits> = HashMap::new();
+        let mut pos_bits_ov: Vec<Option<ConstBits>> = Vec::new();
         let mut named_type_ov = HashMap::new();
         let mut pos_type_ov: Vec<Option<UhdmNodeId>> = Vec::new();
         if let Some(pva) = &hi.parameters {
             for pa in pva.parameters.nodes() {
                 match pa {
                     SyntaxNode::OrderedParamAssignment(oa) => {
-                        if let Some(v) = self.eval_const(&oa.expr, scope) {
+                        if let Some(sv) = self.eval_const_string(&oa.expr, scope) {
+                            pos_ov.push(0);
+                            pos_str_ov.push(Some(sv));
+                            pos_bits_ov.push(None);
+                            pos_type_ov.push(None);
+                        } else if let Some(bv) = self.eval_const_bits(&oa.expr, scope, None, 0) {
+                            pos_ov.push(bv.to_i64());
+                            pos_str_ov.push(None);
+                            pos_bits_ov.push(Some(bv));
+                            pos_type_ov.push(None);
+                        } else if let Some(v) = self.eval_const(&oa.expr, scope) {
                             pos_ov.push(v);
+                            pos_str_ov.push(None);
+                            pos_bits_ov.push(None);
                             pos_type_ov.push(None);
                         } else if let Some(ts) =
                             self.try_resolve_type_expr(&oa.expr, scope, Some(parent), sm)
                         {
                             pos_ov.push(0);
+                            pos_str_ov.push(None);
+                            pos_bits_ov.push(None);
                             pos_type_ov.push(Some(ts));
                         }
                     }
                     SyntaxNode::NamedParamAssignment(na) => {
                         if let Some(e) = &na.expr {
                             let pname = na.name.value_text().to_string();
-                            if let Some(v) = self.eval_const(e, scope) {
+                            if let Some(sv) = self.eval_const_string(e, scope) {
+                                named_str_ov.insert(pname, sv);
+                            } else if let Some(bv) = self.eval_const_bits(e, scope, None, 0) {
+                                named_ov.insert(pname.clone(), bv.to_i64());
+                                named_bits_ov.insert(pname, bv);
+                            } else if let Some(v) = self.eval_const(e, scope) {
                                 named_ov.insert(pname, v);
                             } else if let Some(ts) =
                                 self.try_resolve_type_expr(e, scope, Some(parent), sm)
@@ -2797,6 +4565,10 @@ impl<'a> ElaboratorImpl<'a> {
                 &child_hier,
                 &named_ov,
                 &pos_ov,
+                &named_str_ov,
+                &pos_str_ov,
+                &named_bits_ov,
+                &pos_bits_ov,
                 &named_type_ov,
                 &pos_type_ov,
                 false,
@@ -2882,6 +4654,25 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    fn next_gen_name(&mut self, branch: &SyntaxNode) -> String {
+        if let SyntaxNode::GenerateBlock(gb) = branch {
+            if let Some(bn) = &gb.begin_name {
+                let s = bn.name.value_text();
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+            if let Some(lb) = &gb.label {
+                let s = lb.name.value_text();
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        self.gen_counter += 1;
+        format!("genblk{}", self.gen_counter)
+    }
+
     fn elaborate_generate_block(
         &mut self,
         gb: &GenerateBlockSyntax,
@@ -2897,29 +4688,28 @@ impl<'a> ElaboratorImpl<'a> {
             .as_ref()
             .map(|n| n.name.value_text().to_string())
             .or_else(|| gb.label.as_ref().map(|l| l.name.value_text().to_string()))
-            .unwrap_or_default();
-        let gs = self.db.create(UhdmObjectType::GenScope);
-        self.db.node_mut(gs).parent = Some(parent);
-        self.set_loc_token(gs, &gb.begin, sm);
-        if !bname.is_empty() {
-            self.db.node_mut(gs).set_string("VpiName", &bname);
-        }
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                self.gen_counter += 1;
+                format!("genblk{}", self.gen_counter)
+            });
+        let next_hier = format!("{hier_path}.{bname}");
         let gsa = self.db.create(UhdmObjectType::GenScopeArray);
         self.db.node_mut(gsa).parent = Some(parent);
-        if !bname.is_empty() {
-            self.db.node_mut(gsa).set_string("VpiName", &bname);
-        }
-        self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
-        self.db.node_mut(gs).parent = Some(gsa);
+        self.set_loc_token(gsa, &gb.begin, sm);
+        self.db.node_mut(gsa).set_string("VpiName", &bname);
+        self.db.node_mut(gsa).set_string("VpiFullName", &next_hier);
         self.db
             .node_mut(parent)
             .add_list_ref("Gen_scope_arrays", gsa);
 
-        let next_hier = if bname.is_empty() {
-            hier_path.to_string()
-        } else {
-            format!("{hier_path}.{bname}")
-        };
+        let gs = self.db.create(UhdmObjectType::GenScope);
+        self.db.node_mut(gs).parent = Some(gsa);
+        self.set_loc_token(gs, &gb.begin, sm);
+        self.db.node_mut(gs).set_string("VpiName", &bname);
+        self.db.node_mut(gs).set_string("VpiFullName", &next_hier);
+        self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
+
         for m in gb.members.iter() {
             self.elaborate_generate_member(m, &mut gscope, gs, &next_hier, sm, depth);
         }
@@ -2947,12 +4737,31 @@ impl<'a> ElaboratorImpl<'a> {
                     let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
                     for decl in pd.declarators.nodes() {
                         let pname = decl.name.value_text().to_string();
+                        if let Some(init) = &decl.initializer {
+                            if let Some(sv) = self.eval_const_string(&init.expr, scope) {
+                                scope.string_params.insert(pname, sv);
+                                continue;
+                            }
+                            if let Some(bv) = self.eval_const_bits(&init.expr, scope, None, 0) {
+                                self.emit_param(
+                                    gs,
+                                    &pname,
+                                    bv.to_i64(),
+                                    Some(&bv),
+                                    is_local,
+                                    &decl.name,
+                                    scope,
+                                    sm,
+                                );
+                                continue;
+                            }
+                        }
                         let val = decl
                             .initializer
                             .as_ref()
                             .and_then(|init| self.eval_const(&init.expr, scope))
                             .unwrap_or(0);
-                        self.emit_param(gs, &pname, val, is_local, &decl.name, scope, sm);
+                        self.emit_param(gs, &pname, val, None, is_local, &decl.name, scope, sm);
                     }
                 }
             }
@@ -2976,24 +4785,30 @@ impl<'a> ElaboratorImpl<'a> {
             ig.else_clause.as_ref().map(|e| e.clause.as_ref())
         };
         if let Some(branch) = chosen {
-            match branch {
-                SyntaxNode::GenerateBlock(gb) => {
-                    self.elaborate_generate_block(gb, scope, parent, hier_path, sm, depth);
-                }
-                _ => {
-                    let gs = self.db.create(UhdmObjectType::GenScope);
-                    self.set_loc_token(gs, &ig.keyword, sm);
-                    let gsa = self.db.create(UhdmObjectType::GenScopeArray);
-                    self.db.node_mut(gsa).parent = Some(parent);
-                    self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
-                    self.db.node_mut(gs).parent = Some(gsa);
-                    self.db
-                        .node_mut(parent)
-                        .add_list_ref("Gen_scope_arrays", gsa);
-                    let mut bscope = scope.child();
-                    self.elaborate_generate_member(branch, &mut bscope, gs, hier_path, sm, depth);
-                }
+            if let SyntaxNode::IfGenerate(nested_ig) = branch {
+                self.elaborate_if_generate(nested_ig, scope, parent, hier_path, sm, depth);
+                return;
             }
+            let bname = self.next_gen_name(branch);
+            let next_hier = format!("{hier_path}.{bname}");
+            let gsa = self.db.create(UhdmObjectType::GenScopeArray);
+            self.db.node_mut(gsa).parent = Some(parent);
+            self.set_loc_token(gsa, &ig.keyword, sm);
+            self.db.node_mut(gsa).set_string("VpiName", &bname);
+            self.db.node_mut(gsa).set_string("VpiFullName", &next_hier);
+            self.db
+                .node_mut(parent)
+                .add_list_ref("Gen_scope_arrays", gsa);
+
+            let gs = self.db.create(UhdmObjectType::GenScope);
+            self.db.node_mut(gs).parent = Some(gsa);
+            self.set_loc(gs, branch, sm);
+            self.db.node_mut(gs).set_string("VpiName", &bname);
+            self.db.node_mut(gs).set_string("VpiFullName", &next_hier);
+            self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
+
+            let mut bscope = scope.child();
+            self.elaborate_generate_member(branch, &mut bscope, gs, &next_hier, sm, depth + 1);
         }
     }
 
@@ -3010,20 +4825,15 @@ impl<'a> ElaboratorImpl<'a> {
             return;
         };
         let var_name = lg.identifier.value_text().to_string();
-        let bname = match lg.block.as_ref() {
-            SyntaxNode::GenerateBlock(gb) => gb
-                .begin_name
-                .as_ref()
-                .map(|n| n.name.value_text().to_string())
-                .or_else(|| gb.label.as_ref().map(|l| l.name.value_text().to_string()))
-                .unwrap_or_else(|| format!("genblk_{var_name}")),
-            _ => format!("genblk_{var_name}"),
-        };
+        let bname = self.next_gen_name(&lg.block);
 
         let gsa = self.db.create(UhdmObjectType::GenScopeArray);
         self.db.node_mut(gsa).parent = Some(parent);
         self.set_loc_token(gsa, &lg.keyword, sm);
         self.db.node_mut(gsa).set_string("VpiName", &bname);
+        self.db
+            .node_mut(gsa)
+            .set_string("VpiFullName", format!("{hier_path}.{bname}"));
         self.db
             .node_mut(parent)
             .add_list_ref("Gen_scope_arrays", gsa);
@@ -3037,9 +4847,15 @@ impl<'a> ElaboratorImpl<'a> {
             }
             let gs = self.db.create(UhdmObjectType::GenScope);
             self.db.node_mut(gs).parent = Some(gsa);
-            self.set_loc_token(gs, &lg.keyword, sm);
+            self.set_loc(gs, &lg.block, sm);
             let sname = format!("{bname}[{cur}]");
+            let iter_hier = format!("{hier_path}.{sname}");
             self.db.node_mut(gs).set_string("VpiName", &sname);
+            self.db.node_mut(gs).set_string("VpiFullName", &iter_hier);
+            self.db.node_mut(gs).set_bool("VpiArrayMember", true);
+            let idx_c = self.make_uint_const(cur, 32);
+            self.db.node_mut(idx_c).parent = Some(gs);
+            self.db.node_mut(gs).set_ref("VpiIndex", idx_c);
             self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
 
             // Emit synthetic genvar parameter with lexical source coordinates
@@ -3058,7 +4874,6 @@ impl<'a> ElaboratorImpl<'a> {
             self.db.node_mut(gs).add_list_ref("Param_assigns", pa);
             iter_scope.decls.insert(var_name.clone(), p);
 
-            let iter_hier = format!("{hier_path}.{sname}");
             self.elaborate_generate_member(&lg.block, &mut iter_scope, gs, &iter_hier, sm, depth + 1);
 
             let next = match lg.iteration_expr.as_ref() {
@@ -3123,23 +4938,26 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
         if let Some(clause) = matched.or(default_clause) {
-            match clause {
-                SyntaxNode::GenerateBlock(gb) => {
-                    self.elaborate_generate_block(gb, scope, parent, hier_path, sm, depth);
-                }
-                _ => {
-                    let gs = self.db.create(UhdmObjectType::GenScope);
-                    let gsa = self.db.create(UhdmObjectType::GenScopeArray);
-                    self.db.node_mut(gsa).parent = Some(parent);
-                    self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
-                    self.db.node_mut(gs).parent = Some(gsa);
-                    self.db
-                        .node_mut(parent)
-                        .add_list_ref("Gen_scope_arrays", gsa);
-                    let mut bscope = scope.child();
-                    self.elaborate_generate_member(clause, &mut bscope, gs, hier_path, sm, depth);
-                }
-            }
+            let bname = self.next_gen_name(clause);
+            let next_hier = format!("{hier_path}.{bname}");
+            let gsa = self.db.create(UhdmObjectType::GenScopeArray);
+            self.db.node_mut(gsa).parent = Some(parent);
+            self.set_loc_token(gsa, &cg.keyword, sm);
+            self.db.node_mut(gsa).set_string("VpiName", &bname);
+            self.db.node_mut(gsa).set_string("VpiFullName", &next_hier);
+            self.db
+                .node_mut(parent)
+                .add_list_ref("Gen_scope_arrays", gsa);
+
+            let gs = self.db.create(UhdmObjectType::GenScope);
+            self.db.node_mut(gs).parent = Some(gsa);
+            self.set_loc(gs, clause, sm);
+            self.db.node_mut(gs).set_string("VpiName", &bname);
+            self.db.node_mut(gs).set_string("VpiFullName", &next_hier);
+            self.db.node_mut(gsa).add_list_ref("Gen_scopes", gs);
+
+            let mut bscope = scope.child();
+            self.elaborate_generate_member(clause, &mut bscope, gs, &next_hier, sm, depth + 1);
         }
     }
 
@@ -4688,6 +6506,11 @@ impl<'a> ElaboratorImpl<'a> {
                 op
             }
             SyntaxNode::InvocationExpression(inv) => {
+                if let Some(fb) = self.try_fold_const_call(inv, scope, None, 0) {
+                    let c = self.make_bits_const(&fb);
+                    self.db.node_mut(c).parent = Some(parent);
+                    return c;
+                }
                 if let Some(cv) = self.eval_const(expr, scope) {
                     let c = self.make_int_const(cv, 32);
                     self.db.node_mut(c).parent = Some(parent);

@@ -1936,6 +1936,106 @@ endmodule
                     "unexpected unformatted '{}' placeholder in diagnostic: " + diag_str);
     });
 
+    run_test("uhdm_const_user_func_folding_and_lfsr_matrix", [] {
+        auto tree = parse_ok(R"SV(module mini_lfsr #(
+    parameter LFSR_WIDTH = 32,
+    parameter LFSR_POLY = 32'h04c11db7,
+    parameter LFSR_CONFIG = "GALOIS",
+    parameter DATA_WIDTH = 64,
+    parameter STYLE = "AUTO"
+) (
+    input  wire [7:0] dyn_in,
+    output wire [7:0] dyn_out,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m0,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m1,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m2,
+    output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m3
+);
+    localparam STYLE_INT = (STYLE == "AUTO") ? "REDUCTION" : STYLE;
+
+    function [LFSR_WIDTH+DATA_WIDTH-1:0] lfsr_mask(input [31:0] index);
+        reg [LFSR_WIDTH-1:0] lfsr_mask_state [LFSR_WIDTH-1:0];
+        reg [DATA_WIDTH-1:0] lfsr_mask_data [LFSR_WIDTH-1:0];
+        reg [LFSR_WIDTH-1:0] state_val;
+        reg [DATA_WIDTH-1:0] data_val;
+        reg [DATA_WIDTH-1:0] data_mask;
+        integer i, j;
+        begin
+            for (i = 0; i < LFSR_WIDTH; i = i + 1) begin
+                lfsr_mask_state[i] = 0;
+                lfsr_mask_state[i][i] = 1'b1;
+                lfsr_mask_data[i] = 0;
+            end
+            for (data_mask = {1'b1, {DATA_WIDTH-1{1'b0}}}; data_mask != 0; data_mask = data_mask >> 1) begin
+                if (LFSR_CONFIG == "GALOIS") begin
+                    state_val = lfsr_mask_state[LFSR_WIDTH-1];
+                    data_val = lfsr_mask_data[LFSR_WIDTH-1] ^ data_mask;
+                    for (j = LFSR_WIDTH-1; j > 0; j = j - 1) begin
+                        if (LFSR_POLY & (1 << j)) begin
+                            lfsr_mask_state[j] = lfsr_mask_state[j-1] ^ state_val;
+                            lfsr_mask_data[j] = lfsr_mask_data[j-1] ^ data_val;
+                        end else begin
+                            lfsr_mask_state[j] = lfsr_mask_state[j-1];
+                            lfsr_mask_data[j] = lfsr_mask_data[j-1];
+                        end
+                    end
+                    lfsr_mask_state[0] = state_val;
+                    lfsr_mask_data[0] = data_val;
+                end
+            end
+            lfsr_mask = {lfsr_mask_data[index], lfsr_mask_state[index]};
+        end
+    endfunction
+
+    function [7:0] add1(input [7:0] x);
+        add1 = x + 8'd1;
+    endfunction
+
+    assign dyn_out = add1(dyn_in);
+
+    wire [LFSR_WIDTH+DATA_WIDTH-1:0] masks [0:3];
+    genvar n;
+    generate
+        if (STYLE_INT == "REDUCTION") begin : gen_red
+            for (n = 0; n < 4; n = n + 1) begin : loop_n
+                wire [LFSR_WIDTH+DATA_WIDTH-1:0] mask = lfsr_mask(n);
+                assign masks[n] = mask;
+            end
+        end
+    endgenerate
+
+    assign m0 = masks[0];
+    assign m1 = masks[1];
+    assign m2 = masks[2];
+    assign m3 = masks[3];
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "mini_lfsr";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+
+        // Only the non-constant add1(dyn_in) call remains as a FuncCall; all 4 lfsr_mask(n) calls fold!
+        assert_eq(reloaded.get_factory(UhdmObjectType::FuncCall).size(), size_t{1});
+        assert_eq_str(reloaded.get_factory(UhdmObjectType::FuncCall)[0]->name(), "add1");
+
+        std::vector<std::string> folded_hex;
+        for (const auto& ca : reloaded.get_factory(UhdmObjectType::ContAssign)) {
+            auto* lhs = ca->get_field_ref("Lhs");
+            auto* rhs = ca->get_field_ref("Rhs");
+            if (lhs && lhs->name() == "mask" && rhs && rhs->object_type() == UhdmObjectType::Constant) {
+                assert_eq(rhs->get_int(UhdmVpi::VpiSize), int64_t{96});
+                assert_eq(rhs->get_int(UhdmVpi::VpiConstType), int64_t{UhdmVpi::VpiHexConst});
+                folded_hex.emplace_back(rhs->get_field_string("VpiValue"));
+            }
+        }
+        assert_eq(folded_hex.size(), size_t{4});
+        assert_eq_str(folded_hex[0], "HEX:b4e5b025f7011641b4e5b025");
+        assert_eq_str(folded_hex[1], "HEX:dd2ed06e19033ac3dd2ed06e");
+        assert_eq_str(folded_hex[2], "HEX:eb810f9c50763c70eb810f9");
+        assert_eq_str(folded_hex[3], "HEX:1d7021f38a0ec78e1d7021f3");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }
