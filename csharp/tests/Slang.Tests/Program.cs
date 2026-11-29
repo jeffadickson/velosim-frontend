@@ -1358,5 +1358,138 @@ RunTest("uhdm_full_case_parallel_case_and_latch", () =>
     AssertEq(procs[1].GetInt(UhdmVpi.VpiAlwaysType), (long)UhdmVpi.VpiAlwaysLatch);
 });
 
+RunTest("uhdm_single_unit_cross_file_macros", () =>
+{
+    var sm = new SourceManager();
+    var b0 = sm.AssignTextWithName("macros.svh", "`define MY_W 12\n");
+    var b1 = sm.AssignTextWithName("su_top.sv",
+        "module su_top(input logic [`MY_W-1:0] a, output logic [`MY_W-1:0] b);\n" +
+        "  assign b = a;\n" +
+        "endmodule\n");
+    var tree = SyntaxTree.FromBuffers([b0, b1], sm);
+    AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundA = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "a")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 12L);
+            foundA = true;
+        }
+    }
+    AssertTrue(foundA, "expected 12-bit signal 'a' from cross-file macro");
+});
+
+RunTest("uhdm_yosys_global_clock_and_decl_attrs", () =>
+{
+    var tree = ParseOk("""
+        module gclk_mod (
+            (* gclk *) input logic ext_clk,
+            input logic d,
+            output logic q1,
+            output logic q2
+        );
+            (* anyconst *) logic [7:0] c_val;
+            (* anyseq *) wire s_val;
+            always @($global_clock) q1 <= d;
+            always @($global_clock) q2 <= q1;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    int gclkCount = 0;
+    bool sawCAttr = false, sawExtAttr = false, sawSAttr = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "__vf_gbl_clk")
+        {
+            gclkCount++;
+            var attrs = v.Many(UhdmVpi.VpiAttribute);
+            AssertEq(attrs.Count, 1);
+            AssertEq(attrs[0].Name, "gclk");
+        }
+        else if (v.Name == "c_val")
+        {
+            foreach (var a in v.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "anyconst") sawCAttr = true;
+        }
+        else if (v.Name == "ext_clk")
+        {
+            foreach (var a in v.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "gclk") sawExtAttr = true;
+        }
+    }
+    foreach (var n in top.Many(UhdmVpi.VpiNet))
+    {
+        if (n.Name == "s_val")
+        {
+            foreach (var a in n.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "anyseq") sawSAttr = true;
+        }
+    }
+    AssertEq(gclkCount, 1);
+    AssertTrue(sawCAttr, "expected anyconst attribute on c_val");
+    AssertTrue(sawExtAttr, "expected gclk attribute on ext_clk");
+    AssertTrue(sawSAttr, "expected anyseq attribute on s_val");
+    var procs = top.Many(UhdmVpi.VpiProcess);
+    AssertEq(procs.Count, 2);
+    foreach (var p in procs)
+    {
+        var ec = p.GetFieldRef("Stmt");
+        AssertEq(ec?.ObjectType, UhdmObjectType.EventControl);
+        var cond = ec?.GetFieldRef("VpiCondition");
+        AssertEq(cond?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiPosedgeOp);
+        AssertEq(cond?.Many(UhdmVpi.VpiOperand)[0].Name, "__vf_gbl_clk");
+    }
+});
+
+RunTest("uhdm_const_if_shortcircuit_pow2_shift_and_param_override", () =>
+{
+    var tree = ParseOk("""
+        module ptest #(parameter int W = 8, parameter int EN = 1) (
+            input  logic [2:0] sh,
+            output logic [W-1:0] y,
+            output logic [W-1:0] p
+        );
+            always_comb begin
+                if (EN)
+                    y = '1;
+                else
+                    y = '0;
+            end
+            assign p = 2 ** sh;
+        endmodule
+        """);
+    var opts = new ElaborationOptions
+    {
+        TopModule = "ptest",
+        ParamOverrides = new Dictionary<string, long> { ["W"] = 16, ["EN"] = 0 },
+    };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundY = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "y")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L);
+            foundY = true;
+        }
+    }
+    AssertTrue(foundY, "expected 16-bit overridden port y");
+    AssertEq(reloaded.GetFactory(UhdmObjectType.IfElse).Count, 0);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.IfStmt).Count, 0);
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 1);
+    var rhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiLShiftOp);
+    var ops = rhs!.Many(UhdmVpi.VpiOperand);
+    AssertEq(ops.Count, 2);
+    AssertEq(ops[0].GetFieldString("VpiValue"), "UINT:1");
+    AssertEq(ops[1].Name, "sh");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

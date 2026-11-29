@@ -1,3 +1,4 @@
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -5,6 +6,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "slang/diagnostics/diagnostics.hpp"
@@ -33,6 +35,28 @@ std::optional<CstJsonMode> parse_cst_json_mode(std::string_view s) {
     return std::nullopt;
 }
 
+bool parse_param_override(std::string_view spec, std::unordered_map<std::string, int64_t>& out) {
+    auto eq = spec.find('=');
+    if (eq == std::string_view::npos || eq == 0 || eq + 1 >= spec.size()) return false;
+    std::string_view name = spec.substr(0, eq);
+    std::string_view val_sv = spec.substr(eq + 1);
+    int base = 10;
+    bool neg = false;
+    if (!val_sv.empty() && val_sv[0] == '-') {
+        neg = true;
+        val_sv.remove_prefix(1);
+    }
+    if (val_sv.size() > 2 && val_sv[0] == '0' && (val_sv[1] == 'x' || val_sv[1] == 'X')) {
+        base = 16;
+        val_sv.remove_prefix(2);
+    }
+    int64_t val = 0;
+    auto [ptr, ec] = std::from_chars(val_sv.data(), val_sv.data() + val_sv.size(), val, base);
+    if (ec != std::errc{} || ptr != val_sv.data() + val_sv.size()) return false;
+    out[std::string(name)] = neg ? -val : val;
+    return true;
+}
+
 void print_usage() {
     std::cerr
         << "Usage: slang-cpp [options] <file.sv>...\n"
@@ -41,6 +65,8 @@ void print_usage() {
         << "  --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens\n"
         << "  --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>\n"
         << "  --top <module>           Top module name for UHDM elaboration\n"
+        << "  -G, --param <NAME>=<VAL> Override top-module integer parameter\n"
+        << "  --single-unit            Compile all input files as a single compilation unit\n"
         << "  --uhdm-dump              Elaborate and print UHDM hierarchy summary\n"
         << "  -E, --preprocess         Print preprocessed output and exit\n"
         << "  -I <dir>                 Add include search directory\n"
@@ -72,10 +98,12 @@ int main(int argc, char** argv) {
     std::vector<std::string> include_dirs;
     std::vector<std::string> predefines;
     std::vector<std::string> undefines;
+    std::unordered_map<std::string, int64_t> param_overrides;
     std::optional<std::string> cst_json_out;
     std::optional<std::string> uhdm_out;
     std::string top_module;
     bool uhdm_dump = false;
+    bool single_unit = false;
     CstJsonMode cst_json_mode = CstJsonMode::Full;
     bool preprocess_only = false;
     bool roundtrip = false;
@@ -92,6 +120,8 @@ int main(int argc, char** argv) {
             preprocess_only = true;
         } else if (arg == "--roundtrip") {
             roundtrip = true;
+        } else if (arg == "--single-unit") {
+            single_unit = true;
         } else if (arg == "--uhdm-dump") {
             uhdm_dump = true;
         } else if (arg == "--uhdm") {
@@ -106,6 +136,11 @@ int main(int argc, char** argv) {
                 return 1;
             }
             top_module = argv[i];
+        } else if (arg == "-G" || arg == "--param") {
+            if (++i >= argc || !parse_param_override(argv[i], param_overrides)) {
+                std::cerr << "error: expected NAME=VAL after " << arg << "\n";
+                return 1;
+            }
         } else if (arg == "--cst-json") {
             if (++i >= argc) {
                 std::cerr << "error: --cst-json requires an argument\n";
@@ -144,6 +179,16 @@ int main(int argc, char** argv) {
             predefines.emplace_back(arg.substr(2));
         } else if (arg.starts_with("-U")) {
             undefines.emplace_back(arg.substr(2));
+        } else if (arg.starts_with("-G")) {
+            if (!parse_param_override(arg.substr(2), param_overrides)) {
+                std::cerr << "error: invalid -G override '" << arg.substr(2) << "'\n";
+                return 1;
+            }
+        } else if (arg.starts_with("--param=")) {
+            if (!parse_param_override(arg.substr(8), param_overrides)) {
+                std::cerr << "error: invalid --param override '" << arg.substr(8) << "'\n";
+                return 1;
+            }
         } else if (arg.starts_with("--uhdm=")) {
             uhdm_out = std::string(arg.substr(7));
         } else if (arg.starts_with("--top=")) {
@@ -168,6 +213,44 @@ int main(int argc, char** argv) {
     options.preprocessor.undefines = undefines;
 
     if (preprocess_only) {
+        if (single_unit && files.size() > 1) {
+            auto sm = std::make_shared<SourceManager>();
+            for (const auto& inc : include_dirs) sm->add_user_directory(inc);
+            std::vector<SourceBuffer> buffers;
+            buffers.reserve(files.size());
+            for (const auto& f : files) {
+                if (f == "-") {
+                    buffers.push_back(sm->assign_text_with_name("<stdin>", read_stdin_all()));
+                } else {
+                    auto opt_buf = sm->read_source(f);
+                    if (!opt_buf) {
+                        std::cerr << "error: " << f << ": could not read file\n";
+                        return 1;
+                    }
+                    buffers.push_back(*opt_buf);
+                }
+            }
+            slang::util::Arena arena;
+            Diagnostics diags;
+            Preprocessor pp(*sm, arena, diags, options.preprocessor);
+            for (size_t i = buffers.size(); i-- > 0;) pp.push_source(buffers[i]);
+            std::string out;
+            while (true) {
+                Token tok = pp.next();
+                for (const auto& tr : tok.trivia) {
+                    if (tr.kind != TriviaKind::Directive && tr.kind != TriviaKind::DisabledText) {
+                        out.append(tr.to_text());
+                    }
+                }
+                if (tok.kind == TokenKind::EndOfFile) break;
+                out.append(tok.raw_text);
+            }
+            std::cout.write(out.data(), static_cast<std::streamsize>(out.size()));
+            if (!diags.empty()) {
+                std::cerr << DiagnosticEngine(*sm).report_all(diags);
+            }
+            return 0;
+        }
         for (const auto& f : files) {
             auto sm = std::make_shared<SourceManager>();
             for (const auto& inc : include_dirs) sm->add_user_directory(inc);
@@ -209,32 +292,63 @@ int main(int argc, char** argv) {
     trees.reserve(files.size());
     bool had_errors = false;
 
-    for (const auto& f : files) {
+    if (single_unit && files.size() > 1) {
         auto sm = std::make_shared<SourceManager>();
         for (const auto& inc : include_dirs) sm->add_user_directory(inc);
-
-        std::optional<SyntaxTree> tree;
-        if (f == "-") {
-            auto buf = sm->assign_text_with_name("<stdin>", read_stdin_all());
-            tree = SyntaxTree::from_buffer(buf, sm, options);
-        } else {
-            tree = SyntaxTree::from_file(f, sm, options);
+        std::vector<SourceBuffer> buffers;
+        buffers.reserve(files.size());
+        for (const auto& f : files) {
+            if (f == "-") {
+                buffers.push_back(sm->assign_text_with_name("<stdin>", read_stdin_all()));
+            } else {
+                auto opt_buf = sm->read_source(f);
+                if (!opt_buf) {
+                    std::cerr << "error: " << f << ": could not read file\n";
+                    return 1;
+                }
+                buffers.push_back(*opt_buf);
+            }
         }
-        if (!tree) {
-            std::cerr << "error: " << f << ": could not read file\n";
-            return 1;
+        SyntaxTree tree = SyntaxTree::from_buffers(buffers, sm, options);
+        if (!tree.diagnostics().empty()) {
+            std::cerr << tree.format_diagnostics();
         }
-        if (!tree->diagnostics().empty()) {
-            std::cerr << tree->format_diagnostics();
-        }
-        if (tree->diagnostics().has_errors()) {
+        if (tree.diagnostics().has_errors()) {
             had_errors = true;
         }
         if (roundtrip) {
-            auto src = tree->to_source_string();
+            auto src = tree.to_source_string();
             std::cout.write(src.data(), static_cast<std::streamsize>(src.size()));
         }
-        trees.push_back(std::move(*tree));
+        trees.push_back(std::move(tree));
+    } else {
+        for (const auto& f : files) {
+            auto sm = std::make_shared<SourceManager>();
+            for (const auto& inc : include_dirs) sm->add_user_directory(inc);
+
+            std::optional<SyntaxTree> tree;
+            if (f == "-") {
+                auto buf = sm->assign_text_with_name("<stdin>", read_stdin_all());
+                tree = SyntaxTree::from_buffer(buf, sm, options);
+            } else {
+                tree = SyntaxTree::from_file(f, sm, options);
+            }
+            if (!tree) {
+                std::cerr << "error: " << f << ": could not read file\n";
+                return 1;
+            }
+            if (!tree->diagnostics().empty()) {
+                std::cerr << tree->format_diagnostics();
+            }
+            if (tree->diagnostics().has_errors()) {
+                had_errors = true;
+            }
+            if (roundtrip) {
+                auto src = tree->to_source_string();
+                std::cout.write(src.data(), static_cast<std::streamsize>(src.size()));
+            }
+            trees.push_back(std::move(*tree));
+        }
     }
 
     if (cst_json_out) {
@@ -273,6 +387,7 @@ int main(int argc, char** argv) {
         for (const auto& t : trees) ptrs.push_back(&t);
         ElaborationOptions elab_opts;
         elab_opts.top_module = top_module;
+        elab_opts.param_overrides = param_overrides;
         auto res = UhdmElaborator::elaborate(ptrs, elab_opts);
         for (const auto& err : res.errors) {
             std::cerr << "elaboration error: " << err << "\n";

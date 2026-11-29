@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Slang.Diagnostics;
 using Slang.Parsing;
@@ -15,10 +16,12 @@ List<string> files = [];
 List<string> includeDirs = [];
 List<string> predefines = [];
 List<string> undefines = [];
+Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
 string? cstJsonOut = null;
 string? uhdmOut = null;
 string topModule = string.Empty;
 bool uhdmDump = false;
+bool singleUnit = false;
 var cstJsonMode = CstJsonMode.Full;
 bool preprocessOnly = false;
 bool roundtrip = false;
@@ -39,6 +42,9 @@ for (int i = 0; i < args.Length; i++)
         case "--roundtrip":
             roundtrip = true;
             break;
+        case "--single-unit":
+            singleUnit = true;
+            break;
         case "--uhdm-dump":
             uhdmDump = true;
             break;
@@ -49,6 +55,13 @@ for (int i = 0; i < args.Length; i++)
         case "--top":
             if (++i >= args.Length) { Console.Error.WriteLine("error: --top requires an argument"); return 1; }
             topModule = args[i];
+            break;
+        case "-G" or "--param":
+            if (++i >= args.Length || !TryParseParamOverride(args[i], paramOverrides))
+            {
+                Console.Error.WriteLine($"error: expected NAME=VAL after {args[i - 1]}");
+                return 1;
+            }
             break;
         case "--cst-json":
             if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json requires an argument"); return 1; }
@@ -92,6 +105,20 @@ for (int i = 0; i < args.Length; i++)
         case var s when s.StartsWith("-U", StringComparison.Ordinal):
             undefines.Add(s[2..]);
             break;
+        case var s when s.StartsWith("-G", StringComparison.Ordinal):
+            if (!TryParseParamOverride(s[2..], paramOverrides))
+            {
+                Console.Error.WriteLine($"error: invalid -G override '{s[2..]}'");
+                return 1;
+            }
+            break;
+        case var s when s.StartsWith("--param=", StringComparison.Ordinal):
+            if (!TryParseParamOverride(s["--param=".Length..], paramOverrides))
+            {
+                Console.Error.WriteLine($"error: invalid --param override '{s["--param=".Length..]}'");
+                return 1;
+            }
+            break;
         case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
             uhdmOut = s["--uhdm=".Length..];
             break;
@@ -132,6 +159,46 @@ var options = new ParseOptions
 
 if (preprocessOnly)
 {
+    if (singleUnit && files.Count > 1)
+    {
+        var sm = new SourceManager();
+        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
+        List<SourceBuffer> buffers = [with(capacity: files.Count)];
+        foreach (var f in files)
+        {
+            try
+            {
+                buffers.Add(f == "-"
+                    ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
+                    : sm.ReadSource(f));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"error: {f}: {ex.Message}");
+                return 1;
+            }
+        }
+        var diags = new DiagnosticCollection();
+        var pp = new Preprocessor(sm, diags, options.Preprocessor);
+        for (int i = buffers.Count - 1; i >= 0; i--) pp.PushSource(buffers[i]);
+        var sb = new StringBuilder();
+        while (true)
+        {
+            var tok = pp.Next();
+            foreach (var tr in tok.TriviaList)
+            {
+                if (tr.Kind is not (TriviaKind.Directive or TriviaKind.DisabledText))
+                    sb.Append(tr.ToText());
+            }
+            if (tok.Kind == TokenKind.EndOfFile) break;
+            sb.Append(tok.RawText);
+        }
+        Console.Write(sb.ToString());
+        if (diags.Count > 0)
+            Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
+        return 0;
+    }
+
     foreach (var f in files)
     {
         var sm = new SourceManager();
@@ -173,23 +240,26 @@ if (preprocessOnly)
 List<SyntaxTree> trees = [with(capacity: files.Count)];
 bool hadErrors = false;
 
-foreach (var f in files)
+if (singleUnit && files.Count > 1)
 {
     var sm = new SourceManager();
     foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
-    SyntaxTree tree;
-    try
+    List<SourceBuffer> buffers = [with(capacity: files.Count)];
+    foreach (var f in files)
     {
-        tree = f == "-"
-            ? SyntaxTree.FromBuffer(sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()), sm, options)
-            : SyntaxTree.FromFile(f, sm, options);
+        try
+        {
+            buffers.Add(f == "-"
+                ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
+                : sm.ReadSource(f));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {f}: {ex.Message}");
+            return 1;
+        }
     }
-    catch (Exception ex)
-    {
-        Console.Error.WriteLine($"error: {f}: {ex.Message}");
-        return 1;
-    }
-
+    var tree = SyntaxTree.FromBuffers(buffers, sm, options);
     if (tree.Diagnostics.Count > 0)
         Console.Error.Write(tree.FormatDiagnostics());
     if (tree.Diagnostics.HasErrors)
@@ -197,6 +267,34 @@ foreach (var f in files)
     if (roundtrip)
         Console.Write(tree.ToSourceString());
     trees.Add(tree);
+}
+else
+{
+    foreach (var f in files)
+    {
+        var sm = new SourceManager();
+        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
+        SyntaxTree tree;
+        try
+        {
+            tree = f == "-"
+                ? SyntaxTree.FromBuffer(sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()), sm, options)
+                : SyntaxTree.FromFile(f, sm, options);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {f}: {ex.Message}");
+            return 1;
+        }
+
+        if (tree.Diagnostics.Count > 0)
+            Console.Error.Write(tree.FormatDiagnostics());
+        if (tree.Diagnostics.HasErrors)
+            hadErrors = true;
+        if (roundtrip)
+            Console.Write(tree.ToSourceString());
+        trees.Add(tree);
+    }
 }
 
 if (cstJsonOut is not null)
@@ -232,7 +330,11 @@ if (cstJsonOut is not null)
 
 if (uhdmOut is not null || uhdmDump)
 {
-    var elab = UhdmElaborator.Elaborate(trees, new ElaborationOptions { TopModule = topModule });
+    var elab = UhdmElaborator.Elaborate(trees, new ElaborationOptions
+    {
+        TopModule = topModule,
+        ParamOverrides = paramOverrides.Count > 0 ? paramOverrides : null,
+    });
     foreach (var err in elab.Errors)
     {
         Console.Error.WriteLine($"elaboration error: {err}");
@@ -247,6 +349,32 @@ if (uhdmOut is not null || uhdmDump)
 
 return hadErrors ? 1 : 0;
 
+static bool TryParseParamOverride(string spec, Dictionary<string, long> map)
+{
+    int eq = spec.IndexOf('=');
+    if (eq <= 0 || eq + 1 >= spec.Length) return false;
+    string name = spec[..eq];
+    ReadOnlySpan<char> valSpan = spec.AsSpan(eq + 1);
+    bool neg = false;
+    if (!valSpan.IsEmpty && valSpan[0] == '-')
+    {
+        neg = true;
+        valSpan = valSpan[1..];
+    }
+    long val;
+    if (valSpan.Length > 2 && valSpan[0] == '0' && (valSpan[1] is 'x' or 'X'))
+    {
+        if (!long.TryParse(valSpan[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out val))
+            return false;
+    }
+    else if (!long.TryParse(valSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
+    {
+        return false;
+    }
+    map[name] = neg ? -val : val;
+    return true;
+}
+
 static void PrintUsage()
 {
     Console.Error.WriteLine(
@@ -257,6 +385,8 @@ static void PrintUsage()
           --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
           --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>
           --top <module>           Top module name for UHDM elaboration
+          -G, --param <NAME>=<VAL> Override top-module integer parameter
+          --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           -E, --preprocess         Print preprocessed output and exit
           -I <dir>                 Add include search directory

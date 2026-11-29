@@ -22,10 +22,17 @@ std::optional<SyntaxTree> SyntaxTree::from_file(std::string_view path,
 SyntaxTree SyntaxTree::from_buffer(text::SourceBuffer buffer,
                                    std::shared_ptr<text::SourceManager> sm,
                                    ParseOptions options) {
+    return from_buffers(std::span<const text::SourceBuffer>(&buffer, 1), std::move(sm), std::move(options));
+}
+
+SyntaxTree SyntaxTree::from_buffers(std::span<const text::SourceBuffer> buffers,
+                                    std::shared_ptr<text::SourceManager> sm,
+                                    ParseOptions options) {
     auto arena = std::make_shared<util::Arena>();
     diagnostics::Diagnostics diags;
     parsing::Preprocessor pp(*sm, *arena, diags, std::move(options.preprocessor));
-    pp.push_source(buffer);
+    for (size_t i = buffers.size(); i-- > 0;)
+        pp.push_source(buffers[i]);
     parsing::Parser parser(pp, options.parser);
     auto* unit = parser.parse_compilation_unit();
     return SyntaxTree(std::move(arena), std::move(sm), unit, std::move(diags),

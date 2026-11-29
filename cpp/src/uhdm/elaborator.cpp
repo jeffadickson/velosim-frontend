@@ -235,7 +235,7 @@ public:
         for (const auto& top_name : tops) {
             const auto& def = modules_[top_name];
             UhdmNode* top_inst = elaborate_module(def, top_name, top_name, /*is_top=*/true,
-                                                  design, {}, {}, 0);
+                                                  design, options_.param_overrides, {}, 0);
             if (top_inst) {
                 design->add_list_ref("TopModules", top_inst);
                 design->add_list_ref("AllModules", top_inst);
@@ -1088,7 +1088,9 @@ private:
                     std::string pname(iap->declarator->name.value_text());
                     UhdmNode* sig = emit_signal_decl(scope, inst, pname, cur_ti, cur_is_net,
                                                      iap->declarator, /*is_port=*/true, sm);
+                    attach_attributes(sig, iap->attributes, scope, sm);
                     UhdmNode* port = create_port(inst, pname, cur_dir, sig, cur_ti, port_idx++, iap, sm);
+                    attach_attributes(port, iap->attributes, scope, sm);
                     ordered_ports.push_back(port);
                     port_map[pname] = port;
                 }
@@ -1139,12 +1141,14 @@ private:
                     for (const auto* decl : pd->declarators) {
                         std::string pname(decl->name.value_text());
                         UhdmNode* sig = emit_signal_decl(scope, inst, pname, ti, is_net, decl, true, sm);
+                        attach_attributes(sig, pd->attributes, scope, sm);
                         if (auto it = port_map.find(pname); it != port_map.end()) {
                             UhdmNode* port = it->second;
                             port->set_int("VpiDirection", dir);
                             port->set_int("VpiSize", ti.width);
                             UhdmNode* low = make_ref_obj(pname, sig, port);
                             port->set_ref("Low_conn", low);
+                            attach_attributes(port, pd->attributes, scope, sm);
                         }
                     }
                     break;
@@ -1155,6 +1159,7 @@ private:
                     for (const auto* decl : nd->declarators) {
                         std::string name(decl->name.value_text());
                         UhdmNode* net = emit_signal_decl(scope, inst, name, ti, /*is_net=*/true, decl, false, sm);
+                        attach_attributes(net, nd->attributes, scope, sm);
                         if (decl->initializer && decl->initializer->expr) {
                             pending_net_inits_.push_back({inst, net, name, decl->initializer->expr, sm});
                         }
@@ -1166,7 +1171,8 @@ private:
                     TypeInfo ti = resolve_data_type(dd->type, scope, inst, sm);
                     for (const auto* decl : dd->declarators) {
                         std::string name(decl->name.value_text());
-                        emit_signal_decl(scope, inst, name, ti, /*is_net=*/false, decl, false, sm);
+                        UhdmNode* v = emit_signal_decl(scope, inst, name, ti, /*is_net=*/false, decl, false, sm);
+                        attach_attributes(v, dd->attributes, scope, sm);
                     }
                     break;
                 }
@@ -1998,6 +2004,15 @@ private:
             case SyntaxKind::ConditionalStatement: {
                 const auto* cs = static_cast<const ConditionalStatementSyntax*>(stmt);
                 bool has_else = (cs->elseClause && cs->elseClause->clause);
+                if (auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr) {
+                    if (auto cv = eval_const(c0->expr, scope)) {
+                        if (*cv != 0)
+                            return lower_stmt(cs->statement, scope, parent, sm);
+                        if (has_else)
+                            return lower_stmt(static_cast<const StatementSyntax*>(cs->elseClause->clause), scope, parent, sm);
+                        return nullptr;
+                    }
+                }
                 UhdmNode* node = db_.create(has_else ? UhdmObjectType::IfElse : UhdmObjectType::IfStmt);
                 node->parent = parent;
                 set_loc(node, cs, sm);
@@ -2248,6 +2263,37 @@ private:
         }
     }
 
+    UhdmNode* ensure_global_clock(ScopeContext& scope, const SyntaxNode* loc_syn, const text::SourceManager* sm) {
+        ScopeContext* mod_scope = &scope;
+        while (mod_scope->parent &&
+               (!mod_scope->scope_node || mod_scope->scope_node->object_type() != UhdmObjectType::ModuleInst)) {
+            mod_scope = mod_scope->parent;
+        }
+        static constexpr const char* kGclkName = "__vf_gbl_clk";
+        if (auto it = mod_scope->decls.find(kGclkName); it != mod_scope->decls.end())
+            return it->second;
+
+        UhdmNode* owner = mod_scope->scope_node;
+        TypeInfo ti = resolve_data_type(nullptr, *mod_scope, owner, sm);
+        UhdmNode* gclk = emit_signal_decl(*mod_scope, owner, kGclkName, ti, /*is_net=*/false, nullptr, false, sm);
+        set_loc(gclk, loc_syn, sm);
+        UhdmNode* attr = db_.create(UhdmObjectType::Attribute);
+        attr->parent = gclk;
+        set_loc(attr, loc_syn, sm);
+        attr->set_string("VpiName", "gclk");
+        gclk->add_list_ref("Attributes", attr);
+        if (owner && owner->get_bool(UhdmVpi::VpiTopModule)) {
+            int64_t next_idx = static_cast<int64_t>(owner->many(UhdmVpi::VpiPort).size());
+            UhdmNode* port = create_port(owner, kGclkName, UhdmVpi::VpiInput, gclk, ti, next_idx, loc_syn, sm);
+            UhdmNode* pattr = db_.create(UhdmObjectType::Attribute);
+            pattr->parent = port;
+            set_loc(pattr, loc_syn, sm);
+            pattr->set_string("VpiName", "gclk");
+            port->add_list_ref("Attributes", pattr);
+        }
+        return gclk;
+    }
+
     UhdmNode* lower_event_expr(const EventExpressionSyntax* ev, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!ev) return nullptr;
         switch (ev->kind) {
@@ -2255,6 +2301,21 @@ private:
                 return lower_event_expr(static_cast<const ParenthesizedEventExpressionSyntax*>(ev)->expr, scope, parent, sm);
             case SyntaxKind::SignalEventExpression: {
                 const auto* se = static_cast<const SignalEventExpressionSyntax*>(ev);
+                if (se->expr && se->expr->kind == SyntaxKind::SystemName) {
+                    const auto* sn = static_cast<const SystemNameSyntax*>(se->expr);
+                    if (sn->systemIdentifier.value_text() == "$global_clock") {
+                        UhdmNode* gclk = ensure_global_clock(scope, sn, sm);
+                        UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                        op->parent = parent;
+                        set_loc(op, se, sm);
+                        op->set_int("VpiOpType", se->edge.kind == TokenKind::NegEdgeKeyword
+                                    ? UhdmVpi::VpiNegedgeOp : UhdmVpi::VpiPosedgeOp);
+                        UhdmNode* ref = make_ref_obj("__vf_gbl_clk", gclk, op);
+                        set_loc(ref, sn, sm);
+                        op->add_list_ref("Operands", ref);
+                        return op;
+                    }
+                }
                 if (se->edge.kind == TokenKind::PosEdgeKeyword || se->edge.kind == TokenKind::NegEdgeKeyword) {
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
                     op->parent = parent;
@@ -2488,6 +2549,17 @@ private:
                             c->parent = parent;
                             set_loc(c, expr, sm);
                             return c;
+                        }
+                        if (auto lv = eval_const(b->left, scope); lv && *lv == 2) {
+                            UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                            op->parent = parent;
+                            set_loc(op, expr, sm);
+                            op->set_int("VpiOpType", UhdmVpi::VpiLShiftOp);
+                            UhdmNode* one = make_uint_const(1, 32, false);
+                            one->parent = op;
+                            op->add_list_ref("Operands", one);
+                            op->add_list_ref("Operands", lower_expr(b->right, scope, op, sm));
+                            return op;
                         }
                     }
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);

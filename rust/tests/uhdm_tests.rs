@@ -407,3 +407,161 @@ endmodule
         Some(VPI_ALWAYS_LATCH as i64)
     );
 }
+
+#[test]
+fn uhdm_single_unit_cross_file_macros() {
+    let mut sm = slang::text::SourceManager::new();
+    let b0 = sm.assign_text_with_name("macros.svh", "`define MY_W 12\n");
+    let b1 = sm.assign_text_with_name(
+        "su_top.sv",
+        "module su_top(input logic [`MY_W-1:0] a, output logic [`MY_W-1:0] b);\n  assign b = a;\nendmodule\n",
+    );
+    let tree = SyntaxTree::from_buffers(&[b0, b1], sm, slang::syntax::ParseOptions::default());
+    assert!(
+        !tree.diagnostics().has_errors(),
+        "unexpected errors: {}",
+        tree.format_diagnostics()
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut found_a = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        if v.get_string(VPI_NAME) == Some("a") {
+            assert_eq!(v.get_int(VPI_SIZE), Some(12));
+            found_a = true;
+        }
+    }
+    assert!(found_a, "expected 12-bit signal 'a' from cross-file macro");
+}
+
+#[test]
+fn uhdm_yosys_global_clock_and_decl_attrs() {
+    let tree = parse_ok(
+        r#"module gclk_mod (
+    (* gclk *) input logic ext_clk,
+    input logic d,
+    output logic q1,
+    output logic q2
+);
+    (* anyconst *) logic [7:0] c_val;
+    (* anyseq *) wire s_val;
+    always @($global_clock) q1 <= d;
+    always @($global_clock) q2 <= q1;
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut gclk_count = 0usize;
+    let mut saw_c_attr = false;
+    let mut saw_ext_attr = false;
+    let mut saw_s_attr = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        match v.get_string(VPI_NAME) {
+            Some("__vf_gbl_clk") => {
+                gclk_count += 1;
+                let attrs = v.many(VPI_ATTRIBUTE);
+                assert_eq!(attrs.len(), 1);
+                assert_eq!(reloaded.node(attrs[0]).get_string(VPI_NAME), Some("gclk"));
+            }
+            Some("c_val") => {
+                for &aid in v.many(VPI_ATTRIBUTE) {
+                    if reloaded.node(aid).get_string(VPI_NAME) == Some("anyconst") {
+                        saw_c_attr = true;
+                    }
+                }
+            }
+            Some("ext_clk") => {
+                for &aid in v.many(VPI_ATTRIBUTE) {
+                    if reloaded.node(aid).get_string(VPI_NAME) == Some("gclk") {
+                        saw_ext_attr = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for &nid in top.many(VPI_NET) {
+        let n = reloaded.node(nid);
+        if n.get_string(VPI_NAME) == Some("s_val") {
+            for &aid in n.many(VPI_ATTRIBUTE) {
+                if reloaded.node(aid).get_string(VPI_NAME) == Some("anyseq") {
+                    saw_s_attr = true;
+                }
+            }
+        }
+    }
+    assert_eq!(gclk_count, 1);
+    assert!(saw_c_attr, "expected anyconst attribute on c_val");
+    assert!(saw_ext_attr, "expected gclk attribute on ext_clk");
+    assert!(saw_s_attr, "expected anyseq attribute on s_val");
+    let procs = top.many(VPI_PROCESS);
+    assert_eq!(procs.len(), 2);
+    for &pid in procs {
+        let ec = reloaded.node(reloaded.node(pid).get_ref_field("Stmt").unwrap());
+        assert_eq!(ec.object_type(), UhdmObjectType::EventControl);
+        let cond = reloaded.node(ec.get_ref_field("VpiCondition").unwrap());
+        assert_eq!(cond.get_int(VPI_OP_TYPE), Some(VPI_POSEDGE_OP as i64));
+        let op0 = reloaded.node(cond.many(VPI_OPERAND)[0]);
+        assert_eq!(op0.get_string(VPI_NAME), Some("__vf_gbl_clk"));
+    }
+}
+
+#[test]
+fn uhdm_const_if_shortcircuit_pow2_shift_and_param_override() {
+    let tree = parse_ok(
+        r#"module ptest #(parameter int W = 8, parameter int EN = 1) (
+    input  logic [2:0] sh,
+    output logic [W-1:0] y,
+    output logic [W-1:0] p
+);
+    always_comb begin
+        if (EN)
+            y = '1;
+        else
+            y = '0;
+    end
+    assign p = 2 ** sh;
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "ptest".to_string();
+    opts.param_overrides.insert("W".to_string(), 16);
+    opts.param_overrides.insert("EN".to_string(), 0);
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut found_y = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        if v.get_string(VPI_NAME) == Some("y") {
+            assert_eq!(v.get_int(VPI_SIZE), Some(16));
+            found_y = true;
+        }
+    }
+    assert!(found_y, "expected 16-bit overridden port y");
+    assert_eq!(
+        reloaded
+            .all_nodes()
+            .iter()
+            .filter(|n| matches!(
+                n.object_type(),
+                UhdmObjectType::IfElse | UhdmObjectType::IfStmt
+            ))
+            .count(),
+        0
+    );
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 1);
+    let rhs = reloaded.node(reloaded.node(cas[0]).get_ref_field("Rhs").unwrap());
+    assert_eq!(rhs.get_int(VPI_OP_TYPE), Some(VPI_L_SHIFT_OP as i64));
+    let ops = rhs.many(VPI_OPERAND);
+    assert_eq!(ops.len(), 2);
+    assert_eq!(reloaded.node(ops[0]).get_string_field("VpiValue"), Some("UINT:1"));
+    assert_eq!(reloaded.node(ops[1]).get_string(VPI_NAME), Some("sh"));
+}

@@ -94,6 +94,16 @@ impl SyntaxTree {
     /// Parses a SystemVerilog compilation unit from a preloaded `SourceBuffer`.
     pub fn from_buffer(
         buffer: SourceBuffer,
+        source_manager: SourceManager,
+        options: ParseOptions,
+    ) -> Self {
+        Self::from_buffers(&[buffer], source_manager, options)
+    }
+
+    /// Parses a single SystemVerilog compilation unit from multiple `SourceBuffer`s (`--single-unit`),
+    /// sharing preprocessor macros, `timescale`, and `default_nettype` across files in order.
+    pub fn from_buffers(
+        buffers: &[SourceBuffer],
         mut source_manager: SourceManager,
         options: ParseOptions,
     ) -> Self {
@@ -104,7 +114,9 @@ impl SyntaxTree {
                 &mut diagnostics,
                 options.preprocessor.clone(),
             );
-            pp.push_source(buffer);
+            for buf in buffers.iter().rev() {
+                pp.push_source(buf.clone());
+            }
             let mut parser = Parser::new(pp, options.parser.clone());
             let unit = parser.parse_compilation_unit();
             (SyntaxNode::from(unit), parser.meta)

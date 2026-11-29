@@ -13,6 +13,8 @@ public sealed record ElaborationOptions
     public bool AutoElaborateBindWrappers { get; init; } = true;
     /// <summary>Flatten multi-dimensional unpacked arrays into 1D memories and linearize multi-index accesses.</summary>
     public bool FlattenMultidimArrays { get; init; } = true;
+    /// <summary>Top-module integer parameter overrides (equivalent to CLI -G / --param NAME=VAL).</summary>
+    public IReadOnlyDictionary<string, long>? ParamOverrides { get; init; }
 }
 
 public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<string> Errors)
@@ -210,10 +212,12 @@ public sealed class UhdmElaborator
                     tops.Add(moduleOrder[^1]);
             }
 
+            IReadOnlyDictionary<string, long> topOverrides =
+                options.ParamOverrides ?? (IReadOnlyDictionary<string, long>)new Dictionary<string, long>();
             foreach (var topName in tops)
             {
                 var inst = ElaborateModule(modules[topName], topName, topName, isTop: true, design,
-                    new Dictionary<string, long>(), [], 0);
+                    topOverrides, [], 0);
                 if (inst is not null)
                 {
                     design.AddListRef("TopModules", inst);
@@ -795,7 +799,7 @@ public sealed class UhdmElaborator
         }
 
         private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
-            UhdmNode parentNode, Dictionary<string, long> namedOverrides, List<long> orderedOverrides, int depth)
+            UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long> orderedOverrides, int depth)
         {
             if (depth > options.MaxDepth)
             {
@@ -910,7 +914,10 @@ public sealed class UhdmElaborator
                     if (dt is not null) curTi = ResolveDataType(dt, scope, inst, sm);
                     string pname = iap.Declarator.Name.ValueText;
                     var sig = EmitSignalDecl(scope, inst, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm);
-                    portMap[pname] = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
+                    AttachAttributes(sig, iap.Attributes, scope, sm, out _, out _);
+                    var port = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
+                    AttachAttributes(port, iap.Attributes, scope, sm, out _, out _);
+                    portMap[pname] = port;
                 }
             }
             else if (mod.Header.Ports is NonAnsiPortListSyntax napl)
@@ -959,11 +966,13 @@ public sealed class UhdmElaborator
                         {
                             string pname = decl.Name.ValueText;
                             var sig = EmitSignalDecl(scope, inst, pname, ti, isNet, decl, isPort: true, sm);
+                            AttachAttributes(sig, pd.Attributes, scope, sm, out _, out _);
                             if (portMap.TryGetValue(pname, out var port))
                             {
                                 port.SetInt("VpiDirection", dir);
                                 port.SetInt("VpiSize", ti.Width);
                                 port.SetRef("Low_conn", MakeRefObj(pname, sig, port));
+                                AttachAttributes(port, pd.Attributes, scope, sm, out _, out _);
                             }
                         }
                         break;
@@ -975,6 +984,7 @@ public sealed class UhdmElaborator
                         {
                             string name = decl.Name.ValueText;
                             var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm);
+                            AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(inst, net, name, ie, sm));
                         }
@@ -984,7 +994,10 @@ public sealed class UhdmElaborator
                     {
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
                         foreach (var decl in dd.Declarators.Nodes)
-                            EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                        {
+                            var v = EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
+                        }
                         break;
                     }
                     case FunctionDeclarationSyntax fd:
@@ -1672,6 +1685,17 @@ public sealed class UhdmElaborator
                 }
                 case ConditionalStatementSyntax cs:
                 {
+                    var c0 = cs.Predicate.Conditions.Nodes.FirstOrDefault();
+                    if (c0 is not null && EvalConst(c0.Expr, scope) is long cv)
+                    {
+                        if (cv != 0) return LowerStmt(cs.Statement, scope, parent, sm);
+                        if (cs.ElseClause?.Clause is StatementSyntax esConst)
+                            return LowerStmt(esConst, scope, parent, sm);
+                        var n = db.Create(UhdmObjectType.NullStmt);
+                        n.Parent = parent;
+                        SetLoc(n, cs, sm);
+                        return n;
+                    }
                     bool hasElse = cs.ElseClause is not null;
                     var node = db.Create(hasElse ? UhdmObjectType.IfElse : UhdmObjectType.IfStmt);
                     node.Parent = parent;
@@ -1681,7 +1705,7 @@ public sealed class UhdmElaborator
                     else if (cs.UniqueOrPriority.Kind == TokenKind.PriorityKeyword)
                         node.SetInt("VpiQualifier", UhdmVpi.VpiPriorityQualifier);
                     AttachAttributes(node, cs.Attributes, scope, sm, out _, out _);
-                    if (cs.Predicate.Conditions.Nodes.FirstOrDefault() is { } c0)
+                    if (c0 is not null)
                         node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
                     if (hasElse && cs.ElseClause!.Clause is StatementSyntax es && LowerStmt(es, scope, node, sm) is { } elseS)
@@ -1891,6 +1915,40 @@ public sealed class UhdmElaborator
             _ => 0,
         };
 
+        private UhdmNode EnsureGlobalClock(ScopeContext scope, SyntaxNode locSyn, SourceManager sm)
+        {
+            var modScope = scope;
+            while (modScope.Parent is not null &&
+                   (modScope.ScopeNode is null || modScope.ScopeNode.ObjectType != UhdmObjectType.ModuleInst))
+            {
+                modScope = modScope.Parent;
+            }
+            const string gclkName = "__vf_gbl_clk";
+            if (modScope.Decls.TryGetValue(gclkName, out var existing))
+                return existing;
+
+            var owner = modScope.ScopeNode!;
+            var ti = ResolveDataType(null, modScope, owner, sm);
+            var gclk = EmitSignalDecl(modScope, owner, gclkName, ti, isNet: false, null, isPort: false, sm);
+            SetLoc(gclk, locSyn, sm);
+            var attr = db.Create(UhdmObjectType.Attribute);
+            attr.Parent = gclk;
+            SetLoc(attr, locSyn, sm);
+            attr.SetString("VpiName", "gclk");
+            gclk.AddListRef("Attributes", attr);
+            if (owner.GetBool(UhdmVpi.VpiTopModule))
+            {
+                long nextIdx = owner.Many(UhdmVpi.VpiPort).Count;
+                var port = CreatePort(owner, gclkName, UhdmVpi.VpiInput, gclk, ti, nextIdx, locSyn, sm);
+                var pattr = db.Create(UhdmObjectType.Attribute);
+                pattr.Parent = port;
+                SetLoc(pattr, locSyn, sm);
+                pattr.SetString("VpiName", "gclk");
+                port.AddListRef("Attributes", pattr);
+            }
+            return gclk;
+        }
+
         private UhdmNode? LowerEventExpr(EventExpressionSyntax? ev, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (ev is null) return null;
@@ -1899,6 +1957,18 @@ public sealed class UhdmElaborator
                 case ParenthesizedEventExpressionSyntax pev:
                     return LowerEventExpr(pev.Expr, scope, parent, sm);
                 case SignalEventExpressionSyntax se:
+                    if (se.Expr is SystemNameSyntax sn && sn.SystemIdentifier.ValueText == "$global_clock")
+                    {
+                        var gclk = EnsureGlobalClock(scope, sn, sm);
+                        var op = db.Create(UhdmObjectType.Operation);
+                        op.Parent = parent;
+                        SetLoc(op, se, sm);
+                        op.SetInt("VpiOpType", se.Edge.Kind == TokenKind.NegEdgeKeyword ? UhdmVpi.VpiNegedgeOp : UhdmVpi.VpiPosedgeOp);
+                        var r = MakeRefObj("__vf_gbl_clk", gclk, op);
+                        SetLoc(r, sn, sm);
+                        op.AddListRef("Operands", r);
+                        return op;
+                    }
                     if (se.Edge.Kind is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword)
                     {
                         var op = db.Create(UhdmObjectType.Operation);
@@ -2127,12 +2197,27 @@ public sealed class UhdmElaborator
                 }
                 case BinaryExpressionSyntax b when BinaryVpiOp(b.Kind) is long bop and not 0:
                 {
-                    if (b.Kind == SyntaxKind.PowerExpression && EvalConst(b, scope) is long pcv)
+                    if (b.Kind == SyntaxKind.PowerExpression)
                     {
-                        var c = MakeUIntConst(pcv, 32, pcv < 0);
-                        c.Parent = parent;
-                        SetLoc(c, b, sm);
-                        return c;
+                        if (EvalConst(b, scope) is long pcv)
+                        {
+                            var c = MakeUIntConst(pcv, 32, pcv < 0);
+                            c.Parent = parent;
+                            SetLoc(c, b, sm);
+                            return c;
+                        }
+                        if (EvalConst(b.Left, scope) == 2)
+                        {
+                            var sh = db.Create(UhdmObjectType.Operation);
+                            sh.Parent = parent;
+                            SetLoc(sh, b, sm);
+                            sh.SetInt("VpiOpType", UhdmVpi.VpiLShiftOp);
+                            var one = MakeUIntConst(1, 32, false);
+                            one.Parent = sh;
+                            sh.AddListRef("Operands", one);
+                            sh.AddListRef("Operands", LowerExpr(b.Right, scope, sh, sm));
+                            return sh;
+                        }
                     }
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;

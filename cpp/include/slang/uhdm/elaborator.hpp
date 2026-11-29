@@ -2,6 +2,7 @@
 
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "slang/syntax/syntax_tree.hpp"
@@ -12,6 +13,8 @@ namespace slang::uhdm {
 struct ElaborationOptions {
     /// Explicit top module name. If empty, auto-detects uninstantiated top module(s).
     std::string top_module;
+    /// Top-module parameter overrides (e.g. from `-G NAME=VAL` / `--param NAME=VAL`).
+    std::unordered_map<std::string, int64_t> param_overrides;
     /// Maximum module instantiation / generate recursion depth.
     int32_t max_depth = 64;
     /// Maximum iterations for a single generate-for loop.

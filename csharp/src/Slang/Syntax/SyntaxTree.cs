@@ -53,12 +53,16 @@ public sealed class SyntaxTree
         return FromBuffer(buf, sm, options);
     }
 
-    public static SyntaxTree FromBuffer(SourceBuffer buffer, SourceManager sourceManager, ParseOptions? options = null)
+    public static SyntaxTree FromBuffer(SourceBuffer buffer, SourceManager sourceManager, ParseOptions? options = null) =>
+        FromBuffers([buffer], sourceManager, options);
+
+    public static SyntaxTree FromBuffers(IReadOnlyList<SourceBuffer> buffers, SourceManager sourceManager, ParseOptions? options = null)
     {
         var opts = options ?? new ParseOptions();
         var diags = new DiagnosticCollection();
         var pp = new Preprocessor(sourceManager, diags, opts.Preprocessor);
-        pp.PushSource(buffer);
+        for (int i = buffers.Count - 1; i >= 0; i--)
+            pp.PushSource(buffers[i]);
         var parser = new Parser(pp, opts.Parser);
         var unit = parser.ParseCompilationUnit();
         return new SyntaxTree(unit, sourceManager, diags, parser.Meta);

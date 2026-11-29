@@ -50,6 +50,9 @@ public:
     static SyntaxTree from_buffer(text::SourceBuffer buffer,
                                   std::shared_ptr<text::SourceManager> sm,
                                   ParseOptions options = {});
+    static SyntaxTree from_buffers(std::span<const text::SourceBuffer> buffers,
+                                   std::shared_ptr<text::SourceManager> sm,
+                                   ParseOptions options = {});
     static SyntaxTree parse_expression(std::string text, ParseOptions options = {});
     static SyntaxTree parse_statement(std::string text, ParseOptions options = {});
 

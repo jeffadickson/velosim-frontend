@@ -1,6 +1,8 @@
-//! CLI frontend for slang-rs supporting `--cst-json`, `--cst-json-mode`, `-E`/`--preprocess`,
-//! `-I <incdir>`, `-D <macro>`, and `--std <version>`.
+//! CLI frontend for slang-rs supporting `--cst-json`, `--cst-json-mode`, `--uhdm`,
+//! `--top`, `-G`/`--param`, `--single-unit`, `-E`/`--preprocess`, `-I <incdir>`, `-D <macro>`,
+//! and `--std <version>`.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -13,6 +15,33 @@ use slang::text::{JsonWriter, SourceManager};
 use slang::uhdm::{ElaborationOptions, UhdmElaborator};
 use slang::CSTSerializer;
 
+fn parse_param_override(spec: &str, out: &mut HashMap<String, i64>) -> bool {
+    let Some(eq) = spec.find('=') else {
+        return false;
+    };
+    if eq == 0 || eq + 1 >= spec.len() {
+        return false;
+    }
+    let name = &spec[..eq];
+    let mut val_s = &spec[eq + 1..];
+    let neg = if let Some(rest) = val_s.strip_prefix('-') {
+        val_s = rest;
+        true
+    } else {
+        false
+    };
+    let parsed = if let Some(hex) = val_s.strip_prefix("0x").or_else(|| val_s.strip_prefix("0X")) {
+        i64::from_str_radix(hex, 16)
+    } else {
+        val_s.parse::<i64>()
+    };
+    let Ok(v) = parsed else {
+        return false;
+    };
+    out.insert(name.to_string(), if neg { -v } else { v });
+    true
+}
+
 fn print_usage() {
     eprintln!(
         "Usage: slang-rs [options] <file.sv>...\n\
@@ -21,6 +50,8 @@ fn print_usage() {
            --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens\n\
            --uhdm <path>            Elaborate design and write binary Cap'n Proto .uhdm\n\
            --top <module>           Top module name for elaboration\n\
+           -G, --param <NAME>=<VAL> Override top-module integer parameter\n\
+           --single-unit            Compile all input files as a single compilation unit\n\
            --uhdm-dump              Print elaborated UHDM summary to stdout\n\
            -E, --preprocess         Print preprocessed output and exit\n\
            -I <dir>                 Add include search directory\n\
@@ -44,11 +75,13 @@ fn main() {
     let mut include_dirs: Vec<String> = Vec::new();
     let mut predefines: Vec<String> = Vec::new();
     let mut undefines: Vec<String> = Vec::new();
+    let mut param_overrides: HashMap<String, i64> = HashMap::new();
     let mut cst_json_out: Option<String> = None;
     let mut cst_json_mode = CSTJsonMode::Full;
     let mut uhdm_out: Option<String> = None;
     let mut top_module = String::new();
     let mut uhdm_dump = false;
+    let mut single_unit = false;
     let mut preprocess_only = false;
     let mut roundtrip = false;
     let mut lang_ver = LanguageVersion::V1800_2017;
@@ -63,6 +96,7 @@ fn main() {
             "--parse-only" => {}
             "-E" | "--preprocess" => preprocess_only = true,
             "--roundtrip" => roundtrip = true,
+            "--single-unit" => single_unit = true,
             "--uhdm-dump" => uhdm_dump = true,
             "--uhdm" => {
                 i += 1;
@@ -79,6 +113,14 @@ fn main() {
                     process::exit(1);
                 }
                 top_module = args[i].clone();
+            }
+            "-G" | "--param" => {
+                let flag = args[i].clone();
+                i += 1;
+                if i >= args.len() || !parse_param_override(&args[i], &mut param_overrides) {
+                    eprintln!("error: expected NAME=VAL after {flag}");
+                    process::exit(1);
+                }
             }
             "--cst-json" => {
                 i += 1;
@@ -135,6 +177,19 @@ fn main() {
             s if s.starts_with("-I") => include_dirs.push(s[2..].to_string()),
             s if s.starts_with("-D") => predefines.push(s[2..].to_string()),
             s if s.starts_with("-U") => undefines.push(s[2..].to_string()),
+            s if s.starts_with("-G") => {
+                if !parse_param_override(&s[2..], &mut param_overrides) {
+                    eprintln!("error: invalid -G override '{}'", &s[2..]);
+                    process::exit(1);
+                }
+            }
+            s if s.starts_with("--param=") => {
+                let v = &s["--param=".len()..];
+                if !parse_param_override(v, &mut param_overrides) {
+                    eprintln!("error: invalid --param override '{v}'");
+                    process::exit(1);
+                }
+            }
             s if s.starts_with("--uhdm=") => {
                 uhdm_out = Some(s["--uhdm=".len()..].to_string());
             }
@@ -161,6 +216,53 @@ fn main() {
     options.preprocessor.undefines = undefines;
 
     if preprocess_only {
+        if single_unit && files.len() > 1 {
+            let mut sm = SourceManager::new();
+            for inc in &include_dirs {
+                sm.add_user_directories(inc);
+            }
+            let mut buffers = Vec::with_capacity(files.len());
+            for f in &files {
+                let buf = if f == "-" {
+                    let mut s = String::new();
+                    io::stdin().read_to_string(&mut s).unwrap();
+                    sm.assign_text_with_name("<stdin>", s)
+                } else {
+                    sm.read_source(f).unwrap_or_else(|e| {
+                        eprintln!("error: {f}: {e}");
+                        process::exit(1);
+                    })
+                };
+                buffers.push(buf);
+            }
+            let mut diags = slang::Diagnostics::new();
+            let mut pp = Preprocessor::new(&mut sm, &mut diags, options.preprocessor.clone());
+            for buf in buffers.into_iter().rev() {
+                pp.push_source(buf);
+            }
+            let mut out = String::new();
+            loop {
+                let tok = pp.next();
+                for t in tok.trivia() {
+                    if !matches!(
+                        t.kind,
+                        slang::TriviaKind::Directive | slang::TriviaKind::DisabledText
+                    ) {
+                        out.push_str(&t.to_text());
+                    }
+                }
+                if tok.kind == TokenKind::EndOfFile {
+                    break;
+                }
+                out.push_str(tok.raw_text());
+            }
+            print!("{out}");
+            if !diags.is_empty() {
+                let engine = slang::DiagnosticEngine::new(&sm);
+                eprint!("{}", engine.report_all(&diags));
+            }
+            return;
+        }
         for f in &files {
             let mut sm = SourceManager::new();
             for inc in &include_dirs {
@@ -207,23 +309,26 @@ fn main() {
     let mut trees = Vec::new();
     let mut had_errors = false;
 
-    for f in &files {
+    if single_unit && files.len() > 1 {
         let mut sm = SourceManager::new();
         for inc in &include_dirs {
             sm.add_user_directories(inc);
         }
-        let tree = if f == "-" {
-            let mut s = String::new();
-            io::stdin().read_to_string(&mut s).unwrap();
-            let buf = sm.assign_text_with_name("<stdin>", s);
-            SyntaxTree::from_buffer(buf, sm, options.clone())
-        } else {
-            SyntaxTree::from_file_with_options(f, sm, options.clone()).unwrap_or_else(|e| {
-                eprintln!("error: {f}: {e}");
-                process::exit(1);
-            })
-        };
-
+        let mut buffers = Vec::with_capacity(files.len());
+        for f in &files {
+            let buf = if f == "-" {
+                let mut s = String::new();
+                io::stdin().read_to_string(&mut s).unwrap();
+                sm.assign_text_with_name("<stdin>", s)
+            } else {
+                sm.read_source(f).unwrap_or_else(|e| {
+                    eprintln!("error: {f}: {e}");
+                    process::exit(1);
+                })
+            };
+            buffers.push(buf);
+        }
+        let tree = SyntaxTree::from_buffers(&buffers, sm, options.clone());
         if !tree.diagnostics().is_empty() {
             eprint!("{}", tree.format_diagnostics());
         }
@@ -234,6 +339,35 @@ fn main() {
             print!("{}", tree.to_source_string());
         }
         trees.push(tree);
+    } else {
+        for f in &files {
+            let mut sm = SourceManager::new();
+            for inc in &include_dirs {
+                sm.add_user_directories(inc);
+            }
+            let tree = if f == "-" {
+                let mut s = String::new();
+                io::stdin().read_to_string(&mut s).unwrap();
+                let buf = sm.assign_text_with_name("<stdin>", s);
+                SyntaxTree::from_buffer(buf, sm, options.clone())
+            } else {
+                SyntaxTree::from_file_with_options(f, sm, options.clone()).unwrap_or_else(|e| {
+                    eprintln!("error: {f}: {e}");
+                    process::exit(1);
+                })
+            };
+
+            if !tree.diagnostics().is_empty() {
+                eprint!("{}", tree.format_diagnostics());
+            }
+            if tree.diagnostics().has_errors() {
+                had_errors = true;
+            }
+            if roundtrip {
+                print!("{}", tree.to_source_string());
+            }
+            trees.push(tree);
+        }
     }
 
     if let Some(out_path) = cst_json_out {
@@ -272,6 +406,7 @@ fn main() {
     if uhdm_out.is_some() || uhdm_dump {
         let mut eopts = ElaborationOptions::new();
         eopts.top_module = top_module;
+        eopts.param_overrides = param_overrides;
         let tree_refs: Vec<&SyntaxTree> = trees.iter().collect();
         let db = UhdmElaborator::elaborate(&tree_refs, &eopts);
         if uhdm_dump {

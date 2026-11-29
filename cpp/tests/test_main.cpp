@@ -1581,6 +1581,124 @@ endmodule
         assert_eq(procs[1]->get_int(UhdmVpi::VpiAlwaysType), int64_t{UhdmVpi::VpiAlwaysLatch});
     });
 
+    run_test("uhdm_single_unit_cross_file_macros", [] {
+        auto sm = std::make_shared<SourceManager>();
+        auto b0 = sm->assign_text_with_name("macros.svh", "`define MY_W 12\n");
+        auto b1 = sm->assign_text_with_name("su_top.sv",
+            "module su_top(input logic [`MY_W-1:0] a, output logic [`MY_W-1:0] b);\n"
+            "  assign b = a;\n"
+            "endmodule\n");
+        std::vector<SourceBuffer> bufs = { b0, b1 };
+        auto tree = SyntaxTree::from_buffers(bufs, sm);
+        assert_true(!tree.diagnostics().has_errors(), tree.format_diagnostics());
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        bool found_a = false;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "a") {
+                assert_eq(v->get_int(UhdmVpi::VpiSize), int64_t{12});
+                found_a = true;
+            }
+        }
+        assert_true(found_a, "expected 12-bit signal 'a' from cross-file macro");
+    });
+
+    run_test("uhdm_yosys_global_clock_and_decl_attrs", [] {
+        auto tree = parse_ok(R"SV(module gclk_mod (
+    (* gclk *) input logic ext_clk,
+    input logic d,
+    output logic q1,
+    output logic q2
+);
+    (* anyconst *) logic [7:0] c_val;
+    (* anyseq *) wire s_val;
+    always @($global_clock) q1 <= d;
+    always @($global_clock) q2 <= q1;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        int gclk_count = 0;
+        bool saw_c_attr = false, saw_ext_attr = false, saw_s_attr = false;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "__vf_gbl_clk") {
+                ++gclk_count;
+                auto attrs = v->many(UhdmVpi::VpiAttribute);
+                assert_eq(attrs.size(), size_t{1});
+                assert_eq_str(attrs[0]->name(), "gclk");
+            } else if (v->name() == "c_val") {
+                for (auto* a : v->many(UhdmVpi::VpiAttribute))
+                    if (a->name() == "anyconst") saw_c_attr = true;
+            } else if (v->name() == "ext_clk") {
+                for (auto* a : v->many(UhdmVpi::VpiAttribute))
+                    if (a->name() == "gclk") saw_ext_attr = true;
+            }
+        }
+        for (auto* n : top->many(UhdmVpi::VpiNet)) {
+            if (n->name() == "s_val") {
+                for (auto* a : n->many(UhdmVpi::VpiAttribute))
+                    if (a->name() == "anyseq") saw_s_attr = true;
+            }
+        }
+        assert_eq(gclk_count, 1);
+        assert_true(saw_c_attr, "expected anyconst attribute on c_val");
+        assert_true(saw_ext_attr, "expected gclk attribute on ext_clk");
+        assert_true(saw_s_attr, "expected anyseq attribute on s_val");
+        auto procs = top->many(UhdmVpi::VpiProcess);
+        assert_eq(procs.size(), size_t{2});
+        for (auto* p : procs) {
+            auto* ec = p->get_field_ref("Stmt");
+            assert_eq(ec->object_type(), UhdmObjectType::EventControl);
+            auto* cond = ec->get_field_ref("VpiCondition");
+            assert_eq(cond->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiPosedgeOp});
+            assert_eq_str(cond->many(UhdmVpi::VpiOperand)[0]->name(), "__vf_gbl_clk");
+        }
+    });
+
+    run_test("uhdm_const_if_shortcircuit_pow2_shift_and_param_override", [] {
+        auto tree = parse_ok(R"SV(module ptest #(parameter int W = 8, parameter int EN = 1) (
+    input  logic [2:0] sh,
+    output logic [W-1:0] y,
+    output logic [W-1:0] p
+);
+    always_comb begin
+        if (EN)
+            y = '1;
+        else
+            y = '0;
+    end
+    assign p = 2 ** sh;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "ptest";
+        opts.param_overrides["W"] = 16;
+        opts.param_overrides["EN"] = 0;
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        bool found_y = false;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "y") {
+                assert_eq(v->get_int(UhdmVpi::VpiSize), int64_t{16});
+                found_y = true;
+            }
+        }
+        assert_true(found_y, "expected 16-bit overridden port y");
+        assert_eq(reloaded.get_factory(UhdmObjectType::IfElse).size(), size_t{0});
+        assert_eq(reloaded.get_factory(UhdmObjectType::IfStmt).size(), size_t{0});
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{1});
+        auto* rhs = cas[0]->get_field_ref("Rhs");
+        assert_eq(rhs->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiLShiftOp});
+        auto ops = rhs->many(UhdmVpi::VpiOperand);
+        assert_eq(ops.size(), size_t{2});
+        assert_eq_str(ops[0]->get_field_string("VpiValue"), "UINT:1");
+        assert_eq_str(ops[1]->name(), "sh");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

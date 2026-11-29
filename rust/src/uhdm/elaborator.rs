@@ -26,6 +26,8 @@ pub struct ElaborationOptions {
     pub auto_elaborate_bind_wrappers: bool,
     /// Flatten multi-dimensional unpacked arrays into 1D memories and linearize multi-index accesses.
     pub flatten_multidim_arrays: bool,
+    /// Top-module integer parameter overrides (equivalent to CLI `-G` / `--param NAME=VAL`).
+    pub param_overrides: HashMap<String, i64>,
 }
 
 impl Default for ElaborationOptions {
@@ -42,6 +44,7 @@ impl ElaborationOptions {
             max_generate_iterations: 4096,
             auto_elaborate_bind_wrappers: true,
             flatten_multidim_arrays: true,
+            param_overrides: HashMap::new(),
         }
     }
 }
@@ -177,6 +180,8 @@ struct ElaboratorImpl<'a> {
     top_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     instantiated_defs: HashSet<String>,
     bind_entries: Vec<BindEntry<'a>>,
+    current_module_id: Option<UhdmNodeId>,
+    module_gclk: HashMap<UhdmNodeId, UhdmNodeId>,
 }
 
 impl<'a> ElaboratorImpl<'a> {
@@ -200,6 +205,8 @@ impl<'a> ElaboratorImpl<'a> {
             top_struct_members: HashMap::new(),
             instantiated_defs: HashSet::new(),
             bind_entries: Vec::new(),
+            current_module_id: None,
+            module_gclk: HashMap::new(),
         }
     }
 
@@ -952,6 +959,7 @@ impl<'a> ElaboratorImpl<'a> {
             self.db.node_mut(net).set_ref("Typespec", ts);
             if self.db.node(ts).object_type() == UhdmObjectType::LogicTypespec {
                 let ranges: Vec<UhdmNodeId> = self.db.node(ts).get_list_field("Ranges").to_vec();
+                let mut width = 1i64;
                 for &r_id in &ranges {
                     let l = self
                         .db
@@ -965,9 +973,11 @@ impl<'a> ElaboratorImpl<'a> {
                         .get_ref_field("Right_expr")
                         .and_then(|c| self.const_int_value(c))
                         .unwrap_or(0);
+                    width *= (l - ri).abs() + 1;
                     let nr = self.make_range(l, ri, Some(net));
                     self.db.node_mut(net).add_list_ref("Ranges", nr);
                 }
+                self.db.node_mut(net).set_int("VpiSize", width);
             }
             self.db.node_mut(parent).add_list_ref("Nets", net);
             net
@@ -1013,6 +1023,7 @@ impl<'a> ElaboratorImpl<'a> {
                 UhdmObjectType::LogicTypespec | UhdmObjectType::BitTypespec
             ) {
                 let ranges: Vec<UhdmNodeId> = self.db.node(ts).get_list_field("Ranges").to_vec();
+                let mut width = 1i64;
                 for &r_id in &ranges {
                     let l = self
                         .db
@@ -1026,9 +1037,11 @@ impl<'a> ElaboratorImpl<'a> {
                         .get_ref_field("Right_expr")
                         .and_then(|c| self.const_int_value(c))
                         .unwrap_or(0);
+                    width *= (l - ri).abs() + 1;
                     let nr = self.make_range(l, ri, Some(v));
                     self.db.node_mut(v).add_list_ref("Ranges", nr);
                 }
+                self.db.node_mut(v).set_int("VpiSize", width);
             }
             self.db.node_mut(parent).add_list_ref("Variables", v);
             v
@@ -1235,6 +1248,7 @@ impl<'a> ElaboratorImpl<'a> {
             uninst
         };
 
+        let top_overrides = self.opts.param_overrides.clone();
         for top_name in &tops {
             if let Some(&mdef) = self.modules.get(top_name) {
                 let mut root_scope = top_scope.clone();
@@ -1242,7 +1256,7 @@ impl<'a> ElaboratorImpl<'a> {
                     mdef,
                     top_name,
                     top_name,
-                    &HashMap::new(),
+                    &top_overrides,
                     &[],
                     true,
                     self.design_id,
@@ -1437,6 +1451,9 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
+        let prev_mod = self.current_module_id;
+        self.current_module_id = Some(mod_id);
+
         let mut scope = ScopeContext {
             params: outer_scope.params.clone(),
             typedefs: self.top_typedefs.clone(),
@@ -1582,6 +1599,7 @@ impl<'a> ElaboratorImpl<'a> {
                                 Some(&iap.declarator.name),
                                 sm,
                             );
+                            self.attach_attributes(sig, &iap.attributes, &scope, sm);
                             let port = self.db.create(UhdmObjectType::Port);
                             self.db.node_mut(port).parent = Some(mod_id);
                             self.set_loc_token(port, &iap.declarator.name, sm);
@@ -1595,6 +1613,7 @@ impl<'a> ElaboratorImpl<'a> {
                                 pn.set_int("VpiDirection", Self::vpi_direction(dir_tok) as i64);
                                 pn.set_ref("Low_conn", lc);
                             }
+                            self.attach_attributes(port, &iap.attributes, &scope, sm);
                             self.db.node_mut(mod_id).add_list_ref("Ports", port);
                         }
                     }
@@ -1615,7 +1634,15 @@ impl<'a> ElaboratorImpl<'a> {
         }
 
         // 4. Declarations (port declarations, data declarations, net declarations)
-        let mut non_ansi_ports: HashMap<String, (TokenKind, UhdmNodeId, Token)> = HashMap::new();
+        let mut non_ansi_ports: HashMap<
+            String,
+            (
+                TokenKind,
+                UhdmNodeId,
+                Token,
+                &SyntaxList<AttributeInstanceSyntax>,
+            ),
+        > = HashMap::new();
         for mem in md.members.iter() {
             match mem {
                 SyntaxNode::PortDeclaration(pd) => {
@@ -1641,7 +1668,8 @@ impl<'a> ElaboratorImpl<'a> {
                             Some(&decl.name),
                             sm,
                         );
-                        non_ansi_ports.insert(pname, (dir_tok, sig, decl.name.clone()));
+                        self.attach_attributes(sig, &pd.attributes, &scope, sm);
+                        non_ansi_ports.insert(pname, (dir_tok, sig, decl.name.clone(), &pd.attributes));
                     }
                 }
                 SyntaxNode::DataDeclaration(dd) => {
@@ -1655,7 +1683,7 @@ impl<'a> ElaboratorImpl<'a> {
         }
 
         for pname in &non_ansi_port_names {
-            if let Some((dir_tok, sig, tok)) = non_ansi_ports.get(pname) {
+            if let Some((dir_tok, sig, tok, pattrs)) = non_ansi_ports.get(pname) {
                 let port = self.db.create(UhdmObjectType::Port);
                 self.db.node_mut(port).parent = Some(mod_id);
                 self.set_loc_token(port, tok, sm);
@@ -1669,6 +1697,7 @@ impl<'a> ElaboratorImpl<'a> {
                     pn.set_int("VpiDirection", Self::vpi_direction(*dir_tok) as i64);
                     pn.set_ref("Low_conn", lc);
                 }
+                self.attach_attributes(port, pattrs, &scope, sm);
                 self.db.node_mut(mod_id).add_list_ref("Ports", port);
             }
         }
@@ -1712,6 +1741,7 @@ impl<'a> ElaboratorImpl<'a> {
         }
         self.attach_attributes(mod_id, &md.attributes, &scope, sm);
 
+        self.current_module_id = prev_mod;
         mod_id
     }
 
@@ -1767,6 +1797,7 @@ impl<'a> ElaboratorImpl<'a> {
                 Some(&decl.name),
                 sm,
             );
+            self.attach_attributes(sig, &dd.attributes, scope, sm);
             if let Some(init) = &decl.initializer {
                 let expr = self.lower_expr(&init.expr, scope, sig, sm);
                 self.db.node_mut(sig).set_ref("Expr", expr);
@@ -1794,6 +1825,7 @@ impl<'a> ElaboratorImpl<'a> {
                 Some(&decl.name),
                 sm,
             );
+            self.attach_attributes(sig, &nd.attributes, scope, sm);
             if let Some(init) = &decl.initializer {
                 let ca = self.db.create(UhdmObjectType::ContAssign);
                 self.db.node_mut(ca).parent = Some(parent);
@@ -2447,6 +2479,20 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::ExpressionStatement(es) => self.lower_expr_stmt(&es.expr, scope, parent, sm),
             SyntaxNode::ConditionalStatement(cs) => {
+                if let Some(first_cond) = cs.predicate.conditions.nodes().next() {
+                    if let Some(cv) = self.eval_const(&first_cond.expr, scope) {
+                        if cv != 0 {
+                            return self.lower_stmt(&cs.statement, scope, parent, sm);
+                        }
+                        if let Some(ec) = &cs.else_clause {
+                            return self.lower_stmt(&ec.clause, scope, parent, sm);
+                        }
+                        let n = self.db.create(UhdmObjectType::NullStmt);
+                        self.db.node_mut(n).parent = Some(parent);
+                        self.set_loc(n, stmt, sm);
+                        return Some(n);
+                    }
+                }
                 let has_else = cs.else_clause.is_some();
                 let node = self.db.create(if has_else {
                     UhdmObjectType::IfElse
@@ -2659,6 +2705,59 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    fn ensure_global_clock(
+        &mut self,
+        scope: &mut ScopeContext,
+        loc_syn: &SyntaxNode,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let mod_id = self.current_module_id.unwrap_or(self.design_id);
+        if let Some(&existing) = self.module_gclk.get(&mod_id) {
+            return existing;
+        }
+        let ts = self.lower_typespec(None, scope, Some(mod_id), sm, "");
+        let empty_dims: SyntaxList<VariableDimensionSyntax> = SyntaxList::default();
+        let gclk = self.create_signal(
+            "__vf_gbl_clk",
+            ts,
+            &empty_dims,
+            false,
+            scope,
+            mod_id,
+            None,
+            sm,
+        );
+        self.set_loc(gclk, loc_syn, sm);
+        let attr = self.db.create(UhdmObjectType::Attribute);
+        self.db.node_mut(attr).parent = Some(gclk);
+        self.set_loc(attr, loc_syn, sm);
+        self.db.node_mut(attr).set_string("VpiName", "gclk");
+        self.db.node_mut(gclk).add_list_ref("Attributes", attr);
+        if self.db.node(mod_id).get_bool(VPI_TOP_MODULE) {
+            let port = self.db.create(UhdmObjectType::Port);
+            self.db.node_mut(port).parent = Some(mod_id);
+            self.set_loc(port, loc_syn, sm);
+            let lc = self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(lc).parent = Some(port);
+            self.db.node_mut(lc).set_string("VpiName", "__vf_gbl_clk");
+            self.db.node_mut(lc).set_ref("Actual_group", gclk);
+            {
+                let pn = self.db.node_mut(port);
+                pn.set_string("VpiName", "__vf_gbl_clk");
+                pn.set_int("VpiDirection", VPI_INPUT as i64);
+                pn.set_ref("Low_conn", lc);
+            }
+            let pattr = self.db.create(UhdmObjectType::Attribute);
+            self.db.node_mut(pattr).parent = Some(port);
+            self.set_loc(pattr, loc_syn, sm);
+            self.db.node_mut(pattr).set_string("VpiName", "gclk");
+            self.db.node_mut(port).add_list_ref("Attributes", pattr);
+            self.db.node_mut(mod_id).add_list_ref("Ports", port);
+        }
+        self.module_gclk.insert(mod_id, gclk);
+        gclk
+    }
+
     fn lower_event_expr(
         &mut self,
         ev: &SyntaxNode,
@@ -2686,6 +2785,27 @@ impl<'a> ElaboratorImpl<'a> {
                 Some(or_op)
             }
             SyntaxNode::SignalEventExpression(se) => {
+                if let SyntaxNode::SystemName(sn) = se.expr.as_ref() {
+                    if sn.system_identifier.value_text() == "$global_clock" {
+                        let gclk = self.ensure_global_clock(scope, &se.expr, sm);
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(parent);
+                        self.set_loc(op, ev, sm);
+                        let ot = if se.edge.kind == TokenKind::NegEdgeKeyword {
+                            VPI_NEGEDGE_OP
+                        } else {
+                            VPI_POSEDGE_OP
+                        };
+                        self.db.node_mut(op).set_int("VpiOpType", ot as i64);
+                        let r = self.db.create(UhdmObjectType::RefObj);
+                        self.db.node_mut(r).parent = Some(op);
+                        self.set_loc(r, &se.expr, sm);
+                        self.db.node_mut(r).set_string("VpiName", "__vf_gbl_clk");
+                        self.db.node_mut(r).set_ref("Actual_group", gclk);
+                        self.db.node_mut(op).add_list_ref("Operands", r);
+                        return Some(op);
+                    }
+                }
                 let op_type = match se.edge.kind {
                     TokenKind::PosEdgeKeyword => Some(VPI_POSEDGE_OP),
                     TokenKind::NegEdgeKeyword => Some(VPI_NEGEDGE_OP),
@@ -3454,6 +3574,20 @@ impl<'a> ElaboratorImpl<'a> {
                         self.db.node_mut(c).parent = Some(parent);
                         self.set_loc(c, expr, sm);
                         return c;
+                    }
+                    if self.eval_const(&b.left, scope) == Some(2) {
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(parent);
+                        self.set_loc(op, expr, sm);
+                        self.db
+                            .node_mut(op)
+                            .set_int("VpiOpType", VPI_L_SHIFT_OP as i64);
+                        let one = self.make_uint_const(1, 32);
+                        self.db.node_mut(one).parent = Some(op);
+                        let r = self.lower_expr(&b.right, scope, op, sm);
+                        self.db.node_mut(op).add_list_ref("Operands", one);
+                        self.db.node_mut(op).add_list_ref("Operands", r);
+                        return op;
                     }
                 }
                 let op_type = match b.kind {
