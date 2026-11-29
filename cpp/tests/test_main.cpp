@@ -25,6 +25,9 @@
 #include "slang/syntax/all_syntax.g.hpp"
 #include "slang/syntax/syntax_tree.hpp"
 #include "slang/text/source_manager.hpp"
+#include "slang/uhdm/capnp_wire.hpp"
+#include "slang/uhdm/elaborator.hpp"
+#include "slang/uhdm/uhdm_graph.hpp"
 #include "slang/util/arena.hpp"
 
 using namespace slang::diagnostics;
@@ -32,6 +35,7 @@ using namespace slang::numeric;
 using namespace slang::parsing;
 using namespace slang::syntax;
 using namespace slang::text;
+using namespace slang::uhdm;
 using namespace slang::util;
 
 namespace {
@@ -1257,6 +1261,178 @@ module mac_ex;
   int x = `ADD(1, 2);
 endmodule
 )SV");
+    });
+
+    // ========================================================================
+    // 5. UHDM Wire Codec, Object Model & Elaborator Tests (6)
+    // ========================================================================
+    std::cout << "\nRunning UHDM tests...\n";
+
+    run_test("uhdm_capnp_packed_roundtrip", [] {
+        std::vector<uint8_t> raw(64, 0);
+        // Word 0: all zero, Word 1: all zero (tests 0x00 zero-run)
+        // Word 2: sparse bytes
+        raw[16] = 0x11; raw[19] = 0x42; raw[23] = 0x7f;
+        // Word 3 & 4: full non-zero words (tests 0xFF literal run)
+        for (size_t i = 24; i < 40; ++i) raw[i] = static_cast<uint8_t>(i + 1);
+        // Word 5..7: trailing zeros
+        auto packed = CapnpPackedStream::pack(raw);
+        auto unpacked = CapnpPackedStream::unpack(packed);
+        assert_eq(unpacked.size(), raw.size(), "unpacked size mismatch");
+        assert_true(unpacked == raw, "packed/unpacked bytes mismatch");
+    });
+
+    run_test("uhdm_counter_elaboration_and_roundtrip", [] {
+        auto tree = parse_ok(R"SV(module counter #(parameter int WIDTH = 8) (
+    input  logic clk,
+    input  logic rst_n,
+    output logic [WIDTH-1:0] count
+);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) count <= '0;
+        else count <= count + 1'b1;
+    end
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto bytes = db.to_packed_bytes();
+        assert_true(bytes.size() > 64, "expected non-empty .uhdm payload");
+
+        UhdmDatabase reloaded = UhdmDatabase::load(bytes);
+        assert_eq(reloaded.designs().size(), size_t{1});
+        auto* design = reloaded.designs()[0];
+        assert_eq_str(design->name(), "design");
+        assert_true(design->get_bool(UhdmVpi::VpiElaborated), "expected elaborated=true");
+        auto tops = design->many(UhdmVpi::UhdmtopModules);
+        assert_eq(tops.size(), size_t{1});
+        auto* mod = tops[0];
+        assert_eq_str(mod->name(), "counter");
+        assert_eq_str(mod->def_name(), "work@counter");
+        assert_eq(mod->many(UhdmVpi::VpiPort).size(), size_t{3});
+        assert_eq(mod->many(UhdmVpi::VpiProcess).size(), size_t{1});
+        auto* proc = mod->many(UhdmVpi::VpiProcess)[0];
+        assert_eq(proc->get_int(UhdmVpi::VpiAlwaysType), int64_t{UhdmVpi::VpiAlwaysFF});
+    });
+
+    run_test("uhdm_hierarchy_and_param_overrides", [] {
+        auto tree = parse_ok(R"SV(module adder #(parameter int W = 8) (
+    input  logic [W-1:0] a,
+    input  logic [W-1:0] b,
+    output logic [W-1:0] sum
+);
+    assign sum = a + b;
+endmodule
+
+module hier_top (
+    input  logic [15:0] x,
+    input  logic [15:0] y,
+    output logic [15:0] z
+);
+    adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto bytes = db.to_packed_bytes();
+        UhdmDatabase reloaded = UhdmDatabase::load(bytes);
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        assert_eq_str(top->name(), "hier_top");
+        auto subs = top->many(UhdmVpi::VpiModule);
+        assert_eq(subs.size(), size_t{1});
+        assert_eq_str(subs[0]->name(), "u0");
+        assert_eq_str(subs[0]->def_name(), "work@adder");
+        auto pas = subs[0]->many(UhdmVpi::VpiParamAssign);
+        assert_eq(pas.size(), size_t{1});
+        assert_eq_str(pas[0]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:16");
+        for (auto* p : subs[0]->many(UhdmVpi::VpiPort)) {
+            assert_true(p->get_field_ref("High_conn") != nullptr, "expected High_conn on child port");
+        }
+    });
+
+    run_test("uhdm_generate_for_and_if", [] {
+        auto tree = parse_ok(R"SV(module gen_top (
+    input  logic [3:0] a,
+    output logic [3:0] y
+);
+    genvar i;
+    generate
+        for (i = 0; i < 4; i = i + 1) begin : g
+            if (i == 0) begin : b0
+                assign y[i] = ~a[i];
+            end else begin : b1
+                assign y[i] = a[i];
+            end
+        end
+    endgenerate
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto reloaded = UhdmDatabase::load(db.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto arrays = top->get_field_list("Gen_scope_arrays");
+        assert_eq(arrays.size(), size_t{1});
+        auto scopes = arrays[0]->get_field_list("Gen_scopes");
+        assert_eq(scopes.size(), size_t{4});
+        assert_true(scopes[0]->get_field_list("Param_assigns")[0]->line_no > 0, "genvar param needs line_no");
+    });
+
+    run_test("uhdm_packed_struct_and_enum", [] {
+        auto tree = parse_ok(R"SV(typedef struct packed {
+    logic       valid;
+    logic [7:0] data;
+} pkt_t;
+
+module struct_top (
+    input  pkt_t       p,
+    output logic       v,
+    output logic [7:0] d
+);
+    always_comb begin
+        v = p.valid;
+        d = p.data;
+    end
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto reloaded = UhdmDatabase::load(db.to_packed_bytes());
+        assert_true(reloaded.get_factory(UhdmObjectType::StructTypespec).size() == 1, "expected 1 struct_typespec");
+        assert_true(reloaded.get_factory(UhdmObjectType::TypespecMember).size() == 2, "expected 2 typespec_members");
+        assert_true(reloaded.get_factory(UhdmObjectType::HierPath).size() == 2, "expected 2 hier_paths for p.valid/p.data");
+    });
+
+    run_test("uhdm_unpacked_memory_and_clog2", [] {
+        auto tree = parse_ok(R"SV(module sync_fifo #(parameter int WIDTH = 32, parameter int DEPTH = 16) (
+    input  logic clk,
+    input  logic wr_en,
+    input  logic [WIDTH-1:0] wr_data,
+    output logic [WIDTH-1:0] rd_data
+);
+    localparam int PTR_W = $clog2(DEPTH);
+    logic [WIDTH-1:0] mem [0:DEPTH-1];
+    logic [PTR_W-1:0] ptr;
+    always_ff @(posedge clk) begin
+        if (wr_en) mem[ptr] <= wr_data;
+    end
+    assign rd_data = mem[ptr];
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto reloaded = UhdmDatabase::load(db.to_packed_bytes());
+        assert_eq(reloaded.get_factory(UhdmObjectType::ArrayVar).size(), size_t{1});
+        assert_eq(reloaded.get_factory(UhdmObjectType::ArrayVar)[0]->get_field_list("Ranges").size(), size_t{1});
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        bool found_ptr_w = false;
+        for (auto* pa : top->many(UhdmVpi::VpiParamAssign)) {
+            if (pa->get_field_ref("Lhs")->name() == "PTR_W") {
+                assert_eq_str(pa->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
+                found_ptr_w = true;
+            }
+        }
+        assert_true(found_ptr_w, "expected PTR_W = $clog2(16) = 4");
     });
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";

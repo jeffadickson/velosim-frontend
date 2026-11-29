@@ -1,16 +1,19 @@
 # velosim-frontend
 
-Multi-language, zero-dependency SystemVerilog (IEEE 1364-1995 through IEEE 1800-2023) parsing frontend for the VeloSim ecosystem, featuring lossless concrete syntax trees (CST), full preprocessing, 4-state `SVInt` arithmetic, and CST JSON serialization.
+Multi-language, zero-dependency SystemVerilog (IEEE 1364-1995 through IEEE 1800-2023) parsing and elaboration frontend for the VeloSim ecosystem, featuring lossless concrete syntax trees (CST), full preprocessing, 4-state `SVInt` arithmetic, CST JSON serialization, and a **clean-room elaborated UHDM layer with wire-compatible Cap'n Proto `.uhdm` serialization**.
 
 ## Repository Layout
 
 ```text
 velosim-frontend/
-├── data/               # Shared SystemVerilog token, trivia, CST, and diagnostic schemas
+├── data/               # Shared SystemVerilog token, trivia, CST, diagnostic, and UHDM schemas
+│   ├── uhdm_schema.txt # Pinned UHDM 231-class / 208-factory Cap'n Proto layout table
+│   └── uhdm_vpi.txt    # 471 VPI / SV-VPI / UHDM constants and 209 UhdmObjectType values
 ├── scripts/            # Schema code generators
 │   ├── gen_cpp.py      # Generates cpp/{include,src}/slang/{parsing,syntax,diagnostics}/*.g.{hpp,cpp}
 │   ├── gen_rust.py     # Generates rust/src/{parsing,syntax,diagnostics}/*.rs
-│   └── gen_csharp.py   # Generates csharp/src/Slang/{Parsing,Syntax,Diagnostics}/*.g.cs
+│   ├── gen_csharp.py   # Generates csharp/src/Slang/{Parsing,Syntax,Diagnostics}/*.g.cs
+│   └── gen_uhdm.py     # Generates UHDM schema & VPI bindings for C++23, Rust, and C#
 ├── cpp/                # Zero-dependency C++23 library (`slang_cpp`), CLI (`slang-cpp`), & tests
 ├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`slang-rs`)
 └── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`slang-cs`), & tests
@@ -22,12 +25,16 @@ velosim-frontend/
 - **Preprocessor**: `` `define `` / `` `undef `` / `` `undefineall ``, object & function-like macros with default arguments, token pasting (`` `` ``), stringification (`` `" ``), `` `ifdef `` / `` `ifndef `` / `` `elsif `` / `` `else `` / `` `endif `` (including SV 2023 boolean expressions), `` `include ``, `` `timescale ``, `` `default_nettype ``, `` `begin_keywords `` / `` `end_keywords ``, `` `line ``, `` `pragma ``, `` `__FILE__ `` / `` `__LINE__ ``.
 - **Lossless Recursive-Descent CST Parser**: 391 concrete syntax node kinds covering modules, interfaces, modports, packages, classes, constraints, covergroups, clocking blocks, SVA properties/sequences, generates, UDPs, specify blocks, configs, DPI, and lossless error recovery.
 - **4-State Numeric & Source Infrastructure**: Arbitrary-width 4-state `SVInt` (`0`/`1`/`X`/`Z`), `SourceManager` with lazy line tables and macro expansion tracking, diagnostic formatting with source snippets, lossless `SyntaxPrinter`, and CST JSON serialization (`full`, `no-whitespace`, `simple-trivia`, `no-trivia`, `simple-tokens`) with **bit-for-bit identical output across C++23, Rust, and C#**.
+- **Clean-Room Elaborated UHDM & Cap'n Proto `.uhdm` Codec**:
+  - Zero-dependency Cap'n Proto packed stream (`0x00`/`0xFF`/bitmap packing), multi-segment reader, and single-segment writer wire-compatible with `chipsalliance/UHDM` (pinned `7c42de40`) and `VeloSim.Uhdm` (`UhdmDatabase.Load`, `UhdmInspector`, `UhdmNormalizer`, `UhdmRtlLowerer`).
+  - Full 231-class / 208-factory in-memory `UhdmDatabase` & `UhdmNode` with VPI-compatible traversal (`one`, `many`, `get_int`, `get_bool`, `get_string`).
+  - Elaborator (`UhdmElaborator`) performing module hierarchy unrolling, parameter override & constant evaluation (including `$clog2`/`$bits`), `generate` `for`/`if`/`case` expansion, package & compilation-unit `typedef` resolution (packed structs/unions/enums, unpacked arrays/memories), port binding, continuous assigns, procedural blocks (`always_ff`/`always_comb`/`always_latch`/`initial`/`final`), functions/tasks, and expressions — verified end-to-end against `VeloSim`'s RTL lowerer with **100% identical lowered RTL across C++23, Rust, and C#** (and bit-for-bit identical `.uhdm` archives between C++23 and C#).
 
 ---
 
 ## C++23 (`cpp/`)
 
-Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no third-party JSON library):
+Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no Cap'n Proto runtime, no third-party JSON library):
 
 - **Zero-vtable, bump-allocated CST**: All 391 CST structs, `Token`, and `Trivia` are `std::is_trivially_destructible_v` and allocated in a slab `Arena` with O(#slabs) bulk teardown; generated jump-table switches dispatch JSON serialization, lossless printing, and token bounds.
 - **Compile-time tables**: `constexpr` open-addressed keyword lookup table, flat quoted-JSON pools, static `.rodata` common whitespace/newline trivia spans, and a 64 KB streaming `FastJsonWriter`.
@@ -37,11 +44,14 @@ Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no thir
 cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build
 
-# Run all 42 unit and live differential CST JSON parity tests
+# Run all 48 unit, UHDM, and live differential CST JSON parity tests
 ctest --test-dir cpp/build --output-on-failure
 
 # Parse and emit CST JSON
 ./cpp/build/slang-cpp --parse-only --cst-json - --cst-json-mode full design.sv
+
+# Elaborate to a VeloSim-compatible .uhdm binary and print a summary
+./cpp/build/slang-cpp --uhdm design.uhdm --top my_top --uhdm-dump design.sv
 
 # Preprocess only / lossless round-trip check
 ./cpp/build/slang-cpp -E -I include/ -D WIDTH=16 design.sv
@@ -57,7 +67,7 @@ Zero external crate dependencies.
 ```bash
 cd rust
 
-# Run all 42 unit and differential CST tests
+# Run all 48 unit, UHDM, and differential CST tests
 cargo test
 
 # Build release CLI (thin LTO)
@@ -65,6 +75,9 @@ cargo build --release
 
 # Parse and emit CST JSON
 ./target/release/slang-rs --parse-only --cst-json - --cst-json-mode full design.sv
+
+# Elaborate to a VeloSim-compatible .uhdm binary and print a summary
+./target/release/slang-rs --uhdm design.uhdm --top my_top --uhdm-dump design.sv
 
 # Preprocess only / lossless round-trip check
 ./target/release/slang-rs -E -I include/ -D WIDTH=16 design.sv
@@ -80,7 +93,7 @@ Zero external NuGet dependencies, 100% NativeAOT compatible (`<IsAotCompatible>t
 - **Closed class hierarchies (`public closed class`)** across `SyntaxNode` and all 45 intermediate CST bases for exhaustive compiler-checked pattern matching.
 - **Type unions (`public union`) & generic unions**: `TokenValue`, `TriviaPayload`, `DiagArg`, `BufferEntry`, `SyntaxChild`, and `SyntaxElement<T>`.
 - **Extension blocks & C# 15 extension indexers**, collection expression arguments (`[with(capacity: ...)]`), and labeled `break`/`continue`.
-- **Streaming zero-reflection UTF-8 `FastJsonWriter`** with lazy pre-quoted UTF-8 caches.
+- **Streaming zero-reflection UTF-8 `FastJsonWriter`** with lazy pre-quoted UTF-8 caches, plus zero-reflection `CapnpWire` / `UhdmDatabase` / `UhdmElaborator`.
 
 ```bash
 cd csharp
@@ -88,15 +101,16 @@ cd csharp
 # Build library, CLI, and test runner
 dotnet build -c Release Slang.slnx
 
-# Run all 43 unit, C# 15 feature, and differential CST tests
+# Run all 49 unit, C# 15 feature, UHDM, and differential CST tests
 dotnet run -c Release --project tests/Slang.Tests/Slang.Tests.csproj
 
-# Run CLI (JIT)
+# Run CLI (JIT) — CST JSON or VeloSim-compatible .uhdm
 dotnet run -c Release --project src/Slang.Cli/Slang.Cli.csproj -- --parse-only --cst-json - --cst-json-mode full design.sv
+dotnet run -c Release --project src/Slang.Cli/Slang.Cli.csproj -- --uhdm design.uhdm --top my_top --uhdm-dump design.sv
 
 # Publish a self-contained NativeAOT binary (~4.9 MB, zero JIT startup)
 dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPreference=Speed src/Slang.Cli/Slang.Cli.csproj -o out-aot
-./out-aot/slang-cs --parse-only --cst-json - --cst-json-mode full design.sv
+./out-aot/slang-cs --uhdm design.uhdm --top my_top design.sv
 ```
 
 ---
@@ -107,6 +121,7 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPrefere
 python3 scripts/gen_cpp.py
 python3 scripts/gen_rust.py
 python3 scripts/gen_csharp.py
+python3 scripts/gen_uhdm.py
 ```
 
 Set `SLANG_UPSTREAM_BIN=/path/to/slang` when running tests to enable live differential CST JSON checks against an external `slang` oracle binary.

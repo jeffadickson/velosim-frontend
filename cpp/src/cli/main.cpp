@@ -14,11 +14,13 @@
 #include "slang/syntax/syntax_tree.hpp"
 #include "slang/text/json_writer.hpp"
 #include "slang/text/source_manager.hpp"
+#include "slang/uhdm/elaborator.hpp"
 
 using namespace slang::diagnostics;
 using namespace slang::parsing;
 using namespace slang::syntax;
 using namespace slang::text;
+using namespace slang::uhdm;
 
 namespace {
 
@@ -37,6 +39,9 @@ void print_usage() {
         << "Options:\n"
         << "  --cst-json <path>        Write CST JSON to <path> ('-' for stdout)\n"
         << "  --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens\n"
+        << "  --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>\n"
+        << "  --top <module>           Top module name for UHDM elaboration\n"
+        << "  --uhdm-dump              Elaborate and print UHDM hierarchy summary\n"
         << "  -E, --preprocess         Print preprocessed output and exit\n"
         << "  -I <dir>                 Add include search directory\n"
         << "  -D <name>[=<val>]        Predefine macro\n"
@@ -68,6 +73,9 @@ int main(int argc, char** argv) {
     std::vector<std::string> predefines;
     std::vector<std::string> undefines;
     std::optional<std::string> cst_json_out;
+    std::optional<std::string> uhdm_out;
+    std::string top_module;
+    bool uhdm_dump = false;
     CstJsonMode cst_json_mode = CstJsonMode::Full;
     bool preprocess_only = false;
     bool roundtrip = false;
@@ -84,6 +92,20 @@ int main(int argc, char** argv) {
             preprocess_only = true;
         } else if (arg == "--roundtrip") {
             roundtrip = true;
+        } else if (arg == "--uhdm-dump") {
+            uhdm_dump = true;
+        } else if (arg == "--uhdm") {
+            if (++i >= argc) {
+                std::cerr << "error: --uhdm requires an argument\n";
+                return 1;
+            }
+            uhdm_out = argv[i];
+        } else if (arg == "--top") {
+            if (++i >= argc) {
+                std::cerr << "error: --top requires an argument\n";
+                return 1;
+            }
+            top_module = argv[i];
         } else if (arg == "--cst-json") {
             if (++i >= argc) {
                 std::cerr << "error: --cst-json requires an argument\n";
@@ -122,6 +144,10 @@ int main(int argc, char** argv) {
             predefines.emplace_back(arg.substr(2));
         } else if (arg.starts_with("-U")) {
             undefines.emplace_back(arg.substr(2));
+        } else if (arg.starts_with("--uhdm=")) {
+            uhdm_out = std::string(arg.substr(7));
+        } else if (arg.starts_with("--top=")) {
+            top_module = std::string(arg.substr(6));
         } else if (arg.starts_with("--cst-json=")) {
             cst_json_out = std::string(arg.substr(11));
         } else if (arg.starts_with("--cst-json-mode=")) {
@@ -239,6 +265,23 @@ int main(int argc, char** argv) {
         }
         out->put('\n');
         out->flush();
+    }
+
+    if (uhdm_out || uhdm_dump) {
+        std::vector<const SyntaxTree*> ptrs;
+        ptrs.reserve(trees.size());
+        for (const auto& t : trees) ptrs.push_back(&t);
+        ElaborationOptions elab_opts;
+        elab_opts.top_module = top_module;
+        auto res = UhdmElaborator::elaborate(ptrs, elab_opts);
+        for (const auto& err : res.errors) {
+            std::cerr << "elaboration error: " << err << "\n";
+            had_errors = true;
+        }
+        if (res.ok()) {
+            if (uhdm_dump) std::cout << res.database.dump_summary();
+            if (uhdm_out) res.database.save(*uhdm_out);
+        }
     }
 
     return had_errors ? 1 : 0;

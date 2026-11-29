@@ -8,6 +8,7 @@ using Slang.Numeric;
 using Slang.Parsing;
 using Slang.Syntax;
 using Slang.Text;
+using Slang.Uhdm;
 
 string UpstreamSlang = Environment.GetEnvironmentVariable("SLANG_UPSTREAM_BIN")
     ?? "/home/antigravity/upstream-slang/build/bin/slang";
@@ -1038,6 +1039,176 @@ RunTest("diff_20_function_like_macros", () => AssertCstParity(
     endmodule
 
     """));
+
+Console.WriteLine("\nRunning UHDM tests...");
+
+RunTest("uhdm_capnp_packed_roundtrip", () =>
+{
+    byte[] raw = new byte[64];
+    raw[16] = 0x11; raw[19] = 0x42; raw[23] = 0x7f;
+    for (int i = 24; i < 40; i++) raw[i] = (byte)(i + 1);
+    byte[] packed = CapnpPackedStream.Pack(raw);
+    byte[] unpacked = CapnpPackedStream.Unpack(packed);
+    AssertEq(unpacked.Length, raw.Length);
+    AssertTrue(raw.AsSpan().SequenceEqual(unpacked), "packed/unpacked mismatch");
+});
+
+RunTest("uhdm_counter_elaboration_and_roundtrip", () =>
+{
+    var tree = ParseOk("""
+        module counter #(parameter int WIDTH = 8) (
+            input  logic clk,
+            input  logic rst_n,
+            output logic [WIDTH-1:0] count
+        );
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) count <= '0;
+                else count <= count + 1'b1;
+            end
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    byte[] bytes = db.ToPackedBytes();
+    AssertTrue(bytes.Length > 64, "expected non-empty .uhdm payload");
+
+    var reloaded = UhdmDatabase.Load(bytes);
+    AssertEq(reloaded.Designs.Count, 1);
+    var design = reloaded.Designs[0];
+    AssertEq(design.Name, "design");
+    AssertTrue(design.GetBool(UhdmVpi.VpiElaborated), "expected elaborated=true");
+    var tops = design.Many(UhdmVpi.UhdmtopModules);
+    AssertEq(tops.Count, 1);
+    var mod = tops[0];
+    AssertEq(mod.Name, "counter");
+    AssertEq(mod.DefName, "work@counter");
+    AssertEq(mod.Many(UhdmVpi.VpiPort).Count, 3);
+    AssertEq(mod.Many(UhdmVpi.VpiProcess).Count, 1);
+    AssertEq(mod.Many(UhdmVpi.VpiProcess)[0].GetInt(UhdmVpi.VpiAlwaysType), (long)UhdmVpi.VpiAlwaysFF);
+});
+
+RunTest("uhdm_hierarchy_and_param_overrides", () =>
+{
+    var tree = ParseOk("""
+        module adder #(parameter int W = 8) (
+            input  logic [W-1:0] a,
+            input  logic [W-1:0] b,
+            output logic [W-1:0] sum
+        );
+            assign sum = a + b;
+        endmodule
+
+        module hier_top (
+            input  logic [15:0] x,
+            input  logic [15:0] y,
+            output logic [15:0] z
+        );
+            adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    AssertEq(top.Name, "hier_top");
+    var subs = top.Many(UhdmVpi.VpiModule);
+    AssertEq(subs.Count, 1);
+    AssertEq(subs[0].Name, "u0");
+    AssertEq(subs[0].DefName, "work@adder");
+    var pas = subs[0].Many(UhdmVpi.VpiParamAssign);
+    AssertEq(pas.Count, 1);
+    AssertEq(pas[0].GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:16");
+    foreach (var p in subs[0].Many(UhdmVpi.VpiPort))
+        AssertTrue(p.GetFieldRef("High_conn") is not null, "expected High_conn on child port");
+});
+
+RunTest("uhdm_generate_for_and_if", () =>
+{
+    var tree = ParseOk("""
+        module gen_top (
+            input  logic [3:0] a,
+            output logic [3:0] y
+        );
+            genvar i;
+            generate
+                for (i = 0; i < 4; i = i + 1) begin : g
+                    if (i == 0) begin : b0
+                        assign y[i] = ~a[i];
+                    end else begin : b1
+                        assign y[i] = a[i];
+                    end
+                end
+            endgenerate
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var arrays = top.GetFieldList("Gen_scope_arrays");
+    AssertEq(arrays.Count, 1);
+    var scopes = arrays[0].GetFieldList("Gen_scopes");
+    AssertEq(scopes.Count, 4);
+    AssertTrue(scopes[0].GetFieldList("Param_assigns")[0].LineNo > 0, "genvar param needs LineNo");
+});
+
+RunTest("uhdm_packed_struct_and_enum", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic       valid;
+            logic [7:0] data;
+        } pkt_t;
+
+        module struct_top (
+            input  pkt_t       p,
+            output logic       v,
+            output logic [7:0] d
+        );
+            always_comb begin
+                v = p.valid;
+                d = p.data;
+            end
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    AssertEq(reloaded.GetFactory(UhdmObjectType.StructTypespec).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.TypespecMember).Count, 2);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.HierPath).Count, 2);
+});
+
+RunTest("uhdm_unpacked_memory_and_clog2", () =>
+{
+    var tree = ParseOk("""
+        module sync_fifo #(parameter int WIDTH = 32, parameter int DEPTH = 16) (
+            input  logic clk,
+            input  logic wr_en,
+            input  logic [WIDTH-1:0] wr_data,
+            output logic [WIDTH-1:0] rd_data
+        );
+            localparam int PTR_W = $clog2(DEPTH);
+            logic [WIDTH-1:0] mem [0:DEPTH-1];
+            logic [PTR_W-1:0] ptr;
+            always_ff @(posedge clk) begin
+                if (wr_en) mem[ptr] <= wr_data;
+            end
+            assign rd_data = mem[ptr];
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ArrayVar).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ArrayVar)[0].GetFieldList("Ranges").Count, 1);
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundPtrW = false;
+    foreach (var pa in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        if (pa.GetFieldRef("Lhs")?.Name == "PTR_W")
+        {
+            AssertEq(pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:4");
+            foundPtrW = true;
+        }
+    }
+    AssertTrue(foundPtrW, "expected PTR_W = $clog2(16) = 4");
+});
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

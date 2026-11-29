@@ -3,6 +3,7 @@ using Slang.Diagnostics;
 using Slang.Parsing;
 using Slang.Syntax;
 using Slang.Text;
+using Slang.Uhdm;
 
 if (args.Length == 0)
 {
@@ -15,6 +16,9 @@ List<string> includeDirs = [];
 List<string> predefines = [];
 List<string> undefines = [];
 string? cstJsonOut = null;
+string? uhdmOut = null;
+string topModule = string.Empty;
+bool uhdmDump = false;
 var cstJsonMode = CstJsonMode.Full;
 bool preprocessOnly = false;
 bool roundtrip = false;
@@ -34,6 +38,17 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--roundtrip":
             roundtrip = true;
+            break;
+        case "--uhdm-dump":
+            uhdmDump = true;
+            break;
+        case "--uhdm":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --uhdm requires an argument"); return 1; }
+            uhdmOut = args[i];
+            break;
+        case "--top":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --top requires an argument"); return 1; }
+            topModule = args[i];
             break;
         case "--cst-json":
             if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json requires an argument"); return 1; }
@@ -76,6 +91,12 @@ for (int i = 0; i < args.Length; i++)
             break;
         case var s when s.StartsWith("-U", StringComparison.Ordinal):
             undefines.Add(s[2..]);
+            break;
+        case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
+            uhdmOut = s["--uhdm=".Length..];
+            break;
+        case var s when s.StartsWith("--top=", StringComparison.Ordinal):
+            topModule = s["--top=".Length..];
             break;
         case var s when s.StartsWith("--cst-json=", StringComparison.Ordinal):
             cstJsonOut = s["--cst-json=".Length..];
@@ -209,6 +230,21 @@ if (cstJsonOut is not null)
     }
 }
 
+if (uhdmOut is not null || uhdmDump)
+{
+    var elab = UhdmElaborator.Elaborate(trees, new ElaborationOptions { TopModule = topModule });
+    foreach (var err in elab.Errors)
+    {
+        Console.Error.WriteLine($"elaboration error: {err}");
+        hadErrors = true;
+    }
+    if (elab.Ok)
+    {
+        if (uhdmDump) Console.Write(elab.Database.DumpSummary());
+        if (uhdmOut is not null) elab.Database.Save(uhdmOut);
+    }
+}
+
 return hadErrors ? 1 : 0;
 
 static void PrintUsage()
@@ -219,6 +255,9 @@ static void PrintUsage()
         Options:
           --cst-json <path>        Write CST JSON to <path> ('-' for stdout)
           --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
+          --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>
+          --top <module>           Top module name for UHDM elaboration
+          --uhdm-dump              Elaborate and print UHDM hierarchy summary
           -E, --preprocess         Print preprocessed output and exit
           -I <dir>                 Add include search directory
           -D <name>[=<val>]        Predefine macro

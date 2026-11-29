@@ -4,8 +4,9 @@
 **/*.rs.bk
 
 # .NET / C#
-**/bin/
-**/obj/
+csharp/**/bin/
+csharp/**/obj/
+csharp/out-aot/
 **/.vs/
 **/*.user
 **/*.suo

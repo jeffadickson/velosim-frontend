@@ -133,6 +133,32 @@ public:
 
     static constexpr SeparatedSyntaxList empty_list() noexcept { return SeparatedSyntaxList{}; }
 
+    struct NodeIterator {
+        const SyntaxElement<T>* cur;
+        const SyntaxElement<T>* end;
+
+        constexpr void advance_to_node() noexcept {
+            while (cur < end && !cur->is_node()) ++cur;
+        }
+        constexpr T* operator*() const noexcept { return cur->node(); }
+        constexpr NodeIterator& operator++() noexcept { ++cur; advance_to_node(); return *this; }
+        constexpr bool operator!=(const NodeIterator& other) const noexcept { return cur != other.cur; }
+    };
+
+    constexpr NodeIterator begin() const noexcept {
+        NodeIterator it{elements_.data(), elements_.data() + elements_.size()};
+        it.advance_to_node();
+        return it;
+    }
+    constexpr NodeIterator end() const noexcept {
+        return NodeIterator{elements_.data() + elements_.size(), elements_.data() + elements_.size()};
+    }
+    constexpr T* first_node() const noexcept {
+        for (const auto& el : elements_)
+            if (el.is_node()) return el.node();
+        return nullptr;
+    }
+
     constexpr size_t size() const noexcept { return elements_.size(); }
     constexpr bool empty() const noexcept { return elements_.empty(); }
     constexpr const SyntaxElement<T>& operator[](size_t i) const noexcept { return elements_[i]; }

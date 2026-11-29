@@ -27,6 +27,10 @@ add_library(slang_cpp STATIC
     src/syntax/syntax_printer.cpp
     src/syntax/syntax_tree.cpp
     src/text/source_manager.cpp
+    src/uhdm/capnp_wire.cpp
+    src/uhdm/elaborator.cpp
+    src/uhdm/uhdm_graph.cpp
+    src/uhdm/uhdm_schema.g.cpp
 )
 
 target_include_directories(slang_cpp PUBLIC
