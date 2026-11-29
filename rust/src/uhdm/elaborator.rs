@@ -16,11 +16,22 @@ use crate::text::SourceManager;
 use super::graph::{UhdmDatabase, UhdmNodeId};
 use super::vpi::*;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ElaborationOptions {
     pub top_module: String,
     pub max_hierarchy_depth: usize,
     pub max_generate_iterations: usize,
+    /// Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules
+    /// (`*_bind_fpv`, `*_bind`, or portless modules containing `bind` directives) alongside `--top`.
+    pub auto_elaborate_bind_wrappers: bool,
+    /// Flatten multi-dimensional unpacked arrays into 1D memories and linearize multi-index accesses.
+    pub flatten_multidim_arrays: bool,
+}
+
+impl Default for ElaborationOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ElaborationOptions {
@@ -29,6 +40,8 @@ impl ElaborationOptions {
             top_module: String::new(),
             max_hierarchy_depth: 64,
             max_generate_iterations: 4096,
+            auto_elaborate_bind_wrappers: true,
+            flatten_multidim_arrays: true,
         }
     }
 }
@@ -55,6 +68,25 @@ struct ModuleDef<'a> {
     sm: &'a SourceManager,
 }
 
+#[derive(Clone)]
+struct BindEntry<'a> {
+    target_module: String,
+    instantiation: &'a HierarchyInstantiationSyntax,
+    sm: &'a SourceManager,
+}
+
+#[derive(Clone)]
+struct ArrayDim {
+    low: i64,
+    stride: i64,
+}
+
+#[derive(Clone)]
+struct ArrayDimInfo {
+    dims: Vec<ArrayDim>,
+    _total_depth: i64,
+}
+
 #[derive(Clone, Default)]
 struct ScopeContext {
     params: HashMap<String, i64>,
@@ -63,6 +95,7 @@ struct ScopeContext {
     var_typespecs: HashMap<String, UhdmNodeId>,
     enum_consts: HashMap<String, i64>,
     struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
+    array_dims: HashMap<String, ArrayDimInfo>,
     parent: Option<Box<ScopeContext>>,
 }
 
@@ -117,6 +150,15 @@ impl ScopeContext {
             .as_deref()
             .and_then(|p| p.lookup_struct_member(ts, member))
     }
+
+    fn lookup_array_dims(&self, name: &str) -> Option<ArrayDimInfo> {
+        if let Some(a) = self.array_dims.get(name) {
+            return Some(a.clone());
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_array_dims(name))
+    }
 }
 
 struct ElaboratorImpl<'a> {
@@ -134,6 +176,7 @@ struct ElaboratorImpl<'a> {
     top_enum_consts: HashMap<String, i64>,
     top_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     instantiated_defs: HashSet<String>,
+    bind_entries: Vec<BindEntry<'a>>,
 }
 
 impl<'a> ElaboratorImpl<'a> {
@@ -156,6 +199,7 @@ impl<'a> ElaboratorImpl<'a> {
             top_enum_consts: HashMap::new(),
             top_struct_members: HashMap::new(),
             instantiated_defs: HashSet::new(),
+            bind_entries: Vec::new(),
         }
     }
 
@@ -203,6 +247,74 @@ impl<'a> ElaboratorImpl<'a> {
             r += 1;
         }
         r
+    }
+
+    fn eval_power(base: i64, exp: i64) -> Option<i64> {
+        if exp == 0 {
+            return Some(1);
+        }
+        if exp < 0 {
+            return Some(match base {
+                1 => 1,
+                -1 => if exp % 2 == 0 { 1 } else { -1 },
+                _ => 0,
+            });
+        }
+        if exp > 63 && !matches!(base, 0 | 1 | -1) {
+            return None;
+        }
+        let mut result = 1u64;
+        let mut b = base as u64;
+        let mut e = exp as u64;
+        while e > 0 {
+            if (e & 1) != 0 {
+                result = result.wrapping_mul(b);
+            }
+            e >>= 1;
+            if e > 0 {
+                b = b.wrapping_mul(b);
+            }
+        }
+        Some(result as i64)
+    }
+
+    fn attach_attributes(
+        &mut self,
+        node_id: UhdmNodeId,
+        attrs: &SyntaxList<AttributeInstanceSyntax>,
+        scope: &ScopeContext,
+        sm: &SourceManager,
+    ) -> (bool, bool) {
+        let mut saw_full = false;
+        let mut saw_parallel = false;
+        for inst in attrs.iter() {
+            for spec in inst.specs.nodes() {
+                let aname = spec.name.value_text().to_string();
+                if aname.is_empty() {
+                    continue;
+                }
+                if aname == "full_case" {
+                    saw_full = true;
+                }
+                if aname == "parallel_case" {
+                    saw_parallel = true;
+                }
+                let attr = self.db.create(UhdmObjectType::Attribute);
+                self.db.node_mut(attr).parent = Some(node_id);
+                self.set_loc_token(attr, &spec.name, sm);
+                self.db.node_mut(attr).set_string("VpiName", &aname);
+                if let Some(val_clause) = &spec.value {
+                    let vstr = if let Some(cv) = self.eval_const(&val_clause.expr, scope) {
+                        format!("INT:{cv}")
+                    } else {
+                        val_clause.expr.to_source_string().trim().to_string()
+                    };
+                    self.db.node_mut(attr).set_string("VpiValue", vstr);
+                }
+                self.db.node_mut(node_id).add_list_ref("Attributes", attr);
+            }
+        }
+        (saw_full, saw_parallel)
     }
 
     fn unwrap_prop_expr(n: &SyntaxNode) -> Option<&SyntaxNode> {
@@ -306,17 +418,7 @@ impl<'a> ElaboratorImpl<'a> {
                     SyntaxKind::MultiplyExpression => Some(lv.wrapping_mul(rv)),
                     SyntaxKind::DivideExpression => (rv != 0).then(|| lv / rv),
                     SyntaxKind::ModExpression => (rv != 0).then(|| lv % rv),
-                    SyntaxKind::PowerExpression => {
-                        if rv < 0 {
-                            Some(0)
-                        } else {
-                            let mut r = 1i64;
-                            for _ in 0..(rv.min(62)) {
-                                r = r.wrapping_mul(lv);
-                            }
-                            Some(r)
-                        }
-                    }
+                    SyntaxKind::PowerExpression => Self::eval_power(lv, rv),
                     SyntaxKind::BinaryAndExpression => Some(lv & rv),
                     SyntaxKind::BinaryOrExpression => Some(lv | rv),
                     SyntaxKind::BinaryXorExpression => Some(lv ^ rv),
@@ -794,17 +896,47 @@ impl<'a> ElaboratorImpl<'a> {
     ) -> UhdmNodeId {
         let mut ts = base_ts;
         let is_array = !unpacked_dims.is_empty();
+        let mut eval_ranges: Vec<(i64, i64)> = Vec::new();
+        let mut flat_range: Option<(i64, i64)> = None;
         if is_array {
+            for d in unpacked_dims.iter() {
+                eval_ranges.push(self.eval_dim_range(d, scope));
+            }
+            if self.opts.flatten_multidim_arrays && eval_ranges.len() > 1 {
+                let mut dims = vec![ArrayDim { low: 0, stride: 1 }; eval_ranges.len()];
+                let mut stride = 1i64;
+                for i in (0..eval_ranges.len()).rev() {
+                    let (l, r) = eval_ranges[i];
+                    let len = (l - r).abs() + 1;
+                    dims[i] = ArrayDim {
+                        low: l.min(r),
+                        stride,
+                    };
+                    stride = stride.saturating_mul(len);
+                }
+                flat_range = Some((0, (stride - 1).max(0)));
+                scope.array_dims.insert(
+                    name.to_string(),
+                    ArrayDimInfo {
+                        dims,
+                        _total_depth: stride,
+                    },
+                );
+            }
             let ats = self.db.create(UhdmObjectType::ArrayTypespec);
             self.db.node_mut(ats).parent = Some(parent);
             self.db.node_mut(ats).set_ref("Elem_typespec", base_ts);
             self.db
                 .node_mut(ats)
                 .set_int("VpiArrayType", VPI_STATIC_ARRAY as i64);
-            for d in unpacked_dims.iter() {
-                let (l, r) = self.eval_dim_range(d, scope);
-                let rng = self.make_range(l, r, Some(ats));
+            if let Some((fl, fr)) = flat_range {
+                let rng = self.make_range(fl, fr, Some(ats));
                 self.db.node_mut(ats).add_list_ref("Ranges", rng);
+            } else {
+                for &(l, r) in &eval_ranges {
+                    let rng = self.make_range(l, r, Some(ats));
+                    self.db.node_mut(ats).add_list_ref("Ranges", rng);
+                }
             }
             ts = ats;
         }
@@ -850,10 +982,14 @@ impl<'a> ElaboratorImpl<'a> {
             self.db
                 .node_mut(av)
                 .set_int("VpiArrayType", VPI_STATIC_ARRAY as i64);
-            for d in unpacked_dims.iter() {
-                let (l, r) = self.eval_dim_range(d, scope);
-                let rng = self.make_range(l, r, Some(av));
+            if let Some((fl, fr)) = flat_range {
+                let rng = self.make_range(fl, fr, Some(av));
                 self.db.node_mut(av).add_list_ref("Ranges", rng);
+            } else {
+                for &(l, r) in &eval_ranges {
+                    let rng = self.make_range(l, r, Some(av));
+                    self.db.node_mut(av).add_list_ref("Ranges", rng);
+                }
             }
             let elem_obj = self.var_type_for_typespec(base_ts);
             let elem_v = self.db.create(elem_obj);
@@ -1049,12 +1185,33 @@ impl<'a> ElaboratorImpl<'a> {
                                 }
                             }
                         }
+                        SyntaxNode::BindDirective(bd) => {
+                            self.collect_bind_directive(bd, sm);
+                        }
                         _ => {}
                     }
                 }
             }
         }
         self.top_enum_consts = top_scope.enum_consts.clone();
+
+        // Collect portless bind-wrapper modules (*_bind_fpv, *_bind, or containing `bind`)
+        let mut bind_wrappers: Vec<String> = Vec::new();
+        if self.opts.auto_elaborate_bind_wrappers {
+            let order = self.module_order.clone();
+            for name in order {
+                if let Some(&mdef) = self.modules.get(&name) {
+                    if Self::is_portless_bind_wrapper(&name, mdef.decl) {
+                        bind_wrappers.push(name);
+                        self.collect_binds_in_members(&mdef.decl.members, mdef.sm);
+                    }
+                }
+            }
+        }
+        for be in &self.bind_entries {
+            self.instantiated_defs
+                .insert(be.instantiation.type_.value_text().to_string());
+        }
 
         // Pick top module(s)
         let tops: Vec<String> = if !self.opts.top_module.is_empty() {
@@ -1067,7 +1224,7 @@ impl<'a> ElaboratorImpl<'a> {
             let mut uninst: Vec<String> = self
                 .module_order
                 .iter()
-                .filter(|m| !self.instantiated_defs.contains(*m))
+                .filter(|m| !self.instantiated_defs.contains(*m) && !bind_wrappers.contains(*m))
                 .cloned()
                 .collect();
             if uninst.is_empty() {
@@ -1078,13 +1235,13 @@ impl<'a> ElaboratorImpl<'a> {
             uninst
         };
 
-        for top_name in tops {
-            if let Some(&mdef) = self.modules.get(&top_name) {
+        for top_name in &tops {
+            if let Some(&mdef) = self.modules.get(top_name) {
                 let mut root_scope = top_scope.clone();
                 let inst = self.elaborate_module(
                     mdef,
-                    &top_name,
-                    &top_name,
+                    top_name,
+                    top_name,
                     &HashMap::new(),
                     &[],
                     true,
@@ -1101,7 +1258,96 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
+        // Auto-elaborate portless bind-wrapper modules alongside --top
+        for bw_name in &bind_wrappers {
+            if tops.contains(bw_name) {
+                continue;
+            }
+            if let Some(&mdef) = self.modules.get(bw_name) {
+                let mut root_scope = top_scope.clone();
+                let inst = self.elaborate_module(
+                    mdef,
+                    bw_name,
+                    bw_name,
+                    &HashMap::new(),
+                    &[],
+                    false,
+                    self.design_id,
+                    &mut root_scope,
+                    0,
+                );
+                self.db
+                    .node_mut(self.design_id)
+                    .add_list_ref("AllModules", inst);
+            }
+        }
+
         std::mem::take(&mut self.db)
+    }
+
+    fn is_portless_module(md: &ModuleDeclarationSyntax) -> bool {
+        match md.header.ports.as_deref() {
+            None => true,
+            Some(SyntaxNode::AnsiPortList(apl)) => apl.ports.nodes().next().is_none(),
+            Some(SyntaxNode::NonAnsiPortList(napl)) => napl.ports.nodes().next().is_none(),
+            _ => false,
+        }
+    }
+
+    fn has_bind_directive(members: &SyntaxList<SyntaxNode>) -> bool {
+        for m in members.iter() {
+            match m {
+                SyntaxNode::BindDirective(_) => return true,
+                SyntaxNode::GenerateRegion(gr) if Self::has_bind_directive(&gr.members) => {
+                    return true
+                }
+                SyntaxNode::GenerateBlock(gb) if Self::has_bind_directive(&gb.members) => {
+                    return true
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn is_portless_bind_wrapper(name: &str, md: &ModuleDeclarationSyntax) -> bool {
+        if !Self::is_portless_module(md) {
+            return false;
+        }
+        if name.ends_with("_bind_fpv") || name.ends_with("_bind") {
+            return true;
+        }
+        Self::has_bind_directive(&md.members)
+    }
+
+    fn collect_bind_directive(&mut self, bd: &'a BindDirectiveSyntax, sm: &'a SourceManager) {
+        if let SyntaxNode::HierarchyInstantiation(hi) = bd.instantiation.as_ref() {
+            let mut tgt = match bd.target.as_ref() {
+                SyntaxNode::IdentifierName(id) => id.identifier.value_text().to_string(),
+                other => other.to_source_string().trim().to_string(),
+            };
+            if let Some((_, tail)) = tgt.rsplit_once('.') {
+                tgt = tail.to_string();
+            }
+            if !tgt.is_empty() {
+                self.bind_entries.push(BindEntry {
+                    target_module: tgt,
+                    instantiation: hi,
+                    sm,
+                });
+            }
+        }
+    }
+
+    fn collect_binds_in_members(&mut self, members: &'a SyntaxList<SyntaxNode>, sm: &'a SourceManager) {
+        for m in members.iter() {
+            match m {
+                SyntaxNode::BindDirective(bd) => self.collect_bind_directive(bd, sm),
+                SyntaxNode::GenerateRegion(gr) => self.collect_binds_in_members(&gr.members, sm),
+                SyntaxNode::GenerateBlock(gb) => self.collect_binds_in_members(&gb.members, sm),
+                _ => {}
+            }
+        }
     }
 
     fn scan_instantiated_defs(&mut self, md: &ModuleDeclarationSyntax) {
@@ -1447,6 +1693,25 @@ impl<'a> ElaboratorImpl<'a> {
         // 6. Behavioral & structural members
         self.elaborate_members(&md.members, &mut scope, mod_id, hier_path, sm, depth);
 
+        // 7. Apply IEEE 1800 bind directives targeting this module definition
+        let matching_binds: Vec<BindEntry<'a>> = self
+            .bind_entries
+            .iter()
+            .filter(|be| be.target_module == def_name)
+            .cloned()
+            .collect();
+        for be in matching_binds {
+            self.elaborate_hierarchy_inst(
+                be.instantiation,
+                &mut scope,
+                mod_id,
+                hier_path,
+                be.sm,
+                depth + 1,
+            );
+        }
+        self.attach_attributes(mod_id, &md.attributes, &scope, sm);
+
         mod_id
     }
 
@@ -1715,6 +1980,7 @@ impl<'a> ElaboratorImpl<'a> {
         };
         self.db.node_mut(proc).parent = Some(parent);
         self.set_loc_token(proc, &pb.keyword, sm);
+        self.attach_attributes(proc, &pb.attributes, scope, sm);
         if let Some(st) = self.lower_stmt(&pb.statement, scope, proc, sm) {
             self.db.node_mut(proc).set_ref("Stmt", st);
         }
@@ -2189,6 +2455,19 @@ impl<'a> ElaboratorImpl<'a> {
                 });
                 self.db.node_mut(node).parent = Some(parent);
                 self.set_loc(node, stmt, sm);
+                if matches!(
+                    cs.unique_or_priority.kind,
+                    TokenKind::UniqueKeyword | TokenKind::Unique0Keyword
+                ) {
+                    self.db
+                        .node_mut(node)
+                        .set_int("VpiQualifier", VPI_UNIQUE_QUALIFIER as i64);
+                } else if cs.unique_or_priority.kind == TokenKind::PriorityKeyword {
+                    self.db
+                        .node_mut(node)
+                        .set_int("VpiQualifier", VPI_PRIORITY_QUALIFIER as i64);
+                }
+                self.attach_attributes(node, &cs.attributes, scope, sm);
                 if let Some(first_cond) = cs.predicate.conditions.nodes().next() {
                     let c = self.lower_expr(&first_cond.expr, scope, node, sm);
                     self.db.node_mut(node).set_ref("VpiCondition", c);
@@ -2213,6 +2492,20 @@ impl<'a> ElaboratorImpl<'a> {
                     _ => VPI_CASE_EXACT,
                 };
                 self.db.node_mut(node).set_int("VpiCaseType", ctype as i64);
+                let (saw_full, saw_parallel) =
+                    self.attach_attributes(node, &cs.attributes, scope, sm);
+                let qual = match cs.unique_or_priority.kind {
+                    TokenKind::UniqueKeyword | TokenKind::Unique0Keyword => VPI_UNIQUE_QUALIFIER,
+                    TokenKind::PriorityKeyword => VPI_PRIORITY_QUALIFIER,
+                    _ if saw_full && saw_parallel => VPI_UNIQUE_QUALIFIER,
+                    _ if saw_full => VPI_PRIORITY_QUALIFIER,
+                    _ => VPI_NO_QUALIFIER,
+                };
+                if qual != VPI_NO_QUALIFIER {
+                    self.db
+                        .node_mut(node)
+                        .set_int("VpiQualifier", qual as i64);
+                }
                 let cond = self.lower_expr(&cs.expr, scope, node, sm);
                 self.db.node_mut(node).set_ref("VpiCondition", cond);
                 for item in cs.items.iter() {
@@ -2570,6 +2863,162 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    fn is_zero_width_expr(&mut self, mut expr: &SyntaxNode, scope: &ScopeContext) -> bool {
+        while let SyntaxNode::ParenthesizedExpression(pe) = expr {
+            expr = &pe.expression;
+        }
+        match expr {
+            SyntaxNode::MultipleConcatenationExpression(mc) => {
+                if let Some(r) = self.eval_const(&mc.expression, scope) {
+                    if r <= 0 {
+                        return true;
+                    }
+                }
+                self.is_empty_concat(&mc.concatenation, scope)
+            }
+            SyntaxNode::ConcatenationExpression(cc) => self.is_empty_concat(cc, scope),
+            _ => false,
+        }
+    }
+
+    fn is_empty_concat(&mut self, cc: &ConcatenationExpressionSyntax, scope: &ScopeContext) -> bool {
+        for e in cc.expressions.nodes() {
+            if !self.is_zero_width_expr(e, scope) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn lower_concat_list(
+        &mut self,
+        cc: &ConcatenationExpressionSyntax,
+        loc_syn: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let mut active: Vec<&SyntaxNode> = Vec::new();
+        for e in cc.expressions.nodes() {
+            if !self.is_zero_width_expr(e, scope) {
+                active.push(e);
+            }
+        }
+        if active.is_empty() {
+            let z = self.make_uint_const(0, 0);
+            self.db.node_mut(z).parent = Some(parent);
+            self.set_loc(z, loc_syn, sm);
+            return z;
+        }
+        if active.len() == 1 {
+            return self.lower_expr(active[0], scope, parent, sm);
+        }
+        let op = self.db.create(UhdmObjectType::Operation);
+        self.db.node_mut(op).parent = Some(parent);
+        self.set_loc(op, loc_syn, sm);
+        self.db
+            .node_mut(op)
+            .set_int("VpiOpType", VPI_CONCAT_OP as i64);
+        for e in active {
+            let le = self.lower_expr(e, scope, op, sm);
+            self.db.node_mut(op).add_list_ref("Operands", le);
+        }
+        op
+    }
+
+    fn lower_flattened_array_index(
+        &mut self,
+        adi: &ArrayDimInfo,
+        sels: &[&ElementSelectSyntax],
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let mut all_const = true;
+        let mut flat_const = 0i64;
+        for (i, d) in adi.dims.iter().enumerate() {
+            if let Some(SyntaxNode::BitSelect(bs)) = sels[i].selector.as_deref() {
+                if let Some(iv) = self.eval_const(&bs.expr, scope) {
+                    flat_const += (iv - d.low) * d.stride;
+                } else {
+                    all_const = false;
+                    break;
+                }
+            } else {
+                all_const = false;
+                break;
+            }
+        }
+        if all_const {
+            let c = self.make_uint_const(flat_const, 32);
+            self.db.node_mut(c).parent = Some(parent);
+            return c;
+        }
+
+        let mut acc: Option<UhdmNodeId> = None;
+        for (i, d) in adi.dims.iter().enumerate() {
+            let Some(SyntaxNode::BitSelect(bs)) = sels[i].selector.as_deref() else {
+                continue;
+            };
+            let term = if let Some(iv) = self.eval_const(&bs.expr, scope) {
+                let cval = (iv - d.low) * d.stride;
+                if cval == 0 {
+                    continue;
+                }
+                self.make_uint_const(cval, 32)
+            } else {
+                let mut t = self.lower_expr(&bs.expr, scope, parent, sm);
+                if d.low != 0 {
+                    let sub = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(sub).parent = Some(parent);
+                    self.db
+                        .node_mut(sub)
+                        .set_int("VpiOpType", VPI_SUB_OP as i64);
+                    self.db.node_mut(t).parent = Some(sub);
+                    let lo_c = self.make_uint_const(d.low, 32);
+                    self.db.node_mut(lo_c).parent = Some(sub);
+                    self.db.node_mut(sub).add_list_ref("Operands", t);
+                    self.db.node_mut(sub).add_list_ref("Operands", lo_c);
+                    t = sub;
+                }
+                if d.stride != 1 {
+                    let mul = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(mul).parent = Some(parent);
+                    self.db
+                        .node_mut(mul)
+                        .set_int("VpiOpType", VPI_MULT_OP as i64);
+                    self.db.node_mut(t).parent = Some(mul);
+                    let st_c = self.make_uint_const(d.stride, 32);
+                    self.db.node_mut(st_c).parent = Some(mul);
+                    self.db.node_mut(mul).add_list_ref("Operands", t);
+                    self.db.node_mut(mul).add_list_ref("Operands", st_c);
+                    t = mul;
+                }
+                t
+            };
+            acc = match acc {
+                None => Some(term),
+                Some(prev) => {
+                    let add = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(add).parent = Some(parent);
+                    self.db
+                        .node_mut(add)
+                        .set_int("VpiOpType", VPI_ADD_OP as i64);
+                    self.db.node_mut(prev).parent = Some(add);
+                    self.db.node_mut(term).parent = Some(add);
+                    self.db.node_mut(add).add_list_ref("Operands", prev);
+                    self.db.node_mut(add).add_list_ref("Operands", term);
+                    Some(add)
+                }
+            };
+        }
+        acc.unwrap_or_else(|| {
+            let z = self.make_uint_const(0, 32);
+            self.db.node_mut(z).parent = Some(parent);
+            z
+        })
+    }
+
     fn lower_select_chain(
         &mut self,
         base_name: &str,
@@ -2581,7 +3030,38 @@ impl<'a> ElaboratorImpl<'a> {
     ) -> UhdmNodeId {
         let mut cur_name = base_name.to_string();
         let mut result: Option<UhdmNodeId> = None;
-        for sel in selectors {
+        let mut start_idx = 0usize;
+
+        if self.opts.flatten_multidim_arrays && !base_name.is_empty() {
+            if let Some(adi) = scope.lookup_array_dims(base_name) {
+                let nd = adi.dims.len();
+                if nd >= 2 && selectors.len() >= nd {
+                    let all_bit = selectors[..nd]
+                        .iter()
+                        .all(|s| matches!(s.selector.as_deref(), Some(SyntaxNode::BitSelect(_))));
+                    if all_bit {
+                        let node = self.db.create(UhdmObjectType::BitSelect);
+                        self.db.node_mut(node).parent = Some(parent);
+                        if let Some(inner) = selectors[0].selector.as_deref() {
+                            self.set_loc(node, inner, sm);
+                        }
+                        self.db.node_mut(node).set_string("VpiName", base_name);
+                        if let Some(act) = base_actual {
+                            self.db.node_mut(node).set_ref("Actual_group", act);
+                        }
+                        let flat_idx =
+                            self.lower_flattened_array_index(&adi, &selectors[..nd], scope, node, sm);
+                        self.db.node_mut(node).set_ref("VpiIndex", flat_idx);
+                        base_actual = Some(node);
+                        cur_name.clear();
+                        result = Some(node);
+                        start_idx = nd;
+                    }
+                }
+            }
+        }
+
+        for sel in &selectors[start_idx..] {
             let Some(inner) = sel.selector.as_deref() else {
                 continue;
             };
@@ -2877,8 +3357,15 @@ impl<'a> ElaboratorImpl<'a> {
                 let sels: Vec<&ElementSelectSyntax> = isn.selectors.iter().collect();
                 self.lower_select_chain(&name, decl_id, &sels, scope, parent, sm)
             }
-            SyntaxNode::ElementSelectExpression(ese) => {
-                let (base_name, base_actual) = match ese.left.as_ref() {
+            SyntaxNode::ElementSelectExpression(_) => {
+                let mut sels: Vec<&ElementSelectSyntax> = Vec::new();
+                let mut cur: &SyntaxNode = expr;
+                while let SyntaxNode::ElementSelectExpression(e) = cur {
+                    sels.push(e.select.as_ref());
+                    cur = e.left.as_ref();
+                }
+                sels.reverse();
+                let (base_name, base_actual) = match cur {
                     SyntaxNode::IdentifierName(id) => {
                         let nm = id.identifier.value_text().to_string();
                         let decl = scope.lookup_decl(&nm);
@@ -2889,7 +3376,7 @@ impl<'a> ElaboratorImpl<'a> {
                         (String::new(), Some(b))
                     }
                 };
-                self.lower_select_chain(&base_name, base_actual, &[ese.select.as_ref()], scope, parent, sm)
+                self.lower_select_chain(&base_name, base_actual, &sels, scope, parent, sm)
             }
             SyntaxNode::MemberAccessExpression(_) => {
                 let mut parts = Vec::new();
@@ -2961,6 +3448,14 @@ impl<'a> ElaboratorImpl<'a> {
                 op
             }
             SyntaxNode::BinaryExpression(b) => {
+                if b.kind == SyntaxKind::PowerExpression {
+                    if let Some(cv) = self.eval_const(expr, scope) {
+                        let c = self.make_uint_const(cv, 32);
+                        self.db.node_mut(c).parent = Some(parent);
+                        self.set_loc(c, expr, sm);
+                        return c;
+                    }
+                }
                 let op_type = match b.kind {
                     SyntaxKind::AddExpression => VPI_ADD_OP,
                     SyntaxKind::SubtractExpression => VPI_SUB_OP,
@@ -3018,31 +3513,36 @@ impl<'a> ElaboratorImpl<'a> {
                 op
             }
             SyntaxNode::ConcatenationExpression(cc) => {
-                let op = self.db.create(UhdmObjectType::Operation);
-                self.db.node_mut(op).parent = Some(parent);
-                self.set_loc(op, expr, sm);
-                self.db
-                    .node_mut(op)
-                    .set_int("VpiOpType", VPI_CONCAT_OP as i64);
-                for e in cc.expressions.nodes() {
-                    let le = self.lower_expr(e, scope, op, sm);
-                    self.db.node_mut(op).add_list_ref("Operands", le);
-                }
-                op
+                self.lower_concat_list(cc, expr, scope, parent, sm)
             }
             SyntaxNode::MultipleConcatenationExpression(mc) => {
+                let rep_const = self.eval_const(&mc.expression, scope);
+                if rep_const.is_some_and(|r| r <= 0) || self.is_empty_concat(&mc.concatenation, scope)
+                {
+                    let z = self.make_uint_const(0, 0);
+                    self.db.node_mut(z).parent = Some(parent);
+                    self.set_loc(z, expr, sm);
+                    return z;
+                }
+                if rep_const == Some(1) {
+                    return self.lower_concat_list(&mc.concatenation, expr, scope, parent, sm);
+                }
                 let op = self.db.create(UhdmObjectType::Operation);
                 self.db.node_mut(op).parent = Some(parent);
                 self.set_loc(op, expr, sm);
                 self.db
                     .node_mut(op)
                     .set_int("VpiOpType", VPI_MULTI_CONCAT_OP as i64);
-                let rep = self.lower_expr(&mc.expression, scope, op, sm);
-                self.db.node_mut(op).add_list_ref("Operands", rep);
-                for e in mc.concatenation.expressions.nodes() {
-                    let le = self.lower_expr(e, scope, op, sm);
-                    self.db.node_mut(op).add_list_ref("Operands", le);
-                }
+                let cnt = if let Some(rc) = rep_const {
+                    let c = self.make_uint_const(rc, 32);
+                    self.db.node_mut(c).parent = Some(op);
+                    c
+                } else {
+                    self.lower_expr(&mc.expression, scope, op, sm)
+                };
+                self.db.node_mut(op).add_list_ref("Operands", cnt);
+                let body = self.lower_concat_list(&mc.concatenation, expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", body);
                 op
             }
             SyntaxNode::InvocationExpression(inv) => {

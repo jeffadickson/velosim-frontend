@@ -474,6 +474,13 @@ public static class UhdmVpi
     public const int UhdmallPrograms = 2011;
     public const int UhdmallUdps = 2012;
     public const int UhdmtopPackages = 2379;
+    public const int VpiQualifier = 650;
+    public const int VpiNoQualifier = 0;
+    public const int VpiUniqueQualifier = 1;
+    public const int VpiPriorityQualifier = 2;
+    public const int VpiTaggedQualifier = 4;
+    public const int VpiRandQualifier = 8;
+    public const int VpiInsideQualifier = 16;
 }
 
 public enum UhdmObjectType : uint

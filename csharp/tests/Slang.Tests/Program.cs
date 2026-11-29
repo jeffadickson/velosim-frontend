@@ -1210,5 +1210,153 @@ RunTest("uhdm_unpacked_memory_and_clog2", () =>
     AssertTrue(foundPtrW, "expected PTR_W = $clog2(16) = 4");
 });
 
+RunTest("uhdm_bind_fpv_wrapper_auto_elaboration", () =>
+{
+    var tree = ParseOk("""
+        module dut_checker (
+            input logic clk,
+            input logic [7:0] x
+        );
+        endmodule
+
+        module dut (
+            input logic clk,
+            input logic [7:0] x,
+            output logic [7:0] y
+        );
+            assign y = x;
+        endmodule
+
+        module dut_bind_fpv;
+            bind dut dut_checker u_chk (.clk(clk), .x(x));
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions { TopModule = "dut" }).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var design = reloaded.Designs[0];
+    var tops = design.Many(UhdmVpi.UhdmtopModules);
+    AssertEq(tops.Count, 1);
+    AssertEq(tops[0].Name, "dut");
+    AssertEq(design.Many(UhdmVpi.UhdmallModules).Count, 2);
+    var boundSubs = tops[0].Many(UhdmVpi.VpiModule);
+    AssertEq(boundSubs.Count, 1);
+    AssertEq(boundSubs[0].Name, "u_chk");
+    AssertEq(boundSubs[0].DefName, "work@dut_checker");
+    foreach (var p in boundSubs[0].Many(UhdmVpi.VpiPort))
+        AssertTrue(p.GetFieldRef("High_conn") is not null, "bound checker port must have High_conn");
+});
+
+RunTest("uhdm_multidim_unpacked_array_flattening", () =>
+{
+    var tree = ParseOk("""
+        module rf_2d (
+            input  logic       clk,
+            input  logic [1:0] bank,
+            input  logic [2:0] idx,
+            input  logic [31:0] wdata,
+            output logic [31:0] rdata_dyn,
+            output logic [31:0] rdata_const
+        );
+            logic [31:0] rf [0:3][0:7];
+            always_ff @(posedge clk) begin
+                rf[bank][idx] <= wdata;
+            end
+            assign rdata_dyn = rf[bank][idx];
+            assign rdata_const = rf[2][5];
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var arrs = reloaded.GetFactory(UhdmObjectType.ArrayVar);
+    AssertEq(arrs.Count, 1);
+    var ranges = arrs[0].GetFieldList("Ranges");
+    AssertEq(ranges.Count, 1);
+    AssertEq(ranges[0].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"), "UINT:0");
+    AssertEq(ranges[0].GetFieldRef("Right_expr")?.GetFieldString("VpiValue"), "UINT:31");
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 2);
+    var constBs = cas[1].GetFieldRef("Rhs");
+    AssertEq(constBs?.ObjectType, UhdmObjectType.BitSelect);
+    AssertEq(constBs?.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"), "UINT:21");
+});
+
+RunTest("uhdm_power_and_zero_count_concat", () =>
+{
+    var tree = ParseOk("""
+        module lzc_serv #(parameter int LEVELS = 4, parameter int W = 8) (
+            input  logic [3:0] a,
+            input  logic [3:0] b,
+            output logic [7:0] y,
+            output logic [15:0] rep_y,
+            output logic [7:0] pow_out
+        );
+            localparam int N = 2 ** LEVELS;
+            assign y = {a, {(W - W){1'b0}}, b};
+            assign rep_y = {2{a, b}};
+            assign pow_out = 2 ** 3;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundN = false;
+    foreach (var pa in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        if (pa.GetFieldRef("Lhs")?.Name == "N")
+        {
+            AssertEq(pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:16");
+            foundN = true;
+        }
+    }
+    AssertTrue(foundN, "expected N = 2**4 = 16");
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 3);
+    var concatRhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(concatRhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    AssertEq(concatRhs?.Many(UhdmVpi.VpiOperand).Count, 2);
+    var repRhs = cas[1].GetFieldRef("Rhs");
+    AssertEq(repRhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiMultiConcatOp);
+    AssertEq(repRhs?.Many(UhdmVpi.VpiOperand).Count, 2);
+    var powRhs = cas[2].GetFieldRef("Rhs");
+    AssertEq(powRhs?.ObjectType, UhdmObjectType.Constant);
+    AssertEq(powRhs?.GetFieldString("VpiValue"), "UINT:8");
+});
+
+RunTest("uhdm_full_case_parallel_case_and_latch", () =>
+{
+    var tree = ParseOk("""
+        module picorv_case (
+            input  logic [1:0] sel,
+            input  logic       en,
+            input  logic [7:0] d,
+            output logic [7:0] q,
+            output logic [7:0] y
+        );
+            always_comb begin
+                (* full_case, parallel_case *)
+                case (sel)
+                    2'b00: y = 8'h11;
+                    2'b01: y = 8'h22;
+                    2'b10: y = 8'h33;
+                    2'b11: y = 8'h44;
+                endcase
+            end
+            always_latch begin
+                if (en) q = d;
+            end
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var cases = reloaded.GetFactory(UhdmObjectType.CaseStmt);
+    AssertEq(cases.Count, 1);
+    AssertEq(cases[0].GetInt(UhdmVpi.VpiQualifier), (long)UhdmVpi.VpiUniqueQualifier);
+    var attrs = cases[0].Many(UhdmVpi.VpiAttribute);
+    AssertEq(attrs.Count, 2);
+    AssertEq(attrs[0].Name, "full_case");
+    AssertEq(attrs[1].Name, "parallel_case");
+    var procs = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0].Many(UhdmVpi.VpiProcess);
+    AssertEq(procs.Count, 2);
+    AssertEq(procs[1].GetInt(UhdmVpi.VpiAlwaysType), (long)UhdmVpi.VpiAlwaysLatch);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

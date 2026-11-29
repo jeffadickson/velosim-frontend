@@ -16,6 +16,12 @@ struct ElaborationOptions {
     int32_t max_depth = 64;
     /// Maximum iterations for a single generate-for loop.
     int32_t max_generate_iterations = 4096;
+    /// Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules
+    /// (`*_bind_fpv`, `*_bind`, or portless modules containing `bind` directives) alongside `--top`.
+    bool auto_elaborate_bind_wrappers = true;
+    /// Flatten multi-dimensional unpacked arrays (e.g. `logic [31:0] mem [0:3][0:7]`) into
+    /// 1D memories (`[0:31]`) and linearize multi-index accesses (`mem[i][j]`).
+    bool flatten_multidim_arrays = true;
 };
 
 struct ElaborationResult {

@@ -40,6 +40,18 @@ struct EnumConstInfo {
     UhdmNode* node = nullptr;
 };
 
+struct ArrayDimInfo {
+    struct Dim {
+        int64_t left = 0;
+        int64_t right = 0;
+        int64_t low = 0;
+        int64_t length = 1;
+        int64_t stride = 1;
+    };
+    std::vector<Dim> dims;
+    int64_t total_depth = 1;
+};
+
 struct ScopeContext {
     UhdmNode* scope_node = nullptr; // module_inst, gen_scope, function, task, etc.
     ScopeContext* parent = nullptr;
@@ -51,6 +63,7 @@ struct ScopeContext {
     std::unordered_map<std::string, EnumConstInfo> enums;  // enum literal name -> info
     std::unordered_map<std::string, UhdmNode*> functions;  // function/task name -> UhdmNode*
     std::unordered_map<std::string, UhdmNode*> struct_members; // "struct_ptr_key::member" -> typespec_member
+    std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
 
     std::optional<int64_t> lookup_param(const std::string& name) const {
         if (auto it = params.find(name); it != params.end()) return it->second;
@@ -82,6 +95,11 @@ struct ScopeContext {
         if (auto it = functions.find(name); it != functions.end()) return it->second;
         return parent ? parent->lookup_function(name) : nullptr;
     }
+
+    const ArrayDimInfo* lookup_array_dims(const std::string& name) const {
+        if (auto it = array_dims.find(name); it != array_dims.end()) return &it->second;
+        return parent ? parent->lookup_array_dims(name) : nullptr;
+    }
 };
 
 struct ModuleDef {
@@ -94,18 +112,25 @@ struct PackageDef {
     const text::SourceManager* sm = nullptr;
 };
 
+struct BindEntry {
+    std::string target_module;
+    const HierarchyInstantiationSyntax* instantiation = nullptr;
+    const text::SourceManager* sm = nullptr;
+};
+
 class ElaboratorImpl {
 public:
     ElaboratorImpl(std::span<const SyntaxTree* const> trees, const ElaborationOptions& options)
         : trees_(trees), options_(options) {}
 
     ElaborationResult run() {
-        // 1. Collect all module and package definitions across all compilation units.
+        // 1. Collect all module/package definitions and top-level bind directives.
         for (const auto* tree : trees_) {
             if (!tree) continue;
             const auto& root = tree->root();
             if (root.kind != SyntaxKind::CompilationUnit) continue;
             const auto& cu = static_cast<const CompilationUnitSyntax&>(root);
+            const auto* sm = &tree->source_manager();
             for (const auto* member : cu.members) {
                 if (member->kind == SyntaxKind::ModuleDeclaration) {
                     const auto* mod = static_cast<const ModuleDeclarationSyntax*>(member);
@@ -113,13 +138,15 @@ public:
                     if (!name.empty()) {
                         if (modules_.find(name) == modules_.end())
                             module_order_.push_back(name);
-                        modules_[name] = ModuleDef{mod, &tree->source_manager()};
+                        modules_[name] = ModuleDef{mod, sm};
                     }
                 } else if (member->kind == SyntaxKind::PackageDeclaration) {
                     const auto* pkg = static_cast<const ModuleDeclarationSyntax*>(member);
                     std::string name(pkg->header->name.value_text());
                     if (!name.empty())
-                        packages_[name] = PackageDef{pkg, &tree->source_manager()};
+                        packages_[name] = PackageDef{pkg, sm};
+                } else if (member->kind == SyntaxKind::BindDirective) {
+                    collect_bind_directive(static_cast<const BindDirectiveSyntax*>(member), sm);
                 }
             }
         }
@@ -168,8 +195,19 @@ public:
             }
         }
 
-        // 3. Determine top module(s).
+        // 3. Determine top module(s) and portless bind-wrapper modules (*_bind_fpv, *_bind, or containing `bind`).
         std::vector<std::string> tops;
+        std::vector<std::string> bind_wrappers;
+        if (options_.auto_elaborate_bind_wrappers) {
+            for (const auto& name : module_order_) {
+                const auto& def = modules_[name];
+                if (is_portless_bind_wrapper(name, def.syntax)) {
+                    bind_wrappers.push_back(name);
+                    collect_binds_in_members(def.syntax->members, def.sm);
+                }
+            }
+        }
+
         if (!options_.top_module.empty()) {
             if (modules_.find(options_.top_module) == modules_.end()) {
                 errors_.push_back("top module '" + options_.top_module + "' not found");
@@ -180,8 +218,13 @@ public:
             std::set<std::string> instantiated;
             for (const auto& [name, def] : modules_)
                 collect_instantiated_modules(def.syntax->members, instantiated);
+            for (const auto& be : bind_entries_) {
+                if (be.instantiation)
+                    instantiated.insert(std::string(be.instantiation->type.value_text()));
+            }
             for (const auto& name : module_order_) {
-                if (instantiated.find(name) == instantiated.end())
+                if (instantiated.find(name) == instantiated.end() &&
+                    std::find(bind_wrappers.begin(), bind_wrappers.end(), name) == bind_wrappers.end())
                     tops.push_back(name);
             }
             if (tops.empty() && !module_order_.empty())
@@ -199,7 +242,72 @@ public:
             }
         }
 
+        // 5. Auto-elaborate portless bind-wrapper modules alongside --top.
+        for (const auto& bw_name : bind_wrappers) {
+            if (std::find(tops.begin(), tops.end(), bw_name) != tops.end()) continue;
+            const auto& def = modules_[bw_name];
+            UhdmNode* bw_inst = elaborate_module(def, bw_name, bw_name, /*is_top=*/false,
+                                                 design, {}, {}, 0);
+            if (bw_inst) {
+                design->add_list_ref("AllModules", bw_inst);
+            }
+        }
+
         return ElaborationResult{std::move(db_), std::move(errors_)};
+    }
+
+    static bool is_portless_module(const ModuleDeclarationSyntax* mod) {
+        if (!mod || !mod->header) return false;
+        const auto* ports = mod->header->ports;
+        if (!ports) return true;
+        if (ports->kind == SyntaxKind::AnsiPortList)
+            return static_cast<const AnsiPortListSyntax*>(ports)->ports.first_node() == nullptr;
+        if (ports->kind == SyntaxKind::NonAnsiPortList)
+            return static_cast<const NonAnsiPortListSyntax*>(ports)->ports.first_node() == nullptr;
+        return false;
+    }
+
+    static bool has_bind_directive(SyntaxList<MemberSyntax> members) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::BindDirective) return true;
+            if (m->kind == SyntaxKind::GenerateRegion &&
+                has_bind_directive(static_cast<const GenerateRegionSyntax*>(m)->members)) return true;
+            if (m->kind == SyntaxKind::GenerateBlock &&
+                has_bind_directive(static_cast<const GenerateBlockSyntax*>(m)->members)) return true;
+        }
+        return false;
+    }
+
+    static bool is_portless_bind_wrapper(const std::string& name, const ModuleDeclarationSyntax* mod) {
+        if (!is_portless_module(mod)) return false;
+        if (name.ends_with("_bind_fpv") || name.ends_with("_bind")) return true;
+        return has_bind_directive(mod->members);
+    }
+
+    void collect_bind_directive(const BindDirectiveSyntax* bd, const text::SourceManager* sm) {
+        if (!bd || !bd->target || !bd->instantiation) return;
+        if (bd->instantiation->kind != SyntaxKind::HierarchyInstantiation) return;
+        std::string tgt = extract_name_text(bd->target);
+        if (auto dot = tgt.rfind('.'); dot != std::string::npos) tgt = tgt.substr(dot + 1);
+        if (tgt.empty()) return;
+        bind_entries_.push_back(BindEntry{
+            std::move(tgt),
+            static_cast<const HierarchyInstantiationSyntax*>(bd->instantiation),
+            sm,
+        });
+    }
+
+    void collect_binds_in_members(SyntaxList<MemberSyntax> members, const text::SourceManager* sm) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::BindDirective)
+                collect_bind_directive(static_cast<const BindDirectiveSyntax*>(m), sm);
+            else if (m->kind == SyntaxKind::GenerateRegion)
+                collect_binds_in_members(static_cast<const GenerateRegionSyntax*>(m)->members, sm);
+            else if (m->kind == SyntaxKind::GenerateBlock)
+                collect_binds_in_members(static_cast<const GenerateBlockSyntax*>(m)->members, sm);
+        }
     }
 
 private:
@@ -290,6 +398,52 @@ private:
         node->column_no = static_cast<uint16_t>(sm->get_column_number(tok.location));
         node->end_line_no = node->line_no;
         node->end_column_no = static_cast<uint16_t>(node->column_no + tok.raw_text.size());
+    }
+
+    static std::optional<int64_t> eval_power(int64_t base, int64_t exp) {
+        if (exp == 0) return int64_t{1};
+        if (exp < 0) {
+            if (base == 1) return int64_t{1};
+            if (base == -1) return (exp % 2 == 0) ? int64_t{1} : int64_t{-1};
+            return int64_t{0};
+        }
+        if (exp > 63 && base != 0 && base != 1 && base != -1) return std::nullopt;
+        uint64_t result = 1;
+        uint64_t b = static_cast<uint64_t>(base);
+        uint64_t e = static_cast<uint64_t>(exp);
+        while (e > 0) {
+            if (e & 1u) result *= b;
+            e >>= 1u;
+            if (e > 0) b *= b;
+        }
+        return static_cast<int64_t>(result);
+    }
+
+    void attach_attributes(UhdmNode* node, SyntaxList<AttributeInstanceSyntax> attrs,
+                           const ScopeContext& scope, const text::SourceManager* sm,
+                           bool* saw_full_case = nullptr, bool* saw_parallel_case = nullptr) {
+        if (!node || attrs.empty()) return;
+        for (const auto* inst : attrs) {
+            if (!inst) continue;
+            for (const auto* spec : inst->specs) {
+                if (!spec) continue;
+                std::string aname(spec->name.value_text());
+                if (aname.empty()) continue;
+                if (saw_full_case && aname == "full_case") *saw_full_case = true;
+                if (saw_parallel_case && aname == "parallel_case") *saw_parallel_case = true;
+                UhdmNode* attr = db_.create(UhdmObjectType::Attribute);
+                attr->parent = node;
+                set_loc(attr, spec, sm);
+                attr->set_string("VpiName", aname);
+                if (spec->value && spec->value->expr) {
+                    if (auto v = eval_const(spec->value->expr, scope))
+                        attr->set_string("VpiValue", "INT:" + std::to_string(*v));
+                    else
+                        attr->set_string("VpiValue", SyntaxPrinter{}.print(*spec->value->expr).str());
+                }
+                node->add_list_ref("Attributes", attr);
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -403,10 +557,7 @@ private:
                     case SyntaxKind::DivideExpression: return *r != 0 ? std::optional<int64_t>(*l / *r) : std::nullopt;
                     case SyntaxKind::ModExpression: return *r != 0 ? std::optional<int64_t>(*l % *r) : std::nullopt;
                     case SyntaxKind::PowerExpression: {
-                        if (*r < 0 || *r > 62) return std::nullopt;
-                        int64_t res = 1;
-                        for (int64_t i = 0; i < *r; ++i) res *= *l;
-                        return res;
+                        return eval_power(*l, *r);
                     }
                     case SyntaxKind::BinaryAndExpression: return *l & *r;
                     case SyntaxKind::BinaryOrExpression: return *l | *r;
@@ -1065,6 +1216,14 @@ private:
         }
         std::erase_if(pending_net_inits_, [&](const PendingNetInit& p) { return p.scope_node == inst; });
 
+        // Apply IEEE 1800 bind directives targeting this module definition (e.g., from *_bind_fpv wrappers).
+        for (const auto& be : bind_entries_) {
+            if (be.target_module == def_name && be.instantiation) {
+                elaborate_instantiation(be.instantiation, scope, inst, be.sm ? be.sm : sm, depth + 1);
+            }
+        }
+        attach_attributes(inst, mod->attributes, scope, sm);
+
         return inst;
     }
 
@@ -1112,6 +1271,7 @@ private:
                     }
                     proc->parent = scope_node;
                     set_loc(proc, pb, sm);
+                    attach_attributes(proc, pb->attributes, scope, sm);
                     if (UhdmNode* stmt = lower_stmt(pb->statement, scope, proc, sm))
                         proc->set_ref("Stmt", stmt);
                     scope_node->add_list_ref("Process", proc);
@@ -1669,9 +1829,29 @@ private:
             arr->set_string("VpiName", name);
             arr->set_string("VpiFullName", scope.hier_path + "." + name);
             arr->set_int("VpiArrayType", UhdmVpi::VpiStaticArray);
+
+            std::vector<std::pair<int64_t, int64_t>> eval_ranges;
             for (const auto* dim : decl->dimensions) {
                 if (auto rng = eval_dim_range(dim, scope))
-                    arr->add_list_ref("Ranges", make_range(rng->first, rng->second, arr));
+                    eval_ranges.push_back(*rng);
+            }
+            if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
+                ArrayDimInfo adi;
+                adi.dims.resize(eval_ranges.size());
+                int64_t stride = 1;
+                for (size_t i = eval_ranges.size(); i-- > 0;) {
+                    int64_t l = eval_ranges[i].first;
+                    int64_t r = eval_ranges[i].second;
+                    int64_t len = std::abs(l - r) + 1;
+                    adi.dims[i] = ArrayDimInfo::Dim{l, r, std::min(l, r), len, stride};
+                    stride *= len;
+                }
+                adi.total_depth = stride;
+                arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
+                scope.array_dims[name] = std::move(adi);
+            } else {
+                for (const auto& rng : eval_ranges)
+                    arr->add_list_ref("Ranges", make_range(rng.first, rng.second, arr));
             }
             UhdmNode* elem = create_var_node(ti, name, arr, sm);
             set_loc(elem, decl, sm);
@@ -1821,6 +2001,12 @@ private:
                 UhdmNode* node = db_.create(has_else ? UhdmObjectType::IfElse : UhdmObjectType::IfStmt);
                 node->parent = parent;
                 set_loc(node, cs, sm);
+                if (cs->uniqueOrPriority.kind == TokenKind::UniqueKeyword ||
+                    cs->uniqueOrPriority.kind == TokenKind::Unique0Keyword)
+                    node->set_int("VpiQualifier", UhdmVpi::VpiUniqueQualifier);
+                else if (cs->uniqueOrPriority.kind == TokenKind::PriorityKeyword)
+                    node->set_int("VpiQualifier", UhdmVpi::VpiPriorityQualifier);
+                attach_attributes(node, cs->attributes, scope, sm);
                 if (auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr) {
                     UhdmNode* cond = lower_expr(c0->expr, scope, node, sm);
                     node->set_ref("VpiCondition", cond);
@@ -1842,6 +2028,21 @@ private:
                 if (cs->caseKeyword.kind == TokenKind::CaseZKeyword) ctype = UhdmVpi::VpiCaseZ;
                 else if (cs->caseKeyword.kind == TokenKind::CaseXKeyword) ctype = UhdmVpi::VpiCaseX;
                 node->set_int("VpiCaseType", ctype);
+                bool saw_full_case = false;
+                bool saw_parallel_case = false;
+                attach_attributes(node, cs->attributes, scope, sm, &saw_full_case, &saw_parallel_case);
+                int64_t qual = UhdmVpi::VpiNoQualifier;
+                if (cs->uniqueOrPriority.kind == TokenKind::UniqueKeyword ||
+                    cs->uniqueOrPriority.kind == TokenKind::Unique0Keyword)
+                    qual = UhdmVpi::VpiUniqueQualifier;
+                else if (cs->uniqueOrPriority.kind == TokenKind::PriorityKeyword)
+                    qual = UhdmVpi::VpiPriorityQualifier;
+                else if (saw_full_case && saw_parallel_case)
+                    qual = UhdmVpi::VpiUniqueQualifier;
+                else if (saw_full_case)
+                    qual = UhdmVpi::VpiPriorityQualifier;
+                if (qual != UhdmVpi::VpiNoQualifier)
+                    node->set_int("VpiQualifier", qual);
                 node->set_ref("VpiCondition", lower_expr(cs->expr, scope, node, sm));
                 for (const auto* item : cs->items) {
                     UhdmNode* ci = db_.create(UhdmObjectType::CaseItem);
@@ -2181,25 +2382,35 @@ private:
             }
             case SyntaxKind::ConcatenationExpression: {
                 const auto* ce = static_cast<const ConcatenationExpressionSyntax*>(expr);
-                UhdmNode* op = db_.create(UhdmObjectType::Operation);
-                op->parent = parent;
-                set_loc(op, ce, sm);
-                op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
-                for (const auto* e : ce->expressions)
-                    op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
-                return op;
+                return lower_concat_list(ce->expressions, ce, scope, parent, sm);
             }
             case SyntaxKind::MultipleConcatenationExpression: {
                 const auto* mce = static_cast<const MultipleConcatenationExpressionSyntax*>(expr);
+                auto rep_const = eval_const(mce->expression, scope);
+                if (rep_const && *rep_const <= 0) {
+                    UhdmNode* z = make_uint_const(0, 0, false);
+                    z->parent = parent;
+                    set_loc(z, mce, sm);
+                    return z;
+                }
+                if (!mce->concatenation || is_empty_concat(mce->concatenation, scope)) {
+                    UhdmNode* z = make_uint_const(0, 0, false);
+                    z->parent = parent;
+                    set_loc(z, mce, sm);
+                    return z;
+                }
+                if (rep_const && *rep_const == 1) {
+                    return lower_concat_list(mce->concatenation->expressions, mce->concatenation, scope, parent, sm);
+                }
                 UhdmNode* op = db_.create(UhdmObjectType::Operation);
                 op->parent = parent;
                 set_loc(op, mce, sm);
                 op->set_int("VpiOpType", UhdmVpi::VpiMultiConcatOp);
-                op->add_list_ref("Operands", lower_expr(mce->expression, scope, op, sm));
-                if (mce->concatenation) {
-                    for (const auto* e : mce->concatenation->expressions)
-                        op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
-                }
+                UhdmNode* cnt = rep_const ? make_uint_const(*rep_const) : lower_expr(mce->expression, scope, op, sm);
+                cnt->parent = op;
+                op->add_list_ref("Operands", cnt);
+                UhdmNode* body = lower_concat_list(mce->concatenation->expressions, mce->concatenation, scope, op, sm);
+                op->add_list_ref("Operands", body);
                 return op;
             }
             case SyntaxKind::ConditionalExpression: {
@@ -2216,6 +2427,12 @@ private:
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (auto cv = eval_const(expr, scope)) {
+                    UhdmNode* c = make_uint_const(*cv, 32, *cv < 0);
+                    c->parent = parent;
+                    set_loc(c, inv, sm);
+                    return c;
+                }
                 std::string fn;
                 if (inv->left && inv->left->kind == SyntaxKind::SystemName)
                     fn = std::string(static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text());
@@ -2265,6 +2482,14 @@ private:
                 }
                 if (int64_t bop = binary_vpi_op(expr->kind); bop != 0) {
                     const auto* b = static_cast<const BinaryExpressionSyntax*>(expr);
+                    if (expr->kind == SyntaxKind::PowerExpression) {
+                        if (auto cv = eval_const(expr, scope)) {
+                            UhdmNode* c = make_uint_const(*cv, 32, *cv < 0);
+                            c->parent = parent;
+                            set_loc(c, expr, sm);
+                            return c;
+                        }
+                    }
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
                     op->parent = parent;
                     set_loc(op, expr, sm);
@@ -2334,16 +2559,170 @@ private:
         return make_ref_obj(base_name, base_actual, parent);
     }
 
+    bool is_zero_width_expr(const ExpressionSyntax* expr, const ScopeContext& scope) {
+        while (expr && expr->kind == SyntaxKind::ParenthesizedExpression)
+            expr = static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression;
+        if (!expr) return true;
+        if (expr->kind == SyntaxKind::MultipleConcatenationExpression) {
+            const auto* mce = static_cast<const MultipleConcatenationExpressionSyntax*>(expr);
+            if (auto r = eval_const(mce->expression, scope); r && *r <= 0) return true;
+            return !mce->concatenation || is_empty_concat(mce->concatenation, scope);
+        }
+        if (expr->kind == SyntaxKind::ConcatenationExpression)
+            return is_empty_concat(static_cast<const ConcatenationExpressionSyntax*>(expr), scope);
+        return false;
+    }
+
+    bool is_empty_concat(const ConcatenationExpressionSyntax* ce, const ScopeContext& scope) {
+        if (!ce) return true;
+        for (const auto* e : ce->expressions) {
+            if (!is_zero_width_expr(e, scope)) return false;
+        }
+        return true;
+    }
+
+    UhdmNode* lower_concat_list(SeparatedSyntaxList<ExpressionSyntax> exprs, const SyntaxNode* loc_syn,
+                                ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        std::vector<const ExpressionSyntax*> active;
+        for (const auto* e : exprs) {
+            if (!is_zero_width_expr(e, scope)) active.push_back(e);
+        }
+        if (active.empty()) {
+            UhdmNode* z = make_uint_const(0, 0, false);
+            z->parent = parent;
+            set_loc(z, loc_syn, sm);
+            return z;
+        }
+        if (active.size() == 1) {
+            return lower_expr(active[0], scope, parent, sm);
+        }
+        UhdmNode* op = db_.create(UhdmObjectType::Operation);
+        op->parent = parent;
+        set_loc(op, loc_syn, sm);
+        op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+        for (const auto* e : active)
+            op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
+        return op;
+    }
+
+    UhdmNode* lower_flattened_array_index(const ArrayDimInfo& adi,
+                                          std::span<const ElementSelectSyntax* const> dim_sels,
+                                          ScopeContext& scope, UhdmNode* parent,
+                                          const text::SourceManager* sm) {
+        // Fast path: all indices constant -> single folded constant
+        bool all_const = true;
+        int64_t flat_const = 0;
+        for (size_t i = 0; i < adi.dims.size(); ++i) {
+            const auto* bs = static_cast<const BitSelectSyntax*>(dim_sels[i]->selector);
+            auto iv = eval_const(bs->expr, scope);
+            if (!iv) { all_const = false; break; }
+            flat_const += (*iv - adi.dims[i].low) * adi.dims[i].stride;
+        }
+        if (all_const) {
+            UhdmNode* c = make_uint_const(flat_const);
+            c->parent = parent;
+            return c;
+        }
+
+        UhdmNode* acc = nullptr;
+        for (size_t i = 0; i < adi.dims.size(); ++i) {
+            const auto* bs = static_cast<const BitSelectSyntax*>(dim_sels[i]->selector);
+            const auto& d = adi.dims[i];
+            UhdmNode* term = nullptr;
+            if (auto iv = eval_const(bs->expr, scope)) {
+                int64_t cval = (*iv - d.low) * d.stride;
+                if (cval == 0) continue;
+                term = make_uint_const(cval);
+            } else {
+                term = lower_expr(bs->expr, scope, parent, sm);
+                if (d.low != 0) {
+                    UhdmNode* sub = db_.create(UhdmObjectType::Operation);
+                    sub->parent = parent;
+                    sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                    term->parent = sub;
+                    UhdmNode* lo_c = make_uint_const(d.low);
+                    lo_c->parent = sub;
+                    sub->add_list_ref("Operands", term);
+                    sub->add_list_ref("Operands", lo_c);
+                    term = sub;
+                }
+                if (d.stride != 1) {
+                    UhdmNode* mul = db_.create(UhdmObjectType::Operation);
+                    mul->parent = parent;
+                    mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
+                    term->parent = mul;
+                    UhdmNode* st_c = make_uint_const(d.stride);
+                    st_c->parent = mul;
+                    mul->add_list_ref("Operands", term);
+                    mul->add_list_ref("Operands", st_c);
+                    term = mul;
+                }
+            }
+            if (!acc) {
+                acc = term;
+            } else {
+                UhdmNode* add = db_.create(UhdmObjectType::Operation);
+                add->parent = parent;
+                add->set_int("VpiOpType", UhdmVpi::VpiAddOp);
+                acc->parent = add;
+                term->parent = add;
+                add->add_list_ref("Operands", acc);
+                add->add_list_ref("Operands", term);
+                acc = add;
+            }
+        }
+        if (!acc) {
+            acc = make_uint_const(0);
+            acc->parent = parent;
+        }
+        return acc;
+    }
+
+    UhdmNode* lower_selectors_on_decl(const std::string& base_name, UhdmNode* base_actual,
+                                      std::span<const ElementSelectSyntax* const> sels,
+                                      const SyntaxNode* loc_syn, ScopeContext& scope,
+                                      UhdmNode* parent, const text::SourceManager* sm) {
+        size_t idx = 0;
+        UhdmNode* res = base_actual;
+        if (options_.flatten_multidim_arrays && !base_name.empty()) {
+            if (const ArrayDimInfo* adi = scope.lookup_array_dims(base_name)) {
+                size_t nd = adi->dims.size();
+                if (nd >= 2 && sels.size() >= nd) {
+                    bool all_bit = true;
+                    for (size_t i = 0; i < nd; ++i) {
+                        if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
+                            all_bit = false;
+                            break;
+                        }
+                    }
+                    if (all_bit) {
+                        UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
+                        node->parent = parent;
+                        set_loc(node, loc_syn, sm);
+                        node->set_string("VpiName", base_name);
+                        node->set_ref("Actual_group", base_actual);
+                        UhdmNode* flat_idx = lower_flattened_array_index(*adi, sels.first(nd), scope, node, sm);
+                        node->set_ref("VpiIndex", flat_idx);
+                        res = node;
+                        idx = nd;
+                    }
+                }
+            }
+        }
+        for (; idx < sels.size(); ++idx) {
+            res = lower_selector_on(idx == 0 ? base_name : std::string{}, res, sels[idx], loc_syn, scope, parent, sm);
+        }
+        return res;
+    }
+
     UhdmNode* lower_ident_select_name(const IdentifierSelectNameSyntax* isn, ScopeContext& scope,
                                       UhdmNode* parent, const text::SourceManager* sm) {
         std::string base_name(isn->identifier.value_text());
         UhdmNode* cur = scope.lookup_decl(base_name);
         if (!cur) cur = make_ref_obj(base_name, nullptr, parent);
-        UhdmNode* res = cur;
-        for (const auto* sel : isn->selectors) {
-            res = lower_selector_on(base_name, res, sel, isn, scope, parent, sm);
-        }
-        return res;
+        std::vector<const ElementSelectSyntax*> sels;
+        for (const auto* sel : isn->selectors) sels.push_back(sel);
+        return lower_selectors_on_decl(base_name, cur, sels, isn, scope, parent, sm);
     }
 
     UhdmNode* lower_dot_scoped_name(const ScopedNameSyntax* sc, ScopeContext& scope,
@@ -2440,14 +2819,22 @@ private:
 
     UhdmNode* lower_element_select(const ElementSelectExpressionSyntax* ese, ScopeContext& scope,
                                    UhdmNode* parent, const text::SourceManager* sm) {
+        std::vector<const ElementSelectSyntax*> sels;
+        const ExpressionSyntax* cur = ese;
+        while (cur && cur->kind == SyntaxKind::ElementSelectExpression) {
+            const auto* e = static_cast<const ElementSelectExpressionSyntax*>(cur);
+            sels.push_back(e->select);
+            cur = e->left;
+        }
+        std::reverse(sels.begin(), sels.end());
         std::string base_name;
         UhdmNode* base_actual = nullptr;
-        if (ese->left && ese->left->kind == SyntaxKind::IdentifierName) {
-            base_name = std::string(static_cast<const IdentifierNameSyntax*>(ese->left)->identifier.value_text());
+        if (cur && cur->kind == SyntaxKind::IdentifierName) {
+            base_name = std::string(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
             base_actual = scope.lookup_decl(base_name);
         }
-        if (!base_actual) base_actual = lower_expr(ese->left, scope, parent, sm);
-        return lower_selector_on(base_name, base_actual, ese->select, ese, scope, parent, sm);
+        if (!base_actual) base_actual = lower_expr(cur, scope, parent, sm);
+        return lower_selectors_on_decl(base_name, base_actual, sels, ese, scope, parent, sm);
     }
 
     UhdmNode* lower_member_access(const MemberAccessExpressionSyntax* mae, ScopeContext& scope,
@@ -2530,6 +2917,7 @@ private:
     std::unordered_map<std::string, PackageDef> packages_;
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> pkg_params_;
     std::vector<PendingNetInit> pending_net_inits_;
+    std::vector<BindEntry> bind_entries_;
     ScopeContext root_scope_;
     uint64_t gen_counter_ = 0;
 };

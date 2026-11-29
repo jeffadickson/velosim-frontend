@@ -208,3 +208,202 @@ endmodule
     }
     assert!(found_ptr_w, "expected PTR_W = $clog2(16) = 4");
 }
+
+#[test]
+fn uhdm_bind_fpv_wrapper_auto_elaboration() {
+    let tree = parse_ok(
+        r#"module dut_checker (
+    input logic clk,
+    input logic [7:0] x
+);
+endmodule
+
+module dut (
+    input logic clk,
+    input logic [7:0] x,
+    output logic [7:0] y
+);
+    assign y = x;
+endmodule
+
+module dut_bind_fpv;
+    bind dut dut_checker u_chk (.clk(clk), .x(x));
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "dut".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let design = reloaded.node(reloaded.designs()[0]);
+    let tops = design.many(UHDM_TOP_MODULES);
+    assert_eq!(tops.len(), 1);
+    let dut = reloaded.node(tops[0]);
+    assert_eq!(dut.get_string(VPI_NAME), Some("dut"));
+    assert_eq!(design.many(UHDM_ALL_MODULES).len(), 2);
+    let bound_subs = dut.many(VPI_MODULE);
+    assert_eq!(bound_subs.len(), 1);
+    let chk = reloaded.node(bound_subs[0]);
+    assert_eq!(chk.get_string(VPI_NAME), Some("u_chk"));
+    assert_eq!(chk.get_string(VPI_DEF_NAME), Some("work@dut_checker"));
+    assert_eq!(chk.many(VPI_PORT).len(), 2);
+    for &p in chk.many(VPI_PORT) {
+        assert!(reloaded.node(p).get_ref_field("High_conn").is_some());
+    }
+}
+
+#[test]
+fn uhdm_multidim_unpacked_array_flattening() {
+    let tree = parse_ok(
+        r#"module rf_2d (
+    input  logic       clk,
+    input  logic [1:0] bank,
+    input  logic [2:0] idx,
+    input  logic [31:0] wdata,
+    output logic [31:0] rdata_dyn,
+    output logic [31:0] rdata_const
+);
+    logic [31:0] rf [0:3][0:7];
+    always_ff @(posedge clk) begin
+        rf[bank][idx] <= wdata;
+    end
+    assign rdata_dyn = rf[bank][idx];
+    assign rdata_const = rf[2][5];
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let arrs: Vec<_> = reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::ArrayVar)
+        .collect();
+    assert_eq!(arrs.len(), 1);
+    let ranges = arrs[0].get_list_field("Ranges");
+    assert_eq!(ranges.len(), 1);
+    let r0 = reloaded.node(ranges[0]);
+    assert_eq!(
+        reloaded
+            .node(r0.get_ref_field("Left_expr").unwrap())
+            .get_string_field("VpiValue"),
+        Some("INT:0")
+    );
+    assert_eq!(
+        reloaded
+            .node(r0.get_ref_field("Right_expr").unwrap())
+            .get_string_field("VpiValue"),
+        Some("INT:31")
+    );
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 2);
+    let const_bs = reloaded.node(reloaded.node(cas[1]).get_ref_field("Rhs").unwrap());
+    assert_eq!(const_bs.object_type(), UhdmObjectType::BitSelect);
+    assert_eq!(
+        reloaded
+            .node(const_bs.get_ref_field("VpiIndex").unwrap())
+            .get_string_field("VpiValue"),
+        Some("UINT:21")
+    );
+}
+
+#[test]
+fn uhdm_power_and_zero_count_concat() {
+    let tree = parse_ok(
+        r#"module lzc_serv #(parameter int LEVELS = 4, parameter int W = 8) (
+    input  logic [3:0] a,
+    input  logic [3:0] b,
+    output logic [7:0] y,
+    output logic [15:0] rep_y,
+    output logic [7:0] pow_out
+);
+    localparam int N = 2 ** LEVELS;
+    assign y = {a, {(W - W){1'b0}}, b};
+    assign rep_y = {2{a, b}};
+    assign pow_out = 2 ** 3;
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut found_n = false;
+    for &pa_id in top.many(VPI_PARAM_ASSIGN) {
+        let pa = reloaded.node(pa_id);
+        let lhs = reloaded.node(pa.get_ref_field("Lhs").unwrap());
+        if lhs.get_string(VPI_NAME) == Some("N") {
+            let rhs = reloaded.node(pa.get_ref_field("Rhs").unwrap());
+            assert_eq!(rhs.get_string_field("VpiValue"), Some("INT:16"));
+            found_n = true;
+        }
+    }
+    assert!(found_n, "expected N = 2**4 = 16");
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 3);
+    let concat_rhs = reloaded.node(reloaded.node(cas[0]).get_ref_field("Rhs").unwrap());
+    assert_eq!(concat_rhs.get_int(VPI_OP_TYPE), Some(VPI_CONCAT_OP as i64));
+    assert_eq!(concat_rhs.many(VPI_OPERAND).len(), 2);
+    let rep_rhs = reloaded.node(reloaded.node(cas[1]).get_ref_field("Rhs").unwrap());
+    assert_eq!(
+        rep_rhs.get_int(VPI_OP_TYPE),
+        Some(VPI_MULTI_CONCAT_OP as i64)
+    );
+    assert_eq!(rep_rhs.many(VPI_OPERAND).len(), 2);
+    let pow_rhs = reloaded.node(reloaded.node(cas[2]).get_ref_field("Rhs").unwrap());
+    assert_eq!(pow_rhs.object_type(), UhdmObjectType::Constant);
+    assert_eq!(pow_rhs.get_string_field("VpiValue"), Some("UINT:8"));
+}
+
+#[test]
+fn uhdm_full_case_parallel_case_and_latch() {
+    let tree = parse_ok(
+        r#"module picorv_case (
+    input  logic [1:0] sel,
+    input  logic       en,
+    input  logic [7:0] d,
+    output logic [7:0] q,
+    output logic [7:0] y
+);
+    always_comb begin
+        (* full_case, parallel_case *)
+        case (sel)
+            2'b00: y = 8'h11;
+            2'b01: y = 8'h22;
+            2'b10: y = 8'h33;
+            2'b11: y = 8'h44;
+        endcase
+    end
+    always_latch begin
+        if (en) q = d;
+    end
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let cases: Vec<_> = reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::CaseStmt)
+        .collect();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(
+        cases[0].get_int(VPI_QUALIFIER),
+        Some(VPI_UNIQUE_QUALIFIER as i64)
+    );
+    let attrs = cases[0].many(VPI_ATTRIBUTE);
+    assert_eq!(attrs.len(), 2);
+    assert_eq!(reloaded.node(attrs[0]).get_string(VPI_NAME), Some("full_case"));
+    assert_eq!(
+        reloaded.node(attrs[1]).get_string(VPI_NAME),
+        Some("parallel_case")
+    );
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let procs = top.many(VPI_PROCESS);
+    assert_eq!(procs.len(), 2);
+    assert_eq!(
+        reloaded.node(procs[1]).get_int(VPI_ALWAYS_TYPE),
+        Some(VPI_ALWAYS_LATCH as i64)
+    );
+}

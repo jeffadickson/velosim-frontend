@@ -477,6 +477,13 @@ struct UhdmVpi {
     static constexpr int32_t UhdmallPrograms = 2011;
     static constexpr int32_t UhdmallUdps = 2012;
     static constexpr int32_t UhdmtopPackages = 2379;
+    static constexpr int32_t VpiQualifier = 650;
+    static constexpr int32_t VpiNoQualifier = 0;
+    static constexpr int32_t VpiUniqueQualifier = 1;
+    static constexpr int32_t VpiPriorityQualifier = 2;
+    static constexpr int32_t VpiTaggedQualifier = 4;
+    static constexpr int32_t VpiRandQualifier = 8;
+    static constexpr int32_t VpiInsideQualifier = 16;
 };
 
 enum class UhdmObjectType : uint32_t {

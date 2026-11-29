@@ -1435,6 +1435,152 @@ endmodule
         assert_true(found_ptr_w, "expected PTR_W = $clog2(16) = 4");
     });
 
+    run_test("uhdm_bind_fpv_wrapper_auto_elaboration", [] {
+        auto tree = parse_ok(R"SV(module dut_checker (
+    input logic clk,
+    input logic [7:0] x
+);
+endmodule
+
+module dut (
+    input logic clk,
+    input logic [7:0] x,
+    output logic [7:0] y
+);
+    assign y = x;
+endmodule
+
+module dut_bind_fpv;
+    bind dut dut_checker u_chk (.clk(clk), .x(x));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "dut";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* design = reloaded.designs()[0];
+        auto tops = design->many(UhdmVpi::UhdmtopModules);
+        assert_eq(tops.size(), size_t{1});
+        assert_eq_str(tops[0]->name(), "dut");
+        auto all_mods = design->many(UhdmVpi::UhdmallModules);
+        assert_eq(all_mods.size(), size_t{2});
+        auto bound_subs = tops[0]->many(UhdmVpi::VpiModule);
+        assert_eq(bound_subs.size(), size_t{1});
+        assert_eq_str(bound_subs[0]->name(), "u_chk");
+        assert_eq_str(bound_subs[0]->def_name(), "work@dut_checker");
+        assert_eq(bound_subs[0]->many(UhdmVpi::VpiPort).size(), size_t{2});
+        for (auto* p : bound_subs[0]->many(UhdmVpi::VpiPort))
+            assert_true(p->get_field_ref("High_conn") != nullptr, "bound checker port must have High_conn");
+    });
+
+    run_test("uhdm_multidim_unpacked_array_flattening", [] {
+        auto tree = parse_ok(R"SV(module rf_2d (
+    input  logic       clk,
+    input  logic [1:0] bank,
+    input  logic [2:0] idx,
+    input  logic [31:0] wdata,
+    output logic [31:0] rdata_dyn,
+    output logic [31:0] rdata_const
+);
+    logic [31:0] rf [0:3][0:7];
+    always_ff @(posedge clk) begin
+        rf[bank][idx] <= wdata;
+    end
+    assign rdata_dyn = rf[bank][idx];
+    assign rdata_const = rf[2][5];
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto arrs = reloaded.get_factory(UhdmObjectType::ArrayVar);
+        assert_eq(arrs.size(), size_t{1});
+        auto ranges = arrs[0]->get_field_list("Ranges");
+        assert_eq(ranges.size(), size_t{1});
+        assert_eq_str(ranges[0]->get_field_ref("Left_expr")->get_field_string("VpiValue"), "UINT:0");
+        assert_eq_str(ranges[0]->get_field_ref("Right_expr")->get_field_string("VpiValue"), "UINT:31");
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{2});
+        auto* const_bs = cas[1]->get_field_ref("Rhs");
+        assert_eq(const_bs->object_type(), UhdmObjectType::BitSelect);
+        assert_eq_str(const_bs->get_field_ref("VpiIndex")->get_field_string("VpiValue"), "UINT:21");
+    });
+
+    run_test("uhdm_power_and_zero_count_concat", [] {
+        auto tree = parse_ok(R"SV(module lzc_serv #(parameter int LEVELS = 4, parameter int W = 8) (
+    input  logic [3:0] a,
+    input  logic [3:0] b,
+    output logic [7:0] y,
+    output logic [15:0] rep_y,
+    output logic [7:0] pow_out
+);
+    localparam int N = 2 ** LEVELS;
+    assign y = {a, {(W - W){1'b0}}, b};
+    assign rep_y = {2{a, b}};
+    assign pow_out = 2 ** 3;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        bool found_n = false;
+        for (auto* pa : top->many(UhdmVpi::VpiParamAssign)) {
+            if (pa->get_field_ref("Lhs")->name() == "N") {
+                assert_eq_str(pa->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:16");
+                found_n = true;
+            }
+        }
+        assert_true(found_n, "expected N = 2**4 = 16");
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{3});
+        auto* concat_rhs = cas[0]->get_field_ref("Rhs");
+        assert_eq(concat_rhs->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiConcatOp});
+        assert_eq(concat_rhs->many(UhdmVpi::VpiOperand).size(), size_t{2});
+        auto* rep_rhs = cas[1]->get_field_ref("Rhs");
+        assert_eq(rep_rhs->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiMultiConcatOp});
+        assert_eq(rep_rhs->many(UhdmVpi::VpiOperand).size(), size_t{2});
+        auto* pow_rhs = cas[2]->get_field_ref("Rhs");
+        assert_eq(pow_rhs->object_type(), UhdmObjectType::Constant);
+        assert_eq_str(pow_rhs->get_field_string("VpiValue"), "UINT:8");
+    });
+
+    run_test("uhdm_full_case_parallel_case_and_latch", [] {
+        auto tree = parse_ok(R"SV(module picorv_case (
+    input  logic [1:0] sel,
+    input  logic       en,
+    input  logic [7:0] d,
+    output logic [7:0] q,
+    output logic [7:0] y
+);
+    always_comb begin
+        (* full_case, parallel_case *)
+        case (sel)
+            2'b00: y = 8'h11;
+            2'b01: y = 8'h22;
+            2'b10: y = 8'h33;
+            2'b11: y = 8'h44;
+        endcase
+    end
+    always_latch begin
+        if (en) q = d;
+    end
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto cases = reloaded.get_factory(UhdmObjectType::CaseStmt);
+        assert_eq(cases.size(), size_t{1});
+        assert_eq(cases[0]->get_int(UhdmVpi::VpiQualifier), int64_t{UhdmVpi::VpiUniqueQualifier});
+        auto attrs = cases[0]->many(UhdmVpi::VpiAttribute);
+        assert_eq(attrs.size(), size_t{2});
+        assert_eq_str(attrs[0]->name(), "full_case");
+        assert_eq_str(attrs[1]->name(), "parallel_case");
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto procs = top->many(UhdmVpi::VpiProcess);
+        assert_eq(procs.size(), size_t{2});
+        assert_eq(procs[1]->get_int(UhdmVpi::VpiAlwaysType), int64_t{UhdmVpi::VpiAlwaysLatch});
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

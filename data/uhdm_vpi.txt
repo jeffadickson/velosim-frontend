@@ -471,6 +471,13 @@ int UhdmallInterfaces = 2008
 int UhdmallPrograms = 2011
 int UhdmallUdps = 2012
 int UhdmtopPackages = 2379
+int VpiQualifier = 650
+int VpiNoQualifier = 0
+int VpiUniqueQualifier = 1
+int VpiPriorityQualifier = 2
+int VpiTaggedQualifier = 4
+int VpiRandQualifier = 8
+int VpiInsideQualifier = 16
 
 [object_types]
 Unknown = 0

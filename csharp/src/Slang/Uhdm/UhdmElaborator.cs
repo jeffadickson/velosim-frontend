@@ -9,6 +9,10 @@ public sealed record ElaborationOptions
     public string TopModule { get; init; } = string.Empty;
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
+    /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
+    public bool AutoElaborateBindWrappers { get; init; } = true;
+    /// <summary>Flatten multi-dimensional unpacked arrays into 1D memories and linearize multi-index accesses.</summary>
+    public bool FlattenMultidimArrays { get; init; } = true;
 }
 
 public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<string> Errors)
@@ -43,6 +47,8 @@ public sealed class UhdmElaborator
     }
 
     private readonly record struct EnumConstInfo(string Name, long Value, long Width, UhdmNode Node);
+    private readonly record struct ArrayDim(long Left, long Right, long Low, long Length, long Stride);
+    private readonly record struct ArrayDimInfo(ArrayDim[] Dims, long TotalDepth);
 
     private sealed class ScopeContext
     {
@@ -55,6 +61,7 @@ public sealed class UhdmElaborator
         public Dictionary<string, TypeInfo> Typedefs = new(StringComparer.Ordinal);
         public Dictionary<string, EnumConstInfo> Enums = new(StringComparer.Ordinal);
         public Dictionary<string, UhdmNode> Functions = new(StringComparer.Ordinal);
+        public Dictionary<string, ArrayDimInfo> ArrayDims = new(StringComparer.Ordinal);
 
         public long? LookupParam(string name)
         {
@@ -77,10 +84,14 @@ public sealed class UhdmElaborator
 
         public UhdmNode? LookupFunction(string name) =>
             Functions.TryGetValue(name, out var f) ? f : Parent?.LookupFunction(name);
+
+        public ArrayDimInfo? LookupArrayDims(string name) =>
+            ArrayDims.TryGetValue(name, out var a) ? a : Parent?.LookupArrayDims(name);
     }
 
     private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm);
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
+    private readonly record struct BindEntry(string TargetModule, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
     private sealed class Impl(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
     {
@@ -91,6 +102,7 @@ public sealed class UhdmElaborator
         private readonly Dictionary<string, ModuleDef> packages = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, long>> pkgParams = new(StringComparer.Ordinal);
         private readonly List<PendingNetInit> pendingNetInits = [];
+        private readonly List<BindEntry> bindEntries = [];
         private readonly ScopeContext rootScope = new();
         private ulong genCounter;
 
@@ -99,6 +111,7 @@ public sealed class UhdmElaborator
             foreach (var tree in trees)
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
+                var sm = tree.SourceManager;
                 foreach (var member in cu.Members.Items)
                 {
                     if (member is ModuleDeclarationSyntax mod)
@@ -108,12 +121,16 @@ public sealed class UhdmElaborator
                         if (mod.Kind == SyntaxKind.ModuleDeclaration)
                         {
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                            modules[name] = new ModuleDef(mod, tree.SourceManager);
+                            modules[name] = new ModuleDef(mod, sm);
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
-                            packages[name] = new ModuleDef(mod, tree.SourceManager);
+                            packages[name] = new ModuleDef(mod, sm);
                         }
+                    }
+                    else if (member is BindDirectiveSyntax bd)
+                    {
+                        CollectBindDirective(bd, sm);
                     }
                 }
             }
@@ -157,6 +174,20 @@ public sealed class UhdmElaborator
             }
 
             List<string> tops = [];
+            List<string> bindWrappers = [];
+            if (options.AutoElaborateBindWrappers)
+            {
+                foreach (var name in moduleOrder)
+                {
+                    var def = modules[name];
+                    if (IsPortlessBindWrapper(name, def.Syntax))
+                    {
+                        bindWrappers.Add(name);
+                        CollectBindsInMembers(def.Syntax.Members.Items, def.Sm);
+                    }
+                }
+            }
+
             if (options.TopModule.Length > 0)
             {
                 if (!modules.ContainsKey(options.TopModule))
@@ -171,8 +202,10 @@ public sealed class UhdmElaborator
                 var instantiated = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var (_, def) in modules)
                     CollectInstantiated(def.Syntax.Members.Items, instantiated);
+                foreach (var be in bindEntries)
+                    instantiated.Add(be.Instantiation.Type.ValueText);
                 foreach (var name in moduleOrder)
-                    if (!instantiated.Contains(name)) tops.Add(name);
+                    if (!instantiated.Contains(name) && !bindWrappers.Contains(name)) tops.Add(name);
                 if (tops.Count == 0 && moduleOrder.Count > 0)
                     tops.Add(moduleOrder[^1]);
             }
@@ -188,7 +221,66 @@ public sealed class UhdmElaborator
                 }
             }
 
+            foreach (var bwName in bindWrappers)
+            {
+                if (tops.Contains(bwName)) continue;
+                var bwInst = ElaborateModule(modules[bwName], bwName, bwName, isTop: false, design,
+                    new Dictionary<string, long>(), [], 0);
+                if (bwInst is not null)
+                {
+                    design.AddListRef("AllModules", bwInst);
+                }
+            }
+
             return new ElaborationResult(db, errors);
+        }
+
+        private static bool IsPortlessModule(ModuleDeclarationSyntax mod)
+        {
+            var ports = mod.Header.Ports;
+            if (ports is null) return true;
+            if (ports is AnsiPortListSyntax apl) return !apl.Ports.Nodes.Any();
+            if (ports is NonAnsiPortListSyntax napl) return !napl.Ports.Nodes.Any();
+            return false;
+        }
+
+        private static bool HasBindDirective(IReadOnlyList<MemberSyntax> members)
+        {
+            foreach (var m in members)
+            {
+                if (m is BindDirectiveSyntax) return true;
+                if (m is GenerateRegionSyntax gr && HasBindDirective(gr.Members.Items)) return true;
+                if (m is GenerateBlockSyntax gb && HasBindDirective(gb.Members.Items)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsPortlessBindWrapper(string name, ModuleDeclarationSyntax mod)
+        {
+            if (!IsPortlessModule(mod)) return false;
+            if (name.EndsWith("_bind_fpv", StringComparison.Ordinal) || name.EndsWith("_bind", StringComparison.Ordinal))
+                return true;
+            return HasBindDirective(mod.Members.Items);
+        }
+
+        private void CollectBindDirective(BindDirectiveSyntax bd, SourceManager sm)
+        {
+            if (bd.Instantiation is not HierarchyInstantiationSyntax hi) return;
+            string tgt = ExtractNameText(bd.Target);
+            int dot = tgt.LastIndexOf('.');
+            if (dot >= 0) tgt = tgt[(dot + 1)..];
+            if (tgt.Length == 0) return;
+            bindEntries.Add(new BindEntry(tgt, hi, sm));
+        }
+
+        private void CollectBindsInMembers(IReadOnlyList<MemberSyntax> members, SourceManager sm)
+        {
+            foreach (var m in members)
+            {
+                if (m is BindDirectiveSyntax bd) CollectBindDirective(bd, sm);
+                else if (m is GenerateRegionSyntax gr) CollectBindsInMembers(gr.Members.Items, sm);
+                else if (m is GenerateBlockSyntax gb) CollectBindsInMembers(gb.Members.Items, sm);
+            }
         }
 
         private static void CollectInstantiated(IReadOnlyList<MemberSyntax> members, HashSet<string> outSet)
@@ -259,6 +351,58 @@ public sealed class UhdmElaborator
             return r;
         }
 
+        private static long? EvalPower(long baseVal, long exp)
+        {
+            if (exp == 0) return 1L;
+            if (exp < 0)
+            {
+                if (baseVal == 1) return 1L;
+                if (baseVal == -1) return (exp % 2 == 0) ? 1L : -1L;
+                return 0L;
+            }
+            if (exp > 63 && baseVal is not (0 or 1 or -1)) return null;
+            ulong result = 1;
+            ulong b = unchecked((ulong)baseVal);
+            ulong e = (ulong)exp;
+            while (e > 0)
+            {
+                if ((e & 1UL) != 0) result *= b;
+                e >>= 1;
+                if (e > 0) b *= b;
+            }
+            return unchecked((long)result);
+        }
+
+        private void AttachAttributes(UhdmNode node, SyntaxList<AttributeInstanceSyntax> attrs, ScopeContext scope,
+            SourceManager sm, out bool sawFullCase, out bool sawParallelCase)
+        {
+            sawFullCase = false;
+            sawParallelCase = false;
+            if (attrs.Items.Length == 0) return;
+            foreach (var inst in attrs.Items)
+            {
+                foreach (var spec in inst.Specs.Nodes)
+                {
+                    string aname = spec.Name.ValueText;
+                    if (aname.Length == 0) continue;
+                    if (aname == "full_case") sawFullCase = true;
+                    if (aname == "parallel_case") sawParallelCase = true;
+                    var attr = db.Create(UhdmObjectType.Attribute);
+                    attr.Parent = node;
+                    SetLoc(attr, spec, sm);
+                    attr.SetString("VpiName", aname);
+                    if (spec.Value?.Expr is { } ve)
+                    {
+                        if (EvalConst(ve, scope) is long cv)
+                            attr.SetString("VpiValue", "INT:" + cv.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        else
+                            attr.SetString("VpiValue", new SyntaxPrinter().Print(ve).ToString());
+                    }
+                    node.AddListRef("Attributes", attr);
+                }
+            }
+        }
+
         private static ExpressionSyntax? UnwrapPropExpr(PropertyExprSyntax? p) =>
             p is SimplePropertyExprSyntax { Expr: SimpleSequenceExprSyntax seq } ? seq.Expr : null;
 
@@ -307,7 +451,7 @@ public sealed class UhdmElaborator
                         SyntaxKind.MultiplyExpression => l * r,
                         SyntaxKind.DivideExpression => r != 0 ? l / r : null,
                         SyntaxKind.ModExpression => r != 0 ? l % r : null,
-                        SyntaxKind.PowerExpression when r is >= 0 and <= 62 => PowInt(l, r),
+                        SyntaxKind.PowerExpression => EvalPower(l, r),
                         SyntaxKind.BinaryAndExpression => l & r,
                         SyntaxKind.BinaryOrExpression => l | r,
                         SyntaxKind.BinaryXorExpression => l ^ r,
@@ -884,6 +1028,13 @@ public sealed class UhdmElaborator
             }
             pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, inst));
 
+            foreach (var be in bindEntries)
+            {
+                if (be.TargetModule == defName)
+                    ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
+            }
+            AttachAttributes(inst, mod.Attributes, scope, sm, out _, out _);
+
             return inst;
         }
 
@@ -927,6 +1078,7 @@ public sealed class UhdmElaborator
                         }
                         proc.Parent = scopeNode;
                         SetLoc(proc, pb, sm);
+                        AttachAttributes(proc, pb.Attributes, scope, sm, out _, out _);
                         if (LowerStmt(pb.Statement, scope, proc, sm) is { } stmt) proc.SetRef("Stmt", stmt);
                         scopeNode.AddListRef("Process", proc);
                         break;
@@ -1362,8 +1514,30 @@ public sealed class UhdmElaborator
                 arr.SetString("VpiName", name);
                 arr.SetString("VpiFullName", scope.HierPath + "." + name);
                 arr.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
+
+                var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 foreach (var dim in decl.Dimensions.Items)
-                    if (EvalDimRange(dim, scope) is (long l, long r)) arr.AddListRef("Ranges", MakeRange(l, r, arr));
+                    if (EvalDimRange(dim, scope) is (long l, long r)) evalRanges.Add((l, r));
+
+                if (options.FlattenMultidimArrays && evalRanges.Count > 1)
+                {
+                    var dims = new ArrayDim[evalRanges.Count];
+                    long stride = 1;
+                    for (int i = evalRanges.Count - 1; i >= 0; i--)
+                    {
+                        long l = evalRanges[i].L, r = evalRanges[i].R;
+                        long len = Math.Abs(l - r) + 1;
+                        dims[i] = new ArrayDim(l, r, Math.Min(l, r), len, stride);
+                        stride *= len;
+                    }
+                    arr.AddListRef("Ranges", MakeRange(0, Math.Max(0, stride - 1), arr));
+                    scope.ArrayDims[name] = new ArrayDimInfo(dims, stride);
+                }
+                else
+                {
+                    foreach (var (l, r) in evalRanges)
+                        arr.AddListRef("Ranges", MakeRange(l, r, arr));
+                }
                 var elem = CreateVarNode(ti, name, arr);
                 SetLoc(elem, decl, sm);
                 arr.AddListRef("Variables", elem);
@@ -1502,6 +1676,11 @@ public sealed class UhdmElaborator
                     var node = db.Create(hasElse ? UhdmObjectType.IfElse : UhdmObjectType.IfStmt);
                     node.Parent = parent;
                     SetLoc(node, cs, sm);
+                    if (cs.UniqueOrPriority.Kind is TokenKind.UniqueKeyword or TokenKind.Unique0Keyword)
+                        node.SetInt("VpiQualifier", UhdmVpi.VpiUniqueQualifier);
+                    else if (cs.UniqueOrPriority.Kind == TokenKind.PriorityKeyword)
+                        node.SetInt("VpiQualifier", UhdmVpi.VpiPriorityQualifier);
+                    AttachAttributes(node, cs.Attributes, scope, sm, out _, out _);
                     if (cs.Predicate.Conditions.Nodes.FirstOrDefault() is { } c0)
                         node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
@@ -1521,6 +1700,17 @@ public sealed class UhdmElaborator
                         _ => UhdmVpi.VpiCaseExact,
                     };
                     node.SetInt("VpiCaseType", ctype);
+                    AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    long qual = cs.UniqueOrPriority.Kind switch
+                    {
+                        TokenKind.UniqueKeyword or TokenKind.Unique0Keyword => UhdmVpi.VpiUniqueQualifier,
+                        TokenKind.PriorityKeyword => UhdmVpi.VpiPriorityQualifier,
+                        _ when sawFullCase && sawParallelCase => UhdmVpi.VpiUniqueQualifier,
+                        _ when sawFullCase => UhdmVpi.VpiPriorityQualifier,
+                        _ => UhdmVpi.VpiNoQualifier,
+                    };
+                    if (qual != UhdmVpi.VpiNoQualifier)
+                        node.SetInt("VpiQualifier", qual);
                     node.SetRef("VpiCondition", LowerExpr(cs.Expr, scope, node, sm));
                     foreach (var item in cs.Items.Items)
                     {
@@ -1799,9 +1989,7 @@ public sealed class UhdmElaborator
                 {
                     string baseName = isn.Identifier.ValueText;
                     var cur = scope.LookupDecl(baseName) ?? MakeRefObj(baseName, null, parent);
-                    foreach (var sel in isn.Selectors.Items)
-                        cur = LowerSelectorOn(baseName, cur, sel, isn, scope, parent, sm);
-                    return cur;
+                    return LowerSelectorsOnDecl(baseName, cur, isn.Selectors.Items, isn, scope, parent, sm);
                 }
                 case ScopedNameSyntax sc:
                 {
@@ -1831,9 +2019,17 @@ public sealed class UhdmElaborator
                 }
                 case ElementSelectExpressionSyntax ese:
                 {
-                    string baseName = ese.Left is IdentifierNameSyntax id ? id.Identifier.ValueText : string.Empty;
-                    var baseActual = (baseName.Length > 0 ? scope.LookupDecl(baseName) : null) ?? LowerExpr(ese.Left, scope, parent, sm);
-                    return LowerSelectorOn(baseName, baseActual, ese.Select, ese, scope, parent, sm);
+                    var sels = new List<ElementSelectSyntax>();
+                    ExpressionSyntax? cur = ese;
+                    while (cur is ElementSelectExpressionSyntax e)
+                    {
+                        sels.Add(e.Select);
+                        cur = e.Left;
+                    }
+                    sels.Reverse();
+                    string baseName = cur is IdentifierNameSyntax id ? id.Identifier.ValueText : string.Empty;
+                    var baseActual = (baseName.Length > 0 ? scope.LookupDecl(baseName) : null) ?? LowerExpr(cur, scope, parent, sm);
+                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm);
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
@@ -1845,22 +2041,27 @@ public sealed class UhdmElaborator
                     return BuildHierPath(parts, mae, scope, parent, sm);
                 }
                 case ConcatenationExpressionSyntax ce:
-                {
-                    var op = db.Create(UhdmObjectType.Operation);
-                    op.Parent = parent;
-                    SetLoc(op, ce, sm);
-                    op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-                    foreach (var e in ce.Expressions.Nodes) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
-                    return op;
-                }
+                    return LowerConcatList(ce.Expressions, ce, scope, parent, sm);
                 case MultipleConcatenationExpressionSyntax mce:
                 {
+                    var repConst = EvalConst(mce.Expression, scope);
+                    if (repConst is <= 0 || IsEmptyConcat(mce.Concatenation, scope))
+                    {
+                        var z = MakeUIntConst(0, 0, false);
+                        z.Parent = parent;
+                        SetLoc(z, mce, sm);
+                        return z;
+                    }
+                    if (repConst == 1)
+                        return LowerConcatList(mce.Concatenation.Expressions, mce.Concatenation, scope, parent, sm);
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, mce, sm);
                     op.SetInt("VpiOpType", UhdmVpi.VpiMultiConcatOp);
-                    op.AddListRef("Operands", LowerExpr(mce.Expression, scope, op, sm));
-                    foreach (var e in mce.Concatenation.Expressions.Nodes) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
+                    var cnt = repConst is long rc ? MakeUIntConst(rc) : LowerExpr(mce.Expression, scope, op, sm);
+                    cnt.Parent = op;
+                    op.AddListRef("Operands", cnt);
+                    op.AddListRef("Operands", LowerConcatList(mce.Concatenation.Expressions, mce.Concatenation, scope, op, sm));
                     return op;
                 }
                 case ConditionalExpressionSyntax ce:
@@ -1877,6 +2078,13 @@ public sealed class UhdmElaborator
                 }
                 case InvocationExpressionSyntax inv:
                 {
+                    if (EvalConst(inv, scope) is long cv)
+                    {
+                        var c = MakeUIntConst(cv, 32, cv < 0);
+                        c.Parent = parent;
+                        SetLoc(c, inv, sm);
+                        return c;
+                    }
                     string fn = inv.Left switch
                     {
                         SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
@@ -1919,6 +2127,13 @@ public sealed class UhdmElaborator
                 }
                 case BinaryExpressionSyntax b when BinaryVpiOp(b.Kind) is long bop and not 0:
                 {
+                    if (b.Kind == SyntaxKind.PowerExpression && EvalConst(b, scope) is long pcv)
+                    {
+                        var c = MakeUIntConst(pcv, 32, pcv < 0);
+                        c.Parent = parent;
+                        SetLoc(c, b, sm);
+                        return c;
+                    }
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, b, sm);
@@ -1930,6 +2145,166 @@ public sealed class UhdmElaborator
                 default:
                     return MakeUIntConst(0);
             }
+        }
+
+        private bool IsZeroWidthExpr(ExpressionSyntax? expr, ScopeContext scope)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            if (expr is null) return true;
+            if (expr is MultipleConcatenationExpressionSyntax mce)
+            {
+                if (EvalConst(mce.Expression, scope) is <= 0) return true;
+                return IsEmptyConcat(mce.Concatenation, scope);
+            }
+            if (expr is ConcatenationExpressionSyntax ce) return IsEmptyConcat(ce, scope);
+            return false;
+        }
+
+        private bool IsEmptyConcat(ConcatenationExpressionSyntax? ce, ScopeContext scope)
+        {
+            if (ce is null) return true;
+            foreach (var e in ce.Expressions.Nodes)
+                if (!IsZeroWidthExpr(e, scope)) return false;
+            return true;
+        }
+
+        private UhdmNode LowerConcatList(SeparatedSyntaxList<ExpressionSyntax> exprs, SyntaxNode locSyn,
+            ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var active = new List<ExpressionSyntax>();
+            foreach (var e in exprs.Nodes)
+                if (!IsZeroWidthExpr(e, scope)) active.Add(e);
+            if (active.Count == 0)
+            {
+                var z = MakeUIntConst(0, 0, false);
+                z.Parent = parent;
+                SetLoc(z, locSyn, sm);
+                return z;
+            }
+            if (active.Count == 1)
+                return LowerExpr(active[0], scope, parent, sm);
+            var op = db.Create(UhdmObjectType.Operation);
+            op.Parent = parent;
+            SetLoc(op, locSyn, sm);
+            op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
+            foreach (var e in active) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
+            return op;
+        }
+
+        private UhdmNode LowerFlattenedArrayIndex(ArrayDimInfo adi, IReadOnlyList<ElementSelectSyntax> sels,
+            ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            bool allConst = true;
+            long flatConst = 0;
+            for (int i = 0; i < adi.Dims.Length; i++)
+            {
+                var bs = (BitSelectSyntax)sels[i].Selector!;
+                if (EvalConst(bs.Expr, scope) is not long iv) { allConst = false; break; }
+                flatConst += (iv - adi.Dims[i].Low) * adi.Dims[i].Stride;
+            }
+            if (allConst)
+            {
+                var c = MakeUIntConst(flatConst);
+                c.Parent = parent;
+                return c;
+            }
+
+            UhdmNode? acc = null;
+            for (int i = 0; i < adi.Dims.Length; i++)
+            {
+                var bs = (BitSelectSyntax)sels[i].Selector!;
+                var d = adi.Dims[i];
+                UhdmNode term;
+                if (EvalConst(bs.Expr, scope) is long iv)
+                {
+                    long cval = (iv - d.Low) * d.Stride;
+                    if (cval == 0) continue;
+                    term = MakeUIntConst(cval);
+                }
+                else
+                {
+                    term = LowerExpr(bs.Expr, scope, parent, sm);
+                    if (d.Low != 0)
+                    {
+                        var sub = db.Create(UhdmObjectType.Operation);
+                        sub.Parent = parent;
+                        sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                        term.Parent = sub;
+                        var loC = MakeUIntConst(d.Low);
+                        loC.Parent = sub;
+                        sub.AddListRef("Operands", term);
+                        sub.AddListRef("Operands", loC);
+                        term = sub;
+                    }
+                    if (d.Stride != 1)
+                    {
+                        var mul = db.Create(UhdmObjectType.Operation);
+                        mul.Parent = parent;
+                        mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
+                        term.Parent = mul;
+                        var stC = MakeUIntConst(d.Stride);
+                        stC.Parent = mul;
+                        mul.AddListRef("Operands", term);
+                        mul.AddListRef("Operands", stC);
+                        term = mul;
+                    }
+                }
+                if (acc is null)
+                {
+                    acc = term;
+                }
+                else
+                {
+                    var add = db.Create(UhdmObjectType.Operation);
+                    add.Parent = parent;
+                    add.SetInt("VpiOpType", UhdmVpi.VpiAddOp);
+                    acc.Parent = add;
+                    term.Parent = add;
+                    add.AddListRef("Operands", acc);
+                    add.AddListRef("Operands", term);
+                    acc = add;
+                }
+            }
+            if (acc is null)
+            {
+                acc = MakeUIntConst(0);
+                acc.Parent = parent;
+            }
+            return acc;
+        }
+
+        private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode baseActual,
+            IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
+            UhdmNode parent, SourceManager sm)
+        {
+            int idx = 0;
+            UhdmNode res = baseActual;
+            if (options.FlattenMultidimArrays && baseName.Length > 0 && scope.LookupArrayDims(baseName) is ArrayDimInfo adi)
+            {
+                int nd = adi.Dims.Length;
+                if (nd >= 2 && sels.Count >= nd)
+                {
+                    bool allBit = true;
+                    for (int i = 0; i < nd; i++)
+                    {
+                        if (sels[i].Selector is not BitSelectSyntax) { allBit = false; break; }
+                    }
+                    if (allBit)
+                    {
+                        var node = db.Create(UhdmObjectType.BitSelect);
+                        node.Parent = parent;
+                        SetLoc(node, locSyn, sm);
+                        node.SetString("VpiName", baseName);
+                        node.SetRef("Actual_group", baseActual);
+                        node.SetRef("VpiIndex", LowerFlattenedArrayIndex(adi, sels, scope, node, sm));
+                        res = node;
+                        idx = nd;
+                    }
+                }
+            }
+            for (; idx < sels.Count; idx++)
+                res = LowerSelectorOn(idx == 0 ? baseName : string.Empty, res, sels[idx], locSyn, scope, parent, sm);
+            return res;
         }
 
         private UhdmNode LowerSelectorOn(string baseName, UhdmNode baseActual, ElementSelectSyntax? select,

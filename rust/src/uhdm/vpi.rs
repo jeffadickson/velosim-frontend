@@ -472,6 +472,13 @@ pub const UHDM_ALL_INTERFACES: i32 = 2008;
 pub const UHDM_ALL_PROGRAMS: i32 = 2011;
 pub const UHDM_ALL_UDPS: i32 = 2012;
 pub const UHDM_TOP_PACKAGES: i32 = 2379;
+pub const VPI_QUALIFIER: i32 = 650;
+pub const VPI_NO_QUALIFIER: i32 = 0;
+pub const VPI_UNIQUE_QUALIFIER: i32 = 1;
+pub const VPI_PRIORITY_QUALIFIER: i32 = 2;
+pub const VPI_TAGGED_QUALIFIER: i32 = 4;
+pub const VPI_RAND_QUALIFIER: i32 = 8;
+pub const VPI_INSIDE_QUALIFIER: i32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]

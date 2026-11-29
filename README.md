@@ -28,7 +28,7 @@ velosim-frontend/
 - **Clean-Room Elaborated UHDM & Cap'n Proto `.uhdm` Codec**:
   - Zero-dependency Cap'n Proto packed stream (`0x00`/`0xFF`/bitmap packing), multi-segment reader, and single-segment writer wire-compatible with `chipsalliance/UHDM` (pinned `7c42de40`) and `VeloSim.Uhdm` (`UhdmDatabase.Load`, `UhdmInspector`, `UhdmNormalizer`, `UhdmRtlLowerer`).
   - Full 231-class / 208-factory in-memory `UhdmDatabase` & `UhdmNode` with VPI-compatible traversal (`one`, `many`, `get_int`, `get_bool`, `get_string`).
-  - Elaborator (`UhdmElaborator`) performing module hierarchy unrolling, parameter override & constant evaluation (including `$clog2`/`$bits`), `generate` `for`/`if`/`case` expansion, package & compilation-unit `typedef` resolution (packed structs/unions/enums, unpacked arrays/memories), port binding, continuous assigns, procedural blocks (`always_ff`/`always_comb`/`always_latch`/`initial`/`final`), functions/tasks, and expressions — verified end-to-end against `VeloSim`'s RTL lowerer with **100% identical lowered RTL across C++23, Rust, and C#** (and bit-for-bit identical `.uhdm` archives between C++23 and C#).
+  - Elaborator (`UhdmElaborator`) performing module hierarchy unrolling, **auto-elaboration of portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (`*_bind_fpv`) alongside `--top`**, **flattening of multi-dimensional unpacked arrays into 1D memories with linearized indexing**, parameter override & constant evaluation (including `$clog2`/`$bits` and IEEE 1800 Power `**` operator + constant folding), safe zero-width/zero-count concat & replicate (`{0{...}}`), `generate` `for`/`if`/`case` expansion, package & compilation-unit `typedef` resolution (packed structs/unions/enums, unpacked arrays/memories), port binding, continuous assigns, procedural blocks (`always_ff`/`always_comb`/`always_latch`/`initial`/`final`), IEEE 1800 qualifiers & attributes (`unique`/`priority`/`(* full_case *)`/`(* parallel_case *)`), functions/tasks, and expressions — verified end-to-end against `VeloSim`'s RTL lowerer with **100% identical lowered RTL across C++23, Rust, and C#** (and bit-for-bit identical `.uhdm` archives between C++23 and C#).
 
 ---
 
@@ -44,7 +44,7 @@ Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no Cap'
 cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build
 
-# Run all 48 unit, UHDM, and live differential CST JSON parity tests
+# Run all 52 unit, UHDM, and live differential CST JSON parity tests
 ctest --test-dir cpp/build --output-on-failure
 
 # Parse and emit CST JSON
@@ -67,7 +67,7 @@ Zero external crate dependencies.
 ```bash
 cd rust
 
-# Run all 48 unit, UHDM, and differential CST tests
+# Run all 52 unit, UHDM, and differential CST tests
 cargo test
 
 # Build release CLI (thin LTO)
@@ -101,7 +101,7 @@ cd csharp
 # Build library, CLI, and test runner
 dotnet build -c Release Slang.slnx
 
-# Run all 49 unit, C# 15 feature, UHDM, and differential CST tests
+# Run all 53 unit, C# 15 feature, UHDM, and differential CST tests
 dotnet run -c Release --project tests/Slang.Tests/Slang.Tests.csproj
 
 # Run CLI (JIT) — CST JSON or VeloSim-compatible .uhdm
