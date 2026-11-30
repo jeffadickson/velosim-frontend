@@ -564,6 +564,7 @@ struct ArrayDim {
     left: i64,
     right: i64,
     low: i64,
+    length: i64,
     stride: i64,
 }
 
@@ -1188,6 +1189,67 @@ impl<'a> ElaboratorImpl<'a> {
                             }
                         }
                         return self.eval_const_func(fd, &args, scope, 0);
+                    }
+                }
+                if matches!(
+                    callee,
+                    "$high" | "$low" | "$left" | "$right" | "$size" | "$dimensions" | "$unpacked_dimensions"
+                ) {
+                    if let Some(args) = &inv.arguments {
+                        let mut it = args.parameters.nodes();
+                        if let Some(SyntaxNode::OrderedArgument(oa)) = it.next() {
+                            if let Some(SyntaxNode::IdentifierName(id)) = Self::unwrap_prop_expr(&oa.expr) {
+                                let nm = id.identifier.value_text();
+                                let dim_idx = it
+                                    .next()
+                                    .and_then(|a| match a {
+                                        SyntaxNode::OrderedArgument(oa2) => {
+                                            Self::unwrap_prop_expr(&oa2.expr)
+                                                .and_then(|e| self.eval_const(e, scope))
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or(1)
+                                    .max(1) as usize;
+                                if let Some(adi) = scope.lookup_array_dims(nm) {
+                                    if callee == "$unpacked_dimensions" {
+                                        return Some(adi.dims.len() as i64);
+                                    }
+                                    if callee == "$dimensions" {
+                                        let has_packed = scope
+                                            .lookup_var_typespec(nm)
+                                            .map(|ts| self.typespec_width(ts) > 1)
+                                            .unwrap_or(false);
+                                        return Some(adi.dims.len() as i64 + if has_packed { 1 } else { 0 });
+                                    }
+                                    if dim_idx >= 1 && dim_idx <= adi.dims.len() {
+                                        let d = &adi.dims[dim_idx - 1];
+                                        return Some(match callee {
+                                            "$left" => d.left,
+                                            "$right" => d.right,
+                                            "$high" => d.left.max(d.right),
+                                            "$low" => d.low,
+                                            "$size" => d.length,
+                                            _ => unreachable!(),
+                                        });
+                                    }
+                                }
+                                if let Some(ts) = scope
+                                    .lookup_typedef(nm)
+                                    .or_else(|| scope.lookup_var_typespec(nm))
+                                {
+                                    let w = self.typespec_width(ts);
+                                    return Some(match callee {
+                                        "$left" | "$high" => (w - 1).max(0),
+                                        "$right" | "$low" => 0,
+                                        "$size" => w,
+                                        "$unpacked_dimensions" => 0,
+                                        "$dimensions" => if w > 1 { 1 } else { 0 },
+                                        _ => unreachable!(),
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 None
@@ -3014,6 +3076,7 @@ impl<'a> ElaboratorImpl<'a> {
                         left: 0,
                         right: 0,
                         low: 0,
+                        length: 1,
                         stride: 1,
                     };
                     eval_ranges.len()
@@ -3026,6 +3089,7 @@ impl<'a> ElaboratorImpl<'a> {
                         left: l,
                         right: r,
                         low: l.min(r),
+                        length: len,
                         stride,
                     };
                     stride = stride.saturating_mul(len);
@@ -5746,6 +5810,24 @@ impl<'a> ElaboratorImpl<'a> {
         true
     }
 
+    fn collect_concat_operands<'b>(
+        &mut self,
+        cc: &'b ConcatenationExpressionSyntax,
+        scope: &ScopeContext,
+        out: &mut Vec<&'b SyntaxNode>,
+    ) {
+        for e in cc.expressions.nodes() {
+            if self.is_zero_width_expr(e, scope) {
+                continue;
+            }
+            if let SyntaxNode::ConcatenationExpression(inner_cc) = e {
+                self.collect_concat_operands(inner_cc, scope, out);
+            } else {
+                out.push(e);
+            }
+        }
+    }
+
     fn lower_concat_list(
         &mut self,
         cc: &ConcatenationExpressionSyntax,
@@ -5755,11 +5837,7 @@ impl<'a> ElaboratorImpl<'a> {
         sm: &SourceManager,
     ) -> UhdmNodeId {
         let mut active: Vec<&SyntaxNode> = Vec::new();
-        for e in cc.expressions.nodes() {
-            if !self.is_zero_width_expr(e, scope) {
-                active.push(e);
-            }
-        }
+        self.collect_concat_operands(cc, scope, &mut active);
         if active.is_empty() {
             let z = self.make_uint_const(0, 0);
             self.db.node_mut(z).parent = Some(parent);

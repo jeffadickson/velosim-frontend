@@ -1033,6 +1033,50 @@ public sealed class UhdmElaborator
                         }
                         return EvalConstFunc(fdecl, args, scope, 0);
                     }
+                    if (fn is "$high" or "$low" or "$left" or "$right" or "$size" or "$dimensions" or "$unpacked_dimensions"
+                        && arg0 is OrderedArgumentSyntax oa3 && UnwrapPropExpr(oa3.Expr) is IdentifierNameSyntax id4)
+                    {
+                        string nm = id4.Identifier.ValueText;
+                        long dimIdx = 1;
+                        var arg1 = inv.Arguments?.Parameters.Nodes.Skip(1).FirstOrDefault();
+                        if (arg1 is OrderedArgumentSyntax oaDim && EvalConst(UnwrapPropExpr(oaDim.Expr), scope) is long dVal && dVal >= 1)
+                            dimIdx = dVal;
+                        if (scope.LookupArrayDims(nm) is ArrayDimInfo adi)
+                        {
+                            if (fn == "$unpacked_dimensions") return adi.Dims.Length;
+                            if (fn == "$dimensions")
+                            {
+                                bool hasPacked = scope.LookupDeclType(nm) is TypeInfo dti2 && dti2.Width > 1;
+                                return adi.Dims.Length + (hasPacked ? 1 : 0);
+                            }
+                            if (dimIdx >= 1 && dimIdx <= adi.Dims.Length)
+                            {
+                                var d = adi.Dims[dimIdx - 1];
+                                return fn switch
+                                {
+                                    "$left" => d.Left,
+                                    "$right" => d.Right,
+                                    "$high" => Math.Max(d.Left, d.Right),
+                                    "$low" => d.Low,
+                                    "$size" => d.Length,
+                                    _ => null,
+                                };
+                            }
+                        }
+                        if ((scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo ti)
+                        {
+                            long w = ti.Width;
+                            return fn switch
+                            {
+                                "$left" or "$high" => Math.Max(0, w - 1),
+                                "$right" or "$low" => 0,
+                                "$size" => w,
+                                "$unpacked_dimensions" => 0,
+                                "$dimensions" => w > 1 ? 1 : 0,
+                                _ => null,
+                            };
+                        }
+                    }
                     return null;
                 }
                 default:
@@ -4196,12 +4240,24 @@ public sealed class UhdmElaborator
             return true;
         }
 
+        private void CollectConcatOperands(SeparatedSyntaxList<ExpressionSyntax> exprs, ScopeContext scope,
+            List<ExpressionSyntax> active)
+        {
+            foreach (var e in exprs.Nodes)
+            {
+                if (IsZeroWidthExpr(e, scope)) continue;
+                if (e is ConcatenationExpressionSyntax innerCe)
+                    CollectConcatOperands(innerCe.Expressions, scope, active);
+                else
+                    active.Add(e);
+            }
+        }
+
         private UhdmNode LowerConcatList(SeparatedSyntaxList<ExpressionSyntax> exprs, SyntaxNode locSyn,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             var active = new List<ExpressionSyntax>();
-            foreach (var e in exprs.Nodes)
-                if (!IsZeroWidthExpr(e, scope)) active.Add(e);
+            CollectConcatOperands(exprs, scope, active);
             if (active.Count == 0)
             {
                 var z = MakeUIntConst(0, 0, false);

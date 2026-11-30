@@ -1833,5 +1833,45 @@ RunTest("uhdm_const_user_func_folding_and_lfsr_matrix", () =>
     AssertEq(foldedHex[3], "HEX:1d7021f38a0ec78e1d7021f3");
 });
 
+RunTest("uhdm_nested_concat_flatten_and_static_queries", () =>
+{
+    var tree = ParseOk("""
+        module m #(parameter int W = 8) (
+            input  logic [W-1:0] a,
+            input  logic [W-1:0] b,
+            input  logic [W-1:0] c,
+            output logic [3*W-1:0] y,
+            output logic [$high(a):$low(a)] z
+        );
+            localparam int SZ = $size(a);
+            localparam int HI = $high(a);
+            assign y = {a, {b, {0{a}}, c}};
+            assign z = a;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 2);
+    var rhsY = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhsY?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var ops = rhsY!.Many(UhdmVpi.VpiOperand);
+    AssertEq(ops.Count, 3);
+    AssertEq(ops[0].Name, "a");
+    AssertEq(ops[1].Name, "b");
+    AssertEq(ops[2].Name, "c");
+
+    bool foundZ = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "z")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 8L);
+            foundZ = true;
+        }
+    }
+    AssertTrue(foundZ, "expected 8-bit port z from [$high(a):$low(a)]");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

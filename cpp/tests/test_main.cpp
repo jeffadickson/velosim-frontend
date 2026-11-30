@@ -2036,6 +2036,43 @@ endmodule
         assert_eq_str(folded_hex[3], "HEX:1d7021f38a0ec78e1d7021f3");
     });
 
+    run_test("uhdm_nested_concat_flatten_and_static_queries", [] {
+        auto tree = parse_ok(R"SV(module m #(parameter int W = 8) (
+    input  logic [W-1:0] a,
+    input  logic [W-1:0] b,
+    input  logic [W-1:0] c,
+    output logic [3*W-1:0] y,
+    output logic [$high(a):$low(a)] z
+);
+    localparam int SZ = $size(a);
+    localparam int HI = $high(a);
+    assign y = {a, {b, {0{a}}, c}};
+    assign z = a;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto cas = top->many(UhdmVpi::VpiContAssign);
+        assert_eq(cas.size(), size_t{2});
+        auto* rhs_y = cas[0]->get_field_ref("Rhs");
+        assert_eq(rhs_y->get_int(UhdmVpi::VpiOpType), int64_t{UhdmVpi::VpiConcatOp});
+        auto ops = rhs_y->many(UhdmVpi::VpiOperand);
+        assert_eq(ops.size(), size_t{3});
+        assert_eq_str(ops[0]->name(), "a");
+        assert_eq_str(ops[1]->name(), "b");
+        assert_eq_str(ops[2]->name(), "c");
+
+        bool found_z = false;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "z") {
+                assert_eq(v->get_int(UhdmVpi::VpiSize), int64_t{8});
+                found_z = true;
+            }
+        }
+        assert_true(found_z, "expected 8-bit port z from [$high(a):$low(a)]");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

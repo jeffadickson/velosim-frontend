@@ -1127,6 +1127,51 @@ private:
                         }
                         return eval_const_func(fdecl, args, scope, 0);
                     }
+                } else if ((fn == "$high" || fn == "$low" || fn == "$left" || fn == "$right" ||
+                            fn == "$size" || fn == "$dimensions" || fn == "$unpacked_dimensions") &&
+                           arg0 && arg0->kind == SyntaxKind::OrderedArgument) {
+                    auto* oa = static_cast<const OrderedArgumentSyntax*>(arg0);
+                    if (const auto* inner = unwrap_prop_expr(oa->expr); inner && inner->kind == SyntaxKind::IdentifierName) {
+                        std::string nm(static_cast<const IdentifierNameSyntax*>(inner)->identifier.value_text());
+                        int64_t dim_idx = 1;
+                        if (inv->arguments) {
+                            int arg_i = 0;
+                            for (const auto* a : inv->arguments->parameters) {
+                                if (arg_i++ == 1 && a && a->kind == SyntaxKind::OrderedArgument) {
+                                    if (auto dv = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
+                                        dv && *dv >= 1)
+                                        dim_idx = *dv;
+                                    break;
+                                }
+                            }
+                        }
+                        if (const auto* adi = scope.lookup_array_dims(nm)) {
+                            if (fn == "$unpacked_dimensions") return static_cast<int64_t>(adi->dims.size());
+                            if (fn == "$dimensions") {
+                                bool has_packed = false;
+                                if (auto* dt = scope.lookup_decl_type(nm)) has_packed = dt->width > 1;
+                                return static_cast<int64_t>(adi->dims.size()) + (has_packed ? 1 : 0);
+                            }
+                            if (dim_idx >= 1 && static_cast<size_t>(dim_idx) <= adi->dims.size()) {
+                                const auto& d = adi->dims[static_cast<size_t>(dim_idx - 1)];
+                                if (fn == "$left") return d.left;
+                                if (fn == "$right") return d.right;
+                                if (fn == "$high") return std::max(d.left, d.right);
+                                if (fn == "$low") return d.low;
+                                if (fn == "$size") return d.length;
+                            }
+                        }
+                        const TypeInfo* ti = scope.lookup_decl_type(nm);
+                        if (!ti) ti = scope.lookup_typedef(nm);
+                        if (ti) {
+                            int64_t w = ti->width;
+                            if (fn == "$left" || fn == "$high") return std::max<int64_t>(0, w - 1);
+                            if (fn == "$right" || fn == "$low") return 0;
+                            if (fn == "$size") return w;
+                            if (fn == "$unpacked_dimensions") return 0;
+                            if (fn == "$dimensions") return w > 1 ? 1 : 0;
+                        }
+                    }
                 }
                 return std::nullopt;
             }
@@ -4757,12 +4802,23 @@ private:
         return true;
     }
 
+    void collect_concat_operands(SeparatedSyntaxList<ExpressionSyntax> exprs, const ScopeContext& scope,
+                                 std::vector<const ExpressionSyntax*>& active) {
+        for (const auto* e : exprs) {
+            if (is_zero_width_expr(e, scope)) continue;
+            if (e && e->kind == SyntaxKind::ConcatenationExpression) {
+                const auto* inner_ce = static_cast<const ConcatenationExpressionSyntax*>(e);
+                collect_concat_operands(inner_ce->expressions, scope, active);
+            } else {
+                active.push_back(e);
+            }
+        }
+    }
+
     UhdmNode* lower_concat_list(SeparatedSyntaxList<ExpressionSyntax> exprs, const SyntaxNode* loc_syn,
                                 ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         std::vector<const ExpressionSyntax*> active;
-        for (const auto* e : exprs) {
-            if (!is_zero_width_expr(e, scope)) active.push_back(e);
-        }
+        collect_concat_operands(exprs, scope, active);
         if (active.empty()) {
             UhdmNode* z = make_uint_const(0, 0, false);
             z->parent = parent;

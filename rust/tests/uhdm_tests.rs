@@ -991,3 +991,46 @@ endmodule
         ]
     );
 }
+
+#[test]
+fn uhdm_nested_concat_flatten_and_static_queries() {
+    let sv = r#"
+module m #(parameter int W = 8) (
+    input  logic [W-1:0] a,
+    input  logic [W-1:0] b,
+    input  logic [W-1:0] c,
+    output logic [3*W-1:0] y,
+    output logic [$high(a):$low(a)] z
+);
+    localparam int SZ = $size(a);
+    localparam int HI = $high(a);
+    assign y = {a, {b, {0{a}}, c}};
+    assign z = a;
+endmodule
+"#;
+    let tree = parse_ok(sv);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::default());
+    let bytes = db.to_packed_bytes();
+    let reloaded = UhdmDatabase::from_packed_bytes(&bytes).expect("capnp load");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+
+    let cas = top.many(VPI_CONT_ASSIGN);
+    assert_eq!(cas.len(), 2);
+    let rhs_y = reloaded.node(reloaded.node(cas[0]).get_ref_field("Rhs").unwrap());
+    assert_eq!(rhs_y.get_int(VPI_OP_TYPE), Some(VPI_CONCAT_OP as i64));
+    let ops = rhs_y.many(VPI_OPERAND);
+    assert_eq!(ops.len(), 3, "nested concat must flatten to 3 operands");
+    assert_eq!(reloaded.node(ops[0]).get_string(VPI_NAME), Some("a"));
+    assert_eq!(reloaded.node(ops[1]).get_string(VPI_NAME), Some("b"));
+    assert_eq!(reloaded.node(ops[2]).get_string(VPI_NAME), Some("c"));
+
+    let mut found_z = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        if v.get_string(VPI_NAME) == Some("z") {
+            assert_eq!(v.get_int(VPI_SIZE), Some(8));
+            found_z = true;
+        }
+    }
+    assert!(found_z, "expected 8-bit port z from [$high(a):$low(a)]");
+}
