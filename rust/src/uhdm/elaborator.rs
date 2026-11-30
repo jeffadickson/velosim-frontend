@@ -53,6 +53,7 @@ pub struct UhdmElaborator;
 
 impl UhdmElaborator {
     pub fn elaborate(trees: &[&SyntaxTree], options: &ElaborationOptions) -> UhdmDatabase {
+        let _wide_guard = WidePoolGuard::enter();
         let mut opts = options.clone();
         if opts.max_hierarchy_depth == 0 {
             opts.max_hierarchy_depth = 64;
@@ -78,29 +79,167 @@ struct BindEntry<'a> {
     sm: &'a SourceManager,
 }
 
-#[derive(Clone, Debug)]
-struct ConstBits {
-    width: u32,
-    is_signed: bool,
-    nw: usize,
-    small: [u64; 4],
-    big: Vec<u64>,
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
 }
 
+impl std::hash::Hasher for FxHasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        let mut h = self.hash ^ (bytes.len() as u64);
+        let mut i = 0usize;
+        let len = bytes.len();
+        while i + 8 <= len {
+            let w = u64::from_ne_bytes([
+                bytes[i],
+                bytes[i + 1],
+                bytes[i + 2],
+                bytes[i + 3],
+                bytes[i + 4],
+                bytes[i + 5],
+                bytes[i + 6],
+                bytes[i + 7],
+            ]);
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+            i += 8;
+        }
+        if i + 4 <= len {
+            let w = u32::from_ne_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as u64;
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+            i += 4;
+        }
+        while i < len {
+            h = (h.rotate_left(5) ^ bytes[i] as u64).wrapping_mul(K);
+            i += 1;
+        }
+        self.hash = h;
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        self.hash = (self.hash.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
+thread_local! {
+    static WIDE_POOL: std::cell::RefCell<Vec<Vec<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WIDE_POOL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct WidePoolGuard;
+
+impl WidePoolGuard {
+    fn enter() -> Self {
+        WIDE_POOL_DEPTH.with(|d| {
+            let cur = d.get();
+            if cur == 0 {
+                WIDE_POOL.with(|p| p.borrow_mut().clear());
+            }
+            d.set(cur + 1);
+        });
+        Self
+    }
+}
+
+impl Drop for WidePoolGuard {
+    fn drop(&mut self) {
+        WIDE_POOL_DEPTH.with(|d| {
+            let next = d.get().saturating_sub(1);
+            d.set(next);
+            if next == 0 {
+                WIDE_POOL.with(|p| {
+                    let mut v = p.borrow_mut();
+                    v.clear();
+                    v.shrink_to_fit();
+                });
+            }
+        });
+    }
+}
+
+/// 16-byte Copy arbitrary-width bit vector with NonZeroU32 width niche so
+/// `size_of::<ConstBits>() == 16` and `size_of::<Option<ConstBits>>() == 16`
+/// (fits in two 64-bit registers RAX:RDX with zero heap/TLS traffic for <= 64 bits).
+#[derive(Copy, Clone, Debug)]
+struct ConstBits {
+    lo: u64,
+    width: std::num::NonZeroU32,
+    /// bit 31 = is_signed, bits 0..30 = 1-based WIDE_POOL index (0 = inline <= 64 bits)
+    meta: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<ConstBits>() == 16);
+const _: () = assert!(std::mem::size_of::<Option<ConstBits>>() == 16);
+
 impl Default for ConstBits {
+    #[inline(always)]
     fn default() -> Self {
         Self {
-            width: 32,
-            is_signed: false,
-            nw: 1,
-            small: [0; 4],
-            big: Vec::new(),
+            lo: 0,
+            width: std::num::NonZeroU32::new(32).unwrap(),
+            meta: 0,
         }
     }
 }
 
 impl ConstBits {
-    #[inline]
+    const SIGN_BIT: u32 = 0x8000_0000;
+    const POOL_MASK: u32 = 0x7FFF_FFFF;
+
+    #[inline(always)]
+    fn width(self) -> u32 {
+        self.width.get()
+    }
+
+    #[inline(always)]
+    fn is_signed(self) -> bool {
+        (self.meta & Self::SIGN_BIT) != 0
+    }
+
+    #[inline(always)]
+    fn set_signed(&mut self, s: bool) {
+        if s {
+            self.meta |= Self::SIGN_BIT;
+        } else {
+            self.meta &= !Self::SIGN_BIT;
+        }
+    }
+
+    #[inline(always)]
+    fn pool_idx(self) -> usize {
+        (self.meta & Self::POOL_MASK) as usize
+    }
+
+    #[inline(always)]
+    fn is_wide(self) -> bool {
+        (self.meta & Self::POOL_MASK) != 0
+    }
+
+    #[inline(always)]
+    fn num_words(w: u32) -> usize {
+        (w as usize).div_ceil(64)
+    }
+
+    #[inline(always)]
     fn top_mask(w: u32) -> u64 {
         let rem = w & 63;
         if rem == 0 {
@@ -110,442 +249,595 @@ impl ConstBits {
         }
     }
 
-    #[inline]
-    fn words(&self) -> &[u64] {
-        if self.nw <= 4 {
-            &self.small[..self.nw]
-        } else {
-            &self.big[..self.nw]
+    #[inline(always)]
+    fn make_inline(lo: u64, w: u32, is_signed: bool) -> Self {
+        let clamped = w.clamp(1, 64);
+        Self {
+            lo: lo & Self::top_mask(clamped),
+            width: std::num::NonZeroU32::new(clamped).unwrap(),
+            meta: if is_signed { Self::SIGN_BIT } else { 0 },
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn from_words(mut words: Vec<u64>, width: u32, is_signed: bool) -> Self {
+        let w = width.clamp(1, 65536);
+        let nw = Self::num_words(w);
+        words.resize(nw, 0);
+        let rem = w & 63;
+        if rem != 0 {
+            words[nw - 1] &= (1u64 << rem) - 1;
+        }
+        let lo = words[0];
+        if nw <= 1 {
+            return Self::make_inline(lo, w, is_signed);
+        }
+        let idx = WIDE_POOL.with(|pool| {
+            let mut p = pool.borrow_mut();
+            p.push(words);
+            p.len() as u32
+        });
+        Self {
+            lo,
+            width: std::num::NonZeroU32::new(w).unwrap(),
+            meta: (idx & Self::POOL_MASK) | if is_signed { Self::SIGN_BIT } else { 0 },
         }
     }
 
     #[inline]
-    fn words_mut(&mut self) -> &mut [u64] {
-        if self.nw <= 4 {
-            &mut self.small[..self.nw]
-        } else {
-            &mut self.big[..self.nw]
+    fn get_word(self, i: usize) -> u64 {
+        if i == 0 {
+            return self.lo;
         }
+        let pi = self.pool_idx();
+        if pi == 0 {
+            return 0;
+        }
+        WIDE_POOL.with(|pool| {
+            let p = pool.borrow();
+            p.get(pi - 1)
+                .and_then(|v| v.get(i))
+                .copied()
+                .unwrap_or(0)
+        })
     }
 
-    #[inline]
+    #[inline(always)]
     fn zero(width: u32, is_signed: bool) -> Self {
         let w = width.clamp(1, 65536);
-        let nw = (w as usize).div_ceil(64);
-        let big = if nw > 4 { vec![0u64; nw] } else { Vec::new() };
-        Self {
-            width: w,
-            is_signed,
-            nw,
-            small: [0; 4],
-            big,
+        if w <= 64 {
+            return Self {
+                lo: 0,
+                width: std::num::NonZeroU32::new(w).unwrap(),
+                meta: if is_signed { Self::SIGN_BIT } else { 0 },
+            };
         }
+        Self::zero_wide(w, is_signed)
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn zero_wide(w: u32, is_signed: bool) -> Self {
+        Self::from_words(vec![0u64; Self::num_words(w)], w, is_signed)
+    }
+
+    #[inline(always)]
     fn from_u64(v: u64, width: u32, is_signed: bool) -> Self {
         let w = width.clamp(1, 65536);
         if w <= 64 {
             return Self {
-                width: w,
-                is_signed,
-                nw: 1,
-                small: [v & Self::top_mask(w), 0, 0, 0],
-                big: Vec::new(),
+                lo: v & Self::top_mask(w),
+                width: std::num::NonZeroU32::new(w).unwrap(),
+                meta: if is_signed { Self::SIGN_BIT } else { 0 },
             };
         }
-        let mut r = Self::zero(w, is_signed);
-        r.words_mut()[0] = v;
-        r.mask_top();
-        r
+        Self::from_u64_wide(v, w, is_signed)
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn from_u64_wide(v: u64, w: u32, is_signed: bool) -> Self {
+        let mut words = vec![0u64; Self::num_words(w)];
+        words[0] = v;
+        Self::from_words(words, w, is_signed)
+    }
+
+    #[inline(always)]
     fn from_i64(v: i64, width: u32, is_signed: bool) -> Self {
         let w = width.clamp(1, 65536);
         if w <= 64 {
             return Self {
-                width: w,
-                is_signed,
-                nw: 1,
-                small: [(v as u64) & Self::top_mask(w), 0, 0, 0],
-                big: Vec::new(),
+                lo: (v as u64) & Self::top_mask(w),
+                width: std::num::NonZeroU32::new(w).unwrap(),
+                meta: if is_signed { Self::SIGN_BIT } else { 0 },
             };
         }
-        let mut r = Self::zero(w, is_signed);
+        Self::from_i64_wide(v, w, is_signed)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn from_i64_wide(v: i64, w: u32, is_signed: bool) -> Self {
         let fill = if v < 0 { !0u64 } else { 0u64 };
-        for w_slot in r.words_mut().iter_mut() {
-            *w_slot = fill;
-        }
-        r.words_mut()[0] = v as u64;
-        r.mask_top();
-        r
+        let mut words = vec![fill; Self::num_words(w)];
+        words[0] = v as u64;
+        Self::from_words(words, w, is_signed)
     }
 
-    #[inline]
+    #[inline(always)]
     fn mask_top(&mut self) {
-        let rem = self.width & 63;
-        if rem != 0 && self.nw > 0 {
-            let mask = (1u64 << rem) - 1;
-            let last = self.nw - 1;
-            self.words_mut()[last] &= mask;
-        }
-    }
-
-    #[inline]
-    fn is_zero(&self) -> bool {
-        if self.nw == 1 {
-            return self.small[0] == 0;
-        }
-        self.words().iter().all(|&w| w == 0)
-    }
-
-    #[inline]
-    fn is_negative(&self) -> bool {
-        self.is_signed && self.width > 0 && self.get_bit(self.width - 1)
-    }
-
-    #[inline]
-    fn get_bit(&self, idx: u32) -> bool {
-        if idx >= self.width {
-            return false;
-        }
-        if self.nw == 1 {
-            return ((self.small[0] >> idx) & 1) != 0;
-        }
-        let wi = (idx >> 6) as usize;
-        ((self.words()[wi] >> (idx & 63)) & 1) != 0
-    }
-
-    #[inline]
-    fn set_bit(&mut self, idx: u32, val: bool) {
-        if idx >= self.width {
+        if !self.is_wide() {
+            self.lo &= Self::top_mask(self.width());
             return;
         }
-        if self.nw == 1 {
+        self.mask_top_wide();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn mask_top_wide(&mut self) {
+        let pi = self.pool_idx();
+        let w = self.width();
+        let words = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
+        *self = Self::from_words(words, w, self.is_signed());
+    }
+
+    #[inline]
+    fn or_low_bits(&mut self, bits: u64) {
+        if !self.is_wide() {
+            self.lo = (self.lo | bits) & Self::top_mask(self.width());
+            return;
+        }
+        self.or_low_bits_wide(bits);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn or_low_bits_wide(&mut self, bits: u64) {
+        let pi = self.pool_idx();
+        let mut words = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
+        if !words.is_empty() {
+            words[0] |= bits;
+        }
+        *self = Self::from_words(words, self.width(), self.is_signed());
+    }
+
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        if !self.is_wide() {
+            return self.lo == 0;
+        }
+        self.is_zero_wide()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn is_zero_wide(self) -> bool {
+        let pi = self.pool_idx();
+        WIDE_POOL.with(|pool| pool.borrow()[pi - 1].iter().all(|&w| w == 0))
+    }
+
+    #[inline(always)]
+    fn is_negative(self) -> bool {
+        self.is_signed() && self.get_bit(self.width() - 1)
+    }
+
+    #[inline(always)]
+    fn get_bit(self, idx: u32) -> bool {
+        let w = self.width();
+        if idx >= w {
+            return false;
+        }
+        if !self.is_wide() {
+            return ((self.lo >> idx) & 1) != 0;
+        }
+        ((self.get_word((idx >> 6) as usize) >> (idx & 63)) & 1) != 0
+    }
+
+    #[inline(always)]
+    fn set_bit(&mut self, idx: u32, val: bool) {
+        let w = self.width();
+        if idx >= w {
+            return;
+        }
+        if !self.is_wide() {
             let bit = 1u64 << idx;
             if val {
-                self.small[0] |= bit;
+                self.lo |= bit;
             } else {
-                self.small[0] &= !bit;
+                self.lo &= !bit;
             }
             return;
         }
+        self.set_bit_wide(idx, val);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_bit_wide(&mut self, idx: u32, val: bool) {
+        let pi = self.pool_idx();
+        let mut words = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
         let wi = (idx >> 6) as usize;
-        let bit = 1u64 << (idx & 63);
-        if val {
-            self.words_mut()[wi] |= bit;
-        } else {
-            self.words_mut()[wi] &= !bit;
+        if wi < words.len() {
+            let bit = 1u64 << (idx & 63);
+            if val {
+                words[wi] |= bit;
+            } else {
+                words[wi] &= !bit;
+            }
         }
+        *self = Self::from_words(words, self.width(), self.is_signed());
     }
 
-    #[inline]
-    fn to_u64(&self) -> u64 {
-        if self.nw == 0 {
-            0
-        } else if self.nw <= 4 {
-            self.small[0]
-        } else {
-            self.big[0]
-        }
+    #[inline(always)]
+    fn to_u64(self) -> u64 {
+        self.lo
     }
 
-    #[inline]
-    fn to_extended_u64(&self) -> u64 {
-        let mut v = self.to_u64();
-        if self.is_signed && self.width > 0 && self.width < 64 && ((v >> (self.width - 1)) & 1) != 0
-        {
-            v |= !0u64 << self.width;
+    #[inline(always)]
+    fn to_extended_u64(self) -> u64 {
+        let mut v = self.lo;
+        let w = self.width();
+        if self.is_signed() && w < 64 && ((v >> (w - 1)) & 1) != 0 {
+            v |= !0u64 << w;
         }
         v
     }
 
-    #[inline]
-    fn to_i64(&self) -> i64 {
+    #[inline(always)]
+    fn to_i64(self) -> i64 {
         self.to_extended_u64() as i64
     }
 
-    #[inline]
-    fn resize(&self, new_w: u32, new_signed: bool) -> Self {
+    #[inline(always)]
+    fn resize(self, new_w: u32, new_signed: bool) -> Self {
         let w = new_w.clamp(1, 65536);
-        if w == self.width && new_signed == self.is_signed {
-            return self.clone();
+        if w == self.width() && new_signed == self.is_signed() {
+            return self;
         }
-        if w <= 64 && self.nw == 1 {
-            return Self::from_u64(self.to_extended_u64(), w, new_signed);
+        if w <= 64 && !self.is_wide() {
+            return Self::make_inline(self.to_extended_u64(), w, new_signed);
         }
-        let mut r = Self::zero(w, new_signed);
-        let copy = self.nw.min(r.nw);
-        for i in 0..copy {
-            r.words_mut()[i] = self.words()[i];
+        self.resize_wide(w, new_signed)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resize_wide(self, w: u32, new_signed: bool) -> Self {
+        let old_w = self.width();
+        let nw = Self::num_words(w);
+        if nw == 1 {
+            return Self::make_inline(self.to_extended_u64(), w, new_signed);
         }
-        if w > self.width && self.is_negative() {
-            let rem = self.width & 63;
-            let top = (self.width / 64) as usize;
-            if rem != 0 && top < r.nw {
-                r.words_mut()[top] |= !0u64 << rem;
+        let mut dst = vec![0u64; nw];
+        let old_nw = Self::num_words(old_w);
+        let copy = old_nw.min(nw);
+        for (i, slot) in dst.iter_mut().take(copy).enumerate() {
+            *slot = self.get_word(i);
+        }
+        if w > old_w && self.is_negative() {
+            let rem = old_w & 63;
+            let top = (old_w / 64) as usize;
+            if rem != 0 && top < nw {
+                dst[top] |= !0u64 << rem;
             }
-            for i in (top + usize::from(rem != 0))..r.nw {
-                r.words_mut()[i] = !0u64;
+            for slot in dst.iter_mut().skip(top + usize::from(rem != 0)) {
+                *slot = !0u64;
             }
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, new_signed)
     }
 
-    #[inline]
-    fn bit_not(&self) -> Self {
-        if self.nw == 1 {
-            return Self::from_u64(!self.small[0], self.width, self.is_signed);
+    #[inline(always)]
+    fn bit_not(self) -> Self {
+        if !self.is_wide() {
+            return Self::make_inline(!self.lo, self.width(), self.is_signed());
         }
-        let mut r = Self::zero(self.width, self.is_signed);
-        for i in 0..self.nw {
-            r.words_mut()[i] = !self.words()[i];
-        }
-        r.mask_top();
-        r
+        self.bit_not_wide()
     }
 
-    #[inline]
-    fn bit_and(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(self.to_extended_u64() & o.to_extended_u64(), w, sg);
+    #[cold]
+    #[inline(never)]
+    fn bit_not_wide(self) -> Self {
+        let pi = self.pool_idx();
+        let mut dst = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
+        for w in &mut dst {
+            *w = !*w;
         }
+        Self::from_words(dst, self.width(), self.is_signed())
+    }
+
+    #[inline(always)]
+    fn bit_and(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(self.to_extended_u64() & o.to_extended_u64(), w, sg);
+        }
+        self.bit_and_wide(*o, w, sg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bit_and_wide(self, o: Self, w: u32, sg: bool) -> Self {
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
-        for i in 0..r.nw {
-            r.words_mut()[i] = a.words()[i] & b.words()[i];
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = a.get_word(i) & b.get_word(i);
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, sg)
     }
 
-    #[inline]
-    fn bit_or(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(self.to_extended_u64() | o.to_extended_u64(), w, sg);
+    #[inline(always)]
+    fn bit_or(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(self.to_extended_u64() | o.to_extended_u64(), w, sg);
         }
+        self.bit_or_wide(*o, w, sg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bit_or_wide(self, o: Self, w: u32, sg: bool) -> Self {
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
-        for i in 0..r.nw {
-            r.words_mut()[i] = a.words()[i] | b.words()[i];
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = a.get_word(i) | b.get_word(i);
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, sg)
     }
 
-    #[inline]
-    fn bit_xor(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(self.to_extended_u64() ^ o.to_extended_u64(), w, sg);
+    #[inline(always)]
+    fn bit_xor(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(self.to_extended_u64() ^ o.to_extended_u64(), w, sg);
         }
+        self.bit_xor_wide(*o, w, sg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bit_xor_wide(self, o: Self, w: u32, sg: bool) -> Self {
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
-        for i in 0..r.nw {
-            r.words_mut()[i] = a.words()[i] ^ b.words()[i];
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = a.get_word(i) ^ b.get_word(i);
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, sg)
     }
 
-    #[inline]
-    fn add(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(
+    #[inline(always)]
+    fn add(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(
                 self.to_extended_u64().wrapping_add(o.to_extended_u64()),
                 w,
                 sg,
             );
         }
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
-        let mut carry = 0u64;
-        for i in 0..r.nw {
-            let aw = a.words()[i];
-            let bw = b.words()[i];
-            let (s1, c1) = aw.overflowing_add(bw);
-            let (s2, c2) = s1.overflowing_add(carry);
-            r.words_mut()[i] = s2;
-            carry = u64::from(c1 || c2);
-        }
-        r.mask_top();
-        r
+        self.add_wide(*o, w, sg)
     }
 
-    #[inline]
-    fn sub(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(
+    #[cold]
+    #[inline(never)]
+    fn add_wide(self, o: Self, w: u32, sg: bool) -> Self {
+        let a = self.resize(w, sg);
+        let b = o.resize(w, sg);
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        let mut carry = 0u64;
+        for (i, slot) in dst.iter_mut().enumerate() {
+            let aw = a.get_word(i);
+            let bw = b.get_word(i);
+            let (s1, c1) = aw.overflowing_add(bw);
+            let (s2, c2) = s1.overflowing_add(carry);
+            *slot = s2;
+            carry = u64::from(c1 || c2);
+        }
+        Self::from_words(dst, w, sg)
+    }
+
+    #[inline(always)]
+    fn sub(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(
                 self.to_extended_u64().wrapping_sub(o.to_extended_u64()),
                 w,
                 sg,
             );
         }
+        self.sub_wide(*o, w, sg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sub_wide(self, o: Self, w: u32, sg: bool) -> Self {
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
         let mut borrow = 0u64;
-        for i in 0..r.nw {
-            let aw = a.words()[i];
-            let bw = b.words()[i];
+        for (i, slot) in dst.iter_mut().enumerate() {
+            let aw = a.get_word(i);
+            let bw = b.get_word(i);
             let (d1, b1) = aw.overflowing_sub(bw);
             let (d2, b2) = d1.overflowing_sub(borrow);
-            r.words_mut()[i] = d2;
+            *slot = d2;
             borrow = u64::from(b1 || b2);
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, sg)
     }
 
-    #[inline]
-    fn neg(&self) -> Self {
-        if self.nw == 1 {
-            return Self::from_u64(0u64.wrapping_sub(self.small[0]), self.width, self.is_signed);
+    #[inline(always)]
+    fn neg(self) -> Self {
+        if !self.is_wide() {
+            return Self::make_inline(0u64.wrapping_sub(self.lo), self.width(), self.is_signed());
         }
-        Self::zero(self.width, self.is_signed).sub(self)
+        Self::zero(self.width(), self.is_signed()).sub(&self)
     }
 
-    #[inline]
-    fn mul(&self, o: &Self) -> Self {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
-            return Self::from_u64(
+    #[inline(always)]
+    fn mul(self, o: &Self) -> Self {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
+        if w <= 64 && !self.is_wide() && !o.is_wide() {
+            return Self::make_inline(
                 self.to_extended_u64().wrapping_mul(o.to_extended_u64()),
                 w,
                 sg,
             );
         }
+        self.mul_wide(*o, w, sg)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn mul_wide(self, o: Self, w: u32, sg: bool) -> Self {
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
-        let mut r = Self::zero(w, sg);
-        for i in 0..r.nw {
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        for i in 0..nw {
             let mut carry = 0u128;
-            let aw = a.words()[i] as u128;
-            for j in 0..(r.nw - i) {
-                let prod = aw * (b.words()[j] as u128) + (r.words()[i + j] as u128) + carry;
-                r.words_mut()[i + j] = prod as u64;
+            let aw = a.get_word(i) as u128;
+            for j in 0..(nw - i) {
+                let prod = aw * (b.get_word(j) as u128) + (dst[i + j] as u128) + carry;
+                dst[i + j] = prod as u64;
                 carry = prod >> 64;
             }
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, sg)
     }
 
-    #[inline]
-    fn shl(&self, shift: u32) -> Self {
-        if self.nw == 1 {
-            if shift >= self.width {
-                return Self::zero(self.width, self.is_signed);
+    #[inline(always)]
+    fn shl(self, shift: u32) -> Self {
+        let w = self.width();
+        if !self.is_wide() {
+            if shift >= w {
+                return Self::zero(w, self.is_signed());
             }
-            return Self::from_u64(self.small[0] << shift, self.width, self.is_signed);
+            return Self::make_inline(self.lo << shift, w, self.is_signed());
         }
-        let mut r = Self::zero(self.width, self.is_signed);
-        if shift >= self.width {
-            return r;
+        self.shl_wide(shift)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn shl_wide(self, shift: u32) -> Self {
+        let w = self.width();
+        if shift >= w {
+            return Self::zero(w, self.is_signed());
         }
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
         let ws = (shift / 64) as usize;
         let bs = shift & 63;
-        for i in (ws..self.nw).rev() {
-            let mut v = self.words()[i - ws] << bs;
+        for i in (ws..nw).rev() {
+            let mut v = self.get_word(i - ws) << bs;
             if bs != 0 && i > ws {
-                v |= self.words()[i - ws - 1] >> (64 - bs);
+                v |= self.get_word(i - ws - 1) >> (64 - bs);
             }
-            r.words_mut()[i] = v;
+            dst[i] = v;
         }
-        r.mask_top();
-        r
+        Self::from_words(dst, w, self.is_signed())
+    }
+
+    #[inline(always)]
+    fn lshr(self, shift: u32) -> Self {
+        let w = self.width();
+        if !self.is_wide() {
+            if shift >= w {
+                return Self::zero(w, self.is_signed());
+            }
+            return Self::make_inline(self.lo >> shift, w, self.is_signed());
+        }
+        self.lshr_wide(shift)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lshr_wide(self, shift: u32) -> Self {
+        let w = self.width();
+        if shift >= w {
+            return Self::zero(w, self.is_signed());
+        }
+        let nw = Self::num_words(w);
+        let mut dst = vec![0u64; nw];
+        let ws = (shift / 64) as usize;
+        let bs = shift & 63;
+        for (i, slot) in dst.iter_mut().take(nw - ws).enumerate() {
+            let mut v = self.get_word(i + ws) >> bs;
+            if bs != 0 && i + ws + 1 < nw {
+                v |= self.get_word(i + ws + 1) << (64 - bs);
+            }
+            *slot = v;
+        }
+        Self::from_words(dst, w, self.is_signed())
     }
 
     #[inline]
-    fn lshr(&self, shift: u32) -> Self {
-        if self.nw == 1 {
-            if shift >= self.width {
-                return Self::zero(self.width, self.is_signed);
-            }
-            return Self::from_u64(self.small[0] >> shift, self.width, self.is_signed);
-        }
-        let mut r = Self::zero(self.width, self.is_signed);
-        if shift >= self.width {
-            return r;
-        }
-        let ws = (shift / 64) as usize;
-        let bs = shift & 63;
-        for i in 0..(self.nw - ws) {
-            let mut v = self.words()[i + ws] >> bs;
-            if bs != 0 && i + ws + 1 < self.nw {
-                v |= self.words()[i + ws + 1] << (64 - bs);
-            }
-            r.words_mut()[i] = v;
-        }
-        r.mask_top();
-        r
-    }
-
-    fn ashr(&self, shift: u32) -> Self {
+    fn ashr(self, shift: u32) -> Self {
         if !self.is_negative() {
             return self.lshr(shift);
         }
-        if self.nw == 1 {
-            if shift >= self.width {
-                return Self::from_u64(!0u64, self.width, self.is_signed);
+        let w = self.width();
+        if !self.is_wide() {
+            if shift >= w {
+                return Self::make_inline(!0u64, w, self.is_signed());
             }
-            let v = (self.small[0] >> shift) | (!0u64 << (self.width - shift));
-            return Self::from_u64(v, self.width, self.is_signed);
+            let v = (self.lo >> shift) | (!0u64 << (w - shift));
+            return Self::make_inline(v, w, self.is_signed());
         }
-        if shift >= self.width {
-            let mut r = Self::zero(self.width, self.is_signed);
-            for w in r.words_mut().iter_mut() {
-                *w = !0u64;
-            }
-            r.mask_top();
-            return r;
+        self.ashr_wide(shift)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ashr_wide(self, shift: u32) -> Self {
+        let w = self.width();
+        if shift >= w {
+            return Self::from_words(vec![!0u64; Self::num_words(w)], w, self.is_signed());
         }
-        let mut r = self.lshr(shift);
-        let fill_from = self.width - shift;
-        for b in fill_from..self.width {
-            r.set_bit(b, true);
+        let mut r = self.lshr_wide(shift);
+        let fill_from = w - shift;
+        let pi = r.pool_idx();
+        let mut dst = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
+        for b in fill_from..w {
+            dst[(b >> 6) as usize] |= 1u64 << (b & 63);
         }
-        r.mask_top();
+        r = Self::from_words(dst, w, self.is_signed());
         r
     }
 
-    fn cmp_unsigned(&self, o: &Self) -> i32 {
-        let w = self.width.max(o.width);
-        let a = self.resize(w, false);
-        let b = o.resize(w, false);
-        for i in (0..a.nw).rev() {
-            if a.words()[i] != b.words()[i] {
-                return if a.words()[i] < b.words()[i] { -1 } else { 1 };
+    #[inline(always)]
+    fn cmp_val(self, o: &Self) -> i32 {
+        if !self.is_wide() && !o.is_wide() {
+            if self.width() == 32 && o.width() == 32 && self.is_signed() && o.is_signed() {
+                let ia = (self.lo as u32) as i32;
+                let ib = (o.lo as u32) as i32;
+                return if ia < ib { -1 } else if ia > ib { 1 } else { 0 };
             }
-        }
-        0
-    }
-
-    #[inline]
-    fn cmp_val(&self, o: &Self) -> i32 {
-        let w = self.width.max(o.width);
-        let sg = self.is_signed && o.is_signed;
-        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            let w = self.width().max(o.width());
+            let sg = self.is_signed() && o.is_signed();
             let mask = Self::top_mask(w);
             let av = self.to_extended_u64() & mask;
             let bv = o.to_extended_u64() & mask;
-            if sg && w > 0 {
+            if sg {
                 let sbit = 1u64 << (w - 1);
                 let na = (av & sbit) != 0;
                 let nb = (bv & sbit) != 0;
@@ -555,6 +847,14 @@ impl ConstBits {
             }
             return if av < bv { -1 } else if av > bv { 1 } else { 0 };
         }
+        self.cmp_val_wide(*o)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cmp_val_wide(self, o: Self) -> i32 {
+        let w = self.width().max(o.width());
+        let sg = self.is_signed() && o.is_signed();
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         if sg {
@@ -564,97 +864,182 @@ impl ConstBits {
                 return if na { -1 } else { 1 };
             }
         }
-        a.cmp_unsigned(&b)
+        let nw = Self::num_words(w);
+        for i in (0..nw).rev() {
+            let aw = a.get_word(i);
+            let bw = b.get_word(i);
+            if aw != bw {
+                return if aw < bw { -1 } else { 1 };
+            }
+        }
+        0
     }
 
-    #[inline]
-    fn eq_val(&self, o: &Self) -> bool {
+    #[inline(always)]
+    fn eq_val(self, o: &Self) -> bool {
         self.cmp_val(o) == 0
     }
 
-    #[inline]
-    fn slice(&self, hi: i64, lo: i64) -> Self {
+    #[inline(always)]
+    fn slice(self, hi: i64, lo: i64) -> Self {
         if hi < lo {
             return Self::zero(1, false);
         }
         let w = ((hi - lo + 1) as u32).clamp(1, 65536);
-        if self.nw == 1 && w <= 64 && lo >= 0 {
-            let v = if lo < 64 { self.small[0] >> (lo as u32) } else { 0 };
-            return Self::from_u64(v, w, false);
+        if !self.is_wide() && w <= 64 && lo >= 0 {
+            let v = if lo < 64 { self.lo >> (lo as u32) } else { 0 };
+            return Self::make_inline(v, w, false);
         }
-        let mut r = Self::zero(w, false);
-        for b in 0..w {
-            let src = lo + b as i64;
-            if src >= 0 && (src as u32) < self.width && self.get_bit(src as u32) {
-                r.set_bit(b, true);
-            }
-        }
-        r
+        self.slice_wide(lo, w)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn slice_wide(self, lo: i64, w: u32) -> Self {
+        let sw = self.width();
+        if w <= 64 {
+            let mut acc = 0u64;
+            for b in 0..w {
+                let src = lo + b as i64;
+                if src >= 0 && (src as u32) < sw && self.get_bit(src as u32) {
+                    acc |= 1u64 << b;
+                }
+            }
+            return Self::make_inline(acc, w, false);
+        }
+        let mut dst = vec![0u64; Self::num_words(w)];
+        for b in 0..w {
+            let src = lo + b as i64;
+            if src >= 0 && (src as u32) < sw && self.get_bit(src as u32) {
+                dst[(b >> 6) as usize] |= 1u64 << (b & 63);
+            }
+        }
+        Self::from_words(dst, w, false)
+    }
+
+    #[inline]
     fn set_slice(&mut self, hi: i64, lo: i64, rhs: &Self) {
         if hi < lo {
             return;
         }
         let w = ((hi - lo + 1) as u32).clamp(1, 65536);
+        if !self.is_wide() {
+            let sw = self.width();
+            for b in 0..w {
+                let dst = lo + b as i64;
+                if dst >= 0 && (dst as u32) < sw {
+                    let bit = 1u64 << (dst as u32);
+                    if rhs.get_bit(b) {
+                        self.lo |= bit;
+                    } else {
+                        self.lo &= !bit;
+                    }
+                }
+            }
+            return;
+        }
+        self.set_slice_wide(lo, w, *rhs);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_slice_wide(&mut self, lo: i64, w: u32, rhs: Self) {
+        let sw = self.width();
+        let pi = self.pool_idx();
+        let mut dst = WIDE_POOL.with(|pool| pool.borrow()[pi - 1].clone());
         for b in 0..w {
-            let dst = lo + b as i64;
-            if dst >= 0 && (dst as u32) < self.width {
-                self.set_bit(dst as u32, rhs.get_bit(b));
+            let d = lo + b as i64;
+            if d >= 0 && (d as u32) < sw {
+                let wi = ((d as u32) >> 6) as usize;
+                let bit = 1u64 << ((d as u32) & 63);
+                if rhs.get_bit(b) {
+                    dst[wi] |= bit;
+                } else {
+                    dst[wi] &= !bit;
+                }
             }
         }
+        *self = Self::from_words(dst, sw, self.is_signed());
     }
 
     fn concat(parts: &[ConstBits]) -> Self {
         let mut total = 0u32;
         for p in parts {
-            total = total.saturating_add(p.width);
+            total = total.saturating_add(p.width());
         }
         if total == 0 || total > 65536 {
             return Self::zero(1, false);
         }
-        let mut r = Self::zero(total, false);
+        if total <= 64 {
+            let mut acc = 0u64;
+            let mut pos = 0u32;
+            for p in parts.iter().rev() {
+                let pw = p.width();
+                acc |= (p.lo & Self::top_mask(pw)) << pos;
+                pos += pw;
+            }
+            return Self::make_inline(acc, total, false);
+        }
+        let mut dst = vec![0u64; Self::num_words(total)];
         let mut pos = 0u32;
         for p in parts.iter().rev() {
-            for b in 0..p.width {
-                if p.get_bit(b) {
-                    r.set_bit(pos + b, true);
+            let pw = p.width();
+            if !p.is_wide() {
+                let pv = p.lo & Self::top_mask(pw);
+                let wi = (pos >> 6) as usize;
+                let sh = pos & 63;
+                dst[wi] |= pv << sh;
+                if sh != 0 && wi + 1 < dst.len() {
+                    dst[wi + 1] |= pv >> (64 - sh);
+                }
+            } else {
+                for b in 0..pw {
+                    if p.get_bit(b) {
+                        let d = pos + b;
+                        dst[(d >> 6) as usize] |= 1u64 << (d & 63);
+                    }
                 }
             }
-            pos += p.width;
+            pos += pw;
         }
-        r
+        Self::from_words(dst, total, false)
     }
 
     #[inline]
-    fn popcount(&self) -> u32 {
-        if self.nw == 1 {
-            return self.small[0].count_ones();
+    fn popcount(self) -> u32 {
+        if !self.is_wide() {
+            return self.lo.count_ones();
         }
-        self.words().iter().map(|w| w.count_ones()).sum()
+        let pi = self.pool_idx();
+        WIDE_POOL.with(|pool| pool.borrow()[pi - 1].iter().map(|w| w.count_ones()).sum())
     }
 
-    fn reduce_and(&self) -> bool {
-        self.popcount() == self.width
+    #[inline]
+    fn reduce_and(self) -> bool {
+        self.popcount() == self.width()
     }
 
-    fn reduce_or(&self) -> bool {
+    #[inline]
+    fn reduce_or(self) -> bool {
         !self.is_zero()
     }
 
-    fn reduce_xor(&self) -> bool {
+    #[inline]
+    fn reduce_xor(self) -> bool {
         (self.popcount() & 1) != 0
     }
 
-    fn to_hex_string(&self) -> String {
-        let nibbles = (self.width as usize).div_ceil(4);
+    fn to_hex_string(self) -> String {
+        let w = self.width();
+        let nw = Self::num_words(w);
+        let nibbles = (w as usize).div_ceil(4);
         let mut out = String::with_capacity(nibbles);
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for n in (0..nibbles).rev() {
             let bit_lo = (n * 4) as u32;
             let wi = (bit_lo >> 6) as usize;
-            let v = if wi < self.nw {
-                ((self.words()[wi] >> (bit_lo & 63)) & 0xF) as usize
+            let v = if wi < nw {
+                ((self.get_word(wi) >> (bit_lo & 63)) & 0xF) as usize
             } else {
                 0
             };
@@ -668,6 +1053,12 @@ impl ConstBits {
 
 #[derive(Clone)]
 struct LocalConstArray {
+    elem_width: u32,
+    elem_signed: bool,
+    dim0_left: i64,
+    dim0_right: i64,
+    dim0_lo: i64,
+    dim0_hi: i64,
     dims: Vec<(i64, i64)>,
     strides: Vec<usize>,
     elems: Vec<ConstBits>,
@@ -682,16 +1073,44 @@ impl LocalConstArray {
             let sz = ((dims[i].0 - dims[i].1).abs() + 1).max(1) as usize;
             total = total.saturating_mul(sz).min(131072);
         }
+        let (dim0_left, dim0_right, dim0_lo, dim0_hi) = if dims.len() == 1 {
+            let (l, r) = dims[0];
+            (l, r, l.min(r), l.max(r))
+        } else {
+            (0, -1, 0, -1)
+        };
         Self {
+            elem_width,
+            elem_signed,
+            dim0_left,
+            dim0_right,
+            dim0_lo,
+            dim0_hi,
             dims,
             strides,
             elems: vec![ConstBits::zero(elem_width, elem_signed); total],
         }
     }
 
+    #[inline(always)]
+    fn flat_index_1d(&self, idx: i64) -> Option<usize> {
+        if idx < self.dim0_lo || idx > self.dim0_hi {
+            return None;
+        }
+        let off = if self.dim0_left <= self.dim0_right {
+            (idx - self.dim0_left) as usize
+        } else {
+            (self.dim0_left - idx) as usize
+        };
+        (off < self.elems.len()).then_some(off)
+    }
+
     fn flat_index(&self, indices: &[i64]) -> Option<usize> {
         if indices.len() != self.dims.len() {
             return None;
+        }
+        if self.dims.len() == 1 {
+            return self.flat_index_1d(indices[0]);
         }
         let mut flat = 0usize;
         for (i, &idx) in indices.iter().enumerate() {
@@ -709,11 +1128,13 @@ impl LocalConstArray {
 }
 
 struct ConstEvalFrame {
-    scalars: HashMap<String, ConstBits>,
-    arrays: HashMap<String, LocalConstArray>,
-    local_params: HashMap<String, i64>,
-    local_wide_params: HashMap<String, ConstBits>,
-    local_string_params: HashMap<String, String>,
+    scalars: FxHashMap<String, ConstBits>,
+    array_index: FxHashMap<String, usize>,
+    arrays: Vec<LocalConstArray>,
+    param_cache: FxHashMap<String, ConstBits>,
+    local_params: FxHashMap<String, i64>,
+    local_wide_params: FxHashMap<String, ConstBits>,
+    local_string_params: FxHashMap<String, String>,
     return_name: String,
     return_val: Option<ConstBits>,
     steps: usize,
@@ -722,6 +1143,25 @@ struct ConstEvalFrame {
 
 impl ConstEvalFrame {
     const MAX_STEPS: usize = 500_000;
+
+    #[inline(always)]
+    fn insert_array(&mut self, name: String, arr: LocalConstArray) {
+        if let Some(&idx) = self.array_index.get(&name) {
+            self.arrays[idx] = arr;
+        } else {
+            let idx = self.arrays.len();
+            self.arrays.push(arr);
+            self.array_index.insert(name, idx);
+        }
+    }
+
+    #[inline(always)]
+    fn find_array(&self, name: &str) -> Option<usize> {
+        if self.arrays.is_empty() {
+            return None;
+        }
+        self.array_index.get(name).copied()
+    }
 }
 
 #[derive(Clone)]
@@ -741,13 +1181,13 @@ struct ArrayDimInfo {
 
 #[derive(Clone, Default)]
 struct ScopeContext {
-    params: HashMap<String, i64>,
-    wide_params: HashMap<String, ConstBits>,
-    string_params: HashMap<String, String>,
+    params: FxHashMap<String, i64>,
+    wide_params: FxHashMap<String, ConstBits>,
+    string_params: FxHashMap<String, String>,
     decls: HashMap<String, UhdmNodeId>,
     typedefs: HashMap<String, UhdmNodeId>,
     var_typespecs: HashMap<String, UhdmNodeId>,
-    enum_consts: HashMap<String, i64>,
+    enum_consts: FxHashMap<String, i64>,
     struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     array_dims: HashMap<String, ArrayDimInfo>,
     parent: Option<Box<ScopeContext>>,
@@ -762,18 +1202,24 @@ impl ScopeContext {
     }
 
     fn lookup_param(&self, name: &str) -> Option<i64> {
-        if let Some(&v) = self.params.get(name) {
-            return Some(v);
+        if !self.params.is_empty() {
+            if let Some(&v) = self.params.get(name) {
+                return Some(v);
+            }
         }
-        if let Some(&v) = self.enum_consts.get(name) {
-            return Some(v);
+        if !self.enum_consts.is_empty() {
+            if let Some(&v) = self.enum_consts.get(name) {
+                return Some(v);
+            }
         }
         self.parent.as_deref().and_then(|p| p.lookup_param(name))
     }
 
     fn lookup_wide_param(&self, name: &str) -> Option<ConstBits> {
-        if let Some(v) = self.wide_params.get(name) {
-            return Some(v.clone());
+        if !self.wide_params.is_empty() {
+            if let Some(&v) = self.wide_params.get(name) {
+                return Some(v);
+            }
         }
         self.parent
             .as_deref()
@@ -840,16 +1286,16 @@ struct ElaboratorImpl<'a> {
     modules: BTreeMap<String, ModuleDef<'a>>,
     module_order: Vec<String>,
     packages: BTreeMap<String, ModuleDef<'a>>,
-    pkg_params: HashMap<String, HashMap<String, i64>>,
+    pkg_params: HashMap<String, FxHashMap<String, i64>>,
     pkg_typedefs: HashMap<String, HashMap<String, UhdmNodeId>>,
-    pkg_enum_consts: HashMap<String, HashMap<String, i64>>,
+    pkg_enum_consts: HashMap<String, FxHashMap<String, i64>>,
     pkg_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     pkg_func_decls: HashMap<String, HashMap<String, &'a FunctionDeclarationSyntax>>,
     mod_func_decls: HashMap<UhdmNodeId, HashMap<String, &'a FunctionDeclarationSyntax>>,
     packed_dims_by_ts: HashMap<UhdmNodeId, Vec<(i64, i64)>>,
     port_defaults: HashMap<UhdmNodeId, (&'a SyntaxNode, &'a SourceManager)>,
     top_typedefs: HashMap<String, UhdmNodeId>,
-    top_enum_consts: HashMap<String, i64>,
+    top_enum_consts: FxHashMap<String, i64>,
     top_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     instantiated_defs: HashSet<String>,
     bind_entries: Vec<BindEntry<'a>>,
@@ -879,7 +1325,7 @@ impl<'a> ElaboratorImpl<'a> {
             packed_dims_by_ts: HashMap::new(),
             port_defaults: HashMap::new(),
             top_typedefs: HashMap::new(),
-            top_enum_consts: HashMap::new(),
+            top_enum_consts: FxHashMap::default(),
             top_struct_members: HashMap::new(),
             instantiated_defs: HashSet::new(),
             bind_entries: Vec::new(),
@@ -1061,8 +1507,10 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxNode::IdentifierName(id) => {
                 let nm = id.identifier.value_text();
                 if let Some(fr) = frame {
-                    if let Some(v) = fr.local_string_params.get(nm) {
-                        return Some(v.clone());
+                    if !fr.local_string_params.is_empty() {
+                        if let Some(v) = fr.local_string_params.get(nm) {
+                            return Some(v.clone());
+                        }
                     }
                 }
                 scope.lookup_string_param(nm)
@@ -1135,19 +1583,17 @@ impl<'a> ElaboratorImpl<'a> {
                 }
             } else if radix == 8 {
                 acc = acc.shl(3);
-                acc.words_mut()[0] |= d as u64;
-                acc.mask_top();
+                acc.or_low_bits(d as u64);
             } else if radix == 16 {
                 acc = acc.shl(4);
-                acc.words_mut()[0] |= d as u64;
-                acc.mask_top();
+                acc.or_low_bits(d as u64);
             } else {
                 acc = acc.mul(&radix_bits);
                 let db = ConstBits::from_u64(d as u64, width, false);
                 acc = acc.add(&db);
             }
         }
-        acc.is_signed = is_signed;
+        acc.set_signed(is_signed);
         acc.mask_top();
         Some(acc)
     }
@@ -1626,7 +2072,7 @@ impl<'a> ElaboratorImpl<'a> {
         &mut self,
         expr: &SyntaxNode,
         scope: &ScopeContext,
-        frame: Option<&mut ConstEvalFrame>,
+        mut frame: Option<&mut ConstEvalFrame>,
         depth: usize,
     ) -> Option<ConstBits> {
         if let Some(fr) = frame.as_deref() {
@@ -1640,10 +2086,18 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::LiteralExpression(lit) => match lit.kind {
                 SyntaxKind::IntegerLiteralExpression => {
+                    let raw = lit.literal.raw_text();
+                    let bytes = raw.as_bytes();
+                    if bytes.len() == 1 {
+                        let d = bytes[0].wrapping_sub(b'0');
+                        if d <= 9 {
+                            return Some(ConstBits::from_i64(d as i64, 32, true));
+                        }
+                    }
                     let v = if let Some(u) = lit.literal.int_value().and_then(|iv| iv.as_u64()) {
                         u as i64
                     } else {
-                        Self::parse_int_text(lit.literal.raw_text())?
+                        Self::parse_int_text(raw)?
                     };
                     Some(ConstBits::from_i64(v, 32, true))
                 }
@@ -1657,16 +2111,33 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxNode::IntegerVectorExpression(vec) => Self::parse_vector_literal_bits(vec),
             SyntaxNode::IdentifierName(id) => {
                 let nm = id.identifier.value_text();
-                if let Some(fr) = frame.as_deref() {
-                    if let Some(v) = fr.scalars.get(nm) {
-                        return Some(v.clone());
+                if let Some(fr) = frame.as_deref_mut() {
+                    if let Some(&v) = fr.scalars.get(nm) {
+                        return Some(v);
                     }
-                    if let Some(v) = fr.local_wide_params.get(nm) {
-                        return Some(v.clone());
+                    if let Some(&v) = fr.param_cache.get(nm) {
+                        return Some(v);
                     }
-                    if let Some(&pv) = fr.local_params.get(nm) {
-                        return Some(ConstBits::from_i64(pv, 32, true));
+                    if !fr.local_wide_params.is_empty() {
+                        if let Some(&v) = fr.local_wide_params.get(nm) {
+                            return Some(v);
+                        }
                     }
+                    if !fr.local_params.is_empty() {
+                        if let Some(&pv) = fr.local_params.get(nm) {
+                            return Some(ConstBits::from_i64(pv, 32, true));
+                        }
+                    }
+                    if let Some(wb) = scope.lookup_wide_param(nm) {
+                        fr.param_cache.insert(nm.to_string(), wb);
+                        return Some(wb);
+                    }
+                    if let Some(pv) = scope.lookup_param(nm) {
+                        let cb = ConstBits::from_i64(pv, 32, true);
+                        fr.param_cache.insert(nm.to_string(), cb);
+                        return Some(cb);
+                    }
+                    return None;
                 }
                 if let Some(wb) = scope.lookup_wide_param(nm) {
                     return Some(wb);
@@ -1701,6 +2172,27 @@ impl<'a> ElaboratorImpl<'a> {
                 None
             }
             SyntaxNode::IdentifierSelectName(isn) => {
+                if isn.selectors.len() == 1 {
+                    if let Some(s0) = isn.selectors.iter().next() {
+                        if let Some(SyntaxNode::BitSelect(bs)) = s0.selector.as_deref() {
+                            let bname = isn.identifier.value_text();
+                            let arr_id = frame
+                                .as_deref()
+                                .and_then(|fr| fr.find_array(bname))
+                                .filter(|&ai| frame.as_deref().unwrap().arrays[ai].dims.len() == 1);
+                            if let Some(ai) = arr_id {
+                                let idx = self
+                                    .eval_const_bits(&bs.expr, scope, frame.as_deref_mut(), depth)?
+                                    .to_i64();
+                                let arr = &frame.as_deref()?.arrays[ai];
+                                return Some(match arr.flat_index_1d(idx) {
+                                    Some(fi) => arr.elems[fi],
+                                    None => ConstBits::zero(arr.elem_width, arr.elem_signed),
+                                });
+                            }
+                        }
+                    }
+                }
                 let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
                 let mut n = 0usize;
                 let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
@@ -1743,7 +2235,28 @@ impl<'a> ElaboratorImpl<'a> {
                     )
                 }
             }
-            SyntaxNode::ElementSelectExpression(_) => {
+            SyntaxNode::ElementSelectExpression(es0) => {
+                if let (
+                    SyntaxNode::IdentifierName(id0),
+                    Some(SyntaxNode::BitSelect(bs0)),
+                ) = (es0.left.as_ref(), es0.select.selector.as_deref())
+                {
+                    let bname = id0.identifier.value_text();
+                    let arr_id = frame
+                        .as_deref()
+                        .and_then(|fr| fr.find_array(bname))
+                        .filter(|&ai| frame.as_deref().unwrap().arrays[ai].dims.len() == 1);
+                    if let Some(ai) = arr_id {
+                        let idx = self
+                            .eval_const_bits(&bs0.expr, scope, frame.as_deref_mut(), depth)?
+                            .to_i64();
+                        let arr = &frame.as_deref()?.arrays[ai];
+                        return Some(match arr.flat_index_1d(idx) {
+                            Some(fi) => arr.elems[fi],
+                            None => ConstBits::zero(arr.elem_width, arr.elem_signed),
+                        });
+                    }
+                }
                 let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
                 let mut n = 0usize;
                 let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
@@ -1837,7 +2350,7 @@ impl<'a> ElaboratorImpl<'a> {
                 )?;
                 let mut parts = Vec::with_capacity(cnt as usize);
                 for _ in 0..cnt {
-                    parts.push(inner.clone());
+                    parts.push(inner);
                 }
                 Some(ConstBits::concat(&parts))
             }
@@ -1879,18 +2392,27 @@ impl<'a> ElaboratorImpl<'a> {
                         | SyntaxKind::InequalityExpression
                         | SyntaxKind::CaseInequalityExpression
                 ) {
-                    if let (Some(ls), Some(rs)) = (
-                        self.eval_const_string_with_frame(&b.left, scope, frame.as_deref()),
-                        self.eval_const_string_with_frame(&b.right, scope, frame.as_deref()),
-                    ) {
-                        let eq = ls == rs;
-                        let v = match b.kind {
-                            SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression => {
-                                u64::from(eq)
-                            }
-                            _ => u64::from(!eq),
-                        };
-                        return Some(ConstBits::from_u64(v, 1, false));
+                    let could_be_str = !matches!(
+                        b.right.as_ref(),
+                        SyntaxNode::LiteralExpression(l) if l.kind == SyntaxKind::IntegerLiteralExpression
+                    ) && !matches!(
+                        b.left.as_ref(),
+                        SyntaxNode::LiteralExpression(l) if l.kind == SyntaxKind::IntegerLiteralExpression
+                    );
+                    if could_be_str {
+                        if let (Some(ls), Some(rs)) = (
+                            self.eval_const_string_with_frame(&b.left, scope, frame.as_deref()),
+                            self.eval_const_string_with_frame(&b.right, scope, frame.as_deref()),
+                        ) {
+                            let eq = ls == rs;
+                            let v = match b.kind {
+                                SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression => {
+                                    u64::from(eq)
+                                }
+                                _ => u64::from(!eq),
+                            };
+                            return Some(ConstBits::from_u64(v, 1, false));
+                        }
                     }
                 }
                 let mut f = frame;
@@ -1907,8 +2429,8 @@ impl<'a> ElaboratorImpl<'a> {
                     SyntaxKind::SubtractExpression => Some(lv.sub(&rv)),
                     SyntaxKind::MultiplyExpression => Some(lv.mul(&rv)),
                     SyntaxKind::DivideExpression => {
-                        let w = lv.width.max(rv.width);
-                        let sg = lv.is_signed && rv.is_signed;
+                        let w = lv.width().max(rv.width());
+                        let sg = lv.is_signed() && rv.is_signed();
                         if sg {
                             Self::safe_sdiv(lv.to_i64(), rv.to_i64())
                                 .map(|q| ConstBits::from_i64(q, w, true))
@@ -1918,8 +2440,8 @@ impl<'a> ElaboratorImpl<'a> {
                         }
                     }
                     SyntaxKind::ModExpression => {
-                        let w = lv.width.max(rv.width);
-                        let sg = lv.is_signed && rv.is_signed;
+                        let w = lv.width().max(rv.width());
+                        let sg = lv.is_signed() && rv.is_signed();
                         if sg {
                             Self::safe_smod(lv.to_i64(), rv.to_i64())
                                 .map(|rem| ConstBits::from_i64(rem, w, true))
@@ -1930,7 +2452,7 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                     SyntaxKind::PowerExpression => {
                         let p = Self::eval_power(lv.to_i64(), rv.to_i64())?;
-                        Some(ConstBits::from_i64(p, lv.width, lv.is_signed))
+                        Some(ConstBits::from_i64(p, lv.width(), lv.is_signed()))
                     }
                     SyntaxKind::BinaryAndExpression => Some(lv.bit_and(&rv)),
                     SyntaxKind::BinaryOrExpression => Some(lv.bit_or(&rv)),
@@ -1995,14 +2517,14 @@ impl<'a> ElaboratorImpl<'a> {
                 let inner = self.eval_const_bits(&ce.right.expression, scope, f.as_deref_mut(), depth)?;
                 if let Some(w) = self.eval_const(&ce.left, scope) {
                     if w > 0 {
-                        return Some(inner.resize(w as u32, inner.is_signed));
+                        return Some(inner.resize(w as u32, inner.is_signed()));
                     }
                 }
                 Some(inner)
             }
             SyntaxNode::SignedCastExpression(sce) => {
                 let mut inner = self.eval_const_bits(&sce.inner.expression, scope, frame, depth)?;
-                inner.is_signed = sce.signing.kind == TokenKind::SignedKeyword;
+                inner.set_signed(sce.signing.kind == TokenKind::SignedKeyword);
                 Some(inner)
             }
             SyntaxNode::InvocationExpression(inv) => {
@@ -2023,7 +2545,7 @@ impl<'a> ElaboratorImpl<'a> {
                     if callee == "$signed" || callee == "$unsigned" {
                         let inner = inner0?;
                         let mut v = self.eval_const_bits(inner, scope, frame, depth)?;
-                        v.is_signed = callee == "$signed";
+                        v.set_signed(callee == "$signed");
                         return Some(v);
                     }
                     if callee == "$clog2" {
@@ -2068,11 +2590,10 @@ impl<'a> ElaboratorImpl<'a> {
     ) -> Option<ConstBits> {
         let mut sel_idx = 0usize;
         let mut cur_val: ConstBits = if !base_name.is_empty() {
-            let arr_dims = frame
+            let arr_info = frame
                 .as_deref()
-                .and_then(|fr| fr.arrays.get(base_name))
-                .map(|a| a.dims.len());
-            if let Some(ndims) = arr_dims {
+                .and_then(|fr| fr.find_array(base_name).map(|ai| (ai, fr.arrays[ai].dims.len())));
+            if let Some((ai, ndims)) = arr_info {
                 if sels.len() < ndims {
                     return None;
                 }
@@ -2097,17 +2618,17 @@ impl<'a> ElaboratorImpl<'a> {
                     None => &idx_stk[..ndims],
                 };
                 let fr = frame.as_deref()?;
-                let arr = fr.arrays.get(base_name)?;
+                let arr = &fr.arrays[ai];
                 let fi = arr.flat_index(idx_slice)?;
                 sel_idx = ndims;
-                arr.elems[fi].clone()
-            } else if let Some(v) = frame.as_deref().and_then(|fr| fr.scalars.get(base_name)) {
-                v.clone()
-            } else if let Some(v) = frame
+                arr.elems[fi]
+            } else if let Some(&v) = frame.as_deref().and_then(|fr| fr.scalars.get(base_name)) {
+                v
+            } else if let Some(&v) = frame
                 .as_deref()
                 .and_then(|fr| fr.local_wide_params.get(base_name))
             {
-                v.clone()
+                v
             } else if let Some(&pv) = frame
                 .as_deref()
                 .and_then(|fr| fr.local_params.get(base_name))
@@ -2132,7 +2653,7 @@ impl<'a> ElaboratorImpl<'a> {
                     let idx = self
                         .eval_const_bits(&bs.expr, scope, frame.as_deref_mut(), depth)?
                         .to_i64();
-                    let bit = if idx >= 0 && (idx as u32) < cur_val.width {
+                    let bit = if idx >= 0 && (idx as u32) < cur_val.width() {
                         cur_val.get_bit(idx as u32)
                     } else {
                         false
@@ -2246,11 +2767,13 @@ impl<'a> ElaboratorImpl<'a> {
         let (ret_w, ret_signed) = self.resolve_type_width_const(&fd.prototype.return_type, outer_scope);
 
         let mut frame = ConstEvalFrame {
-            scalars: HashMap::new(),
-            arrays: HashMap::new(),
-            local_params: HashMap::new(),
-            local_wide_params: HashMap::new(),
-            local_string_params: HashMap::new(),
+            scalars: FxHashMap::default(),
+            array_index: FxHashMap::default(),
+            arrays: Vec::new(),
+            param_cache: FxHashMap::default(),
+            local_params: FxHashMap::default(),
+            local_wide_params: FxHashMap::default(),
+            local_string_params: FxHashMap::default(),
             return_name: fname.clone(),
             return_val: None,
             steps: 0,
@@ -2387,9 +2910,7 @@ impl<'a> ElaboratorImpl<'a> {
                         for dim in d.dimensions.iter() {
                             dims.push(self.eval_dim_range(dim, fscope));
                         }
-                        frame
-                            .arrays
-                            .insert(nm, LocalConstArray::new(ew, es, dims));
+                        frame.insert_array(nm, LocalConstArray::new(ew, es, dims));
                     } else {
                         let v = if let Some(init) = &d.initializer {
                             if let Some(iv) = self.eval_const_bits(&init.expr, fscope, Some(frame), depth) {
@@ -2420,6 +2941,7 @@ impl<'a> ElaboratorImpl<'a> {
                             {
                                 frame.local_params.insert(nm.clone(), bv.to_i64());
                                 frame.local_wide_params.insert(nm, bv);
+                                frame.param_cache.clear();
                             }
                         }
                     }
@@ -2635,37 +3157,40 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    #[inline(always)]
     fn apply_compound_op(kind: SyntaxKind, lv: &ConstBits, rv: &ConstBits) -> Option<ConstBits> {
+        let lw = lv.width();
+        let ls = lv.is_signed();
         let nv = match kind {
             SyntaxKind::AssignmentExpression | SyntaxKind::NonblockingAssignmentExpression => {
-                rv.resize(lv.width, lv.is_signed)
+                rv.resize(lw, ls)
             }
-            SyntaxKind::AddAssignmentExpression => lv.add(rv).resize(lv.width, lv.is_signed),
-            SyntaxKind::SubtractAssignmentExpression => lv.sub(rv).resize(lv.width, lv.is_signed),
-            SyntaxKind::MultiplyAssignmentExpression => lv.mul(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::AddAssignmentExpression => lv.add(rv).resize(lw, ls),
+            SyntaxKind::SubtractAssignmentExpression => lv.sub(rv).resize(lw, ls),
+            SyntaxKind::MultiplyAssignmentExpression => lv.mul(rv).resize(lw, ls),
             SyntaxKind::DivideAssignmentExpression => {
-                if lv.is_signed && rv.is_signed {
+                if ls && rv.is_signed() {
                     let q = Self::safe_sdiv(lv.to_i64(), rv.to_i64()).unwrap_or(0);
-                    ConstBits::from_i64(q, lv.width, true)
+                    ConstBits::from_i64(q, lw, true)
                 } else {
                     let ud = rv.to_u64();
                     let q = if ud != 0 { lv.to_u64() / ud } else { 0 };
-                    ConstBits::from_u64(q, lv.width, lv.is_signed)
+                    ConstBits::from_u64(q, lw, ls)
                 }
             }
             SyntaxKind::ModAssignmentExpression => {
-                if lv.is_signed && rv.is_signed {
+                if ls && rv.is_signed() {
                     let rem = Self::safe_smod(lv.to_i64(), rv.to_i64()).unwrap_or(0);
-                    ConstBits::from_i64(rem, lv.width, true)
+                    ConstBits::from_i64(rem, lw, true)
                 } else {
                     let ud = rv.to_u64();
                     let rem = if ud != 0 { lv.to_u64() % ud } else { 0 };
-                    ConstBits::from_u64(rem, lv.width, lv.is_signed)
+                    ConstBits::from_u64(rem, lw, ls)
                 }
             }
-            SyntaxKind::AndAssignmentExpression => lv.bit_and(rv).resize(lv.width, lv.is_signed),
-            SyntaxKind::OrAssignmentExpression => lv.bit_or(rv).resize(lv.width, lv.is_signed),
-            SyntaxKind::XorAssignmentExpression => lv.bit_xor(rv).resize(lv.width, lv.is_signed),
+            SyntaxKind::AndAssignmentExpression => lv.bit_and(rv).resize(lw, ls),
+            SyntaxKind::OrAssignmentExpression => lv.bit_or(rv).resize(lw, ls),
+            SyntaxKind::XorAssignmentExpression => lv.bit_xor(rv).resize(lw, ls),
             SyntaxKind::LogicalLeftShiftAssignmentExpression
             | SyntaxKind::ArithmeticLeftShiftAssignmentExpression => {
                 lv.shl(rv.to_u64().min(65536) as u32)
@@ -2694,7 +3219,7 @@ impl<'a> ElaboratorImpl<'a> {
                     let nm = id.identifier.value_text();
                     let one = ConstBits::from_u64(1, 32, true);
                     if let Some(slot) = frame.scalars.get_mut(nm) {
-                        let o = ConstBits::from_u64(1, slot.width, slot.is_signed);
+                        let o = ConstBits::from_u64(1, slot.width(), slot.is_signed());
                         *slot = if pu.kind == SyntaxKind::PostincrementExpression {
                             slot.add(&o)
                         } else {
@@ -2722,7 +3247,7 @@ impl<'a> ElaboratorImpl<'a> {
                     let nm = id.identifier.value_text();
                     let one = ConstBits::from_u64(1, 32, true);
                     if let Some(slot) = frame.scalars.get_mut(nm) {
-                        let o = ConstBits::from_u64(1, slot.width, slot.is_signed);
+                        let o = ConstBits::from_u64(1, slot.width(), slot.is_signed());
                         *slot = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
                             slot.add(&o)
                         } else {
@@ -2763,6 +3288,39 @@ impl<'a> ElaboratorImpl<'a> {
                         }
                     }
                     SyntaxNode::IdentifierSelectName(isn) => {
+                        if isn.selectors.len() == 1 {
+                            if let Some(s0) = isn.selectors.iter().next() {
+                                if let Some(SyntaxNode::BitSelect(bs0)) = s0.selector.as_deref() {
+                                    let bname = isn.identifier.value_text();
+                                    if let Some(ai) = frame
+                                        .find_array(bname)
+                                        .filter(|&ai| frame.arrays[ai].dims.len() == 1)
+                                    {
+                                        let Some(iv) = self.eval_const_bits(
+                                            &bs0.expr,
+                                            fscope,
+                                            Some(frame),
+                                            depth,
+                                        ) else {
+                                            frame.aborted = true;
+                                            return;
+                                        };
+                                        let arr = &mut frame.arrays[ai];
+                                        if let Some(fi) = arr.flat_index_1d(iv.to_i64()) {
+                                            let elem = &mut arr.elems[fi];
+                                            if let Some(nv) =
+                                                Self::apply_compound_op(bin.kind, elem, &rv)
+                                            {
+                                                *elem = nv;
+                                            } else {
+                                                frame.aborted = true;
+                                            }
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                         let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
                         let mut n = 0usize;
                         let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
@@ -2809,7 +3367,35 @@ impl<'a> ElaboratorImpl<'a> {
                             frame.aborted = true;
                         }
                     }
-                    SyntaxNode::ElementSelectExpression(_) => {
+                    SyntaxNode::ElementSelectExpression(es0) => {
+                        if let (
+                            SyntaxNode::IdentifierName(id0),
+                            Some(SyntaxNode::BitSelect(bs0)),
+                        ) = (es0.left.as_ref(), es0.select.selector.as_deref())
+                        {
+                            let bname = id0.identifier.value_text();
+                            if let Some(ai) = frame
+                                .find_array(bname)
+                                .filter(|&ai| frame.arrays[ai].dims.len() == 1)
+                            {
+                                let Some(iv) =
+                                    self.eval_const_bits(&bs0.expr, fscope, Some(frame), depth)
+                                else {
+                                    frame.aborted = true;
+                                    return;
+                                };
+                                let arr = &mut frame.arrays[ai];
+                                if let Some(fi) = arr.flat_index_1d(iv.to_i64()) {
+                                    let elem = &mut arr.elems[fi];
+                                    if let Some(nv) = Self::apply_compound_op(bin.kind, elem, &rv) {
+                                        *elem = nv;
+                                    } else {
+                                        frame.aborted = true;
+                                    }
+                                }
+                                return;
+                            }
+                        }
                         let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
                         let mut n = 0usize;
                         let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
@@ -2884,7 +3470,8 @@ impl<'a> ElaboratorImpl<'a> {
         frame: &mut ConstEvalFrame,
         depth: usize,
     ) {
-        if let Some(ndims) = frame.arrays.get(base_name).map(|a| a.dims.len()) {
+        if let Some(ai) = frame.find_array(base_name) {
+            let ndims = frame.arrays[ai].dims.len();
             if sels.len() < ndims {
                 frame.aborted = true;
                 return;
@@ -2910,15 +3497,11 @@ impl<'a> ElaboratorImpl<'a> {
                 Some(v) => v,
                 None => &idx_stk[..ndims],
             };
-            let fi = frame
-                .arrays
-                .get(base_name)
-                .and_then(|a| a.flat_index(idx_slice));
-            let Some(fi) = fi else {
+            let Some(fi) = frame.arrays[ai].flat_index(idx_slice) else {
                 return;
             };
             if sels.len() == ndims {
-                let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
+                let elem = &mut frame.arrays[ai].elems[fi];
                 if let Some(nv) = Self::apply_compound_op(op_kind, elem, rv) {
                     *elem = nv;
                 } else {
@@ -2939,8 +3522,8 @@ impl<'a> ElaboratorImpl<'a> {
                             return;
                         };
                         let bi = bidx.to_i64();
-                        let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
-                        if bi >= 0 && (bi as u32) < elem.width {
+                        let elem = &mut frame.arrays[ai].elems[fi];
+                        if bi >= 0 && (bi as u32) < elem.width() {
                             let cur_b = ConstBits::from_u64(u64::from(elem.get_bit(bi as u32)), 1, false);
                             if let Some(nv) = Self::apply_compound_op(op_kind, &cur_b, rv) {
                                 elem.set_bit(bi as u32, nv.get_bit(0));
@@ -2962,7 +3545,7 @@ impl<'a> ElaboratorImpl<'a> {
                             SyntaxKind::AscendingRangeSelect => (l + r - 1, l),
                             _ => (l, l - r + 1),
                         };
-                        let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
+                        let elem = &mut frame.arrays[ai].elems[fi];
                         let cur_s = elem.slice(hi, lo);
                         if let Some(nv) = Self::apply_compound_op(op_kind, &cur_s, rv) {
                             elem.set_slice(hi, lo, &nv);
@@ -2990,7 +3573,7 @@ impl<'a> ElaboratorImpl<'a> {
                     };
                     let bi = bidx.to_i64();
                     let target = frame.scalars.get_mut(base_name).unwrap();
-                    if bi >= 0 && (bi as u32) < target.width {
+                    if bi >= 0 && (bi as u32) < target.width() {
                         let cur_b =
                             ConstBits::from_u64(u64::from(target.get_bit(bi as u32)), 1, false);
                         if let Some(nv) = Self::apply_compound_op(op_kind, &cur_b, rv) {
@@ -3148,8 +3731,9 @@ impl<'a> ElaboratorImpl<'a> {
     fn make_bits_const(&mut self, bits: &ConstBits) -> UhdmNodeId {
         let c = self.db.create(UhdmObjectType::Constant);
         let n = self.db.node_mut(c);
-        n.set_int("VpiSize", bits.width as i64);
-        if bits.width <= 32 && bits.is_signed {
+        let w = bits.width();
+        n.set_int("VpiSize", w as i64);
+        if w <= 32 && bits.is_signed() {
             let v = bits.to_i64();
             n.set_int("VpiConstType", VPI_INT_CONST as i64);
             n.set_string("VpiValue", format!("INT:{v}"));
@@ -3158,7 +3742,7 @@ impl<'a> ElaboratorImpl<'a> {
             let hex = bits.to_hex_string();
             n.set_int("VpiConstType", VPI_HEX_CONST as i64);
             n.set_string("VpiValue", format!("HEX:{hex}"));
-            n.set_string("VpiDecompile", format!("{}'h{hex}", bits.width));
+            n.set_string("VpiDecompile", format!("{w}'h{hex}"));
         }
         c
     }
@@ -4694,7 +5278,11 @@ impl<'a> ElaboratorImpl<'a> {
     ) {
         scope.params.insert(name.to_string(), val);
         if let Some(wb) = wide_val {
-            scope.wide_params.insert(name.to_string(), wb.clone());
+            scope.wide_params.insert(name.to_string(), *wb);
+        } else {
+            scope
+                .wide_params
+                .insert(name.to_string(), ConstBits::from_i64(val, 32, true));
         }
         let p = self.db.create(UhdmObjectType::Parameter);
         self.db.node_mut(p).parent = Some(parent);
@@ -4703,8 +5291,8 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(int_ts).parent = Some(p);
         self.db.node_mut(int_ts).set_bool("VpiSigned", true);
         let (rhs, psize) = if let Some(wb) = wide_val {
-            if wb.width > 32 {
-                (self.make_bits_const(wb), wb.width as i64)
+            if wb.width() > 32 {
+                (self.make_bits_const(wb), wb.width() as i64)
             } else {
                 (self.make_int_const(val, 32), 32)
             }
