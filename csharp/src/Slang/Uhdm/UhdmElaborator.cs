@@ -33,11 +33,25 @@ public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<stri
 /// </summary>
 public sealed class UhdmElaborator
 {
+    [ThreadStatic]
+    private static List<ulong[]>? t_widePool;
+
     public static ElaborationResult Elaborate(SyntaxTree tree, ElaborationOptions? options = null) =>
         Elaborate([tree], options);
 
-    public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
-        new Impl(trees, options ?? new ElaborationOptions()).Run();
+    public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null)
+    {
+        var prevPool = t_widePool;
+        t_widePool = [with(capacity: 64)];
+        try
+        {
+            return new Impl(trees, options ?? new ElaborationOptions()).Run();
+        }
+        finally
+        {
+            t_widePool = prevPool;
+        }
+    }
 
     private struct TypeInfo
     {
@@ -58,28 +72,53 @@ public sealed class UhdmElaborator
     private readonly record struct ArrayDim(long Left, long Right, long Low, long Length, long Stride);
     private readonly record struct ArrayDimInfo(ArrayDim[] Dims, long TotalDepth);
 
-    [InlineArray(4)]
-    private struct InlineWords4
-    {
-        private ulong _element0;
-    }
-
     [InlineArray(8)]
     private struct InlineSelects8
     {
         private ElementSelectSyntax? _element0;
     }
 
+    /// <summary>
+    /// 16-byte, zero-GC-reference arbitrary-width bit vector.
+    /// Values up to 64 bits live completely inline in <see cref="Lo"/> (fits in 2 CPU registers,
+    /// zero GC write barriers, zero stack zero-init overhead). Values &gt; 64 bits store an
+    /// immutable/copy-on-write <c>ulong[]</c> in the thread-local pool indexed by <see cref="_wideIdx"/>.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
     private struct ConstBits
     {
-        public uint Width;
-        public bool IsSigned;
-        public uint Nw;
-        private InlineWords4 _inline;
-        public ulong[]? Big;
+        public ulong Lo;
+        private uint _widthSign;
+        private int _wideIdx; // 0 = inline (<= 64 bits), > 0 = 1-based index into t_widePool
+
+        private const uint SignMask = 0x8000_0000u;
+        private const uint WidthMask = 0x7FFF_FFFFu;
+
+        public readonly uint Width
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => _widthSign & WidthMask;
+        }
+
+        public bool IsSigned
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            readonly get => (_widthSign & SignMask) != 0;
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set => _widthSign = value ? (_widthSign | SignMask) : (_widthSign & WidthMask);
+        }
+
+        public readonly uint Nw
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => NumWords(Width);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static uint NumWords(uint w) => w == 0 ? 0 : (w + 63) >> 6;
+        private static uint PackWS(uint w, bool s) => (w & WidthMask) | (s ? SignMask : 0u);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint NumWords(uint w) => w == 0 ? 0u : (w + 63u) >> 6;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ulong TopMask(uint w)
@@ -88,139 +127,154 @@ public sealed class UhdmElaborator
             return rem == 0 ? ulong.MaxValue : (1UL << (int)rem) - 1UL;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private readonly ulong GetWord(uint i) => Nw <= 4 ? _inline[(int)i] : Big![i];
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void SetWord(uint i, ulong v)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int AllocWide(ulong[] words)
         {
-            if (Nw <= 4) _inline[(int)i] = v;
-            else Big![i] = v;
+            var pool = t_widePool ??= [with(capacity: 64)];
+            pool.Add(words);
+            return pool.Count;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void AllocWords(uint count, ulong fill)
+        private readonly ulong[] GetWide() => t_widePool![_wideIdx - 1];
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ConstBits FromWords(ulong[] words, uint w, bool s)
         {
-            Nw = count;
-            if (Nw <= 4)
-            {
-                Big = null;
-                _inline[0] = Nw > 0 ? fill : 0;
-                _inline[1] = Nw > 1 ? fill : 0;
-                _inline[2] = Nw > 2 ? fill : 0;
-                _inline[3] = Nw > 3 ? fill : 0;
-            }
-            else
-            {
-                Big = new ulong[Nw];
-                if (fill != 0) Array.Fill(Big, fill);
-            }
+            uint rem = w & 63u;
+            if (rem != 0 && words.Length > 0) words[^1] &= (1UL << (int)rem) - 1UL;
+            if (words.Length <= 1)
+                return new ConstBits { Lo = words.Length == 1 ? words[0] : 0UL, _widthSign = PackWS(w, s), _wideIdx = 0 };
+            return new ConstBits { Lo = words[0], _widthSign = PackWS(w, s), _wideIdx = AllocWide(words) };
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private readonly ulong GetWord(uint i)
+        {
+            if (i == 0) return Lo;
+            if (_wideIdx == 0) return 0UL;
+            var w = GetWide();
+            return i < (uint)w.Length ? w[i] : 0UL;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void MaskTop()
         {
-            uint need = NumWords(Width);
-            if (need != Nw)
+            uint w = Width;
+            if (w == 0) { Lo = 0UL; _wideIdx = 0; return; }
+            if (_wideIdx == 0)
             {
-                ulong[]? oldBig = Big;
-                InlineWords4 oldInline = _inline;
-                uint oldNw = Nw;
-                AllocWords(need, 0);
-                uint cp = Math.Min(oldNw, need);
-                for (uint i = 0; i < cp; i++)
-                    SetWord(i, oldNw <= 4 ? oldInline[(int)i] : oldBig![i]);
+                Lo &= TopMask(w);
+                return;
             }
-            if (Nw > 0)
-            {
-                uint rem = Width & 63u;
-                if (rem != 0) SetWord(Nw - 1, GetWord(Nw - 1) & ((1UL << (int)rem) - 1UL));
-            }
+            MaskTopWide(w);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void MaskTopWide(uint w)
+        {
+            uint need = NumWords(w);
+            var src = GetWide();
+            var dst = new ulong[need];
+            int cp = Math.Min(src.Length, (int)need);
+            Array.Copy(src, dst, cp);
+            uint rem = w & 63u;
+            if (rem != 0 && need > 0) dst[need - 1] &= (1UL << (int)rem) - 1UL;
+            if (need <= 1) { Lo = need == 1 ? dst[0] : 0UL; _wideIdx = 0; }
+            else { Lo = dst[0]; _wideIdx = AllocWide(dst); }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ConstBits Zero(uint w, bool s = false)
         {
-            var r = new ConstBits { Width = w, IsSigned = s, Nw = NumWords(w) };
-            if (r.Nw > 4) r.Big = new ulong[r.Nw];
-            return r;
+            if (w <= 64) return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wideIdx = 0 };
+            return ZeroSlow(w, s);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ConstBits ZeroSlow(uint w, bool s)
+        {
+            var arr = new ulong[NumWords(w)];
+            return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wideIdx = AllocWide(arr) };
         }
 
         public static ConstBits Ones(uint w, bool s = false)
         {
-            var r = new ConstBits { Width = w, IsSigned = s };
-            r.AllocWords(NumWords(w), ulong.MaxValue);
-            r.MaskTop();
-            return r;
+            if (w <= 64)
+                return new ConstBits { Lo = w == 0 ? 0UL : TopMask(w), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            var arr = new ulong[NumWords(w)];
+            Array.Fill(arr, ulong.MaxValue);
+            return FromWords(arr, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ConstBits FromU64(ulong v, uint w = 32, bool s = false)
         {
             if (w <= 64)
-            {
-                var r = new ConstBits { Width = w, IsSigned = s, Nw = w == 0 ? 0u : 1u };
-                if (w > 0) r._inline[0] = v & TopMask(w);
-                return r;
-            }
+                return new ConstBits { Lo = w == 0 ? 0UL : (v & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return FromU64Slow(v, w, s);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ConstBits FromU64Slow(ulong v, uint w, bool s)
         {
-            var wide = Zero(w, s);
-            wide._inline[0] = v;
-            return wide;
+            var arr = new ulong[NumWords(w)];
+            arr[0] = v;
+            return new ConstBits { Lo = v, _widthSign = PackWS(w, s), _wideIdx = AllocWide(arr) };
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ConstBits FromI64(long v, uint w = 32, bool s = true)
         {
             if (w <= 64)
-            {
-                var r = new ConstBits { Width = w, IsSigned = s, Nw = w == 0 ? 0u : 1u };
-                if (w > 0) r._inline[0] = unchecked((ulong)v) & TopMask(w);
-                return r;
-            }
+                return new ConstBits { Lo = w == 0 ? 0UL : (unchecked((ulong)v) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return FromI64Slow(v, w, s);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ConstBits FromI64Slow(long v, uint w, bool s)
         {
-            var r2 = new ConstBits { Width = w, IsSigned = s };
-            r2.AllocWords(NumWords(w), v < 0 ? ulong.MaxValue : 0UL);
-            r2.SetWord(0, unchecked((ulong)v));
-            r2.MaskTop();
-            return r2;
+            var arr = new ulong[NumWords(w)];
+            if (v < 0) Array.Fill(arr, ulong.MaxValue);
+            arr[0] = unchecked((ulong)v);
+            return FromWords(arr, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool GetBit(uint idx)
         {
             if (idx >= Width) return false;
-            if (Nw == 1) return ((_inline[0] >> (int)idx) & 1UL) != 0;
+            if (_wideIdx == 0) return ((Lo >> (int)idx) & 1UL) != 0;
             uint wi = idx >> 6;
-            return wi < Nw && ((GetWord(wi) >> (int)(idx & 63u)) & 1UL) != 0;
+            return ((GetWord(wi) >> (int)(idx & 63u)) & 1UL) != 0;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void SetBit(uint idx, bool val)
         {
             if (idx >= Width) return;
-            if (Nw == 1)
+            if (_wideIdx == 0)
             {
-                if (val) _inline[0] |= 1UL << (int)idx;
-                else _inline[0] &= ~(1UL << (int)idx);
+                if (val) Lo |= 1UL << (int)idx;
+                else Lo &= ~(1UL << (int)idx);
                 return;
             }
+            SetBitWide(idx, val);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SetBitWide(uint idx, bool val)
+        {
+            var src = GetWide();
+            var dst = (ulong[])src.Clone();
             uint wi = idx >> 6;
-            if (wi >= Nw) return;
-            ulong cur = GetWord(wi);
-            if (val) cur |= 1UL << (int)(idx & 63u);
-            else cur &= ~(1UL << (int)(idx & 63u));
-            SetWord(wi, cur);
+            if (wi < (uint)dst.Length)
+            {
+                if (val) dst[wi] |= 1UL << (int)(idx & 63u);
+                else dst[wi] &= ~(1UL << (int)(idx & 63u));
+            }
+            Lo = dst[0];
+            _wideIdx = AllocWide(dst);
         }
 
         public readonly bool SignBit => IsSigned && Width > 0 && GetBit(Width - 1);
@@ -230,26 +284,29 @@ public sealed class UhdmElaborator
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get
             {
-                if (Nw == 1) return _inline[0] != 0;
-                if (Nw <= 4)
-                {
-                    for (int i = 0; i < (int)Nw; i++) if (_inline[i] != 0) return true;
-                    return false;
-                }
-                for (uint i = 0; i < Nw; i++) if (Big![i] != 0) return true;
-                return false;
+                if (_wideIdx == 0) return Lo != 0;
+                return IsNonZeroWide();
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private readonly bool IsNonZeroWide()
+        {
+            var w = GetWide();
+            for (int i = 0; i < w.Length; i++) if (w[i] != 0) return true;
+            return false;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly ulong ToU64() => Nw == 0 ? 0UL : (Nw <= 4 ? _inline[0] : Big![0]);
+        public readonly ulong ToU64() => Lo;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ulong ToExtendedU64()
         {
-            ulong lo = ToU64();
-            if (IsSigned && Width > 0 && Width < 64 && ((lo >> (int)(Width - 1)) & 1UL) != 0)
-                lo |= ulong.MaxValue << (int)Width;
+            ulong lo = Lo;
+            uint w = Width;
+            if (IsSigned && w > 0 && w < 64 && ((lo >> (int)(w - 1)) & 1UL) != 0)
+                lo |= ulong.MaxValue << (int)w;
             return lo;
         }
 
@@ -257,23 +314,14 @@ public sealed class UhdmElaborator
         public readonly long ToI64() => unchecked((long)ToExtendedU64());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly ConstBits Clone()
-        {
-            var r = this;
-            if (Big is not null) r.Big = (ulong[])Big.Clone();
-            return r;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits Resize(uint newW, bool newSigned = false)
         {
-            if (newW == Width && newSigned == IsSigned) return Big is null ? this : Clone();
-            if (newW <= 64 && Nw <= 1)
+            uint targetWS = PackWS(newW, newSigned);
+            if (targetWS == _widthSign) return this;
+            if (newW <= 64 && _wideIdx == 0)
             {
-                ulong v = Nw == 0 ? 0UL : ToExtendedU64();
-                var r1 = new ConstBits { Width = newW, IsSigned = newSigned, Nw = newW == 0 ? 0u : 1u };
-                if (newW > 0) r1._inline[0] = v & TopMask(newW);
-                return r1;
+                ulong v = Width == 0 ? 0UL : ToExtendedU64();
+                return new ConstBits { Lo = newW == 0 ? 0UL : (v & TopMask(newW)), _widthSign = targetWS, _wideIdx = 0 };
             }
             return ResizeSlow(newW, newSigned);
         }
@@ -281,42 +329,87 @@ public sealed class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits ResizeSlow(uint newW, bool newSigned)
         {
-            var r = new ConstBits { Width = newW, IsSigned = newSigned };
             uint need = NumWords(newW);
+            if (need == 0) return new ConstBits { Lo = 0UL, _widthSign = PackWS(0, newSigned), _wideIdx = 0 };
             bool neg = SignBit;
-            r.AllocWords(need, neg ? ulong.MaxValue : 0UL);
-            uint cp = Math.Min(Nw, need);
-            for (uint i = 0; i < cp; i++) r.SetWord(i, GetWord(i));
+            if (need == 1)
+            {
+                ulong v = Lo;
+                if (neg && Width > 0 && Width < 64) v |= ulong.MaxValue << (int)Width;
+                return new ConstBits { Lo = v & TopMask(newW), _widthSign = PackWS(newW, newSigned), _wideIdx = 0 };
+            }
+            var dst = new ulong[need];
+            if (neg) Array.Fill(dst, ulong.MaxValue);
+            uint oldNw = Nw;
+            uint cp = Math.Min(oldNw, need);
+            for (uint i = 0; i < cp; i++) dst[i] = GetWord(i);
             if (neg && Width > 0 && Width < newW)
             {
                 uint topI = (Width - 1) >> 6;
                 uint rem = Width & 63u;
-                if (rem != 0 && topI < need) r.SetWord(topI, r.GetWord(topI) | (ulong.MaxValue << (int)rem));
+                if (rem != 0 && topI < need) dst[topI] |= ulong.MaxValue << (int)rem;
             }
-            r.MaskTop();
-            return r;
+            return FromWords(dst, newW, newSigned);
         }
 
         public readonly ConstBits Slice(uint hi, uint lo)
         {
             if (hi < lo) return Zero(0, false);
             uint sw = hi - lo + 1;
-            if (sw <= 64 && Nw == 1)
+            if (sw <= 64 && _wideIdx == 0)
             {
-                ulong v = lo < 64 ? (_inline[0] >> (int)lo) : 0UL;
+                ulong v = lo < 64 ? (Lo >> (int)lo) : 0UL;
                 return FromU64(v, sw, false);
             }
-            var r = Zero(sw, false);
-            for (uint i = 0; i < sw; i++) if (GetBit(lo + i)) r.SetBit(i, true);
-            return r;
+            if (sw <= 64)
+            {
+                ulong v = 0;
+                for (uint i = 0; i < sw; i++) if (GetBit(lo + i)) v |= 1UL << (int)i;
+                return FromU64(v, sw, false);
+            }
+            var dst = new ulong[NumWords(sw)];
+            for (uint i = 0; i < sw; i++)
+                if (GetBit(lo + i)) dst[i >> 6] |= 1UL << (int)(i & 63u);
+            return FromWords(dst, sw, false);
         }
 
         public void SetSlice(uint hi, uint lo, in ConstBits val)
         {
             if (hi < lo) return;
             uint sw = hi - lo + 1;
-            for (uint i = 0; i < sw; i++) SetBit(lo + i, val.GetBit(i));
-            MaskTop();
+            if (_wideIdx == 0)
+            {
+                uint w = Width;
+                for (uint i = 0; i < sw; i++)
+                {
+                    uint idx = lo + i;
+                    if (idx >= w) break;
+                    if (val.GetBit(i)) Lo |= 1UL << (int)idx;
+                    else Lo &= ~(1UL << (int)idx);
+                }
+                Lo &= TopMask(w);
+                return;
+            }
+            SetSliceWide(hi, lo, sw, in val);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SetSliceWide(uint hi, uint lo, uint sw, in ConstBits val)
+        {
+            uint w = Width;
+            var dst = (ulong[])GetWide().Clone();
+            for (uint i = 0; i < sw; i++)
+            {
+                uint idx = lo + i;
+                if (idx >= w) break;
+                uint wi = idx >> 6;
+                if (val.GetBit(i)) dst[wi] |= 1UL << (int)(idx & 63u);
+                else dst[wi] &= ~(1UL << (int)(idx & 63u));
+            }
+            uint rem = w & 63u;
+            if (rem != 0 && dst.Length > 0) dst[^1] &= (1UL << (int)rem) - 1UL;
+            Lo = dst[0];
+            _wideIdx = AllocWide(dst);
         }
 
         public static ConstBits Concat(ReadOnlySpan<ConstBits> parts)
@@ -327,15 +420,44 @@ public sealed class UhdmElaborator
                 total += parts[i].Width;
                 if (total > 65536) return Zero(0, false);
             }
-            var r = Zero(total, false);
-            uint pos = 0;
+            if (total == 0) return Zero(0, false);
+            if (total <= 64)
+            {
+                ulong acc = 0;
+                int pos = 0;
+                for (int i = parts.Length - 1; i >= 0; i--)
+                {
+                    ref readonly var p = ref parts[i];
+                    if (p.Width > 0)
+                    {
+                        acc |= (p.Lo & TopMask(p.Width)) << pos;
+                        pos += (int)p.Width;
+                    }
+                }
+                return FromU64(acc, total, false);
+            }
+            var dst = new ulong[NumWords(total)];
+            uint bitPos = 0;
             for (int i = parts.Length - 1; i >= 0; i--)
             {
                 ref readonly var p = ref parts[i];
-                for (uint b = 0; b < p.Width; b++) if (p.GetBit(b)) r.SetBit(pos + b, true);
-                pos += p.Width;
+                uint pw = p.Width;
+                if (p._wideIdx == 0 && pw > 0)
+                {
+                    ulong pv = p.Lo & TopMask(pw);
+                    uint wi = bitPos >> 6;
+                    int sh = (int)(bitPos & 63u);
+                    dst[wi] |= pv << sh;
+                    if (sh != 0 && wi + 1 < (uint)dst.Length) dst[wi + 1] |= pv >> (64 - sh);
+                }
+                else
+                {
+                    for (uint b = 0; b < pw; b++)
+                        if (p.GetBit(b)) dst[(bitPos + b) >> 6] |= 1UL << (int)((bitPos + b) & 63u);
+                }
+                bitPos += pw;
             }
-            return r;
+            return FromWords(dst, total, false);
         }
 
         public static ConstBits Replicate(uint count, in ConstBits item)
@@ -344,35 +466,39 @@ public sealed class UhdmElaborator
             ulong total64 = (ulong)count * item.Width;
             if (total64 > 65536) return Zero(0, false);
             uint total = (uint)total64;
-            var r = Zero(total, false);
-            if (!item.IsNonZero) return r;
+            if (!item.IsNonZero) return Zero(total, false);
+            if (total <= 64)
+            {
+                ulong acc = 0;
+                ulong iv = item.Lo & TopMask(item.Width);
+                for (uint c = 0; c < count; c++) acc |= iv << (int)(c * item.Width);
+                return FromU64(acc, total, false);
+            }
+            var dst = new ulong[NumWords(total)];
             for (uint c = 0; c < count; c++)
             {
                 uint baseBit = c * item.Width;
-                for (uint b = 0; b < item.Width; b++) if (item.GetBit(b)) r.SetBit(baseBit + b, true);
+                for (uint b = 0; b < item.Width; b++)
+                    if (item.GetBit(b)) dst[(baseBit + b) >> 6] |= 1UL << (int)((baseBit + b) & 63u);
             }
-            return r;
+            return FromWords(dst, total, false);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits BitNot()
         {
-            if (Nw == 1)
-            {
-                var r1 = this;
-                r1._inline[0] = (~_inline[0]) & TopMask(Width);
-                return r1;
-            }
+            if (_wideIdx == 0)
+                return new ConstBits { Lo = Width == 0 ? 0UL : ((~Lo) & TopMask(Width)), _widthSign = _widthSign, _wideIdx = 0 };
             return BitNotSlow();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits BitNotSlow()
         {
-            var r = Clone();
-            for (uint i = 0; i < r.Nw; i++) r.SetWord(i, ~r.GetWord(i));
-            r.MaskTop();
-            return r;
+            var src = GetWide();
+            var dst = new ulong[src.Length];
+            for (int i = 0; i < src.Length; i++) dst[i] = ~src[i];
+            return FromWords(dst, Width, IsSigned);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -380,8 +506,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() & b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() & b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return BitAndSlow(a, b, w, s);
         }
 
@@ -389,9 +515,10 @@ public sealed class UhdmElaborator
         private static ConstBits BitAndSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
-            for (uint i = 0; i < aa.Nw; i++) aa.SetWord(i, aa.GetWord(i) & bb.GetWord(i));
-            aa.MaskTop();
-            return aa;
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
+            for (uint i = 0; i < nw; i++) dst[i] = aa.GetWord(i) & bb.GetWord(i);
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -399,8 +526,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() | b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() | b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return BitOrSlow(a, b, w, s);
         }
 
@@ -408,9 +535,10 @@ public sealed class UhdmElaborator
         private static ConstBits BitOrSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
-            for (uint i = 0; i < aa.Nw; i++) aa.SetWord(i, aa.GetWord(i) | bb.GetWord(i));
-            aa.MaskTop();
-            return aa;
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
+            for (uint i = 0; i < nw; i++) dst[i] = aa.GetWord(i) | bb.GetWord(i);
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -418,8 +546,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() ^ b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() ^ b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return BitXorSlow(a, b, w, s);
         }
 
@@ -427,19 +555,19 @@ public sealed class UhdmElaborator
         private static ConstBits BitXorSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
-            for (uint i = 0; i < aa.Nw; i++) aa.SetWord(i, aa.GetWord(i) ^ bb.GetWord(i));
-            aa.MaskTop();
-            return aa;
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
+            for (uint i = 0; i < nw; i++) dst[i] = aa.GetWord(i) ^ bb.GetWord(i);
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits Shl(ulong sh)
         {
-            if (Nw == 1)
+            if (_wideIdx == 0)
             {
-                var r1 = new ConstBits { Width = Width, IsSigned = IsSigned, Nw = 1 };
-                if (sh < Width) r1._inline[0] = (_inline[0] << (int)sh) & TopMask(Width);
-                return r1;
+                uint w = Width;
+                return new ConstBits { Lo = sh < w ? ((Lo << (int)sh) & TopMask(w)) : 0UL, _widthSign = _widthSign, _wideIdx = 0 };
             }
             return ShlSlow(sh);
         }
@@ -447,29 +575,29 @@ public sealed class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits ShlSlow(ulong sh)
         {
-            var r = Zero(Width, IsSigned);
-            if (sh >= Width) return r;
+            uint w = Width;
+            if (sh >= w) return Zero(w, IsSigned);
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
             uint wordSh = (uint)(sh >> 6);
             int bitSh = (int)(sh & 63UL);
-            for (uint i = wordSh; i < r.Nw; i++)
+            for (uint i = wordSh; i < nw; i++)
             {
                 ulong v = GetWord(i - wordSh) << bitSh;
                 if (bitSh != 0 && i > wordSh) v |= GetWord(i - wordSh - 1) >> (64 - bitSh);
-                r.SetWord(i, v);
+                dst[i] = v;
             }
-            r.MaskTop();
-            return r;
+            return FromWords(dst, w, IsSigned);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits Shr(ulong sh, bool arith = false)
         {
             bool fill = arith && SignBit;
-            if (Nw == 1 && !fill)
+            if (_wideIdx == 0 && !fill)
             {
-                var r1 = new ConstBits { Width = Width, IsSigned = IsSigned, Nw = 1 };
-                if (sh < Width) r1._inline[0] = _inline[0] >> (int)sh;
-                return r1;
+                uint w = Width;
+                return new ConstBits { Lo = sh < w ? (Lo >> (int)sh) : 0UL, _widthSign = _widthSign, _wideIdx = 0 };
             }
             return ShrSlow(sh, fill);
         }
@@ -477,27 +605,29 @@ public sealed class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits ShrSlow(ulong sh, bool fill)
         {
-            var r = fill ? Ones(Width, IsSigned) : Zero(Width, IsSigned);
-            if (sh >= Width) return r;
+            uint w = Width;
+            if (sh >= w) return fill ? Ones(w, IsSigned) : Zero(w, IsSigned);
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
+            if (fill) Array.Fill(dst, ulong.MaxValue);
             uint wordSh = (uint)(sh >> 6);
             int bitSh = (int)(sh & 63UL);
-            for (uint i = 0; i + wordSh < Nw; i++)
+            for (uint i = 0; i + wordSh < nw; i++)
             {
                 ulong v = GetWord(i + wordSh) >> bitSh;
                 if (bitSh != 0)
                 {
-                    ulong hi = (i + wordSh + 1 < Nw) ? GetWord(i + wordSh + 1) : (fill ? ulong.MaxValue : 0UL);
+                    ulong hi = (i + wordSh + 1 < nw) ? GetWord(i + wordSh + 1) : (fill ? ulong.MaxValue : 0UL);
                     v |= hi << (64 - bitSh);
                 }
-                r.SetWord(i, v);
+                dst[i] = v;
             }
             if (fill)
             {
-                uint topKeep = Width - (uint)sh;
-                for (uint b = topKeep; b < Width; b++) r.SetBit(b, true);
+                uint topKeep = w - (uint)sh;
+                for (uint b = topKeep; b < w; b++) dst[b >> 6] |= 1UL << (int)(b & 63u);
             }
-            r.MaskTop();
-            return r;
+            return FromWords(dst, w, IsSigned);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -505,8 +635,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() + b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() + b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return AddSlow(a, b, w, s);
         }
 
@@ -514,19 +644,20 @@ public sealed class UhdmElaborator
         private static ConstBits AddSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
             ulong carry = 0;
-            for (uint i = 0; i < aa.Nw; i++)
+            for (uint i = 0; i < nw; i++)
             {
                 ulong av = aa.GetWord(i), bv = bb.GetWord(i);
                 ulong s1 = av + bv;
                 ulong c1 = s1 < av ? 1UL : 0UL;
                 ulong s2 = s1 + carry;
                 ulong c2 = s2 < s1 ? 1UL : 0UL;
-                aa.SetWord(i, s2);
+                dst[i] = s2;
                 carry = c1 + c2;
             }
-            aa.MaskTop();
-            return aa;
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -534,8 +665,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() - b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() - b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return SubSlow(a, b, w, s);
         }
 
@@ -543,23 +674,26 @@ public sealed class UhdmElaborator
         private static ConstBits SubSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
+            uint nw = NumWords(w);
+            var dst = new ulong[nw];
             ulong borrow = 0;
-            for (uint i = 0; i < aa.Nw; i++)
+            for (uint i = 0; i < nw; i++)
             {
                 ulong av = aa.GetWord(i), bv = bb.GetWord(i);
                 ulong d1 = av - bv;
                 ulong b1 = av < bv ? 1UL : 0UL;
                 ulong d2 = d1 - borrow;
                 ulong b2 = d1 < borrow ? 1UL : 0UL;
-                aa.SetWord(i, d2);
+                dst[i] = d2;
                 borrow = b1 + b2;
             }
-            aa.MaskTop();
-            return aa;
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly ConstBits Neg() => Nw == 1 ? FromU64(0UL - _inline[0], Width, IsSigned) : NegSlow();
+        public readonly ConstBits Neg() => _wideIdx == 0
+            ? new ConstBits { Lo = Width == 0 ? 0UL : ((0UL - Lo) & TopMask(Width)), _widthSign = _widthSign, _wideIdx = 0 }
+            : NegSlow();
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits NegSlow() => Sub(Zero(Width, IsSigned), this);
@@ -569,8 +703,8 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
-                return FromU64(a.ToExtendedU64() * b.ToExtendedU64(), w, s);
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ToExtendedU64() * b.ToExtendedU64()) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
             return MulSlow(a, b, w, s);
         }
 
@@ -578,13 +712,14 @@ public sealed class UhdmElaborator
         private static ConstBits MulSlow(in ConstBits a, in ConstBits b, uint w, bool s)
         {
             var aa = a.Resize(w, s); var bb = b.Resize(w, s);
-            if (aa.Nw <= 1) return FromU64(aa.ToU64() * bb.ToU64(), w, s);
-            int nw32 = (int)aa.Nw * 2;
+            uint nw = NumWords(w);
+            if (nw <= 1) return FromU64(aa.Lo * bb.Lo, w, s);
+            int nw32 = (int)nw * 2;
             Span<uint> al = nw32 <= 32 ? stackalloc uint[nw32] : new uint[nw32];
             Span<uint> bl = nw32 <= 32 ? stackalloc uint[nw32] : new uint[nw32];
             Span<uint> rl = nw32 <= 32 ? stackalloc uint[nw32] : new uint[nw32];
             rl.Clear();
-            for (uint i = 0; i < aa.Nw; i++)
+            for (uint i = 0; i < nw; i++)
             {
                 ulong aw = aa.GetWord(i), bw = bb.GetWord(i);
                 al[(int)(2 * i)] = (uint)aw; al[(int)(2 * i + 1)] = (uint)(aw >> 32);
@@ -601,11 +736,10 @@ public sealed class UhdmElaborator
                     carry = prod >> 32;
                 }
             }
-            var r = Zero(w, s);
-            for (uint i = 0; i < r.Nw; i++)
-                r.SetWord(i, (ulong)rl[(int)(2 * i)] | ((ulong)rl[(int)(2 * i + 1)] << 32));
-            r.MaskTop();
-            return r;
+            var dst = new ulong[nw];
+            for (uint i = 0; i < nw; i++)
+                dst[i] = (ulong)rl[(int)(2 * i)] | ((ulong)rl[(int)(2 * i + 1)] << 32);
+            return FromWords(dst, w, s);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -613,7 +747,7 @@ public sealed class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a.Nw == 1 && b.Nw == 1)
+            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
             {
                 ulong mask = TopMask(w);
                 ulong ua = a.ToExtendedU64() & mask;
@@ -638,7 +772,8 @@ public sealed class UhdmElaborator
                 bool sa = aa.GetBit(w - 1), sb = bb.GetBit(w - 1);
                 if (sa != sb) return sa ? -1 : 1;
             }
-            for (int i = (int)aa.Nw - 1; i >= 0; i--)
+            uint nw = NumWords(w);
+            for (int i = (int)nw - 1; i >= 0; i--)
             {
                 ulong aw = aa.GetWord((uint)i), bw = bb.GetWord((uint)i);
                 if (aw != bw) return aw < bw ? -1 : 1;
@@ -649,24 +784,27 @@ public sealed class UhdmElaborator
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly uint PopCount()
         {
-            if (Nw == 1) return (uint)BitOperations.PopCount(_inline[0]);
+            if (_wideIdx == 0) return (uint)BitOperations.PopCount(Lo);
             uint cnt = 0;
-            for (uint i = 0; i < Nw; i++) cnt += (uint)BitOperations.PopCount(GetWord(i));
+            var w = GetWide();
+            for (int i = 0; i < w.Length; i++) cnt += (uint)BitOperations.PopCount(w[i]);
             return cnt;
         }
 
         public readonly string ToHexString()
         {
-            if (Width == 0 || !IsNonZero) return "0";
+            uint w = Width;
+            if (w == 0 || !IsNonZero) return "0";
             const string Hex = "0123456789abcdef";
-            int nNib = (int)((Width + 3) >> 2);
+            int nNib = (int)((w + 3) >> 2);
             Span<char> buf = nNib <= 256 ? stackalloc char[nNib] : new char[nNib];
             int outLen = 0;
+            uint nw = NumWords(w);
             for (int ni = nNib - 1; ni >= 0; ni--)
             {
                 uint bit = (uint)(ni << 2);
                 uint wi = bit >> 6;
-                int nib = wi < Nw ? (int)((GetWord(wi) >> (int)(bit & 63u)) & 0xFUL) : 0;
+                int nib = wi < nw ? (int)((GetWord(wi) >> (int)(bit & 63u)) & 0xFUL) : 0;
                 if (nib != 0 || outLen > 0 || ni == 0)
                     buf[outLen++] = Hex[nib];
             }
@@ -674,12 +812,27 @@ public sealed class UhdmElaborator
         }
     }
 
-    private sealed class LocalConstArray(uint elemWidth, bool isSigned, ArrayDim[] dims, ConstBits[] elems)
+    private sealed class LocalConstArray
     {
-        public readonly uint ElemWidth = elemWidth;
-        public readonly bool IsSigned = isSigned;
-        public readonly ArrayDim[] Dims = dims;
-        public readonly ConstBits[] Elems = elems;
+        public readonly uint ElemWidth;
+        public readonly bool IsSigned;
+        public readonly ArrayDim[] Dims;
+        public readonly ConstBits[] Elems;
+        public readonly long Dim0Lo;
+        public readonly long Dim0Hi;
+
+        public LocalConstArray(uint elemWidth, bool isSigned, ArrayDim[] dims, ConstBits[] elems)
+        {
+            ElemWidth = elemWidth;
+            IsSigned = isSigned;
+            Dims = dims;
+            Elems = elems;
+            if (dims.Length == 1)
+            {
+                Dim0Lo = Math.Min(dims[0].Left, dims[0].Right);
+                Dim0Hi = Math.Max(dims[0].Left, dims[0].Right);
+            }
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int? LinearIndex(ReadOnlySpan<long> idxs)
@@ -687,12 +840,9 @@ public sealed class UhdmElaborator
             if (idxs.Length != Dims.Length) return null;
             if (Dims.Length == 1)
             {
-                ref readonly var d = ref Dims[0];
-                long dLo = Math.Min(d.Left, d.Right);
-                long dHi = Math.Max(d.Left, d.Right);
                 long idx = idxs[0];
-                if (idx < dLo || idx > dHi) return null;
-                long flat1 = idx - dLo;
+                if (idx < Dim0Lo || idx > Dim0Hi) return null;
+                long flat1 = idx - Dim0Lo;
                 return flat1 < Elems.Length ? (int)flat1 : null;
             }
             long flat = 0;
@@ -712,16 +862,17 @@ public sealed class UhdmElaborator
         public UhdmNode? ScopeNode;
         public ScopeContext? Parent;
         public string HierPath = string.Empty;
-        public Dictionary<string, long> Params = new(StringComparer.Ordinal);
-        public Dictionary<string, ConstBits> WideParams = new(StringComparer.Ordinal);
-        public Dictionary<string, string> StringParams = new(StringComparer.Ordinal);
-        public Dictionary<string, UhdmNode> Decls = new(StringComparer.Ordinal);
-        public Dictionary<string, TypeInfo> DeclTypes = new(StringComparer.Ordinal);
-        public Dictionary<string, TypeInfo> Typedefs = new(StringComparer.Ordinal);
-        public Dictionary<string, EnumConstInfo> Enums = new(StringComparer.Ordinal);
-        public Dictionary<string, UhdmNode> Functions = new(StringComparer.Ordinal);
-        public Dictionary<string, FunctionDeclarationSyntax> FuncDecls = new(StringComparer.Ordinal);
-        public Dictionary<string, ArrayDimInfo> ArrayDims = new(StringComparer.Ordinal);
+        // Default null comparer uses devirtualized ordinal string.GetHashCode/Equals in .NET (zero RhpInterfaceDispatch).
+        public Dictionary<string, long> Params = [];
+        public Dictionary<string, ConstBits> WideParams = [];
+        public Dictionary<string, string> StringParams = [];
+        public Dictionary<string, UhdmNode> Decls = [];
+        public Dictionary<string, TypeInfo> DeclTypes = [];
+        public Dictionary<string, TypeInfo> Typedefs = [];
+        public Dictionary<string, EnumConstInfo> Enums = [];
+        public Dictionary<string, UhdmNode> Functions = [];
+        public Dictionary<string, FunctionDeclarationSyntax> FuncDecls = [];
+        public Dictionary<string, ArrayDimInfo> ArrayDims = [];
 
         public long? LookupParam(string name)
         {
@@ -730,13 +881,17 @@ public sealed class UhdmElaborator
             return Parent?.LookupParam(name);
         }
 
-        public ConstBits? LookupWideParam(string name)
+        public bool TryLookupWideParam(string name, out ConstBits val)
         {
-            if (WideParams.TryGetValue(name, out var w)) return w.Clone();
-            if (Params.TryGetValue(name, out long v)) return ConstBits.FromI64(v, 32, true);
-            if (Enums.TryGetValue(name, out var ec)) return ConstBits.FromI64(ec.Value, 32, true);
-            return Parent?.LookupWideParam(name);
+            if (WideParams.TryGetValue(name, out val)) return true;
+            if (Params.TryGetValue(name, out long v)) { val = ConstBits.FromI64(v, 32, true); return true; }
+            if (Enums.TryGetValue(name, out var ec)) { val = ConstBits.FromI64(ec.Value, 32, true); return true; }
+            if (Parent is not null) return Parent.TryLookupWideParam(name, out val);
+            val = default;
+            return false;
         }
+
+        public ConstBits? LookupWideParam(string name) => TryLookupWideParam(name, out var v) ? v : null;
 
         public string? LookupStringParam(string name) =>
             StringParams.TryGetValue(name, out var s) ? s : Parent?.LookupStringParam(name);
@@ -772,9 +927,9 @@ public sealed class UhdmElaborator
         private readonly UhdmDatabase db = new();
         private readonly List<string> errors = [];
         private readonly List<string> moduleOrder = [];
-        private readonly Dictionary<string, ModuleDef> modules = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, ModuleDef> packages = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Dictionary<string, long>> pkgParams = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, ModuleDef> modules = [];
+        private readonly Dictionary<string, ModuleDef> packages = [];
+        private readonly Dictionary<string, Dictionary<string, long>> pkgParams = [];
         private readonly List<PendingNetInit> pendingNetInits = [];
         private readonly List<BindEntry> bindEntries = [];
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, SourceManager Sm)> portDefaults = [];
@@ -1405,8 +1560,8 @@ public sealed class UhdmElaborator
 
         private sealed class ConstEvalFrame
         {
-            public readonly Dictionary<string, ConstBits> Vars = new(StringComparer.Ordinal);
-            public readonly Dictionary<string, LocalConstArray> Arrays = new(StringComparer.Ordinal);
+            public readonly Dictionary<string, ConstBits> Vars = [];
+            public readonly Dictionary<string, LocalConstArray> Arrays = [];
         }
 
         private (uint Width, bool IsSigned) ResolveTypeWidthConst(DataTypeSyntax? dt, ScopeContext scope) => dt switch
@@ -1445,47 +1600,44 @@ public sealed class UhdmElaborator
 
         private enum ConstFlow { Normal, Return, Break, Continue, Abort }
 
-        private ConstBits? EvalSelectChainBits(string bname, ExpressionSyntax? baseExpr, ReadOnlySpan<ElementSelectSyntax> sels,
-            ScopeContext scope, ConstEvalFrame? frame, int depth)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryEvalSelectChainBits(string bname, ExpressionSyntax? baseExpr, ReadOnlySpan<ElementSelectSyntax> sels,
+            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits val)
         {
-            ConstBits val;
+            val = default;
             int selIdx = 0;
             if (bname.Length > 0 && frame is not null)
             {
                 if (frame.Arrays.TryGetValue(bname, out var arr))
                 {
                     int nd = arr.Dims.Length;
-                    if (sels.Length < nd) return null;
+                    if (sels.Length < nd) return false;
                     Span<long> idxs = nd <= 8 ? stackalloc long[nd] : new long[nd];
                     for (int i = 0; i < nd; i++)
                     {
-                        if (sels[i].Selector is not BitSelectSyntax bs) return null;
-                        if (EvalConstBits(bs.Expr, scope, frame, depth + 1) is not ConstBits idxB) return null;
+                        if (sels[i].Selector is not BitSelectSyntax bs) return false;
+                        if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
                         idxs[i] = idxB.ToI64();
                     }
                     int? lin = arr.LinearIndex(idxs);
-                    if (lin is null) return ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
-                    ref readonly var elem = ref arr.Elems[lin.Value];
-                    val = elem.Big is null ? elem : elem.Clone();
+                    if (lin is null) { val = ConstBits.Zero(arr.ElemWidth, arr.IsSigned); return true; }
+                    val = arr.Elems[lin.Value];
                     selIdx = nd;
                 }
                 else
                 {
                     ref var fv = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
-                    if (!Unsafe.IsNullRef(ref fv)) val = fv.Big is null ? fv : fv.Clone();
-                    else if (scope.LookupWideParam(bname) is ConstBits wp) val = wp;
-                    else return null;
+                    if (!Unsafe.IsNullRef(ref fv)) val = fv;
+                    else if (!scope.TryLookupWideParam(bname, out val)) return false;
                 }
             }
             else if (bname.Length > 0)
             {
-                if (scope.LookupWideParam(bname) is ConstBits wp) val = wp;
-                else return null;
+                if (!scope.TryLookupWideParam(bname, out val)) return false;
             }
             else
             {
-                if (EvalConstBits(baseExpr, scope, frame, depth + 1) is not ConstBits bv) return null;
-                val = bv;
+                if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
             }
 
             for (; selIdx < sels.Length; selIdx++)
@@ -1493,64 +1645,102 @@ public sealed class UhdmElaborator
                 var sel = sels[selIdx].Selector;
                 if (sel is BitSelectSyntax bs)
                 {
-                    if (EvalConstBits(bs.Expr, scope, frame, depth + 1) is not ConstBits idxB) return null;
+                    if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
                     long idx = idxB.ToI64();
                     bool bit = idx >= 0 && (uint)idx < val.Width && val.GetBit((uint)idx);
                     val = ConstBits.FromU64(bit ? 1UL : 0UL, 1, false);
                 }
                 else if (sel is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srs)
                 {
-                    if (EvalConstBits(srs.Left, scope, frame, depth + 1) is not ConstBits lv ||
-                        EvalConstBits(srs.Right, scope, frame, depth + 1) is not ConstBits rv) return null;
+                    if (!TryEvalConstBits(srs.Left, scope, frame, depth + 1, out var lv) ||
+                        !TryEvalConstBits(srs.Right, scope, frame, depth + 1, out var rv)) return false;
                     long hi = Math.Max(lv.ToI64(), rv.ToI64()), lo = Math.Min(lv.ToI64(), rv.ToI64());
-                    if (lo < 0) return null;
+                    if (lo < 0) return false;
                     val = val.Slice((uint)hi, (uint)lo);
                 }
                 else if (sel is RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irs)
                 {
-                    if (EvalConstBits(irs.Left, scope, frame, depth + 1) is not ConstBits bv ||
-                        EvalConstBits(irs.Right, scope, frame, depth + 1) is not ConstBits wv || wv.ToI64() <= 0) return null;
+                    if (!TryEvalConstBits(irs.Left, scope, frame, depth + 1, out var bv) ||
+                        !TryEvalConstBits(irs.Right, scope, frame, depth + 1, out var wv) || wv.ToI64() <= 0) return false;
                     long b0 = bv.ToI64(), sw = wv.ToI64();
                     long lo = irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1);
                     long hi = lo + sw - 1;
-                    if (lo < 0) return null;
+                    if (lo < 0) return false;
                     val = val.Slice((uint)hi, (uint)lo);
                 }
-                else return null;
+                else return false;
             }
-            return val;
+            return true;
         }
 
-        private ConstBits? EvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth = 0)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ConstBits? EvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth = 0) =>
+            TryEvalConstBits(expr, scope, frame, depth, out var r) ? r : null;
+
+        private bool TryEvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             while (expr is not null && expr.Kind == SyntaxKind.ParenthesizedExpression)
                 expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
-            if (expr is null || depth > 64) return null;
+            if (expr is null || depth > 64) { result = default; return false; }
             switch (expr.Kind)
             {
                 case SyntaxKind.IdentifierName:
                 {
                     string nm = Unsafe.As<IdentifierNameSyntax>(expr).Identifier.ValueText;
-                    if (frame is not null)
-                    {
-                        ref var fv = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, nm);
-                        if (!Unsafe.IsNullRef(ref fv)) return fv.Big is null ? fv : fv.Clone();
-                    }
-                    return scope.LookupWideParam(nm);
+                    if (frame is not null && frame.Vars.TryGetValue(nm, out result)) return true;
+                    if (scope.WideParams.TryGetValue(nm, out result)) return true;
+                    return scope.TryLookupWideParam(nm, out result);
                 }
                 case SyntaxKind.IntegerLiteralExpression:
                 {
                     var lit = Unsafe.As<LiteralExpressionSyntax>(expr);
-                    if (lit.Literal.IntValue?.AsUInt64() is ulong iu) return ConstBits.FromI64(unchecked((long)iu), 32, true);
-                    return ParseIntText(lit.Literal.RawText) is long iv ? ConstBits.FromI64(iv, 32, true) : null;
+                    string raw = lit.Literal.RawText;
+                    if (raw.Length == 1)
+                    {
+                        uint d = (uint)(raw[0] - '0');
+                        if (d <= 9u) { result = ConstBits.FromI64(d, 32, true); return true; }
+                    }
+                    return TryEvalIntLiteralSlow(lit, out result);
                 }
                 case SyntaxKind.IdentifierSelectName:
                 {
                     var isn = Unsafe.As<IdentifierSelectNameSyntax>(expr);
-                    return EvalSelectChainBits(isn.Identifier.ValueText, null, isn.Selectors.Items.AsSpan(), scope, frame, depth);
+                    var items = isn.Selectors.Items;
+                    if (items.Length == 1 && frame is not null && items[0].Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                    {
+                        string bname = isn.Identifier.ValueText;
+                        if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                        {
+                            var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                            if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) { result = default; return false; }
+                            long idx = idxB.ToI64();
+                            result = (idx >= arr.Dim0Lo && idx <= arr.Dim0Hi)
+                                ? arr.Elems[(int)(idx - arr.Dim0Lo)]
+                                : ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
+                            return true;
+                        }
+                    }
+                    return TryEvalSelectChainBits(isn.Identifier.ValueText, null, items.AsSpan(), scope, frame, depth, out result);
                 }
                 case SyntaxKind.ElementSelectExpression:
-                    return EvalElementSelectBits(expr, scope, frame, depth);
+                {
+                    var ese = Unsafe.As<ElementSelectExpressionSyntax>(expr);
+                    if (frame is not null && ese.Left.Kind == SyntaxKind.IdentifierName && ese.Select.Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                    {
+                        string bname = Unsafe.As<IdentifierNameSyntax>(ese.Left).Identifier.ValueText;
+                        if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                        {
+                            var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                            if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) { result = default; return false; }
+                            long idx = idxB.ToI64();
+                            result = (idx >= arr.Dim0Lo && idx <= arr.Dim0Hi)
+                                ? arr.Elems[(int)(idx - arr.Dim0Lo)]
+                                : ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
+                            return true;
+                        }
+                    }
+                    return TryEvalElementSelectBits(expr, scope, frame, depth, out result);
+                }
                 case SyntaxKind.AddExpression:
                 case SyntaxKind.SubtractExpression:
                 case SyntaxKind.MultiplyExpression:
@@ -1569,14 +1759,23 @@ public sealed class UhdmElaborator
                 case SyntaxKind.ArithmeticShiftLeftExpression:
                 case SyntaxKind.LogicalShiftRightExpression:
                 case SyntaxKind.ArithmeticShiftRightExpression:
-                    return EvalBinaryBits(Unsafe.As<BinaryExpressionSyntax>(expr), scope, frame, depth);
+                    return TryEvalBinaryBits(Unsafe.As<BinaryExpressionSyntax>(expr), scope, frame, depth, out result);
                 default:
-                    return EvalConstBitsSlow(expr, scope, frame, depth);
+                    return TryEvalConstBitsSlow(expr, scope, frame, depth, out result);
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private ConstBits? EvalElementSelectBits(ExpressionSyntax expr, ScopeContext scope, ConstEvalFrame? frame, int depth)
+        private static bool TryEvalIntLiteralSlow(LiteralExpressionSyntax lit, out ConstBits result)
+        {
+            if (lit.Literal.IntValue?.AsUInt64() is ulong iu) { result = ConstBits.FromI64(unchecked((long)iu), 32, true); return true; }
+            if (ParseIntText(lit.Literal.RawText) is long iv) { result = ConstBits.FromI64(iv, 32, true); return true; }
+            result = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryEvalElementSelectBits(ExpressionSyntax expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
             InlineSelects8 stk = default;
             int count = 0;
@@ -1600,37 +1799,41 @@ public sealed class UhdmElaborator
             if (overflow is not null)
             {
                 overflow.Reverse();
-                return EvalSelectChainBits(bname, cur, CollectionsMarshal.AsSpan(overflow), scope, frame, depth);
+                return TryEvalSelectChainBits(bname, cur, CollectionsMarshal.AsSpan(overflow), scope, frame, depth, out result);
             }
             Span<ElementSelectSyntax> span = MemoryMarshal.CreateSpan(ref stk[0]!, count);
             span.Reverse();
-            return EvalSelectChainBits(bname, cur, span, scope, frame, depth);
+            return TryEvalSelectChainBits(bname, cur, span, scope, frame, depth, out result);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private ConstBits? EvalBinaryBits(BinaryExpressionSyntax b, ScopeContext scope, ConstEvalFrame? frame, int depth)
+        private bool TryEvalBinaryBits(BinaryExpressionSyntax b, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
-            if (EvalConstBits(b.Left, scope, frame, depth + 1) is not ConstBits l ||
-                EvalConstBits(b.Right, scope, frame, depth + 1) is not ConstBits r) return null;
+            if (!TryEvalConstBits(b.Left, scope, frame, depth + 1, out var l) ||
+                !TryEvalConstBits(b.Right, scope, frame, depth + 1, out var r))
+            {
+                result = default;
+                return false;
+            }
             switch (b.Kind)
             {
-                case SyntaxKind.AddExpression: return ConstBits.Add(l, r);
-                case SyntaxKind.SubtractExpression: return ConstBits.Sub(l, r);
-                case SyntaxKind.MultiplyExpression: return ConstBits.Mul(l, r);
-                case SyntaxKind.BinaryAndExpression: return ConstBits.BitAnd(l, r);
-                case SyntaxKind.BinaryOrExpression: return ConstBits.BitOr(l, r);
-                case SyntaxKind.BinaryXorExpression: return ConstBits.BitXor(l, r);
-                case SyntaxKind.BinaryXnorExpression: return ConstBits.BitXor(l, r).BitNot();
-                case SyntaxKind.LessThanExpression: return ConstBits.FromU64(ConstBits.Cmp(l, r) < 0 ? 1UL : 0UL, 1, false);
-                case SyntaxKind.LessThanEqualExpression: return ConstBits.FromU64(ConstBits.Cmp(l, r) <= 0 ? 1UL : 0UL, 1, false);
-                case SyntaxKind.GreaterThanExpression: return ConstBits.FromU64(ConstBits.Cmp(l, r) > 0 ? 1UL : 0UL, 1, false);
-                case SyntaxKind.GreaterThanEqualExpression: return ConstBits.FromU64(ConstBits.Cmp(l, r) >= 0 ? 1UL : 0UL, 1, false);
+                case SyntaxKind.AddExpression: result = ConstBits.Add(in l, in r); return true;
+                case SyntaxKind.SubtractExpression: result = ConstBits.Sub(in l, in r); return true;
+                case SyntaxKind.MultiplyExpression: result = ConstBits.Mul(in l, in r); return true;
+                case SyntaxKind.BinaryAndExpression: result = ConstBits.BitAnd(in l, in r); return true;
+                case SyntaxKind.BinaryOrExpression: result = ConstBits.BitOr(in l, in r); return true;
+                case SyntaxKind.BinaryXorExpression: result = ConstBits.BitXor(in l, in r); return true;
+                case SyntaxKind.BinaryXnorExpression: result = ConstBits.BitXor(in l, in r).BitNot(); return true;
+                case SyntaxKind.LessThanExpression: result = ConstBits.FromU64(ConstBits.Cmp(in l, in r) < 0 ? 1UL : 0UL, 1, false); return true;
+                case SyntaxKind.LessThanEqualExpression: result = ConstBits.FromU64(ConstBits.Cmp(in l, in r) <= 0 ? 1UL : 0UL, 1, false); return true;
+                case SyntaxKind.GreaterThanExpression: result = ConstBits.FromU64(ConstBits.Cmp(in l, in r) > 0 ? 1UL : 0UL, 1, false); return true;
+                case SyntaxKind.GreaterThanEqualExpression: result = ConstBits.FromU64(ConstBits.Cmp(in l, in r) >= 0 ? 1UL : 0UL, 1, false); return true;
                 case SyntaxKind.LogicalShiftLeftExpression or SyntaxKind.ArithmeticShiftLeftExpression:
-                    return l.Shl(r.ToU64());
+                    result = l.Shl(r.ToU64()); return true;
                 case SyntaxKind.LogicalShiftRightExpression:
-                    return l.Shr(r.ToU64(), false);
+                    result = l.Shr(r.ToU64(), false); return true;
                 case SyntaxKind.ArithmeticShiftRightExpression:
-                    return l.Shr(r.ToU64(), true);
+                    result = l.Shr(r.ToU64(), true); return true;
                 case SyntaxKind.DivideExpression:
                 {
                     uint w = Math.Max(l.Width, r.Width);
@@ -1638,11 +1841,14 @@ public sealed class UhdmElaborator
                     if (s)
                     {
                         long lv = l.ToI64(), rv = r.ToI64();
-                        if (rv == 0) return null;
-                        return ConstBits.FromI64(lv == long.MinValue && rv == -1 ? long.MinValue : lv / rv, w, true);
+                        if (rv == 0) { result = default; return false; }
+                        result = ConstBits.FromI64(lv == long.MinValue && rv == -1 ? long.MinValue : lv / rv, w, true);
+                        return true;
                     }
                     ulong urv = r.ToU64();
-                    return urv != 0 ? ConstBits.FromU64(l.ToU64() / urv, w, false) : null;
+                    if (urv == 0) { result = default; return false; }
+                    result = ConstBits.FromU64(l.ToU64() / urv, w, false);
+                    return true;
                 }
                 case SyntaxKind.ModExpression:
                 {
@@ -1651,54 +1857,64 @@ public sealed class UhdmElaborator
                     if (s)
                     {
                         long lv = l.ToI64(), rv = r.ToI64();
-                        if (rv == 0) return null;
-                        return ConstBits.FromI64(lv == long.MinValue && rv == -1 ? 0L : lv % rv, w, true);
+                        if (rv == 0) { result = default; return false; }
+                        result = ConstBits.FromI64(lv == long.MinValue && rv == -1 ? 0L : lv % rv, w, true);
+                        return true;
                     }
                     ulong urv = r.ToU64();
-                    return urv != 0 ? ConstBits.FromU64(l.ToU64() % urv, w, false) : null;
+                    if (urv == 0) { result = default; return false; }
+                    result = ConstBits.FromU64(l.ToU64() % urv, w, false);
+                    return true;
                 }
                 case SyntaxKind.PowerExpression:
-                    return EvalPower(l.ToI64(), r.ToI64()) is long pv ? ConstBits.FromI64(pv, l.Width, l.IsSigned) : null;
+                    if (EvalPower(l.ToI64(), r.ToI64()) is long pv) { result = ConstBits.FromI64(pv, l.Width, l.IsSigned); return true; }
+                    result = default; return false;
                 default:
-                    return null;
+                    result = default; return false;
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private ConstBits? EvalConstBitsSlow(ExpressionSyntax expr, ScopeContext scope, ConstEvalFrame? frame, int depth)
+        private bool TryEvalConstBitsSlow(ExpressionSyntax expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
+            result = default;
             switch (expr.Kind)
             {
                 case SyntaxKind.IntegerVectorExpression:
-                    return ParseVectorLiteralBits(Unsafe.As<IntegerVectorExpressionSyntax>(expr));
+                    if (ParseVectorLiteralBits(Unsafe.As<IntegerVectorExpressionSyntax>(expr)) is ConstBits vb) { result = vb; return true; }
+                    return false;
                 case SyntaxKind.UnbasedUnsizedLiteralExpression:
                 {
                     var lit = Unsafe.As<LiteralExpressionSyntax>(expr);
-                    return lit.Literal.RawText == "'0" ? ConstBits.Zero(1, false)
-                        : lit.Literal.RawText == "'1" ? ConstBits.Ones(1, false) : null;
+                    if (lit.Literal.RawText == "'0") { result = ConstBits.Zero(1, false); return true; }
+                    if (lit.Literal.RawText == "'1") { result = ConstBits.Ones(1, false); return true; }
+                    return false;
                 }
                 case SyntaxKind.ScopedName:
-                    return EvalConst(expr, scope) is long scv ? ConstBits.FromI64(scv, 32, true) : null;
+                    if (EvalConst(expr, scope) is long scv) { result = ConstBits.FromI64(scv, 32, true); return true; }
+                    return false;
                 case SyntaxKind.ConcatenationExpression:
                 {
                     var ce = Unsafe.As<ConcatenationExpressionSyntax>(expr);
                     List<ConstBits> parts = [with(capacity: 4)];
                     foreach (var e in ce.Expressions.Nodes)
                     {
-                        if (EvalConstBits(e, scope, frame, depth + 1) is not ConstBits pv) return null;
+                        if (!TryEvalConstBits(e, scope, frame, depth + 1, out var pv)) return false;
                         if (pv.Width > 0) parts.Add(pv);
                     }
-                    return ConstBits.Concat(CollectionsMarshal.AsSpan(parts));
+                    result = ConstBits.Concat(CollectionsMarshal.AsSpan(parts));
+                    return true;
                 }
                 case SyntaxKind.MultipleConcatenationExpression:
                 {
                     var mce = Unsafe.As<MultipleConcatenationExpressionSyntax>(expr);
-                    if (EvalConstBits(mce.Expression, scope, frame, depth + 1) is not ConstBits cntB) return null;
+                    if (!TryEvalConstBits(mce.Expression, scope, frame, depth + 1, out var cntB)) return false;
                     long c = cntB.ToI64();
-                    if (c < 0 || c > 65536) return null;
-                    if (c == 0) return ConstBits.Zero(0, false);
-                    if (EvalConstBits(mce.Concatenation, scope, frame, depth + 1) is not ConstBits body) return null;
-                    return ConstBits.Replicate((uint)c, body);
+                    if (c < 0 || c > 65536) return false;
+                    if (c == 0) { result = ConstBits.Zero(0, false); return true; }
+                    if (!TryEvalConstBits(mce.Concatenation, scope, frame, depth + 1, out var body)) return false;
+                    result = ConstBits.Replicate((uint)c, in body);
+                    return true;
                 }
                 case SyntaxKind.UnaryPlusExpression:
                 case SyntaxKind.UnaryMinusExpression:
@@ -1712,21 +1928,21 @@ public sealed class UhdmElaborator
                 case SyntaxKind.UnaryBitwiseXnorExpression:
                 {
                     var un = Unsafe.As<PrefixUnaryExpressionSyntax>(expr);
-                    if (EvalConstBits(un.Operand, scope, frame, depth + 1) is not ConstBits v) return null;
-                    return expr.Kind switch
+                    if (!TryEvalConstBits(un.Operand, scope, frame, depth + 1, out var v)) return false;
+                    switch (expr.Kind)
                     {
-                        SyntaxKind.UnaryPlusExpression => v,
-                        SyntaxKind.UnaryMinusExpression => v.Neg(),
-                        SyntaxKind.UnaryLogicalNotExpression => ConstBits.FromU64(v.IsNonZero ? 0UL : 1UL, 1, false),
-                        SyntaxKind.UnaryBitwiseNotExpression => v.BitNot(),
-                        SyntaxKind.UnaryBitwiseAndExpression => ConstBits.FromU64(v.PopCount() == v.Width ? 1UL : 0UL, 1, false),
-                        SyntaxKind.UnaryBitwiseNandExpression => ConstBits.FromU64(v.PopCount() != v.Width ? 1UL : 0UL, 1, false),
-                        SyntaxKind.UnaryBitwiseOrExpression => ConstBits.FromU64(v.PopCount() != 0 ? 1UL : 0UL, 1, false),
-                        SyntaxKind.UnaryBitwiseNorExpression => ConstBits.FromU64(v.PopCount() == 0 ? 1UL : 0UL, 1, false),
-                        SyntaxKind.UnaryBitwiseXorExpression => ConstBits.FromU64((v.PopCount() & 1u) != 0 ? 1UL : 0UL, 1, false),
-                        SyntaxKind.UnaryBitwiseXnorExpression => ConstBits.FromU64((v.PopCount() & 1u) == 0 ? 1UL : 0UL, 1, false),
-                        _ => null,
-                    };
+                        case SyntaxKind.UnaryPlusExpression: result = v; return true;
+                        case SyntaxKind.UnaryMinusExpression: result = v.Neg(); return true;
+                        case SyntaxKind.UnaryLogicalNotExpression: result = ConstBits.FromU64(v.IsNonZero ? 0UL : 1UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseNotExpression: result = v.BitNot(); return true;
+                        case SyntaxKind.UnaryBitwiseAndExpression: result = ConstBits.FromU64(v.PopCount() == v.Width ? 1UL : 0UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseNandExpression: result = ConstBits.FromU64(v.PopCount() != v.Width ? 1UL : 0UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseOrExpression: result = ConstBits.FromU64(v.PopCount() != 0 ? 1UL : 0UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseNorExpression: result = ConstBits.FromU64(v.PopCount() == 0 ? 1UL : 0UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseXorExpression: result = ConstBits.FromU64((v.PopCount() & 1u) != 0 ? 1UL : 0UL, 1, false); return true;
+                        case SyntaxKind.UnaryBitwiseXnorExpression: result = ConstBits.FromU64((v.PopCount() & 1u) == 0 ? 1UL : 0UL, 1, false); return true;
+                        default: return false;
+                    }
                 }
                 case SyntaxKind.EqualityExpression:
                 case SyntaxKind.InequalityExpression:
@@ -1741,60 +1957,70 @@ public sealed class UhdmElaborator
                         EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                     {
                         bool eq = string.Equals(ls, rs, StringComparison.Ordinal);
-                        return ConstBits.FromU64((isEq ? eq : !eq) ? 1UL : 0UL, 1, false);
+                        result = ConstBits.FromU64((isEq ? eq : !eq) ? 1UL : 0UL, 1, false);
+                        return true;
                     }
-                    if (EvalConstBits(b.Left, scope, frame, depth + 1) is not ConstBits bl ||
-                        EvalConstBits(b.Right, scope, frame, depth + 1) is not ConstBits br) return null;
-                    bool beq = ConstBits.Cmp(bl, br) == 0;
-                    return ConstBits.FromU64((isEq ? beq : !beq) ? 1UL : 0UL, 1, false);
+                    if (!TryEvalConstBits(b.Left, scope, frame, depth + 1, out var bl) ||
+                        !TryEvalConstBits(b.Right, scope, frame, depth + 1, out var br)) return false;
+                    bool beq = ConstBits.Cmp(in bl, in br) == 0;
+                    result = ConstBits.FromU64((isEq ? beq : !beq) ? 1UL : 0UL, 1, false);
+                    return true;
                 }
                 case SyntaxKind.LogicalAndExpression:
                 case SyntaxKind.LogicalOrExpression:
                 {
                     var b = Unsafe.As<BinaryExpressionSyntax>(expr);
-                    if (EvalConstBits(b.Left, scope, frame, depth + 1) is not ConstBits bl) return null;
-                    if (b.Kind == SyntaxKind.LogicalAndExpression && !bl.IsNonZero) return ConstBits.FromU64(0UL, 1, false);
-                    if (b.Kind == SyntaxKind.LogicalOrExpression && bl.IsNonZero) return ConstBits.FromU64(1UL, 1, false);
-                    if (EvalConstBits(b.Right, scope, frame, depth + 1) is not ConstBits br) return null;
-                    return ConstBits.FromU64(br.IsNonZero ? 1UL : 0UL, 1, false);
+                    if (!TryEvalConstBits(b.Left, scope, frame, depth + 1, out var bl)) return false;
+                    if (b.Kind == SyntaxKind.LogicalAndExpression && !bl.IsNonZero) { result = ConstBits.FromU64(0UL, 1, false); return true; }
+                    if (b.Kind == SyntaxKind.LogicalOrExpression && bl.IsNonZero) { result = ConstBits.FromU64(1UL, 1, false); return true; }
+                    if (!TryEvalConstBits(b.Right, scope, frame, depth + 1, out var br)) return false;
+                    result = ConstBits.FromU64(br.IsNonZero ? 1UL : 0UL, 1, false);
+                    return true;
                 }
                 case SyntaxKind.ConditionalExpression:
                 {
                     var cond = Unsafe.As<ConditionalExpressionSyntax>(expr);
                     var c0 = cond.Predicate.Conditions.FirstNode;
-                    if (c0 is null || EvalConstBits(c0.Expr, scope, frame, depth + 1) is not ConstBits cv) return null;
+                    if (c0 is null || !TryEvalConstBits(c0.Expr, scope, frame, depth + 1, out var cv)) return false;
                     return cv.IsNonZero
-                        ? EvalConstBits(cond.Left, scope, frame, depth + 1)
-                        : EvalConstBits(cond.Right, scope, frame, depth + 1);
+                        ? TryEvalConstBits(cond.Left, scope, frame, depth + 1, out result)
+                        : TryEvalConstBits(cond.Right, scope, frame, depth + 1, out result);
                 }
                 case SyntaxKind.CastExpression:
                 {
                     var castE = Unsafe.As<CastExpressionSyntax>(expr);
-                    if (EvalConstBits(castE.Right.Expression, scope, frame, depth + 1) is not ConstBits inner) return null;
-                    if (EvalConstBits(castE.Left, scope, frame, depth + 1) is ConstBits wv && wv.ToI64() > 0)
-                        return inner.Resize((uint)wv.ToI64(), inner.IsSigned);
+                    if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
+                    if (TryEvalConstBits(castE.Left, scope, frame, depth + 1, out var wv) && wv.ToI64() > 0)
+                    {
+                        result = inner.Resize((uint)wv.ToI64(), inner.IsSigned);
+                        return true;
+                    }
                     if (castE.Left is DataTypeSyntax dts)
                     {
                         var (w, s) = ResolveTypeWidthConst(dts, scope);
-                        return inner.Resize(w, s);
+                        result = inner.Resize(w, s);
+                        return true;
                     }
-                    return inner;
+                    result = inner;
+                    return true;
                 }
                 case SyntaxKind.SignedCastExpression:
                 {
                     var scastE = Unsafe.As<SignedCastExpressionSyntax>(expr);
-                    if (EvalConstBits(scastE.Inner.Expression, scope, frame, depth + 1) is not ConstBits inner) return null;
+                    if (!TryEvalConstBits(scastE.Inner.Expression, scope, frame, depth + 1, out var inner)) return false;
                     inner.IsSigned = scastE.Signing.Kind == TokenKind.SignedKeyword;
-                    return inner;
+                    result = inner;
+                    return true;
                 }
                 case SyntaxKind.InvocationExpression:
                 {
                     var inv = Unsafe.As<InvocationExpressionSyntax>(expr);
-                    if (TryFoldConstCall(inv, scope, frame, depth + 1) is ConstBits folded) return folded;
-                    return EvalConst(expr, scope) is long iv2 ? ConstBits.FromI64(iv2, 32, true) : null;
+                    if (TryFoldConstCall(inv, scope, frame, depth + 1) is ConstBits folded) { result = folded; return true; }
+                    if (EvalConst(expr, scope) is long iv2) { result = ConstBits.FromI64(iv2, 32, true); return true; }
+                    return false;
                 }
                 default:
-                    return null;
+                    return false;
             }
         }
 
@@ -2059,7 +2285,7 @@ public sealed class UhdmElaborator
                 if (ek == SyntaxKind.AssignmentExpression || CompoundAssignOp(ek) != 0)
                 {
                     var bin = Unsafe.As<BinaryExpressionSyntax>(e);
-                    if (EvalConstBits(bin.Right, fscope, frame, depth + 1) is not ConstBits rv) return false;
+                    if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv)) return false;
                     SyntaxKind lk = bin.Left.Kind;
                     if (lk == SyntaxKind.IdentifierName)
                     {
@@ -2070,18 +2296,48 @@ public sealed class UhdmElaborator
                             if (ek == SyntaxKind.AssignmentExpression)
                                 slot = rv.Resize(slot.Width, slot.IsSigned);
                             else
-                                slot = ApplyCompound(ek, slot, rv).Resize(slot.Width, slot.IsSigned);
+                                slot = ApplyCompound(ek, in slot, in rv).Resize(slot.Width, slot.IsSigned);
                         }
                         else slot = rv;
                         return true;
                     }
+                    if (lk == SyntaxKind.ElementSelectExpression)
+                    {
+                        var ese = Unsafe.As<ElementSelectExpressionSyntax>(bin.Left);
+                        if (ek == SyntaxKind.AssignmentExpression && ese.Left.Kind == SyntaxKind.IdentifierName && ese.Select.Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                        {
+                            string bname = Unsafe.As<IdentifierNameSyntax>(ese.Left).Identifier.ValueText;
+                            if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                            {
+                                var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                                if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
+                                long idx = iv.ToI64();
+                                if (idx >= arr.Dim0Lo && idx <= arr.Dim0Hi)
+                                    arr.Elems[(int)(idx - arr.Dim0Lo)] = rv.Resize(arr.ElemWidth, arr.IsSigned);
+                                return true;
+                            }
+                        }
+                        return ExecElementSelectAssign(bin.Left, ek, in rv);
+                    }
                     if (lk == SyntaxKind.IdentifierSelectName)
                     {
                         var isn = Unsafe.As<IdentifierSelectNameSyntax>(bin.Left);
-                        return ExecSelectAssign(isn.Identifier.ValueText, isn.Selectors.Items.AsSpan(), ek, in rv);
+                        var items = isn.Selectors.Items;
+                        if (ek == SyntaxKind.AssignmentExpression && items.Length == 1 && items[0].Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                        {
+                            string bname = isn.Identifier.ValueText;
+                            if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                            {
+                                var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                                if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
+                                long idx = iv.ToI64();
+                                if (idx >= arr.Dim0Lo && idx <= arr.Dim0Hi)
+                                    arr.Elems[(int)(idx - arr.Dim0Lo)] = rv.Resize(arr.ElemWidth, arr.IsSigned);
+                                return true;
+                            }
+                        }
+                        return ExecSelectAssign(isn.Identifier.ValueText, items.AsSpan(), ek, in rv);
                     }
-                    if (lk == SyntaxKind.ElementSelectExpression)
-                        return ExecElementSelectAssign(bin.Left, ek, in rv);
                     return false;
                 }
                 return ExecAssignExprCold(e);
@@ -2090,7 +2346,7 @@ public sealed class UhdmElaborator
             [MethodImpl(MethodImplOptions.NoInlining)]
             int EvalCondBool(ExpressionSyntax? expr)
             {
-                if (EvalConstBits(expr, fscope, frame, depth + 1) is not ConstBits cv) return -1;
+                if (!TryEvalConstBits(expr, fscope, frame, depth + 1, out var cv)) return -1;
                 return cv.IsNonZero ? 1 : 0;
             }
 
@@ -2099,7 +2355,7 @@ public sealed class UhdmElaborator
             {
                 var (vw, vs) = ResolveTypeWidthConst(fvd.Type, fscope);
                 var v = ConstBits.Zero(vw, vs);
-                if (fvd.Declarator.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits iv)
+                if (fvd.Declarator.Initializer?.Expr is { } ie && TryEvalConstBits(ie, fscope, frame, depth + 1, out var iv))
                     v = iv.Resize(vw, vs);
                 frame.Vars[fvd.Declarator.Name.ValueText] = v;
             }
@@ -2155,8 +2411,7 @@ public sealed class UhdmElaborator
                                     if (stride > 65536) { aborted = true; return ConstFlow.Abort; }
                                 }
                                 var elems = new ConstBits[stride];
-                                var z = ConstBits.Zero(vw, vs);
-                                for (int i = 0; i < elems.Length; i++) elems[i] = z.Big is null ? z : z.Clone();
+                                Array.Fill(elems, ConstBits.Zero(vw, vs));
                                 frame.Arrays[vname] = new LocalConstArray(vw, vs, dims, elems);
                             }
                             else
@@ -3584,6 +3839,10 @@ public sealed class UhdmElaborator
             if (wideVal is ConstBits wv2)
             {
                 scope.WideParams[pname] = wv2.Resize((uint)Math.Max(1L, ti.Width), ti.IsSigned || wv2.IsSigned);
+            }
+            else
+            {
+                scope.WideParams[pname] = ConstBits.FromI64(val, 32, true);
             }
 
             var p = db.Create(UhdmObjectType.Parameter);

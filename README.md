@@ -93,7 +93,7 @@ Zero external NuGet dependencies, 100% NativeAOT compatible (`<IsAotCompatible>t
 - **Closed class hierarchies (`public closed class`)** across `SyntaxNode` and all 45 intermediate CST bases for exhaustive compiler-checked pattern matching.
 - **Type unions (`public union`) & generic unions**: `TokenValue`, `TriviaPayload`, `DiagArg`, `BufferEntry`, `SyntaxChild`, `SyntaxElement<T>`, and `UhdmFieldValue`.
 - **Extension blocks & C# 15 extension indexers** (including `UhdmNode[int vpiRelation]`, `IsScope`, `IsSignal`, `UhdmObjectType.IsConcrete`/`ClassName`), collection expression arguments (`[with(capacity: ...)]`), and labeled `break`/`continue`.
-- **Zero-reflection high-throughput runtime**: streaming UTF-8 `FastJsonWriter`, SIMD `Vector64<byte>` Cap'n Proto packing with direct single-segment serialization, zero-boxing flat `UhdmSlot[]` nodes with `FrozenDictionary` + `AlternateLookup<ReadOnlySpan<char>>`, and `[InlineArray(4)]` inline-storage `ConstBits`.
+- **Zero-reflection high-throughput runtime**: streaming UTF-8 `FastJsonWriter`, SIMD `Vector64<byte>` Cap'n Proto packing with direct single-segment serialization, zero-boxing flat `UhdmSlot[]` nodes with `FrozenDictionary` + `AlternateLookup<ReadOnlySpan<char>>`, and 16-byte zero-GC-reference `ConstBits` (register-passed inline 64-bit fast path + thread-local wide pool).
 
 ```bash
 cd csharp
