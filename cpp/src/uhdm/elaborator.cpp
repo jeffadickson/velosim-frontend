@@ -3406,9 +3406,15 @@ private:
                     if (iap->header) {
                         if (iap->header->kind == SyntaxKind::VariablePortHeader) {
                             const auto* vph = static_cast<const VariablePortHeaderSyntax*>(iap->header);
-                            if (!vph->direction.is_empty()) cur_dir = token_to_vpi_dir(vph->direction.kind);
-                            cur_is_net = false;
-                            dt = vph->dataType;
+                            bool is_empty_implicit = vph->dataType &&
+                                vph->dataType->kind == SyntaxKind::ImplicitType &&
+                                static_cast<const ImplicitTypeSyntax*>(vph->dataType)->signing.is_empty() &&
+                                static_cast<const ImplicitTypeSyntax*>(vph->dataType)->dimensions.empty();
+                            if (!(vph->direction.is_empty() && vph->varKeyword.is_empty() && is_empty_implicit)) {
+                                if (!vph->direction.is_empty()) cur_dir = token_to_vpi_dir(vph->direction.kind);
+                                cur_is_net = false;
+                                dt = vph->dataType;
+                            }
                         } else if (iap->header->kind == SyntaxKind::NetPortHeader) {
                             const auto* nph = static_cast<const NetPortHeaderSyntax*>(iap->header);
                             if (!nph->direction.is_empty()) cur_dir = token_to_vpi_dir(nph->direction.kind);

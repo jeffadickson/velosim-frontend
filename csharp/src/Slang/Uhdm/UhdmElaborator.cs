@@ -3192,9 +3192,14 @@ public sealed class UhdmElaborator
                     DataTypeSyntax? dt = null;
                     if (iap.Header is VariablePortHeaderSyntax vph)
                     {
-                        if (!vph.Direction.IsEmpty) curDir = TokenToVpiDir(vph.Direction.Kind);
-                        curIsNet = false;
-                        dt = vph.DataType;
+                        bool isEmptyImplicit = vph.DataType is ImplicitTypeSyntax imp
+                            && imp.Signing.IsEmpty && imp.Dimensions.Count == 0;
+                        if (!(vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty && isEmptyImplicit))
+                        {
+                            if (!vph.Direction.IsEmpty) curDir = TokenToVpiDir(vph.Direction.Kind);
+                            curIsNet = false;
+                            dt = vph.DataType;
+                        }
                     }
                     else if (iap.Header is NetPortHeaderSyntax nph)
                     {

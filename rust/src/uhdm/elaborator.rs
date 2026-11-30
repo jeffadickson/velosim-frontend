@@ -5018,12 +5018,25 @@ impl<'a> ElaboratorImpl<'a> {
                         if let SyntaxNode::ImplicitAnsiPort(iap) = p {
                             let (dir_tok, is_net, dt) = match iap.header.as_ref() {
                                 SyntaxNode::VariablePortHeader(vph) => {
-                                    let d = if vph.direction.kind != TokenKind::Unknown {
-                                        vph.direction.kind
+                                    let is_empty_implicit = matches!(
+                                        vph.data_type.as_ref(),
+                                        SyntaxNode::ImplicitType(imp)
+                                            if imp.signing.kind == TokenKind::Unknown
+                                                && imp.dimensions.is_empty()
+                                    );
+                                    if vph.direction.kind == TokenKind::Unknown
+                                        && vph.var_keyword.kind == TokenKind::Unknown
+                                        && is_empty_implicit
+                                    {
+                                        (last_dir, last_is_net, last_dt)
                                     } else {
-                                        last_dir
-                                    };
-                                    (d, false, Some(vph.data_type.as_ref()))
+                                        let d = if vph.direction.kind != TokenKind::Unknown {
+                                            vph.direction.kind
+                                        } else {
+                                            last_dir
+                                        };
+                                        (d, false, Some(vph.data_type.as_ref()))
+                                    }
                                 }
                                 SyntaxNode::NetPortHeader(nph) => {
                                     let d = if nph.direction.kind != TokenKind::Unknown {
