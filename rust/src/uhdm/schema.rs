@@ -58,6 +58,7 @@ pub struct UhdmClassSpec {
     pub fields: &'static [UhdmFieldSpec],
     pub vpi_props: &'static [(i32, usize)],
     pub vpi_rels: &'static [(i32, isize, isize)],
+    pub chain_ids: &'static [usize],
 }
 
 impl UhdmClassSpec {
@@ -88,6 +89,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(55, 3), (15, 2), (16, 4), (2, 0)],
         vpi_rels: &[],
+        chain_ids: &[1],
     },
     UhdmClassSpec {
         class_id: 2, name: "virtual_interface_var", base_class_id: 0,
@@ -96,6 +98,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[2],
     },
     UhdmClassSpec {
         class_id: 3, name: "let_decl", base_class_id: 0,
@@ -108,6 +111,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(102, -1, 1), (679, -1, 2)],
+        chain_ids: &[3],
     },
     UhdmClassSpec {
         class_id: 4, name: "concurrent_assertions", base_class_id: 0,
@@ -124,6 +128,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (649, 2), (2, 0)],
         vpi_rels: &[(105, -1, 6), (690, 3, -1), (718, 5, -1), (104, 4, -1)],
+        chain_ids: &[4],
     },
     UhdmClassSpec {
         class_id: 5, name: "process_stmt", base_class_id: 0,
@@ -136,6 +141,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 2), (32, 1, -1), (104, 0, -1)],
+        chain_ids: &[5],
     },
     UhdmClassSpec {
         class_id: 6, name: "always", base_class_id: 5,
@@ -146,6 +152,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(624, 0)],
         vpi_rels: &[],
+        chain_ids: &[6, 5],
     },
     UhdmClassSpec {
         class_id: 7, name: "final_stmt", base_class_id: 5,
@@ -154,6 +161,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[7, 5],
     },
     UhdmClassSpec {
         class_id: 8, name: "initial", base_class_id: 5,
@@ -162,6 +170,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[8, 5],
     },
     UhdmClassSpec {
         class_id: 9, name: "atomic_stmt", base_class_id: 0,
@@ -173,6 +182,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(105, -1, 1)],
+        chain_ids: &[9],
     },
     UhdmClassSpec {
         class_id: 10, name: "delay_control", base_class_id: 9,
@@ -185,6 +195,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(72, 2, -1), (104, 1, -1)],
+        chain_ids: &[10, 9],
     },
     UhdmClassSpec {
         class_id: 11, name: "delay_term", base_class_id: 0,
@@ -193,6 +204,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[11],
     },
     UhdmClassSpec {
         class_id: 12, name: "event_control", base_class_id: 9,
@@ -204,6 +216,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (104, 1, -1)],
+        chain_ids: &[12, 9],
     },
     UhdmClassSpec {
         class_id: 13, name: "repeat_control", base_class_id: 9,
@@ -212,6 +225,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[13, 9],
     },
     UhdmClassSpec {
         class_id: 14, name: "scope", base_class_id: 0,
@@ -240,6 +254,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0)],
         vpi_rels: &[(105, -1, 18), (740, -1, 4), (726, -1, 16), (92, -1, 14), (903, -1, 17), (29, -1, 11), (34, -1, 5), (129, -1, 6), (40, -1, 13), (41, -1, 12), (655, -1, 2), (48, -1, 9), (116, -1, 10), (661, -1, 3), (725, -1, 15), (100, -1, 7), (728, -1, 8)],
+        chain_ids: &[14],
     },
     UhdmClassSpec {
         class_id: 15, name: "begin", base_class_id: 14,
@@ -250,6 +265,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(104, -1, 0)],
+        chain_ids: &[15, 14],
     },
     UhdmClassSpec {
         class_id: 16, name: "named_begin", base_class_id: 14,
@@ -261,6 +277,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(771, 0)],
         vpi_rels: &[(104, -1, 1)],
+        chain_ids: &[16, 14],
     },
     UhdmClassSpec {
         class_id: 17, name: "named_fork", base_class_id: 14,
@@ -273,6 +290,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(771, 0), (603, 1)],
         vpi_rels: &[(104, -1, 2)],
+        chain_ids: &[17, 14],
     },
     UhdmClassSpec {
         class_id: 18, name: "fork_stmt", base_class_id: 14,
@@ -284,6 +302,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(603, 0)],
         vpi_rels: &[(104, -1, 1)],
+        chain_ids: &[18, 14],
     },
     UhdmClassSpec {
         class_id: 19, name: "for_stmt", base_class_id: 14,
@@ -300,6 +319,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(609, 0)],
         vpi_rels: &[(71, 2, -1), (74, 3, 6), (75, 1, 5), (104, 4, -1)],
+        chain_ids: &[19, 14],
     },
     UhdmClassSpec {
         class_id: 20, name: "if_stmt", base_class_id: 9,
@@ -312,6 +332,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(650, 0)],
         vpi_rels: &[(71, 1, -1), (104, 2, -1)],
+        chain_ids: &[20, 9],
     },
     UhdmClassSpec {
         class_id: 21, name: "event_stmt", base_class_id: 9,
@@ -323,6 +344,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(41, 0)],
         vpi_rels: &[(34, 1, -1)],
+        chain_ids: &[21, 9],
     },
     UhdmClassSpec {
         class_id: 22, name: "thread_obj", base_class_id: 0,
@@ -331,6 +353,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[22],
     },
     UhdmClassSpec {
         class_id: 23, name: "forever_stmt", base_class_id: 9,
@@ -341,6 +364,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(104, 0, -1)],
+        chain_ids: &[23, 9],
     },
     UhdmClassSpec {
         class_id: 24, name: "waits", base_class_id: 9,
@@ -351,6 +375,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(104, 0, -1)],
+        chain_ids: &[24, 9],
     },
     UhdmClassSpec {
         class_id: 25, name: "wait_stmt", base_class_id: 24,
@@ -361,6 +386,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1)],
+        chain_ids: &[25, 24, 9],
     },
     UhdmClassSpec {
         class_id: 26, name: "wait_fork", base_class_id: 24,
@@ -369,6 +395,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[26, 24, 9],
     },
     UhdmClassSpec {
         class_id: 27, name: "ordered_wait", base_class_id: 24,
@@ -380,6 +407,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, -1, 1), (73, 0, -1)],
+        chain_ids: &[27, 24, 9],
     },
     UhdmClassSpec {
         class_id: 28, name: "disables", base_class_id: 9,
@@ -388,6 +416,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[28, 9],
     },
     UhdmClassSpec {
         class_id: 29, name: "disable", base_class_id: 28,
@@ -398,6 +427,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(102, 0, -1)],
+        chain_ids: &[29, 28, 9],
     },
     UhdmClassSpec {
         class_id: 30, name: "disable_fork", base_class_id: 28,
@@ -406,6 +436,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[30, 28, 9],
     },
     UhdmClassSpec {
         class_id: 31, name: "continue_stmt", base_class_id: 9,
@@ -414,6 +445,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[31, 9],
     },
     UhdmClassSpec {
         class_id: 32, name: "break_stmt", base_class_id: 9,
@@ -422,6 +454,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[32, 9],
     },
     UhdmClassSpec {
         class_id: 33, name: "return_stmt", base_class_id: 9,
@@ -432,6 +465,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1)],
+        chain_ids: &[33, 9],
     },
     UhdmClassSpec {
         class_id: 34, name: "while_stmt", base_class_id: 9,
@@ -443,6 +477,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (104, 1, -1)],
+        chain_ids: &[34, 9],
     },
     UhdmClassSpec {
         class_id: 35, name: "repeat", base_class_id: 9,
@@ -454,6 +489,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (104, 1, -1)],
+        chain_ids: &[35, 9],
     },
     UhdmClassSpec {
         class_id: 36, name: "do_while", base_class_id: 9,
@@ -465,6 +501,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (104, 1, -1)],
+        chain_ids: &[36, 9],
     },
     UhdmClassSpec {
         class_id: 37, name: "if_else", base_class_id: 9,
@@ -478,6 +515,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(650, 0)],
         vpi_rels: &[(71, 1, -1), (73, 3, -1), (104, 2, -1)],
+        chain_ids: &[37, 9],
     },
     UhdmClassSpec {
         class_id: 38, name: "case_stmt", base_class_id: 9,
@@ -492,6 +530,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(42, 1), (650, 2), (610, 0)],
         vpi_rels: &[(6, -1, 4), (71, 3, -1)],
+        chain_ids: &[38, 9],
     },
     UhdmClassSpec {
         class_id: 39, name: "force", base_class_id: 9,
@@ -503,6 +542,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(77, 1, -1), (82, 0, -1)],
+        chain_ids: &[39, 9],
     },
     UhdmClassSpec {
         class_id: 40, name: "assign_stmt", base_class_id: 9,
@@ -514,6 +554,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(77, 1, -1), (82, 0, -1)],
+        chain_ids: &[40, 9],
     },
     UhdmClassSpec {
         class_id: 41, name: "deassign", base_class_id: 9,
@@ -524,6 +565,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(77, 0, -1)],
+        chain_ids: &[41, 9],
     },
     UhdmClassSpec {
         class_id: 42, name: "release", base_class_id: 9,
@@ -534,6 +576,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(77, 0, -1)],
+        chain_ids: &[42, 9],
     },
     UhdmClassSpec {
         class_id: 43, name: "null_stmt", base_class_id: 9,
@@ -542,6 +585,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[43, 9],
     },
     UhdmClassSpec {
         class_id: 44, name: "expect_stmt", base_class_id: 9,
@@ -554,6 +598,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(73, 1, -1), (656, 2, -1), (104, 0, -1)],
+        chain_ids: &[44, 9],
     },
     UhdmClassSpec {
         class_id: 45, name: "foreach_stmt", base_class_id: 14,
@@ -566,6 +611,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(737, -1, 2), (104, 1, -1), (100, 0, -1)],
+        chain_ids: &[45, 14],
     },
     UhdmClassSpec {
         class_id: 46, name: "gen_scope", base_class_id: 14,
@@ -598,6 +644,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(607, 0), (26, 2), (10, 1)],
         vpi_rels: &[(646, -1, 19), (114, -1, 5), (744, -1, 16), (650, -1, 20), (8, -1, 7), (10, -1, 12), (133, -1, 13), (78, 3, -1), (601, -1, 17), (603, -1, 18), (32, -1, 8), (112, -1, 9), (36, -1, 4), (103, -1, 10), (113, -1, 11), (99, -1, 6), (602, -1, 14), (604, -1, 15), (57, -1, 22), (127, -1, 21)],
+        chain_ids: &[46, 14],
     },
     UhdmClassSpec {
         class_id: 47, name: "gen_var", base_class_id: 0,
@@ -610,6 +657,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0)],
         vpi_rels: &[(133, -1, 2)],
+        chain_ids: &[47],
     },
     UhdmClassSpec {
         class_id: 48, name: "gen_scope_array", base_class_id: 0,
@@ -625,6 +673,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0), (4, 2)],
         vpi_rels: &[(134, -1, 5), (135, 4, -1), (745, 3, -1)],
+        chain_ids: &[48],
     },
     UhdmClassSpec {
         class_id: 49, name: "assert_stmt", base_class_id: 4,
@@ -636,6 +685,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(650, 1, -1), (73, 0, -1)],
+        chain_ids: &[49, 4],
     },
     UhdmClassSpec {
         class_id: 50, name: "cover", base_class_id: 4,
@@ -647,6 +697,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(659, 0)],
         vpi_rels: &[(650, 1, -1)],
+        chain_ids: &[50, 4],
     },
     UhdmClassSpec {
         class_id: 51, name: "assume", base_class_id: 4,
@@ -657,6 +708,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(650, 0, -1)],
+        chain_ids: &[51, 4],
     },
     UhdmClassSpec {
         class_id: 52, name: "restrict", base_class_id: 4,
@@ -667,6 +719,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(650, 0, -1)],
+        chain_ids: &[52, 4],
     },
     UhdmClassSpec {
         class_id: 53, name: "immediate_assert", base_class_id: 9,
@@ -682,6 +735,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(657, 0), (658, 1)],
         vpi_rels: &[(650, 5, -1), (73, 4, -1), (102, 2, -1), (104, 3, -1)],
+        chain_ids: &[53, 9],
     },
     UhdmClassSpec {
         class_id: 54, name: "immediate_assume", base_class_id: 9,
@@ -697,6 +751,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(657, 0), (658, 1)],
         vpi_rels: &[(650, 5, -1), (73, 4, -1), (102, 2, -1), (104, 3, -1)],
+        chain_ids: &[54, 9],
     },
     UhdmClassSpec {
         class_id: 55, name: "immediate_cover", base_class_id: 9,
@@ -711,6 +766,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(657, 0), (658, 1)],
         vpi_rels: &[(650, 4, -1), (102, 2, -1), (104, 3, -1)],
+        chain_ids: &[55, 9],
     },
     UhdmClassSpec {
         class_id: 56, name: "expr", base_class_id: 0,
@@ -724,6 +780,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(54, 0), (4, 2)],
         vpi_rels: &[(605, 3, -1)],
+        chain_ids: &[56],
     },
     UhdmClassSpec {
         class_id: 57, name: "case_item", base_class_id: 0,
@@ -735,6 +792,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(102, -1, 1), (104, 0, -1)],
+        chain_ids: &[57],
     },
     UhdmClassSpec {
         class_id: 58, name: "assignment", base_class_id: 9,
@@ -751,6 +809,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(41, 1), (39, 0)],
         vpi_rels: &[(11, 4, -1), (13, 5, -1), (77, 3, -1), (52, 6, -1), (82, 2, -1)],
+        chain_ids: &[58, 9],
     },
     UhdmClassSpec {
         class_id: 59, name: "any_pattern", base_class_id: 0,
@@ -761,6 +820,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[],
+        chain_ids: &[59],
     },
     UhdmClassSpec {
         class_id: 60, name: "tagged_pattern", base_class_id: 0,
@@ -773,6 +833,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(721, 1, -1), (605, 2, -1)],
+        chain_ids: &[60],
     },
     UhdmClassSpec {
         class_id: 61, name: "struct_pattern", base_class_id: 0,
@@ -784,6 +845,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(721, 1, -1)],
+        chain_ids: &[61],
     },
     UhdmClassSpec {
         class_id: 62, name: "unsupported_expr", base_class_id: 56,
@@ -792,6 +854,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[62, 56],
     },
     UhdmClassSpec {
         class_id: 63, name: "unsupported_stmt", base_class_id: 9,
@@ -802,6 +865,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[63, 9],
     },
     UhdmClassSpec {
         class_id: 64, name: "include_file_info", base_class_id: 0,
@@ -812,6 +876,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3024, 0)],
         vpi_rels: &[],
+        chain_ids: &[64],
     },
     UhdmClassSpec {
         class_id: 65, name: "sequence_inst", base_class_id: 0,
@@ -825,6 +890,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(89, -1, 3), (650, 2, -1), (661, 1, -1)],
+        chain_ids: &[65],
     },
     UhdmClassSpec {
         class_id: 66, name: "seq_formal_decl", base_class_id: 0,
@@ -839,6 +905,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(20, 1), (2, 0)],
         vpi_rels: &[(105, -1, 4), (102, 2, -1), (605, 3, -1)],
+        chain_ids: &[66],
     },
     UhdmClassSpec {
         class_id: 67, name: "sequence_decl", base_class_id: 0,
@@ -854,6 +921,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0)],
         vpi_rels: &[(105, -1, 3), (102, 2, -1), (679, -1, 5), (100, -1, 4)],
+        chain_ids: &[67],
     },
     UhdmClassSpec {
         class_id: 68, name: "prop_formal_decl", base_class_id: 0,
@@ -867,6 +935,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(20, 1), (2, 0)],
         vpi_rels: &[(102, 2, -1), (605, 3, -1)],
+        chain_ids: &[68],
     },
     UhdmClassSpec {
         class_id: 69, name: "property_inst", base_class_id: 0,
@@ -881,6 +950,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(89, -1, 4), (650, 3, -1), (689, 1, -1), (655, 2, -1)],
+        chain_ids: &[69],
     },
     UhdmClassSpec {
         class_id: 70, name: "property_spec", base_class_id: 0,
@@ -893,6 +963,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(690, 1, -1), (689, 0, -1), (657, 2, -1)],
+        chain_ids: &[70],
     },
     UhdmClassSpec {
         class_id: 71, name: "property_decl", base_class_id: 0,
@@ -908,6 +979,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0)],
         vpi_rels: &[(105, -1, 3), (699, -1, 4), (656, 2, -1), (100, -1, 5)],
+        chain_ids: &[71],
     },
     UhdmClassSpec {
         class_id: 72, name: "clocked_property", base_class_id: 0,
@@ -919,6 +991,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(690, 0, -1), (657, 1, -1)],
+        chain_ids: &[72],
     },
     UhdmClassSpec {
         class_id: 73, name: "case_property_item", base_class_id: 0,
@@ -930,6 +1003,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(102, -1, 1), (657, 0, -1)],
+        chain_ids: &[73],
     },
     UhdmClassSpec {
         class_id: 74, name: "case_property", base_class_id: 0,
@@ -941,6 +1015,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(905, -1, 1), (71, 0, -1)],
+        chain_ids: &[74],
     },
     UhdmClassSpec {
         class_id: 75, name: "multiclock_sequence_expr", base_class_id: 0,
@@ -951,6 +1026,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(659, -1, 0)],
+        chain_ids: &[75],
     },
     UhdmClassSpec {
         class_id: 76, name: "clocked_seq", base_class_id: 0,
@@ -962,6 +1038,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(690, 0, -1), (3005, 1, -1)],
+        chain_ids: &[76],
     },
     UhdmClassSpec {
         class_id: 77, name: "simple_expr", base_class_id: 56,
@@ -972,6 +1049,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(101, -1, 0)],
+        chain_ids: &[77, 56],
     },
     UhdmClassSpec {
         class_id: 78, name: "constant", base_class_id: 56,
@@ -982,6 +1060,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(40, 0)],
         vpi_rels: &[],
+        chain_ids: &[78, 56],
     },
     UhdmClassSpec {
         class_id: 79, name: "let_expr", base_class_id: 56,
@@ -993,6 +1072,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(89, -1, 1), (903, 0, -1)],
+        chain_ids: &[79, 56],
     },
     UhdmClassSpec {
         class_id: 80, name: "operation", base_class_id: 56,
@@ -1008,6 +1088,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(5005, 2), (656, 3), (39, 0), (5001, 1)],
         vpi_rels: &[(105, -1, 5), (97, -1, 4)],
+        chain_ids: &[80, 56],
     },
     UhdmClassSpec {
         class_id: 81, name: "ref_obj", base_class_id: 77,
@@ -1023,6 +1104,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 2), (3, 1), (653, 3), (2, 0), (3013, 4)],
         vpi_rels: &[(700, 5, -1)],
+        chain_ids: &[81, 77, 56],
     },
     UhdmClassSpec {
         class_id: 82, name: "ref_module", base_class_id: 0,
@@ -1036,6 +1118,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 1), (2, 0)],
         vpi_rels: &[(700, 2, -1), (44, -1, 3)],
+        chain_ids: &[82],
     },
     UhdmClassSpec {
         class_id: 83, name: "ref_typespec", base_class_id: 77,
@@ -1049,6 +1132,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 2), (3, 1), (2, 0)],
         vpi_rels: &[(700, 3, -1)],
+        chain_ids: &[83, 77, 56],
     },
     UhdmClassSpec {
         class_id: 84, name: "part_select", base_class_id: 81,
@@ -1061,6 +1145,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 0)],
         vpi_rels: &[(79, 1, -1), (83, 2, -1)],
+        chain_ids: &[84, 81, 77, 56],
     },
     UhdmClassSpec {
         class_id: 85, name: "indexed_part_select", base_class_id: 81,
@@ -1074,6 +1159,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 0), (72, 1)],
         vpi_rels: &[(131, 2, -1), (132, 3, -1)],
+        chain_ids: &[85, 81, 77, 56],
     },
     UhdmClassSpec {
         class_id: 86, name: "var_select", base_class_id: 81,
@@ -1086,6 +1172,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 0)],
         vpi_rels: &[(78, 1, 2)],
+        chain_ids: &[86, 81, 77, 56],
     },
     UhdmClassSpec {
         class_id: 87, name: "bit_select", base_class_id: 81,
@@ -1097,6 +1184,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 0)],
         vpi_rels: &[(78, 1, -1)],
+        chain_ids: &[87, 81, 77, 56],
     },
     UhdmClassSpec {
         class_id: 88, name: "variables", base_class_id: 77,
@@ -1132,6 +1220,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(658, 5), (607, 2), (50, 4), (612, 6), (3, 1), (608, 7), (2, 0), (610, 8), (17, 10), (65, 3), (615, 9), (18, 12), (620, 11)],
         vpi_rels: &[(105, -1, 25), (8, -1, 23), (91, -1, 20), (102, 15, -1), (78, -1, 24), (745, 13, -1), (93, -1, 21), (32, 18, -1), (43, 16, -1), (98, -1, 19), (46, -1, 22), (84, 14, -1), (62, 17, -1)],
+        chain_ids: &[88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 89, name: "hier_path", base_class_id: 77,
@@ -1145,6 +1234,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0)],
         vpi_rels: &[(700, -1, 3), (102, 2, -1)],
+        chain_ids: &[89, 77, 56],
     },
     UhdmClassSpec {
         class_id: 90, name: "ref_var", base_class_id: 88,
@@ -1159,6 +1249,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 0), (653, 1), (3013, 2)],
         vpi_rels: &[(700, 3, -1), (127, 4, -1)],
+        chain_ids: &[90, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 91, name: "short_real_var", base_class_id: 88,
@@ -1167,6 +1258,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[91, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 92, name: "real_var", base_class_id: 88,
@@ -1175,6 +1267,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[92, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 93, name: "byte_var", base_class_id: 88,
@@ -1183,6 +1276,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[93, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 94, name: "short_int_var", base_class_id: 88,
@@ -1191,6 +1285,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[94, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 95, name: "int_var", base_class_id: 88,
@@ -1199,6 +1294,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[95, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 96, name: "long_int_var", base_class_id: 88,
@@ -1207,6 +1303,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[96, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 97, name: "integer_var", base_class_id: 88,
@@ -1215,6 +1312,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[97, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 98, name: "time_var", base_class_id: 88,
@@ -1223,6 +1321,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[98, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 99, name: "array_var", base_class_id: 88,
@@ -1238,6 +1337,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(606, 0)],
         vpi_rels: &[(79, 1, -1), (115, -1, 4), (48, -1, 5), (83, 2, -1), (68, -1, 3)],
+        chain_ids: &[99, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 100, name: "array_expr", base_class_id: 56,
@@ -1248,6 +1348,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(102, -1, 0)],
+        chain_ids: &[100, 56],
     },
     UhdmClassSpec {
         class_id: 101, name: "reg_array", base_class_id: 0,
@@ -1261,6 +1362,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(73, 0)],
         vpi_rels: &[(79, 1, -1), (30, -1, 3), (83, 2, -1)],
+        chain_ids: &[101],
     },
     UhdmClassSpec {
         class_id: 102, name: "reg", base_class_id: 0,
@@ -1273,6 +1375,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(78, 2, -1), (79, 0, -1), (83, 1, -1)],
+        chain_ids: &[102],
     },
     UhdmClassSpec {
         class_id: 103, name: "packed_array_var", base_class_id: 88,
@@ -1291,6 +1394,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 1), (630, 2), (655, 0)],
         vpi_rels: &[(90, -1, 7), (743, -1, 8), (78, 5, -1), (79, 3, -1), (115, -1, 6), (83, 4, -1)],
+        chain_ids: &[103, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 104, name: "bit_var", base_class_id: 88,
@@ -1304,6 +1408,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(90, -1, 3), (79, 0, -1), (115, -1, 2), (83, 1, -1)],
+        chain_ids: &[104, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 105, name: "logic_var", base_class_id: 88,
@@ -1317,6 +1422,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(90, -1, 3), (79, 0, -1), (115, -1, 2), (83, 1, -1)],
+        chain_ids: &[105, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 106, name: "struct_var", base_class_id: 88,
@@ -1331,6 +1437,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 1), (655, 0)],
         vpi_rels: &[(90, -1, 3), (78, 2, -1), (742, -1, 4)],
+        chain_ids: &[106, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 107, name: "union_var", base_class_id: 88,
@@ -1345,6 +1452,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 1), (655, 0)],
         vpi_rels: &[(90, -1, 3), (78, 2, -1), (742, -1, 4)],
+        chain_ids: &[107, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 108, name: "enum_var", base_class_id: 88,
@@ -1357,6 +1465,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 1), (655, 0)],
         vpi_rels: &[(78, 2, -1)],
+        chain_ids: &[108, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 109, name: "string_var", base_class_id: 88,
@@ -1365,6 +1474,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[109, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 110, name: "chandle_var", base_class_id: 88,
@@ -1375,6 +1485,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(700, 0, -1)],
+        chain_ids: &[110, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 111, name: "var_bit", base_class_id: 88,
@@ -1387,6 +1498,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(53, 0)],
         vpi_rels: &[(78, 1, 2)],
+        chain_ids: &[111, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 112, name: "task_func", base_class_id: 14,
@@ -1412,6 +1524,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(604, 2), (50, 5), (668, 0), (667, 8), (666, 7), (665, 6), (645, 1), (635, 4), (620, 3)],
         vpi_rels: &[(652, 14, -1), (28, -1, 15), (745, 13, -1), (79, 9, -1), (666, 11, -1), (83, 10, -1), (104, 12, -1)],
+        chain_ids: &[112, 14],
     },
     UhdmClassSpec {
         class_id: 113, name: "task", base_class_id: 112,
@@ -1420,6 +1533,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[113, 112, 14],
     },
     UhdmClassSpec {
         class_id: 114, name: "function", base_class_id: 112,
@@ -1432,6 +1546,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(44, 2), (65, 0), (4, 1)],
         vpi_rels: &[],
+        chain_ids: &[114, 112, 14],
     },
     UhdmClassSpec {
         class_id: 115, name: "modport", base_class_id: 0,
@@ -1444,6 +1559,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(28, -1, 2), (601, 1, -1)],
+        chain_ids: &[115],
     },
     UhdmClassSpec {
         class_id: 116, name: "interface_tf_decl", base_class_id: 0,
@@ -1456,6 +1572,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(604, 0)],
         vpi_rels: &[(20, -1, 2), (59, -1, 1)],
+        chain_ids: &[116],
     },
     UhdmClassSpec {
         class_id: 117, name: "cont_assign", base_class_id: 0,
@@ -1473,6 +1590,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(43, 1), (31, 2), (32, 3)],
         vpi_rels: &[(90, -1, 7), (72, 4, -1), (77, 6, -1), (82, 5, -1)],
+        chain_ids: &[117],
     },
     UhdmClassSpec {
         class_id: 118, name: "cont_assign_bit", base_class_id: 0,
@@ -1490,6 +1608,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(43, 2), (60, 1), (31, 3), (32, 4)],
         vpi_rels: &[(72, 5, -1), (77, 7, -1), (82, 6, -1)],
+        chain_ids: &[118],
     },
     UhdmClassSpec {
         class_id: 119, name: "ports", base_class_id: 0,
@@ -1513,6 +1632,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(21, 6), (20, 7), (19, 1), (2, 0), (29, 2), (611, 3), (17, 4), (4, 8), (18, 5)],
         vpi_rels: &[(76, 9, -1), (745, 12, -1), (80, 10, -1), (32, 13, -1), (725, 11, -1)],
+        chain_ids: &[119],
     },
     UhdmClassSpec {
         class_id: 120, name: "port", base_class_id: 119,
@@ -1524,6 +1644,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 1), (90, -1, 0)],
+        chain_ids: &[120, 119],
     },
     UhdmClassSpec {
         class_id: 121, name: "port_bit", base_class_id: 119,
@@ -1532,6 +1653,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[121, 119],
     },
     UhdmClassSpec {
         class_id: 122, name: "checker_port", base_class_id: 119,
@@ -1544,6 +1666,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 2), (655, 0, -1), (661, 1, -1)],
+        chain_ids: &[122, 119],
     },
     UhdmClassSpec {
         class_id: 123, name: "checker_inst_port", base_class_id: 0,
@@ -1555,6 +1678,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(660, 0, -1), (664, 1, -1)],
+        chain_ids: &[123],
     },
     UhdmClassSpec {
         class_id: 124, name: "primitive", base_class_id: 0,
@@ -1577,6 +1701,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(607, 5), (9, 0), (3, 3), (2, 2), (33, 6), (31, 7), (32, 8)],
         vpi_rels: &[(105, -1, 11), (72, 9, -1), (78, 10, -1), (46, -1, 12)],
+        chain_ids: &[124],
     },
     UhdmClassSpec {
         class_id: 125, name: "gate", base_class_id: 124,
@@ -1585,6 +1710,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[125, 124],
     },
     UhdmClassSpec {
         class_id: 126, name: "switch_tran", base_class_id: 124,
@@ -1593,6 +1719,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[126, 124],
     },
     UhdmClassSpec {
         class_id: 127, name: "udp", base_class_id: 124,
@@ -1603,6 +1730,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(66, 0, -1)],
+        chain_ids: &[127, 124],
     },
     UhdmClassSpec {
         class_id: 128, name: "mod_path", base_class_id: 0,
@@ -1613,6 +1741,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 0)],
+        chain_ids: &[128],
     },
     UhdmClassSpec {
         class_id: 129, name: "tchk", base_class_id: 0,
@@ -1631,6 +1760,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(38, 1)],
         vpi_rels: &[(105, -1, 8), (72, 2, -1), (102, -1, 7), (32, 3, -1), (86, 5, -1), (87, 6, -1), (88, 4, -1)],
+        chain_ids: &[129],
     },
     UhdmClassSpec {
         class_id: 130, name: "range", base_class_id: 0,
@@ -1643,6 +1773,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(4, 0)],
         vpi_rels: &[(79, 1, -1), (83, 2, -1)],
+        chain_ids: &[130],
     },
     UhdmClassSpec {
         class_id: 131, name: "udp_defn", base_class_id: 0,
@@ -1660,6 +1791,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 0), (33, 3), (10, 2), (4, 1)],
         vpi_rels: &[(105, -1, 5), (28, -1, 6), (24, 4, -1), (58, -1, 7)],
+        chain_ids: &[131],
     },
     UhdmClassSpec {
         class_id: 132, name: "table_entry", base_class_id: 0,
@@ -1672,6 +1804,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(4, 1)],
         vpi_rels: &[(105, -1, 2)],
+        chain_ids: &[132],
     },
     UhdmClassSpec {
         class_id: 133, name: "io_decl", base_class_id: 0,
@@ -1692,6 +1825,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(20, 1), (2, 0), (17, 2), (65, 3), (4, 4), (18, 5)],
         vpi_rels: &[(102, 6, -1), (79, 7, -1), (115, -1, 10), (83, 8, -1), (725, 9, -1)],
+        chain_ids: &[133],
     },
     UhdmClassSpec {
         class_id: 134, name: "alias_stmt", base_class_id: 0,
@@ -1700,6 +1834,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[134],
     },
     UhdmClassSpec {
         class_id: 135, name: "clocking_block", base_class_id: 14,
@@ -1718,6 +1853,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(651, 0), (652, 1)],
         vpi_rels: &[(700, 7, -1), (690, 5, -1), (651, -1, 8), (706, 3, -1), (745, 2, -1), (707, 4, -1), (714, 6, -1)],
+        chain_ids: &[135, 14],
     },
     UhdmClassSpec {
         class_id: 136, name: "clocking_io_decl", base_class_id: 0,
@@ -1734,6 +1870,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(20, 1), (651, 2), (2, 0), (652, 3)],
         vpi_rels: &[(102, 4, -1), (706, 5, -1), (707, 6, -1)],
+        chain_ids: &[136],
     },
     UhdmClassSpec {
         class_id: 137, name: "param_assign", base_class_id: 0,
@@ -1748,6 +1885,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(21, 0), (5004, 1)],
         vpi_rels: &[(105, -1, 4), (77, 3, -1), (82, 2, -1)],
+        chain_ids: &[137],
     },
     UhdmClassSpec {
         class_id: 138, name: "instance_array", base_class_id: 0,
@@ -1768,6 +1906,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 1), (2, 0), (4, 2)],
         vpi_rels: &[(704, 6, -1), (102, 3, -1), (745, -1, 8), (79, 4, -1), (32, -1, 9), (44, -1, 10), (115, -1, 7), (83, 5, -1)],
+        chain_ids: &[138],
     },
     UhdmClassSpec {
         class_id: 139, name: "interface_array", base_class_id: 138,
@@ -1778,6 +1917,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(40, -1, 0)],
+        chain_ids: &[139, 138],
     },
     UhdmClassSpec {
         class_id: 140, name: "program_array", base_class_id: 138,
@@ -1786,6 +1926,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[140, 138],
     },
     UhdmClassSpec {
         class_id: 141, name: "module_array", base_class_id: 138,
@@ -1796,6 +1937,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(40, -1, 0)],
+        chain_ids: &[141, 138],
     },
     UhdmClassSpec {
         class_id: 142, name: "primitive_array", base_class_id: 138,
@@ -1807,6 +1949,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(72, 0, -1), (103, -1, 1)],
+        chain_ids: &[142, 138],
     },
     UhdmClassSpec {
         class_id: 143, name: "gate_array", base_class_id: 142,
@@ -1815,6 +1958,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[143, 142, 138],
     },
     UhdmClassSpec {
         class_id: 144, name: "switch_array", base_class_id: 142,
@@ -1823,6 +1967,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[144, 142, 138],
     },
     UhdmClassSpec {
         class_id: 145, name: "udp_array", base_class_id: 142,
@@ -1831,6 +1976,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[145, 142, 138],
     },
     UhdmClassSpec {
         class_id: 146, name: "typespec", base_class_id: 0,
@@ -1843,6 +1989,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(745, 2, -1), (701, 1, -1)],
+        chain_ids: &[146],
     },
     UhdmClassSpec {
         class_id: 147, name: "net_drivers", base_class_id: 0,
@@ -1851,6 +1998,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[147],
     },
     UhdmClassSpec {
         class_id: 148, name: "net_loads", base_class_id: 0,
@@ -1859,6 +2007,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[148],
     },
     UhdmClassSpec {
         class_id: 149, name: "prim_term", base_class_id: 0,
@@ -1873,6 +2022,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(20, 1), (30, 2)],
         vpi_rels: &[(105, -1, 4), (102, 3, -1)],
+        chain_ids: &[149],
     },
     UhdmClassSpec {
         class_id: 150, name: "path_term", base_class_id: 0,
@@ -1883,6 +2033,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 0)],
+        chain_ids: &[150],
     },
     UhdmClassSpec {
         class_id: 151, name: "tchk_term", base_class_id: 0,
@@ -1895,6 +2046,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(36, 0)],
         vpi_rels: &[(71, 2, -1), (102, 1, -1)],
+        chain_ids: &[151],
     },
     UhdmClassSpec {
         class_id: 152, name: "nets", base_class_id: 77,
@@ -1933,6 +2085,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(607, 2), (27, 14), (53, 3), (25, 4), (23, 10), (24, 16), (3, 1), (26, 5), (2, 0), (43, 6), (22, 7), (61, 8), (17, 9), (65, 11), (31, 12), (32, 13), (615, 17), (18, 15)],
         vpi_rels: &[(8, -1, 26), (91, -1, 21), (93, -1, 22), (122, -1, 23), (123, -1, 24), (32, 19, -1), (43, -1, 27), (98, -1, 20), (46, -1, 25), (126, 18, -1), (62, -1, 28)],
+        chain_ids: &[152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 153, name: "net_bit", base_class_id: 152,
@@ -1943,6 +2096,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(78, -1, 0)],
+        chain_ids: &[153, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 154, name: "net", base_class_id: 152,
@@ -1955,6 +2109,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 1), (90, -1, 0), (78, -1, 2)],
+        chain_ids: &[154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 155, name: "struct_net", base_class_id: 154,
@@ -1966,6 +2121,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(655, 0)],
         vpi_rels: &[(742, -1, 1)],
+        chain_ids: &[155, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 156, name: "enum_net", base_class_id: 154,
@@ -1976,6 +2132,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(655, 0)],
         vpi_rels: &[],
+        chain_ids: &[156, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 157, name: "integer_net", base_class_id: 154,
@@ -1984,6 +2141,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[157, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 158, name: "time_net", base_class_id: 154,
@@ -1992,6 +2150,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[158, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 159, name: "logic_net", base_class_id: 154,
@@ -2004,6 +2163,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(79, 0, -1), (115, -1, 2), (83, 1, -1)],
+        chain_ids: &[159, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 160, name: "array_net", base_class_id: 152,
@@ -2016,6 +2176,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 2), (36, -1, 1), (115, -1, 0)],
+        chain_ids: &[160, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 161, name: "packed_array_net", base_class_id: 154,
@@ -2030,6 +2191,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(655, 0)],
         vpi_rels: &[(743, -1, 4), (79, 1, -1), (115, -1, 3), (83, 2, -1)],
+        chain_ids: &[161, 154, 152, 77, 56],
     },
     UhdmClassSpec {
         class_id: 162, name: "event_typespec", base_class_id: 146,
@@ -2038,6 +2200,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[162, 146],
     },
     UhdmClassSpec {
         class_id: 163, name: "named_event", base_class_id: 0,
@@ -2056,6 +2219,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(658, 5), (607, 3), (50, 4), (771, 2), (3, 1), (2, 0)],
         vpi_rels: &[(105, -1, 7), (605, 6, -1), (734, -1, 8)],
+        chain_ids: &[163],
     },
     UhdmClassSpec {
         class_id: 164, name: "named_event_array", base_class_id: 0,
@@ -2064,6 +2228,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[164],
     },
     UhdmClassSpec {
         class_id: 165, name: "parameter", base_class_id: 77,
@@ -2083,6 +2248,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(40, 3), (3, 1), (3014, 2), (70, 5), (2, 0), (65, 4)],
         vpi_rels: &[(102, 6, -1), (79, 7, -1), (115, -1, 9), (83, 8, -1)],
+        chain_ids: &[165, 77, 56],
     },
     UhdmClassSpec {
         class_id: 166, name: "def_param", base_class_id: 0,
@@ -2094,6 +2260,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(77, 1, -1), (82, 0, -1)],
+        chain_ids: &[166],
     },
     UhdmClassSpec {
         class_id: 167, name: "spec_param", base_class_id: 77,
@@ -2104,6 +2271,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(105, -1, 0)],
+        chain_ids: &[167, 77, 56],
     },
     UhdmClassSpec {
         class_id: 168, name: "class_typespec", base_class_id: 146,
@@ -2126,6 +2294,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(50, 1), (640, 0)],
         vpi_rels: &[(652, 3, -1), (653, -1, 6), (677, 2, -1), (92, -1, 12), (645, -1, 5), (34, -1, 10), (129, -1, 11), (40, -1, 8), (41, -1, 7), (100, -1, 4), (728, -1, 9)],
+        chain_ids: &[168, 146],
     },
     UhdmClassSpec {
         class_id: 169, name: "extends", base_class_id: 0,
@@ -2137,6 +2306,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(89, -1, 1), (630, 0, -1)],
+        chain_ids: &[169],
     },
     UhdmClassSpec {
         class_id: 170, name: "class_defn", base_class_id: 14,
@@ -2154,6 +2324,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(50, 2), (771, 0), (635, 1)],
         vpi_rels: &[(630, -1, 7), (653, -1, 5), (727, -1, 6), (677, 3, -1), (645, -1, 4)],
+        chain_ids: &[170, 14],
     },
     UhdmClassSpec {
         class_id: 171, name: "class_obj", base_class_id: 14,
@@ -2169,6 +2340,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(660, 0)],
         vpi_rels: &[(630, 1, -1), (653, -1, 5), (735, -1, 3), (127, -1, 4), (734, -1, 2)],
+        chain_ids: &[171, 14],
     },
     UhdmClassSpec {
         class_id: 172, name: "class_var", base_class_id: 88,
@@ -2180,6 +2352,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(660, 0)],
         vpi_rels: &[(621, 1, -1)],
+        chain_ids: &[172, 88, 77, 56],
     },
     UhdmClassSpec {
         class_id: 173, name: "instance", base_class_id: 14,
@@ -2215,6 +2388,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(607, 5), (50, 14), (51, 3), (8, 6), (52, 4), (47, 9), (15, 1), (16, 8), (9, 0), (13, 7), (58, 2), (10, 10), (12, 11), (11, 12), (600, 15), (14, 13)],
         vpi_rels: &[(114, -1, 23), (744, -1, 25), (652, -1, 20), (745, 16, -1), (32, 17, -1), (36, -1, 22), (602, -1, 18), (604, -1, 19), (54, -1, 24), (127, -1, 21)],
+        chain_ids: &[173, 14],
     },
     UhdmClassSpec {
         class_id: 174, name: "interface_inst", base_class_id: 173,
@@ -2242,6 +2416,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(771, 0), (78, 1)],
         vpi_rels: &[(650, -1, 10), (8, -1, 9), (709, 5, -1), (710, 2, -1), (133, -1, 15), (5012, -1, 17), (708, 4, -1), (121, 3, -1), (601, -1, 11), (603, -1, 12), (607, -1, 6), (31, -1, 8), (606, -1, 7), (44, -1, 14), (99, -1, 13), (57, -1, 16)],
+        chain_ids: &[174, 173, 14],
     },
     UhdmClassSpec {
         class_id: 175, name: "program", base_class_id: 173,
@@ -2263,6 +2438,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(771, 0), (78, 1)],
         vpi_rels: &[(650, -1, 9), (8, -1, 8), (709, 4, -1), (710, 3, -1), (133, -1, 11), (121, 2, -1), (601, -1, 5), (603, -1, 6), (44, -1, 10), (99, -1, 7)],
+        chain_ids: &[175, 173, 14],
     },
     UhdmClassSpec {
         class_id: 176, name: "package", base_class_id: 173,
@@ -2274,6 +2450,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(771, 0), (602, 1)],
         vpi_rels: &[],
+        chain_ids: &[176, 173, 14],
     },
     UhdmClassSpec {
         class_id: 177, name: "module_inst", base_class_id: 173,
@@ -2311,6 +2488,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(48, 3), (771, 0), (78, 1), (7, 2)],
         vpi_rels: &[(646, -1, 23), (650, -1, 24), (8, -1, 16), (10, -1, 21), (709, 7, -1), (710, 4, -1), (133, -1, 15), (5012, -1, 27), (708, 6, -1), (28, -1, 22), (121, 5, -1), (601, -1, 10), (603, -1, 11), (31, -1, 19), (32, -1, 13), (112, 8, 14), (44, -1, 9), (103, -1, 17), (113, -1, 18), (99, -1, 12), (5011, -1, 26), (57, -1, 25), (61, -1, 20)],
+        chain_ids: &[177, 173, 14],
     },
     UhdmClassSpec {
         class_id: 178, name: "checker_decl", base_class_id: 173,
@@ -2324,6 +2502,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(8, -1, 2), (709, 0, -1), (44, -1, 3), (99, -1, 1)],
+        chain_ids: &[178, 173, 14],
     },
     UhdmClassSpec {
         class_id: 179, name: "checker_inst", base_class_id: 173,
@@ -2334,6 +2513,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(44, -1, 0)],
+        chain_ids: &[179, 173, 14],
     },
     UhdmClassSpec {
         class_id: 180, name: "short_real_typespec", base_class_id: 146,
@@ -2344,6 +2524,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(20, 0, -1)],
+        chain_ids: &[180, 146],
     },
     UhdmClassSpec {
         class_id: 181, name: "real_typespec", base_class_id: 146,
@@ -2354,6 +2535,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(20, 0, -1)],
+        chain_ids: &[181, 146],
     },
     UhdmClassSpec {
         class_id: 182, name: "byte_typespec", base_class_id: 146,
@@ -2364,6 +2546,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 0)],
         vpi_rels: &[],
+        chain_ids: &[182, 146],
     },
     UhdmClassSpec {
         class_id: 183, name: "short_int_typespec", base_class_id: 146,
@@ -2374,6 +2557,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 0)],
         vpi_rels: &[],
+        chain_ids: &[183, 146],
     },
     UhdmClassSpec {
         class_id: 184, name: "int_typespec", base_class_id: 146,
@@ -2387,6 +2571,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 1)],
         vpi_rels: &[(102, 2, -1), (115, -1, 3)],
+        chain_ids: &[184, 146],
     },
     UhdmClassSpec {
         class_id: 185, name: "long_int_typespec", base_class_id: 146,
@@ -2397,6 +2582,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 0)],
         vpi_rels: &[],
+        chain_ids: &[185, 146],
     },
     UhdmClassSpec {
         class_id: 186, name: "integer_typespec", base_class_id: 146,
@@ -2409,6 +2595,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 1)],
         vpi_rels: &[(102, 2, -1)],
+        chain_ids: &[186, 146],
     },
     UhdmClassSpec {
         class_id: 187, name: "time_typespec", base_class_id: 146,
@@ -2419,6 +2606,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 0)],
         vpi_rels: &[],
+        chain_ids: &[187, 146],
     },
     UhdmClassSpec {
         class_id: 188, name: "enum_typespec", base_class_id: 146,
@@ -2430,6 +2618,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(703, 0, -1), (634, -1, 1)],
+        chain_ids: &[188, 146],
     },
     UhdmClassSpec {
         class_id: 189, name: "string_typespec", base_class_id: 146,
@@ -2438,6 +2627,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[189, 146],
     },
     UhdmClassSpec {
         class_id: 190, name: "chandle_typespec", base_class_id: 146,
@@ -2446,6 +2636,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[190, 146],
     },
     UhdmClassSpec {
         class_id: 191, name: "module_typespec", base_class_id: 146,
@@ -2454,6 +2645,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[191, 146],
     },
     UhdmClassSpec {
         class_id: 192, name: "struct_typespec", base_class_id: 146,
@@ -2466,6 +2658,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(630, 0)],
         vpi_rels: &[(20, 1, -1), (644, -1, 2)],
+        chain_ids: &[192, 146],
     },
     UhdmClassSpec {
         class_id: 193, name: "union_typespec", base_class_id: 146,
@@ -2478,6 +2671,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(630, 0), (632, 1)],
         vpi_rels: &[(644, -1, 2)],
+        chain_ids: &[193, 146],
     },
     UhdmClassSpec {
         class_id: 194, name: "logic_typespec", base_class_id: 146,
@@ -2495,6 +2689,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 1), (18, 0)],
         vpi_rels: &[(704, 5, -1), (20, 6, -1), (702, 4, -1), (79, 2, -1), (115, -1, 7), (83, 3, -1)],
+        chain_ids: &[194, 146],
     },
     UhdmClassSpec {
         class_id: 195, name: "packed_array_typespec", base_class_id: 146,
@@ -2511,6 +2706,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(18, 0)],
         vpi_rels: &[(704, 3, -1), (20, 5, -1), (702, 4, -1), (79, 1, -1), (115, -1, 6), (83, 2, -1)],
+        chain_ids: &[195, 146],
     },
     UhdmClassSpec {
         class_id: 196, name: "array_typespec", base_class_id: 146,
@@ -2527,6 +2723,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(606, 0)],
         vpi_rels: &[(704, 4, -1), (20, 5, -1), (702, 3, -1), (79, 1, -1), (115, -1, 6), (83, 2, -1)],
+        chain_ids: &[196, 146],
     },
     UhdmClassSpec {
         class_id: 197, name: "void_typespec", base_class_id: 146,
@@ -2535,6 +2732,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[197, 146],
     },
     UhdmClassSpec {
         class_id: 198, name: "unsupported_typespec", base_class_id: 146,
@@ -2546,6 +2744,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(630, 0)],
         vpi_rels: &[(115, -1, 1)],
+        chain_ids: &[198, 146],
     },
     UhdmClassSpec {
         class_id: 199, name: "sequence_typespec", base_class_id: 146,
@@ -2554,6 +2753,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[199, 146],
     },
     UhdmClassSpec {
         class_id: 200, name: "property_typespec", base_class_id: 146,
@@ -2562,6 +2762,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[200, 146],
     },
     UhdmClassSpec {
         class_id: 201, name: "interface_typespec", base_class_id: 146,
@@ -2574,6 +2775,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(9, 0), (3007, 1)],
         vpi_rels: &[(40, -1, 2)],
+        chain_ids: &[201, 146],
     },
     UhdmClassSpec {
         class_id: 202, name: "type_parameter", base_class_id: 146,
@@ -2588,6 +2790,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(3, 0), (3014, 1), (70, 2)],
         vpi_rels: &[(102, 4, -1), (605, 3, -1)],
+        chain_ids: &[202, 146],
     },
     UhdmClassSpec {
         class_id: 203, name: "typespec_member", base_class_id: 0,
@@ -2607,6 +2810,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0), (610, 2), (3020, 4), (3022, 6), (3021, 5), (3018, 1), (3019, 3)],
         vpi_rels: &[(102, 9, -1), (605, 7, -1)],
+        chain_ids: &[203],
     },
     UhdmClassSpec {
         class_id: 204, name: "enum_const", base_class_id: 0,
@@ -2620,6 +2824,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(54, 2), (2, 0), (4, 3)],
         vpi_rels: &[],
+        chain_ids: &[204],
     },
     UhdmClassSpec {
         class_id: 205, name: "bit_typespec", base_class_id: 146,
@@ -2637,6 +2842,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(65, 1), (18, 0)],
         vpi_rels: &[(704, 5, -1), (20, 6, -1), (702, 4, -1), (79, 2, -1), (115, -1, 7), (83, 3, -1)],
+        chain_ids: &[205, 146],
     },
     UhdmClassSpec {
         class_id: 206, name: "tf_call", base_class_id: 56,
@@ -2649,6 +2855,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(89, -1, 2), (84, 1, -1)],
+        chain_ids: &[206, 56],
     },
     UhdmClassSpec {
         class_id: 207, name: "user_systf", base_class_id: 0,
@@ -2657,6 +2864,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[207],
     },
     UhdmClassSpec {
         class_id: 208, name: "sys_func_call", base_class_id: 206,
@@ -2669,6 +2877,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(44, 0), (45, 1)],
         vpi_rels: &[(67, 2, -1)],
+        chain_ids: &[208, 206, 56],
     },
     UhdmClassSpec {
         class_id: 209, name: "sys_task_call", base_class_id: 206,
@@ -2680,6 +2889,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(45, 0)],
         vpi_rels: &[(67, 1, -1)],
+        chain_ids: &[209, 206, 56],
     },
     UhdmClassSpec {
         class_id: 210, name: "method_func_call", base_class_id: 206,
@@ -2693,6 +2903,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(45, 0)],
         vpi_rels: &[(20, 3, -1), (714, 1, -1), (715, 2, -1)],
+        chain_ids: &[210, 206, 56],
     },
     UhdmClassSpec {
         class_id: 211, name: "method_task_call", base_class_id: 206,
@@ -2706,6 +2917,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(45, 0)],
         vpi_rels: &[(714, 1, -1), (59, 3, -1), (715, 2, -1)],
+        chain_ids: &[211, 206, 56],
     },
     UhdmClassSpec {
         class_id: 212, name: "func_call", base_class_id: 206,
@@ -2717,6 +2929,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(44, 0)],
         vpi_rels: &[(20, 1, -1)],
+        chain_ids: &[212, 206, 56],
     },
     UhdmClassSpec {
         class_id: 213, name: "task_call", base_class_id: 206,
@@ -2727,6 +2940,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(59, 0, -1)],
+        chain_ids: &[213, 206, 56],
     },
     UhdmClassSpec {
         class_id: 214, name: "constraint_expr", base_class_id: 0,
@@ -2735,6 +2949,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         fields: &[],
         vpi_props: &[],
         vpi_rels: &[],
+        chain_ids: &[214],
     },
     UhdmClassSpec {
         class_id: 215, name: "constraint_ordering", base_class_id: 0,
@@ -2746,6 +2961,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(732, -1, 1), (731, -1, 0)],
+        chain_ids: &[215],
     },
     UhdmClassSpec {
         class_id: 216, name: "constraint", base_class_id: 0,
@@ -2764,6 +2980,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(604, 5), (658, 4), (50, 3), (3, 1), (638, 6), (2, 0), (635, 2)],
         vpi_rels: &[(105, -1, 7), (746, -1, 8)],
+        chain_ids: &[216],
     },
     UhdmClassSpec {
         class_id: 217, name: "import_typespec", base_class_id: 146,
@@ -2774,6 +2991,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(726, 0, -1)],
+        chain_ids: &[217, 146],
     },
     UhdmClassSpec {
         class_id: 218, name: "dist_item", base_class_id: 0,
@@ -2786,6 +3004,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(625, 0)],
         vpi_rels: &[(720, 1, -1), (722, 2, -1)],
+        chain_ids: &[218],
     },
     UhdmClassSpec {
         class_id: 219, name: "distribution", base_class_id: 214,
@@ -2798,6 +3017,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(639, 0)],
         vpi_rels: &[(645, -1, 2), (102, 1, -1)],
+        chain_ids: &[219, 214],
     },
     UhdmClassSpec {
         class_id: 220, name: "implication", base_class_id: 214,
@@ -2809,6 +3029,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (747, -1, 1)],
+        chain_ids: &[220, 214],
     },
     UhdmClassSpec {
         class_id: 221, name: "constr_if", base_class_id: 214,
@@ -2820,6 +3041,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (747, -1, 1)],
+        chain_ids: &[221, 214],
     },
     UhdmClassSpec {
         class_id: 222, name: "constr_if_else", base_class_id: 214,
@@ -2832,6 +3054,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (747, -1, 1), (748, -1, 2)],
+        chain_ids: &[222, 214],
     },
     UhdmClassSpec {
         class_id: 223, name: "constr_foreach", base_class_id: 214,
@@ -2844,6 +3067,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(747, -1, 2), (737, -1, 1), (100, 0, -1)],
+        chain_ids: &[223, 214],
     },
     UhdmClassSpec {
         class_id: 224, name: "soft_disable", base_class_id: 214,
@@ -2854,6 +3078,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(102, 0, -1)],
+        chain_ids: &[224, 214],
     },
     UhdmClassSpec {
         class_id: 225, name: "gen_stmt", base_class_id: 0,
@@ -2865,6 +3090,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(2, 0)],
         vpi_rels: &[(105, -1, 1)],
+        chain_ids: &[225],
     },
     UhdmClassSpec {
         class_id: 226, name: "gen_if", base_class_id: 225,
@@ -2876,6 +3102,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (104, 1, -1)],
+        chain_ids: &[226, 225],
     },
     UhdmClassSpec {
         class_id: 227, name: "gen_if_else", base_class_id: 225,
@@ -2888,6 +3115,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(71, 0, -1), (73, 2, -1), (104, 1, -1)],
+        chain_ids: &[227, 225],
     },
     UhdmClassSpec {
         class_id: 228, name: "gen_for", base_class_id: 225,
@@ -2904,6 +3132,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(609, 0)],
         vpi_rels: &[(71, 2, -1), (74, 3, 6), (75, 1, 5), (104, 4, -1)],
+        chain_ids: &[228, 225],
     },
     UhdmClassSpec {
         class_id: 229, name: "gen_case", base_class_id: 225,
@@ -2915,6 +3144,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(6, -1, 1), (71, 0, -1)],
+        chain_ids: &[229, 225],
     },
     UhdmClassSpec {
         class_id: 230, name: "gen_region", base_class_id: 225,
@@ -2925,6 +3155,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[],
         vpi_rels: &[(104, 0, -1)],
+        chain_ids: &[230, 225],
     },
     UhdmClassSpec {
         class_id: 231, name: "design", base_class_id: 0,
@@ -2950,6 +3181,7 @@ pub static CLASSES: &[UhdmClassSpec] = &[
         ],
         vpi_props: &[(5002, 1), (2, 0)],
         vpi_rels: &[(2007, -1, 5), (2008, -1, 6), (2009, -1, 9), (2010, -1, 3), (2011, -1, 8), (2012, -1, 7), (2378, -1, 15), (2379, -1, 4), (3023, -1, 2), (903, -1, 11), (40, -1, 14), (41, -1, 13), (127, -1, 12), (725, -1, 10)],
+        chain_ids: &[231],
     },
 ];
 

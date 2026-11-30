@@ -33,6 +33,10 @@ constexpr UhdmVpiPropEntry kProps_1[] = {
     {16, 4},
     {2, 0},
 };
+constexpr int32_t kChain_1[] = {1};
+constexpr uint16_t kBases_1[] = {0};
+constexpr int32_t kChain_2[] = {2};
+constexpr uint16_t kBases_2[] = {0};
 constexpr UhdmFieldSpec kFields_3[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Expressions", UhdmFieldKind::ObjList, 1, 0u},
@@ -45,6 +49,8 @@ constexpr UhdmVpiRelEntry kRels_3[] = {
     {102, -1, 1},
     {679, -1, 2},
 };
+constexpr int32_t kChain_3[] = {3};
+constexpr uint16_t kBases_3[] = {0};
 constexpr UhdmFieldSpec kFields_4[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -65,6 +71,8 @@ constexpr UhdmVpiRelEntry kRels_4[] = {
     {718, 5, -1},
     {104, 4, -1},
 };
+constexpr int32_t kChain_4[] = {4};
+constexpr uint16_t kBases_4[] = {0};
 constexpr UhdmFieldSpec kFields_5[] = {
     {"Stmt", UhdmFieldKind::ObjRef, 1, 0u},
     {"Module_inst", UhdmFieldKind::FactoryRef, 0, 2229u},
@@ -75,12 +83,20 @@ constexpr UhdmVpiRelEntry kRels_5[] = {
     {32, 1, -1},
     {104, 0, -1},
 };
+constexpr int32_t kChain_5[] = {5};
+constexpr uint16_t kBases_5[] = {0};
 constexpr UhdmFieldSpec kFields_6[] = {
     {"VpiAlwaysType", UhdmFieldKind::Int64, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_6[] = {
     {624, 0},
 };
+constexpr int32_t kChain_6[] = {6, 5};
+constexpr uint16_t kBases_6[] = {0, 1};
+constexpr int32_t kChain_7[] = {7, 5};
+constexpr uint16_t kBases_7[] = {0, 0};
+constexpr int32_t kChain_8[] = {8, 5};
+constexpr uint16_t kBases_8[] = {0, 0};
 constexpr UhdmFieldSpec kFields_9[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Attributes", UhdmFieldKind::FactoryList, 1, 2030u},
@@ -91,6 +107,8 @@ constexpr UhdmVpiPropEntry kProps_9[] = {
 constexpr UhdmVpiRelEntry kRels_9[] = {
     {105, -1, 1},
 };
+constexpr int32_t kChain_9[] = {9};
+constexpr uint16_t kBases_9[] = {0};
 constexpr UhdmFieldSpec kFields_10[] = {
     {"VpiDelay", UhdmFieldKind::Symbol, 0, 0u},
     {"Stmt", UhdmFieldKind::ObjRef, 1, 0u},
@@ -100,6 +118,10 @@ constexpr UhdmVpiRelEntry kRels_10[] = {
     {72, 2, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_10[] = {10, 9};
+constexpr uint16_t kBases_10[] = {0, 3};
+constexpr int32_t kChain_11[] = {11};
+constexpr uint16_t kBases_11[] = {0};
 constexpr UhdmFieldSpec kFields_12[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Stmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -108,6 +130,10 @@ constexpr UhdmVpiRelEntry kRels_12[] = {
     {71, 0, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_12[] = {12, 9};
+constexpr uint16_t kBases_12[] = {0, 2};
+constexpr int32_t kChain_13[] = {13, 9};
+constexpr uint16_t kBases_13[] = {0, 0};
 constexpr UhdmFieldSpec kFields_14[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -152,12 +178,16 @@ constexpr UhdmVpiRelEntry kRels_14[] = {
     {100, -1, 7},
     {728, -1, 8},
 };
+constexpr int32_t kChain_14[] = {14};
+constexpr uint16_t kBases_14[] = {0};
 constexpr UhdmFieldSpec kFields_15[] = {
     {"Stmts", UhdmFieldKind::ObjList, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_15[] = {
     {104, -1, 0},
 };
+constexpr int32_t kChain_15[] = {15, 14};
+constexpr uint16_t kBases_15[] = {0, 1};
 constexpr UhdmFieldSpec kFields_16[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 0, 0u},
     {"Stmts", UhdmFieldKind::ObjList, 1, 0u},
@@ -168,6 +198,8 @@ constexpr UhdmVpiPropEntry kProps_16[] = {
 constexpr UhdmVpiRelEntry kRels_16[] = {
     {104, -1, 1},
 };
+constexpr int32_t kChain_16[] = {16, 14};
+constexpr uint16_t kBases_16[] = {0, 2};
 constexpr UhdmFieldSpec kFields_17[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiJoinType", UhdmFieldKind::Int64, 0, 0u},
@@ -180,6 +212,8 @@ constexpr UhdmVpiPropEntry kProps_17[] = {
 constexpr UhdmVpiRelEntry kRels_17[] = {
     {104, -1, 2},
 };
+constexpr int32_t kChain_17[] = {17, 14};
+constexpr uint16_t kBases_17[] = {0, 3};
 constexpr UhdmFieldSpec kFields_18[] = {
     {"VpiJoinType", UhdmFieldKind::Int64, 0, 0u},
     {"Stmts", UhdmFieldKind::ObjList, 1, 0u},
@@ -190,6 +224,8 @@ constexpr UhdmVpiPropEntry kProps_18[] = {
 constexpr UhdmVpiRelEntry kRels_18[] = {
     {104, -1, 1},
 };
+constexpr int32_t kChain_18[] = {18, 14};
+constexpr uint16_t kBases_18[] = {0, 2};
 constexpr UhdmFieldSpec kFields_19[] = {
     {"VpiLocalVarDecls", UhdmFieldKind::Int64, 0, 0u},
     {"VpiForInitStmt", UhdmFieldKind::ObjRef, 3, 0u},
@@ -208,6 +244,8 @@ constexpr UhdmVpiRelEntry kRels_19[] = {
     {75, 1, 5},
     {104, 4, -1},
 };
+constexpr int32_t kChain_19[] = {19, 14};
+constexpr uint16_t kBases_19[] = {0, 7};
 constexpr UhdmFieldSpec kFields_20[] = {
     {"VpiQualifier", UhdmFieldKind::Int64, 0, 0u},
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
@@ -220,6 +258,8 @@ constexpr UhdmVpiRelEntry kRels_20[] = {
     {71, 1, -1},
     {104, 2, -1},
 };
+constexpr int32_t kChain_20[] = {20, 9};
+constexpr uint16_t kBases_20[] = {0, 3};
 constexpr UhdmFieldSpec kFields_21[] = {
     {"VpiBlocking", UhdmFieldKind::Bool, 0, 0u},
     {"Named_event", UhdmFieldKind::FactoryRef, 8, 2234u},
@@ -230,24 +270,36 @@ constexpr UhdmVpiPropEntry kProps_21[] = {
 constexpr UhdmVpiRelEntry kRels_21[] = {
     {34, 1, -1},
 };
+constexpr int32_t kChain_21[] = {21, 9};
+constexpr uint16_t kBases_21[] = {0, 2};
+constexpr int32_t kChain_22[] = {22};
+constexpr uint16_t kBases_22[] = {0};
 constexpr UhdmFieldSpec kFields_23[] = {
     {"VpiStmt", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_23[] = {
     {104, 0, -1},
 };
+constexpr int32_t kChain_23[] = {23, 9};
+constexpr uint16_t kBases_23[] = {0, 1};
 constexpr UhdmFieldSpec kFields_24[] = {
     {"VpiStmt", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_24[] = {
     {104, 0, -1},
 };
+constexpr int32_t kChain_24[] = {24, 9};
+constexpr uint16_t kBases_24[] = {0, 1};
 constexpr UhdmFieldSpec kFields_25[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_25[] = {
     {71, 0, -1},
 };
+constexpr int32_t kChain_25[] = {25, 24, 9};
+constexpr uint16_t kBases_25[] = {0, 1, 2};
+constexpr int32_t kChain_26[] = {26, 24, 9};
+constexpr uint16_t kBases_26[] = {0, 0, 1};
 constexpr UhdmFieldSpec kFields_27[] = {
     {"VpiElseStmt", UhdmFieldKind::ObjRef, 2, 0u},
     {"VpiConditions", UhdmFieldKind::ObjList, 1, 0u},
@@ -256,18 +308,32 @@ constexpr UhdmVpiRelEntry kRels_27[] = {
     {71, -1, 1},
     {73, 0, -1},
 };
+constexpr int32_t kChain_27[] = {27, 24, 9};
+constexpr uint16_t kBases_27[] = {0, 2, 3};
+constexpr int32_t kChain_28[] = {28, 9};
+constexpr uint16_t kBases_28[] = {0, 0};
 constexpr UhdmFieldSpec kFields_29[] = {
     {"VpiExpr", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_29[] = {
     {102, 0, -1},
 };
+constexpr int32_t kChain_29[] = {29, 28, 9};
+constexpr uint16_t kBases_29[] = {0, 1, 1};
+constexpr int32_t kChain_30[] = {30, 28, 9};
+constexpr uint16_t kBases_30[] = {0, 0, 0};
+constexpr int32_t kChain_31[] = {31, 9};
+constexpr uint16_t kBases_31[] = {0, 0};
+constexpr int32_t kChain_32[] = {32, 9};
+constexpr uint16_t kBases_32[] = {0, 0};
 constexpr UhdmFieldSpec kFields_33[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_33[] = {
     {71, 0, -1},
 };
+constexpr int32_t kChain_33[] = {33, 9};
+constexpr uint16_t kBases_33[] = {0, 1};
 constexpr UhdmFieldSpec kFields_34[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -276,6 +342,8 @@ constexpr UhdmVpiRelEntry kRels_34[] = {
     {71, 0, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_34[] = {34, 9};
+constexpr uint16_t kBases_34[] = {0, 2};
 constexpr UhdmFieldSpec kFields_35[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -284,6 +352,8 @@ constexpr UhdmVpiRelEntry kRels_35[] = {
     {71, 0, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_35[] = {35, 9};
+constexpr uint16_t kBases_35[] = {0, 2};
 constexpr UhdmFieldSpec kFields_36[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -292,6 +362,8 @@ constexpr UhdmVpiRelEntry kRels_36[] = {
     {71, 0, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_36[] = {36, 9};
+constexpr uint16_t kBases_36[] = {0, 2};
 constexpr UhdmFieldSpec kFields_37[] = {
     {"VpiQualifier", UhdmFieldKind::Int64, 0, 0u},
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
@@ -306,6 +378,8 @@ constexpr UhdmVpiRelEntry kRels_37[] = {
     {73, 3, -1},
     {104, 2, -1},
 };
+constexpr int32_t kChain_37[] = {37, 9};
+constexpr uint16_t kBases_37[] = {0, 4};
 constexpr UhdmFieldSpec kFields_38[] = {
     {"VpiRandType", UhdmFieldKind::UInt64, 0, 0u},
     {"VpiCaseType", UhdmFieldKind::Int64, 8, 0u},
@@ -322,6 +396,8 @@ constexpr UhdmVpiRelEntry kRels_38[] = {
     {6, -1, 4},
     {71, 3, -1},
 };
+constexpr int32_t kChain_38[] = {38, 9};
+constexpr uint16_t kBases_38[] = {0, 5};
 constexpr UhdmFieldSpec kFields_39[] = {
     {"Rhs", UhdmFieldKind::ObjRef, 1, 0u},
     {"Lhs", UhdmFieldKind::ObjRef, 2, 0u},
@@ -330,6 +406,8 @@ constexpr UhdmVpiRelEntry kRels_39[] = {
     {77, 1, -1},
     {82, 0, -1},
 };
+constexpr int32_t kChain_39[] = {39, 9};
+constexpr uint16_t kBases_39[] = {0, 2};
 constexpr UhdmFieldSpec kFields_40[] = {
     {"Rhs", UhdmFieldKind::ObjRef, 1, 0u},
     {"Lhs", UhdmFieldKind::ObjRef, 2, 0u},
@@ -338,18 +416,26 @@ constexpr UhdmVpiRelEntry kRels_40[] = {
     {77, 1, -1},
     {82, 0, -1},
 };
+constexpr int32_t kChain_40[] = {40, 9};
+constexpr uint16_t kBases_40[] = {0, 2};
 constexpr UhdmFieldSpec kFields_41[] = {
     {"Lhs", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_41[] = {
     {77, 0, -1},
 };
+constexpr int32_t kChain_41[] = {41, 9};
+constexpr uint16_t kBases_41[] = {0, 1};
 constexpr UhdmFieldSpec kFields_42[] = {
     {"Lhs", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_42[] = {
     {77, 0, -1},
 };
+constexpr int32_t kChain_42[] = {42, 9};
+constexpr uint16_t kBases_42[] = {0, 1};
+constexpr int32_t kChain_43[] = {43, 9};
+constexpr uint16_t kBases_43[] = {0, 0};
 constexpr UhdmFieldSpec kFields_44[] = {
     {"Stmt", UhdmFieldKind::ObjRef, 1, 0u},
     {"Else_stmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -360,6 +446,8 @@ constexpr UhdmVpiRelEntry kRels_44[] = {
     {656, 2, -1},
     {104, 0, -1},
 };
+constexpr int32_t kChain_44[] = {44, 9};
+constexpr uint16_t kBases_44[] = {0, 3};
 constexpr UhdmFieldSpec kFields_45[] = {
     {"Variable", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 3, 0u},
@@ -370,6 +458,8 @@ constexpr UhdmVpiRelEntry kRels_45[] = {
     {104, 1, -1},
     {100, 0, -1},
 };
+constexpr int32_t kChain_45[] = {45, 14};
+constexpr uint16_t kBases_45[] = {0, 3};
 constexpr UhdmFieldSpec kFields_46[] = {
     {"VpiArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"VpiProtected", UhdmFieldKind::Bool, 1, 0u},
@@ -422,6 +512,8 @@ constexpr UhdmVpiRelEntry kRels_46[] = {
     {57, -1, 22},
     {127, -1, 21},
 };
+constexpr int32_t kChain_46[] = {46, 14};
+constexpr uint16_t kBases_46[] = {0, 23};
 constexpr UhdmFieldSpec kFields_47[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -434,6 +526,8 @@ constexpr UhdmVpiPropEntry kProps_47[] = {
 constexpr UhdmVpiRelEntry kRels_47[] = {
     {133, -1, 2},
 };
+constexpr int32_t kChain_47[] = {47};
+constexpr uint16_t kBases_47[] = {0};
 constexpr UhdmFieldSpec kFields_48[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 16, 0u},
@@ -452,6 +546,8 @@ constexpr UhdmVpiRelEntry kRels_48[] = {
     {135, 4, -1},
     {745, 3, -1},
 };
+constexpr int32_t kChain_48[] = {48};
+constexpr uint16_t kBases_48[] = {0};
 constexpr UhdmFieldSpec kFields_49[] = {
     {"Else_stmt", UhdmFieldKind::ObjRef, 1, 0u},
     {"Clocking_block", UhdmFieldKind::FactoryRef, 0, 2064u},
@@ -460,6 +556,8 @@ constexpr UhdmVpiRelEntry kRels_49[] = {
     {650, 1, -1},
     {73, 0, -1},
 };
+constexpr int32_t kChain_49[] = {49, 4};
+constexpr uint16_t kBases_49[] = {0, 2};
 constexpr UhdmFieldSpec kFields_50[] = {
     {"VpiIsCoverSequence", UhdmFieldKind::Bool, 0, 0u},
     {"Clocking_block", UhdmFieldKind::FactoryRef, 8, 2064u},
@@ -470,18 +568,24 @@ constexpr UhdmVpiPropEntry kProps_50[] = {
 constexpr UhdmVpiRelEntry kRels_50[] = {
     {650, 1, -1},
 };
+constexpr int32_t kChain_50[] = {50, 4};
+constexpr uint16_t kBases_50[] = {0, 2};
 constexpr UhdmFieldSpec kFields_51[] = {
     {"Clocking_block", UhdmFieldKind::FactoryRef, 0, 2064u},
 };
 constexpr UhdmVpiRelEntry kRels_51[] = {
     {650, 0, -1},
 };
+constexpr int32_t kChain_51[] = {51, 4};
+constexpr uint16_t kBases_51[] = {0, 1};
 constexpr UhdmFieldSpec kFields_52[] = {
     {"Clocking_block", UhdmFieldKind::FactoryRef, 0, 2064u},
 };
 constexpr UhdmVpiRelEntry kRels_52[] = {
     {650, 0, -1},
 };
+constexpr int32_t kChain_52[] = {52, 4};
+constexpr uint16_t kBases_52[] = {0, 1};
 constexpr UhdmFieldSpec kFields_53[] = {
     {"VpiIsDeferred", UhdmFieldKind::Int64, 0, 0u},
     {"VpiIsFinal", UhdmFieldKind::Int64, 8, 0u},
@@ -500,6 +604,8 @@ constexpr UhdmVpiRelEntry kRels_53[] = {
     {102, 2, -1},
     {104, 3, -1},
 };
+constexpr int32_t kChain_53[] = {53, 9};
+constexpr uint16_t kBases_53[] = {0, 6};
 constexpr UhdmFieldSpec kFields_54[] = {
     {"VpiIsDeferred", UhdmFieldKind::Int64, 0, 0u},
     {"VpiIsFinal", UhdmFieldKind::Int64, 8, 0u},
@@ -518,6 +624,8 @@ constexpr UhdmVpiRelEntry kRels_54[] = {
     {102, 2, -1},
     {104, 3, -1},
 };
+constexpr int32_t kChain_54[] = {54, 9};
+constexpr uint16_t kBases_54[] = {0, 6};
 constexpr UhdmFieldSpec kFields_55[] = {
     {"VpiIsDeferred", UhdmFieldKind::Int64, 0, 0u},
     {"VpiIsFinal", UhdmFieldKind::Int64, 8, 0u},
@@ -534,6 +642,8 @@ constexpr UhdmVpiRelEntry kRels_55[] = {
     {102, 2, -1},
     {104, 3, -1},
 };
+constexpr int32_t kChain_55[] = {55, 9};
+constexpr uint16_t kBases_55[] = {0, 5};
 constexpr UhdmFieldSpec kFields_56[] = {
     {"VpiDecompile", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiValue", UhdmFieldKind::Symbol, 16, 0u},
@@ -547,6 +657,8 @@ constexpr UhdmVpiPropEntry kProps_56[] = {
 constexpr UhdmVpiRelEntry kRels_56[] = {
     {605, 3, -1},
 };
+constexpr int32_t kChain_56[] = {56};
+constexpr uint16_t kBases_56[] = {0};
 constexpr UhdmFieldSpec kFields_57[] = {
     {"Stmt", UhdmFieldKind::ObjRef, 2, 0u},
     {"VpiExprs", UhdmFieldKind::ObjList, 1, 0u},
@@ -555,6 +667,8 @@ constexpr UhdmVpiRelEntry kRels_57[] = {
     {102, -1, 1},
     {104, 0, -1},
 };
+constexpr int32_t kChain_57[] = {57};
+constexpr uint16_t kBases_57[] = {0};
 constexpr UhdmFieldSpec kFields_58[] = {
     {"VpiOpType", UhdmFieldKind::Int64, 0, 0u},
     {"VpiBlocking", UhdmFieldKind::Bool, 64, 0u},
@@ -575,12 +689,16 @@ constexpr UhdmVpiRelEntry kRels_58[] = {
     {52, 6, -1},
     {82, 2, -1},
 };
+constexpr int32_t kChain_58[] = {58, 9};
+constexpr uint16_t kBases_58[] = {0, 7};
 constexpr UhdmFieldSpec kFields_59[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_59[] = {
     {2, 0},
 };
+constexpr int32_t kChain_59[] = {59};
+constexpr uint16_t kBases_59[] = {0};
 constexpr UhdmFieldSpec kFields_60[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Pattern", UhdmFieldKind::ObjRef, 1, 0u},
@@ -593,6 +711,8 @@ constexpr UhdmVpiRelEntry kRels_60[] = {
     {721, 1, -1},
     {605, 2, -1},
 };
+constexpr int32_t kChain_60[] = {60};
+constexpr uint16_t kBases_60[] = {0};
 constexpr UhdmFieldSpec kFields_61[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Pattern", UhdmFieldKind::ObjRef, 1, 0u},
@@ -603,15 +723,23 @@ constexpr UhdmVpiPropEntry kProps_61[] = {
 constexpr UhdmVpiRelEntry kRels_61[] = {
     {721, 1, -1},
 };
+constexpr int32_t kChain_61[] = {61};
+constexpr uint16_t kBases_61[] = {0};
+constexpr int32_t kChain_62[] = {62, 56};
+constexpr uint16_t kBases_62[] = {0, 0};
 constexpr UhdmFieldSpec kFields_63[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 0, 0u},
 };
+constexpr int32_t kChain_63[] = {63, 9};
+constexpr uint16_t kBases_63[] = {0, 1};
 constexpr UhdmFieldSpec kFields_64[] = {
     {"VpiIncludedFile", UhdmFieldKind::Symbol, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_64[] = {
     {3024, 0},
 };
+constexpr int32_t kChain_64[] = {64};
+constexpr uint16_t kBases_64[] = {0};
 constexpr UhdmFieldSpec kFields_65[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"Sequence_decl", UhdmFieldKind::FactoryRef, 0, 2325u},
@@ -626,6 +754,8 @@ constexpr UhdmVpiRelEntry kRels_65[] = {
     {650, 2, -1},
     {661, 1, -1},
 };
+constexpr int32_t kChain_65[] = {65};
+constexpr uint16_t kBases_65[] = {0};
 constexpr UhdmFieldSpec kFields_66[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiDirection", UhdmFieldKind::Int64, 8, 0u},
@@ -642,6 +772,8 @@ constexpr UhdmVpiRelEntry kRels_66[] = {
     {102, 2, -1},
     {605, 3, -1},
 };
+constexpr int32_t kChain_66[] = {66};
+constexpr uint16_t kBases_66[] = {0};
 constexpr UhdmFieldSpec kFields_67[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -660,6 +792,8 @@ constexpr UhdmVpiRelEntry kRels_67[] = {
     {679, -1, 5},
     {100, -1, 4},
 };
+constexpr int32_t kChain_67[] = {67};
+constexpr uint16_t kBases_67[] = {0};
 constexpr UhdmFieldSpec kFields_68[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiDirection", UhdmFieldKind::Int64, 8, 0u},
@@ -674,6 +808,8 @@ constexpr UhdmVpiRelEntry kRels_68[] = {
     {102, 2, -1},
     {605, 3, -1},
 };
+constexpr int32_t kChain_68[] = {68};
+constexpr uint16_t kBases_68[] = {0};
 constexpr UhdmFieldSpec kFields_69[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiDisableCondition", UhdmFieldKind::ObjRef, 1, 0u},
@@ -690,6 +826,8 @@ constexpr UhdmVpiRelEntry kRels_69[] = {
     {689, 1, -1},
     {655, 2, -1},
 };
+constexpr int32_t kChain_69[] = {69};
+constexpr uint16_t kBases_69[] = {0};
 constexpr UhdmFieldSpec kFields_70[] = {
     {"VpiDisableCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiClockingEvent", UhdmFieldKind::ObjRef, 2, 0u},
@@ -700,6 +838,8 @@ constexpr UhdmVpiRelEntry kRels_70[] = {
     {689, 0, -1},
     {657, 2, -1},
 };
+constexpr int32_t kChain_70[] = {70};
+constexpr uint16_t kBases_70[] = {0};
 constexpr UhdmFieldSpec kFields_71[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -718,6 +858,8 @@ constexpr UhdmVpiRelEntry kRels_71[] = {
     {656, 2, -1},
     {100, -1, 5},
 };
+constexpr int32_t kChain_71[] = {71};
+constexpr uint16_t kBases_71[] = {0};
 constexpr UhdmFieldSpec kFields_72[] = {
     {"VpiClockingEvent", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiPropertyExpr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -726,6 +868,8 @@ constexpr UhdmVpiRelEntry kRels_72[] = {
     {690, 0, -1},
     {657, 1, -1},
 };
+constexpr int32_t kChain_72[] = {72};
+constexpr uint16_t kBases_72[] = {0};
 constexpr UhdmFieldSpec kFields_73[] = {
     {"Property_expr", UhdmFieldKind::ObjRef, 2, 0u},
     {"Expressions", UhdmFieldKind::ObjList, 1, 0u},
@@ -734,6 +878,8 @@ constexpr UhdmVpiRelEntry kRels_73[] = {
     {102, -1, 1},
     {657, 0, -1},
 };
+constexpr int32_t kChain_73[] = {73};
+constexpr uint16_t kBases_73[] = {0};
 constexpr UhdmFieldSpec kFields_74[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Case_property_items", UhdmFieldKind::FactoryList, 2, 2045u},
@@ -742,12 +888,16 @@ constexpr UhdmVpiRelEntry kRels_74[] = {
     {905, -1, 1},
     {71, 0, -1},
 };
+constexpr int32_t kChain_74[] = {74};
+constexpr uint16_t kBases_74[] = {0};
 constexpr UhdmFieldSpec kFields_75[] = {
     {"Clocked_seqs", UhdmFieldKind::FactoryList, 1, 2062u},
 };
 constexpr UhdmVpiRelEntry kRels_75[] = {
     {659, -1, 0},
 };
+constexpr int32_t kChain_75[] = {75};
+constexpr uint16_t kBases_75[] = {0};
 constexpr UhdmFieldSpec kFields_76[] = {
     {"VpiClockingEvent", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiSequenceExpr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -756,18 +906,24 @@ constexpr UhdmVpiRelEntry kRels_76[] = {
     {690, 0, -1},
     {3005, 1, -1},
 };
+constexpr int32_t kChain_76[] = {76};
+constexpr uint16_t kBases_76[] = {0};
 constexpr UhdmFieldSpec kFields_77[] = {
     {"VpiUses", UhdmFieldKind::ObjList, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_77[] = {
     {101, -1, 0},
 };
+constexpr int32_t kChain_77[] = {77, 56};
+constexpr uint16_t kBases_77[] = {0, 1};
 constexpr UhdmFieldSpec kFields_78[] = {
     {"VpiConstType", UhdmFieldKind::Int64, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_78[] = {
     {40, 0},
 };
+constexpr int32_t kChain_78[] = {78, 56};
+constexpr uint16_t kBases_78[] = {0, 1};
 constexpr UhdmFieldSpec kFields_79[] = {
     {"Let_decl", UhdmFieldKind::FactoryRef, 0, 2204u},
     {"Arguments", UhdmFieldKind::ObjList, 1, 0u},
@@ -776,6 +932,8 @@ constexpr UhdmVpiRelEntry kRels_79[] = {
     {89, -1, 1},
     {903, 0, -1},
 };
+constexpr int32_t kChain_79[] = {79, 56};
+constexpr uint16_t kBases_79[] = {0, 2};
 constexpr UhdmFieldSpec kFields_80[] = {
     {"VpiOpType", UhdmFieldKind::Int64, 0, 0u},
     {"VpiReordered", UhdmFieldKind::Bool, 64, 0u},
@@ -794,6 +952,8 @@ constexpr UhdmVpiRelEntry kRels_80[] = {
     {105, -1, 5},
     {97, -1, 4},
 };
+constexpr int32_t kChain_80[] = {80, 56};
+constexpr uint16_t kBases_80[] = {0, 6};
 constexpr UhdmFieldSpec kFields_81[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -812,6 +972,8 @@ constexpr UhdmVpiPropEntry kProps_81[] = {
 constexpr UhdmVpiRelEntry kRels_81[] = {
     {700, 5, -1},
 };
+constexpr int32_t kChain_81[] = {81, 77, 56};
+constexpr uint16_t kBases_81[] = {0, 6, 7};
 constexpr UhdmFieldSpec kFields_82[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiDefName", UhdmFieldKind::Symbol, 8, 0u},
@@ -826,6 +988,8 @@ constexpr UhdmVpiRelEntry kRels_82[] = {
     {700, 2, -1},
     {44, -1, 3},
 };
+constexpr int32_t kChain_82[] = {82};
+constexpr uint16_t kBases_82[] = {0};
 constexpr UhdmFieldSpec kFields_83[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -840,6 +1004,8 @@ constexpr UhdmVpiPropEntry kProps_83[] = {
 constexpr UhdmVpiRelEntry kRels_83[] = {
     {700, 3, -1},
 };
+constexpr int32_t kChain_83[] = {83, 77, 56};
+constexpr uint16_t kBases_83[] = {0, 4, 5};
 constexpr UhdmFieldSpec kFields_84[] = {
     {"VpiConstantSelect", UhdmFieldKind::Bool, 0, 0u},
     {"Left_range", UhdmFieldKind::ObjRef, 1, 0u},
@@ -852,6 +1018,8 @@ constexpr UhdmVpiRelEntry kRels_84[] = {
     {79, 1, -1},
     {83, 2, -1},
 };
+constexpr int32_t kChain_84[] = {84, 81, 77, 56};
+constexpr uint16_t kBases_84[] = {0, 3, 9, 10};
 constexpr UhdmFieldSpec kFields_85[] = {
     {"VpiConstantSelect", UhdmFieldKind::Bool, 0, 0u},
     {"VpiIndexedPartSelectType", UhdmFieldKind::Int64, 8, 0u},
@@ -866,6 +1034,8 @@ constexpr UhdmVpiRelEntry kRels_85[] = {
     {131, 2, -1},
     {132, 3, -1},
 };
+constexpr int32_t kChain_85[] = {85, 81, 77, 56};
+constexpr uint16_t kBases_85[] = {0, 4, 10, 11};
 constexpr UhdmFieldSpec kFields_86[] = {
     {"VpiConstantSelect", UhdmFieldKind::Bool, 0, 0u},
     {"Expr", UhdmFieldKind::ObjRef, 1, 0u},
@@ -877,6 +1047,8 @@ constexpr UhdmVpiPropEntry kProps_86[] = {
 constexpr UhdmVpiRelEntry kRels_86[] = {
     {78, 1, 2},
 };
+constexpr int32_t kChain_86[] = {86, 81, 77, 56};
+constexpr uint16_t kBases_86[] = {0, 3, 9, 10};
 constexpr UhdmFieldSpec kFields_87[] = {
     {"VpiConstantSelect", UhdmFieldKind::Bool, 0, 0u},
     {"VpiIndex", UhdmFieldKind::ObjRef, 1, 0u},
@@ -887,6 +1059,8 @@ constexpr UhdmVpiPropEntry kProps_87[] = {
 constexpr UhdmVpiRelEntry kRels_87[] = {
     {78, 1, -1},
 };
+constexpr int32_t kChain_87[] = {87, 81, 77, 56};
+constexpr uint16_t kBases_87[] = {0, 2, 8, 9};
 constexpr UhdmFieldSpec kFields_88[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 16, 0u},
@@ -945,6 +1119,8 @@ constexpr UhdmVpiRelEntry kRels_88[] = {
     {84, 14, -1},
     {62, 17, -1},
 };
+constexpr int32_t kChain_88[] = {88, 77, 56};
+constexpr uint16_t kBases_88[] = {0, 26, 27};
 constexpr UhdmFieldSpec kFields_89[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -959,6 +1135,8 @@ constexpr UhdmVpiRelEntry kRels_89[] = {
     {700, -1, 3},
     {102, 2, -1},
 };
+constexpr int32_t kChain_89[] = {89, 77, 56};
+constexpr uint16_t kBases_89[] = {0, 4, 5};
 constexpr UhdmFieldSpec kFields_90[] = {
     {"VpiDefName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiGeneric", UhdmFieldKind::Bool, 64, 0u},
@@ -975,6 +1153,24 @@ constexpr UhdmVpiRelEntry kRels_90[] = {
     {700, 3, -1},
     {127, 4, -1},
 };
+constexpr int32_t kChain_90[] = {90, 88, 77, 56};
+constexpr uint16_t kBases_90[] = {0, 5, 31, 32};
+constexpr int32_t kChain_91[] = {91, 88, 77, 56};
+constexpr uint16_t kBases_91[] = {0, 0, 26, 27};
+constexpr int32_t kChain_92[] = {92, 88, 77, 56};
+constexpr uint16_t kBases_92[] = {0, 0, 26, 27};
+constexpr int32_t kChain_93[] = {93, 88, 77, 56};
+constexpr uint16_t kBases_93[] = {0, 0, 26, 27};
+constexpr int32_t kChain_94[] = {94, 88, 77, 56};
+constexpr uint16_t kBases_94[] = {0, 0, 26, 27};
+constexpr int32_t kChain_95[] = {95, 88, 77, 56};
+constexpr uint16_t kBases_95[] = {0, 0, 26, 27};
+constexpr int32_t kChain_96[] = {96, 88, 77, 56};
+constexpr uint16_t kBases_96[] = {0, 0, 26, 27};
+constexpr int32_t kChain_97[] = {97, 88, 77, 56};
+constexpr uint16_t kBases_97[] = {0, 0, 26, 27};
+constexpr int32_t kChain_98[] = {98, 88, 77, 56};
+constexpr uint16_t kBases_98[] = {0, 0, 26, 27};
 constexpr UhdmFieldSpec kFields_99[] = {
     {"VpiArrayType", UhdmFieldKind::Int64, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 3, 0u},
@@ -993,12 +1189,16 @@ constexpr UhdmVpiRelEntry kRels_99[] = {
     {83, 2, -1},
     {68, -1, 3},
 };
+constexpr int32_t kChain_99[] = {99, 88, 77, 56};
+constexpr uint16_t kBases_99[] = {0, 6, 32, 33};
 constexpr UhdmFieldSpec kFields_100[] = {
     {"Exprs", UhdmFieldKind::ObjList, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_100[] = {
     {102, -1, 0},
 };
+constexpr int32_t kChain_100[] = {100, 56};
+constexpr uint16_t kBases_100[] = {0, 1};
 constexpr UhdmFieldSpec kFields_101[] = {
     {"VpiIsMemory", UhdmFieldKind::Bool, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1013,6 +1213,8 @@ constexpr UhdmVpiRelEntry kRels_101[] = {
     {30, -1, 3},
     {83, 2, -1},
 };
+constexpr int32_t kChain_101[] = {101};
+constexpr uint16_t kBases_101[] = {0};
 constexpr UhdmFieldSpec kFields_102[] = {
     {"Left_expr", UhdmFieldKind::ObjRef, 1, 0u},
     {"Right_expr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -1023,6 +1225,8 @@ constexpr UhdmVpiRelEntry kRels_102[] = {
     {79, 0, -1},
     {83, 1, -1},
 };
+constexpr int32_t kChain_102[] = {102};
+constexpr uint16_t kBases_102[] = {0};
 constexpr UhdmFieldSpec kFields_103[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"VpiConstantSelect", UhdmFieldKind::Bool, 1, 0u},
@@ -1047,6 +1251,8 @@ constexpr UhdmVpiRelEntry kRels_103[] = {
     {115, -1, 6},
     {83, 4, -1},
 };
+constexpr int32_t kChain_103[] = {103, 88, 77, 56};
+constexpr uint16_t kBases_103[] = {0, 9, 35, 36};
 constexpr UhdmFieldSpec kFields_104[] = {
     {"Left_expr", UhdmFieldKind::ObjRef, 2, 0u},
     {"Right_expr", UhdmFieldKind::ObjRef, 3, 0u},
@@ -1059,6 +1265,8 @@ constexpr UhdmVpiRelEntry kRels_104[] = {
     {115, -1, 2},
     {83, 1, -1},
 };
+constexpr int32_t kChain_104[] = {104, 88, 77, 56};
+constexpr uint16_t kBases_104[] = {0, 4, 30, 31};
 constexpr UhdmFieldSpec kFields_105[] = {
     {"Left_expr", UhdmFieldKind::ObjRef, 2, 0u},
     {"Right_expr", UhdmFieldKind::ObjRef, 3, 0u},
@@ -1071,6 +1279,8 @@ constexpr UhdmVpiRelEntry kRels_105[] = {
     {115, -1, 2},
     {83, 1, -1},
 };
+constexpr int32_t kChain_105[] = {105, 88, 77, 56};
+constexpr uint16_t kBases_105[] = {0, 4, 30, 31};
 constexpr UhdmFieldSpec kFields_106[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"VpiConstantSelect", UhdmFieldKind::Bool, 1, 0u},
@@ -1087,6 +1297,8 @@ constexpr UhdmVpiRelEntry kRels_106[] = {
     {78, 2, -1},
     {742, -1, 4},
 };
+constexpr int32_t kChain_106[] = {106, 88, 77, 56};
+constexpr uint16_t kBases_106[] = {0, 5, 31, 32};
 constexpr UhdmFieldSpec kFields_107[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"VpiConstantSelect", UhdmFieldKind::Bool, 1, 0u},
@@ -1103,6 +1315,8 @@ constexpr UhdmVpiRelEntry kRels_107[] = {
     {78, 2, -1},
     {742, -1, 4},
 };
+constexpr int32_t kChain_107[] = {107, 88, 77, 56};
+constexpr uint16_t kBases_107[] = {0, 5, 31, 32};
 constexpr UhdmFieldSpec kFields_108[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"VpiConstantSelect", UhdmFieldKind::Bool, 1, 0u},
@@ -1115,12 +1329,18 @@ constexpr UhdmVpiPropEntry kProps_108[] = {
 constexpr UhdmVpiRelEntry kRels_108[] = {
     {78, 2, -1},
 };
+constexpr int32_t kChain_108[] = {108, 88, 77, 56};
+constexpr uint16_t kBases_108[] = {0, 3, 29, 30};
+constexpr int32_t kChain_109[] = {109, 88, 77, 56};
+constexpr uint16_t kBases_109[] = {0, 0, 26, 27};
 constexpr UhdmFieldSpec kFields_110[] = {
     {"Actual_group", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_110[] = {
     {700, 0, -1},
 };
+constexpr int32_t kChain_110[] = {110, 88, 77, 56};
+constexpr uint16_t kBases_110[] = {0, 1, 27, 28};
 constexpr UhdmFieldSpec kFields_111[] = {
     {"VpiConstantSelect", UhdmFieldKind::Bool, 0, 0u},
     {"Expr_index", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1132,6 +1352,8 @@ constexpr UhdmVpiPropEntry kProps_111[] = {
 constexpr UhdmVpiRelEntry kRels_111[] = {
     {78, 1, 2},
 };
+constexpr int32_t kChain_111[] = {111, 88, 77, 56};
+constexpr uint16_t kBases_111[] = {0, 3, 29, 30};
 constexpr UhdmFieldSpec kFields_112[] = {
     {"VpiDPICIdentifier", UhdmFieldKind::Symbol, 32, 0u},
     {"VpiMethod", UhdmFieldKind::Bool, 0, 0u},
@@ -1170,6 +1392,10 @@ constexpr UhdmVpiRelEntry kRels_112[] = {
     {83, 10, -1},
     {104, 12, -1},
 };
+constexpr int32_t kChain_112[] = {112, 14};
+constexpr uint16_t kBases_112[] = {0, 16};
+constexpr int32_t kChain_113[] = {113, 112, 14};
+constexpr uint16_t kBases_113[] = {0, 0, 16};
 constexpr UhdmFieldSpec kFields_114[] = {
     {"VpiSigned", UhdmFieldKind::Bool, 0, 0u},
     {"VpiSize", UhdmFieldKind::Int64, 8, 0u},
@@ -1180,6 +1406,8 @@ constexpr UhdmVpiPropEntry kProps_114[] = {
     {65, 0},
     {4, 1},
 };
+constexpr int32_t kChain_114[] = {114, 112, 14};
+constexpr uint16_t kBases_114[] = {0, 3, 19};
 constexpr UhdmFieldSpec kFields_115[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Interface_inst", UhdmFieldKind::FactoryRef, 8, 2194u},
@@ -1192,6 +1420,8 @@ constexpr UhdmVpiRelEntry kRels_115[] = {
     {28, -1, 2},
     {601, 1, -1},
 };
+constexpr int32_t kChain_115[] = {115};
+constexpr uint16_t kBases_115[] = {0};
 constexpr UhdmFieldSpec kFields_116[] = {
     {"VpiAccessType", UhdmFieldKind::UInt64, 0, 0u},
     {"Tasks", UhdmFieldKind::FactoryList, 1, 2359u},
@@ -1204,6 +1434,8 @@ constexpr UhdmVpiRelEntry kRels_116[] = {
     {20, -1, 2},
     {59, -1, 1},
 };
+constexpr int32_t kChain_116[] = {116};
+constexpr uint16_t kBases_116[] = {0};
 constexpr UhdmFieldSpec kFields_117[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 24, 0u},
     {"VpiNetDeclAssign", UhdmFieldKind::Bool, 0, 0u},
@@ -1225,6 +1457,8 @@ constexpr UhdmVpiRelEntry kRels_117[] = {
     {77, 6, -1},
     {82, 5, -1},
 };
+constexpr int32_t kChain_117[] = {117};
+constexpr uint16_t kBases_117[] = {0};
 constexpr UhdmFieldSpec kFields_118[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 32, 0u},
     {"VpiOffset", UhdmFieldKind::Int64, 0, 0u},
@@ -1246,6 +1480,8 @@ constexpr UhdmVpiRelEntry kRels_118[] = {
     {77, 7, -1},
     {82, 6, -1},
 };
+constexpr int32_t kChain_118[] = {118};
+constexpr uint16_t kBases_118[] = {0};
 constexpr UhdmFieldSpec kFields_119[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiExplicitName", UhdmFieldKind::Symbol, 48, 0u},
@@ -1280,6 +1516,8 @@ constexpr UhdmVpiRelEntry kRels_119[] = {
     {32, 13, -1},
     {725, 11, -1},
 };
+constexpr int32_t kChain_119[] = {119};
+constexpr uint16_t kBases_119[] = {0};
 constexpr UhdmFieldSpec kFields_120[] = {
     {"Bits", UhdmFieldKind::FactoryList, 1, 2269u},
     {"Attributes", UhdmFieldKind::FactoryList, 2, 2030u},
@@ -1288,6 +1526,10 @@ constexpr UhdmVpiRelEntry kRels_120[] = {
     {105, -1, 1},
     {90, -1, 0},
 };
+constexpr int32_t kChain_120[] = {120, 119};
+constexpr uint16_t kBases_120[] = {0, 2};
+constexpr int32_t kChain_121[] = {121, 119};
+constexpr uint16_t kBases_121[] = {0, 0};
 constexpr UhdmFieldSpec kFields_122[] = {
     {"Property", UhdmFieldKind::FactoryRef, 0, 2287u},
     {"Sequence", UhdmFieldKind::FactoryRef, 8, 2325u},
@@ -1298,6 +1540,8 @@ constexpr UhdmVpiRelEntry kRels_122[] = {
     {655, 0, -1},
     {661, 1, -1},
 };
+constexpr int32_t kChain_122[] = {122, 119};
+constexpr uint16_t kBases_122[] = {0, 3};
 constexpr UhdmFieldSpec kFields_123[] = {
     {"Property", UhdmFieldKind::FactoryRef, 0, 2292u},
     {"Sequence", UhdmFieldKind::FactoryRef, 8, 2329u},
@@ -1306,6 +1550,8 @@ constexpr UhdmVpiRelEntry kRels_123[] = {
     {660, 0, -1},
     {664, 1, -1},
 };
+constexpr int32_t kChain_123[] = {123};
+constexpr uint16_t kBases_123[] = {0};
 constexpr UhdmFieldSpec kFields_124[] = {
     {"VpiDefName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiDelay", UhdmFieldKind::Symbol, 16, 0u},
@@ -1336,18 +1582,28 @@ constexpr UhdmVpiRelEntry kRels_124[] = {
     {78, 10, -1},
     {46, -1, 12},
 };
+constexpr int32_t kChain_124[] = {124};
+constexpr uint16_t kBases_124[] = {0};
+constexpr int32_t kChain_125[] = {125, 124};
+constexpr uint16_t kBases_125[] = {0, 0};
+constexpr int32_t kChain_126[] = {126, 124};
+constexpr uint16_t kBases_126[] = {0, 0};
 constexpr UhdmFieldSpec kFields_127[] = {
     {"Udp_defn", UhdmFieldKind::FactoryRef, 0, 2387u},
 };
 constexpr UhdmVpiRelEntry kRels_127[] = {
     {66, 0, -1},
 };
+constexpr int32_t kChain_127[] = {127, 124};
+constexpr uint16_t kBases_127[] = {0, 1};
 constexpr UhdmFieldSpec kFields_128[] = {
     {"Attributes", UhdmFieldKind::FactoryList, 1, 2030u},
 };
 constexpr UhdmVpiRelEntry kRels_128[] = {
     {105, -1, 0},
 };
+constexpr int32_t kChain_128[] = {128};
+constexpr uint16_t kBases_128[] = {0};
 constexpr UhdmFieldSpec kFields_129[] = {
     {"VpiDelay", UhdmFieldKind::Symbol, 32, 0u},
     {"VpiTchkType", UhdmFieldKind::Int64, 40, 0u},
@@ -1371,6 +1627,8 @@ constexpr UhdmVpiRelEntry kRels_129[] = {
     {87, 6, -1},
     {88, 4, -1},
 };
+constexpr int32_t kChain_129[] = {129};
+constexpr uint16_t kBases_129[] = {0};
 constexpr UhdmFieldSpec kFields_130[] = {
     {"VpiSize", UhdmFieldKind::Int64, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1383,6 +1641,8 @@ constexpr UhdmVpiRelEntry kRels_130[] = {
     {79, 1, -1},
     {83, 2, -1},
 };
+constexpr int32_t kChain_130[] = {130};
+constexpr uint16_t kBases_130[] = {0};
 constexpr UhdmFieldSpec kFields_131[] = {
     {"VpiDefName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiSize", UhdmFieldKind::Int64, 8, 0u},
@@ -1405,6 +1665,8 @@ constexpr UhdmVpiRelEntry kRels_131[] = {
     {24, 4, -1},
     {58, -1, 7},
 };
+constexpr int32_t kChain_131[] = {131};
+constexpr uint16_t kBases_131[] = {0};
 constexpr UhdmFieldSpec kFields_132[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiSize", UhdmFieldKind::Int64, 0, 0u},
@@ -1416,6 +1678,8 @@ constexpr UhdmVpiPropEntry kProps_132[] = {
 constexpr UhdmVpiRelEntry kRels_132[] = {
     {105, -1, 2},
 };
+constexpr int32_t kChain_132[] = {132};
+constexpr uint16_t kBases_132[] = {0};
 constexpr UhdmFieldSpec kFields_133[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiDirection", UhdmFieldKind::Int64, 0, 0u},
@@ -1444,6 +1708,10 @@ constexpr UhdmVpiRelEntry kRels_133[] = {
     {83, 8, -1},
     {725, 9, -1},
 };
+constexpr int32_t kChain_133[] = {133};
+constexpr uint16_t kBases_133[] = {0};
+constexpr int32_t kChain_134[] = {134};
+constexpr uint16_t kBases_134[] = {0};
 constexpr UhdmFieldSpec kFields_135[] = {
     {"VpiInputEdge", UhdmFieldKind::Int64, 0, 0u},
     {"VpiOutputEdge", UhdmFieldKind::Int64, 8, 0u},
@@ -1468,6 +1736,8 @@ constexpr UhdmVpiRelEntry kRels_135[] = {
     {707, 4, -1},
     {714, 6, -1},
 };
+constexpr int32_t kChain_135[] = {135, 14};
+constexpr uint16_t kBases_135[] = {0, 9};
 constexpr UhdmFieldSpec kFields_136[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiDirection", UhdmFieldKind::Int64, 0, 0u},
@@ -1488,6 +1758,8 @@ constexpr UhdmVpiRelEntry kRels_136[] = {
     {706, 5, -1},
     {707, 6, -1},
 };
+constexpr int32_t kChain_136[] = {136};
+constexpr uint16_t kBases_136[] = {0};
 constexpr UhdmFieldSpec kFields_137[] = {
     {"VpiConnByName", UhdmFieldKind::Bool, 0, 0u},
     {"VpiOverriden", UhdmFieldKind::Bool, 1, 0u},
@@ -1504,6 +1776,8 @@ constexpr UhdmVpiRelEntry kRels_137[] = {
     {77, 3, -1},
     {82, 2, -1},
 };
+constexpr int32_t kChain_137[] = {137};
+constexpr uint16_t kBases_137[] = {0};
 constexpr UhdmFieldSpec kFields_138[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -1532,18 +1806,26 @@ constexpr UhdmVpiRelEntry kRels_138[] = {
     {115, -1, 7},
     {83, 5, -1},
 };
+constexpr int32_t kChain_138[] = {138};
+constexpr uint16_t kBases_138[] = {0};
 constexpr UhdmFieldSpec kFields_139[] = {
     {"Param_assigns", UhdmFieldKind::FactoryList, 1, 2258u},
 };
 constexpr UhdmVpiRelEntry kRels_139[] = {
     {40, -1, 0},
 };
+constexpr int32_t kChain_139[] = {139, 138};
+constexpr uint16_t kBases_139[] = {0, 1};
+constexpr int32_t kChain_140[] = {140, 138};
+constexpr uint16_t kBases_140[] = {0, 0};
 constexpr UhdmFieldSpec kFields_141[] = {
     {"Param_assigns", UhdmFieldKind::FactoryList, 1, 2258u},
 };
 constexpr UhdmVpiRelEntry kRels_141[] = {
     {40, -1, 0},
 };
+constexpr int32_t kChain_141[] = {141, 138};
+constexpr uint16_t kBases_141[] = {0, 1};
 constexpr UhdmFieldSpec kFields_142[] = {
     {"Delay", UhdmFieldKind::ObjRef, 1, 0u},
     {"Primitives", UhdmFieldKind::ObjList, 2, 0u},
@@ -1552,6 +1834,14 @@ constexpr UhdmVpiRelEntry kRels_142[] = {
     {72, 0, -1},
     {103, -1, 1},
 };
+constexpr int32_t kChain_142[] = {142, 138};
+constexpr uint16_t kBases_142[] = {0, 2};
+constexpr int32_t kChain_143[] = {143, 142, 138};
+constexpr uint16_t kBases_143[] = {0, 0, 2};
+constexpr int32_t kChain_144[] = {144, 142, 138};
+constexpr uint16_t kBases_144[] = {0, 0, 2};
+constexpr int32_t kChain_145[] = {145, 142, 138};
+constexpr uint16_t kBases_145[] = {0, 0, 2};
 constexpr UhdmFieldSpec kFields_146[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Typedef_alias", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1564,6 +1854,12 @@ constexpr UhdmVpiRelEntry kRels_146[] = {
     {745, 2, -1},
     {701, 1, -1},
 };
+constexpr int32_t kChain_146[] = {146};
+constexpr uint16_t kBases_146[] = {0};
+constexpr int32_t kChain_147[] = {147};
+constexpr uint16_t kBases_147[] = {0};
+constexpr int32_t kChain_148[] = {148};
+constexpr uint16_t kBases_148[] = {0};
 constexpr UhdmFieldSpec kFields_149[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 16, 0u},
     {"VpiDirection", UhdmFieldKind::Int64, 0, 0u},
@@ -1579,12 +1875,16 @@ constexpr UhdmVpiRelEntry kRels_149[] = {
     {105, -1, 4},
     {102, 3, -1},
 };
+constexpr int32_t kChain_149[] = {149};
+constexpr uint16_t kBases_149[] = {0};
 constexpr UhdmFieldSpec kFields_150[] = {
     {"Attributes", UhdmFieldKind::FactoryList, 1, 2030u},
 };
 constexpr UhdmVpiRelEntry kRels_150[] = {
     {105, -1, 0},
 };
+constexpr int32_t kChain_150[] = {150};
+constexpr uint16_t kBases_150[] = {0};
 constexpr UhdmFieldSpec kFields_151[] = {
     {"VpiEdge", UhdmFieldKind::Int64, 0, 0u},
     {"Expr", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1597,6 +1897,8 @@ constexpr UhdmVpiRelEntry kRels_151[] = {
     {71, 2, -1},
     {102, 1, -1},
 };
+constexpr int32_t kChain_151[] = {151};
+constexpr uint16_t kBases_151[] = {0};
 constexpr UhdmFieldSpec kFields_152[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 16, 0u},
@@ -1661,12 +1963,16 @@ constexpr UhdmVpiRelEntry kRels_152[] = {
     {126, 18, -1},
     {62, -1, 28},
 };
+constexpr int32_t kChain_152[] = {152, 77, 56};
+constexpr uint16_t kBases_152[] = {0, 29, 30};
 constexpr UhdmFieldSpec kFields_153[] = {
     {"Exprs", UhdmFieldKind::ObjList, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_153[] = {
     {78, -1, 0},
 };
+constexpr int32_t kChain_153[] = {153, 152, 77, 56};
+constexpr uint16_t kBases_153[] = {0, 1, 30, 31};
 constexpr UhdmFieldSpec kFields_154[] = {
     {"Net_bits", UhdmFieldKind::FactoryList, 1, 2242u},
     {"Attributes", UhdmFieldKind::FactoryList, 2, 2030u},
@@ -1677,6 +1983,8 @@ constexpr UhdmVpiRelEntry kRels_154[] = {
     {90, -1, 0},
     {78, -1, 2},
 };
+constexpr int32_t kChain_154[] = {154, 152, 77, 56};
+constexpr uint16_t kBases_154[] = {0, 3, 32, 33};
 constexpr UhdmFieldSpec kFields_155[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"Nets", UhdmFieldKind::ObjList, 1, 0u},
@@ -1687,12 +1995,20 @@ constexpr UhdmVpiPropEntry kProps_155[] = {
 constexpr UhdmVpiRelEntry kRels_155[] = {
     {742, -1, 1},
 };
+constexpr int32_t kChain_155[] = {155, 154, 152, 77, 56};
+constexpr uint16_t kBases_155[] = {0, 2, 5, 34, 35};
 constexpr UhdmFieldSpec kFields_156[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_156[] = {
     {655, 0},
 };
+constexpr int32_t kChain_156[] = {156, 154, 152, 77, 56};
+constexpr uint16_t kBases_156[] = {0, 1, 4, 33, 34};
+constexpr int32_t kChain_157[] = {157, 154, 152, 77, 56};
+constexpr uint16_t kBases_157[] = {0, 0, 3, 32, 33};
+constexpr int32_t kChain_158[] = {158, 154, 152, 77, 56};
+constexpr uint16_t kBases_158[] = {0, 0, 3, 32, 33};
 constexpr UhdmFieldSpec kFields_159[] = {
     {"Left_expr", UhdmFieldKind::ObjRef, 1, 0u},
     {"Right_expr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -1703,6 +2019,8 @@ constexpr UhdmVpiRelEntry kRels_159[] = {
     {115, -1, 2},
     {83, 1, -1},
 };
+constexpr int32_t kChain_159[] = {159, 154, 152, 77, 56};
+constexpr uint16_t kBases_159[] = {0, 3, 6, 35, 36};
 constexpr UhdmFieldSpec kFields_160[] = {
     {"Ranges", UhdmFieldKind::FactoryList, 1, 2296u},
     {"Nets", UhdmFieldKind::ObjList, 2, 0u},
@@ -1713,6 +2031,8 @@ constexpr UhdmVpiRelEntry kRels_160[] = {
     {36, -1, 1},
     {115, -1, 0},
 };
+constexpr int32_t kChain_160[] = {160, 152, 77, 56};
+constexpr uint16_t kBases_160[] = {0, 3, 32, 33};
 constexpr UhdmFieldSpec kFields_161[] = {
     {"VpiPackedArrayMember", UhdmFieldKind::Bool, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 1, 0u},
@@ -1729,6 +2049,10 @@ constexpr UhdmVpiRelEntry kRels_161[] = {
     {115, -1, 3},
     {83, 2, -1},
 };
+constexpr int32_t kChain_161[] = {161, 154, 152, 77, 56};
+constexpr uint16_t kBases_161[] = {0, 5, 8, 37, 38};
+constexpr int32_t kChain_162[] = {162, 146};
+constexpr uint16_t kBases_162[] = {0, 0};
 constexpr UhdmFieldSpec kFields_163[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 16, 0u},
@@ -1753,6 +2077,10 @@ constexpr UhdmVpiRelEntry kRels_163[] = {
     {605, 6, -1},
     {734, -1, 8},
 };
+constexpr int32_t kChain_163[] = {163};
+constexpr uint16_t kBases_163[] = {0};
+constexpr int32_t kChain_164[] = {164};
+constexpr uint16_t kBases_164[] = {0};
 constexpr UhdmFieldSpec kFields_165[] = {
     {"VpiName", UhdmFieldKind::Symbol, 16, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 24, 0u},
@@ -1779,6 +2107,8 @@ constexpr UhdmVpiRelEntry kRels_165[] = {
     {115, -1, 9},
     {83, 8, -1},
 };
+constexpr int32_t kChain_165[] = {165, 77, 56};
+constexpr uint16_t kBases_165[] = {0, 10, 11};
 constexpr UhdmFieldSpec kFields_166[] = {
     {"Rhs", UhdmFieldKind::ObjRef, 1, 0u},
     {"Lhs", UhdmFieldKind::FactoryRef, 0, 2260u},
@@ -1787,12 +2117,16 @@ constexpr UhdmVpiRelEntry kRels_166[] = {
     {77, 1, -1},
     {82, 0, -1},
 };
+constexpr int32_t kChain_166[] = {166};
+constexpr uint16_t kBases_166[] = {0};
 constexpr UhdmFieldSpec kFields_167[] = {
     {"Attributes", UhdmFieldKind::FactoryList, 1, 2030u},
 };
 constexpr UhdmVpiRelEntry kRels_167[] = {
     {105, -1, 0},
 };
+constexpr int32_t kChain_167[] = {167, 77, 56};
+constexpr uint16_t kBases_167[] = {0, 1, 2};
 constexpr UhdmFieldSpec kFields_168[] = {
     {"VpiClassType", UhdmFieldKind::Int64, 0, 0u},
     {"VpiAutomatic", UhdmFieldKind::Bool, 64, 0u},
@@ -1825,6 +2159,8 @@ constexpr UhdmVpiRelEntry kRels_168[] = {
     {100, -1, 4},
     {728, -1, 9},
 };
+constexpr int32_t kChain_168[] = {168, 146};
+constexpr uint16_t kBases_168[] = {0, 13};
 constexpr UhdmFieldSpec kFields_169[] = {
     {"Class_typespec", UhdmFieldKind::FactoryRef, 0, 2304u},
     {"Arguments", UhdmFieldKind::ObjList, 1, 0u},
@@ -1833,6 +2169,8 @@ constexpr UhdmVpiRelEntry kRels_169[] = {
     {89, -1, 1},
     {630, 0, -1},
 };
+constexpr int32_t kChain_169[] = {169};
+constexpr uint16_t kBases_169[] = {0};
 constexpr UhdmFieldSpec kFields_170[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 16, 0u},
     {"VpiVirtual", UhdmFieldKind::Bool, 0, 0u},
@@ -1855,6 +2193,8 @@ constexpr UhdmVpiRelEntry kRels_170[] = {
     {677, 3, -1},
     {645, -1, 4},
 };
+constexpr int32_t kChain_170[] = {170, 14};
+constexpr uint16_t kBases_170[] = {0, 8};
 constexpr UhdmFieldSpec kFields_171[] = {
     {"VpiObjId", UhdmFieldKind::Int64, 0, 0u},
     {"Class_typespec", UhdmFieldKind::FactoryRef, 8, 2304u},
@@ -1873,6 +2213,8 @@ constexpr UhdmVpiRelEntry kRels_171[] = {
     {127, -1, 4},
     {734, -1, 2},
 };
+constexpr int32_t kChain_171[] = {171, 14};
+constexpr uint16_t kBases_171[] = {0, 6};
 constexpr UhdmFieldSpec kFields_172[] = {
     {"VpiObjId", UhdmFieldKind::Int64, 0, 0u},
     {"Class_obj", UhdmFieldKind::FactoryRef, 8, 2057u},
@@ -1883,6 +2225,8 @@ constexpr UhdmVpiPropEntry kProps_172[] = {
 constexpr UhdmVpiRelEntry kRels_172[] = {
     {621, 1, -1},
 };
+constexpr int32_t kChain_172[] = {172, 88, 77, 56};
+constexpr uint16_t kBases_172[] = {0, 2, 28, 29};
 constexpr UhdmFieldSpec kFields_173[] = {
     {"VpiDefName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiDefFile", UhdmFieldKind::Symbol, 24, 0u},
@@ -1941,6 +2285,8 @@ constexpr UhdmVpiRelEntry kRels_173[] = {
     {54, -1, 24},
     {127, -1, 21},
 };
+constexpr int32_t kChain_173[] = {173, 14};
+constexpr uint16_t kBases_173[] = {0, 26};
 constexpr UhdmFieldSpec kFields_174[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 24, 0u},
     {"VpiIndex", UhdmFieldKind::Int64, 0, 0u},
@@ -1983,6 +2329,8 @@ constexpr UhdmVpiRelEntry kRels_174[] = {
     {99, -1, 13},
     {57, -1, 16},
 };
+constexpr int32_t kChain_174[] = {174, 173, 14};
+constexpr uint16_t kBases_174[] = {0, 18, 44};
 constexpr UhdmFieldSpec kFields_175[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 16, 0u},
     {"VpiIndex", UhdmFieldKind::Int64, 0, 0u},
@@ -2013,6 +2361,8 @@ constexpr UhdmVpiRelEntry kRels_175[] = {
     {44, -1, 10},
     {99, -1, 7},
 };
+constexpr int32_t kChain_175[] = {175, 173, 14};
+constexpr uint16_t kBases_175[] = {0, 12, 38};
 constexpr UhdmFieldSpec kFields_176[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiUnit", UhdmFieldKind::Bool, 0, 0u},
@@ -2021,6 +2371,8 @@ constexpr UhdmVpiPropEntry kProps_176[] = {
     {771, 0},
     {602, 1},
 };
+constexpr int32_t kChain_176[] = {176, 173, 14};
+constexpr uint16_t kBases_176[] = {0, 2, 28};
 constexpr UhdmFieldSpec kFields_177[] = {
     {"VpiEndLabel", UhdmFieldKind::Symbol, 48, 0u},
     {"VpiIndex", UhdmFieldKind::Int64, 0, 0u},
@@ -2082,6 +2434,8 @@ constexpr UhdmVpiRelEntry kRels_177[] = {
     {57, -1, 25},
     {61, -1, 20},
 };
+constexpr int32_t kChain_177[] = {177, 173, 14};
+constexpr uint16_t kBases_177[] = {0, 28, 54};
 constexpr UhdmFieldSpec kFields_178[] = {
     {"Default_clocking", UhdmFieldKind::FactoryRef, 0, 2064u},
     {"Process", UhdmFieldKind::ObjList, 1, 0u},
@@ -2094,36 +2448,48 @@ constexpr UhdmVpiRelEntry kRels_178[] = {
     {44, -1, 3},
     {99, -1, 1},
 };
+constexpr int32_t kChain_178[] = {178, 173, 14};
+constexpr uint16_t kBases_178[] = {0, 4, 30};
 constexpr UhdmFieldSpec kFields_179[] = {
     {"Ports", UhdmFieldKind::FactoryList, 1, 2053u},
 };
 constexpr UhdmVpiRelEntry kRels_179[] = {
     {44, -1, 0},
 };
+constexpr int32_t kChain_179[] = {179, 173, 14};
+constexpr uint16_t kBases_179[] = {0, 1, 27};
 constexpr UhdmFieldSpec kFields_180[] = {
     {"Resolution_func", UhdmFieldKind::FactoryRef, 0, 2146u},
 };
 constexpr UhdmVpiRelEntry kRels_180[] = {
     {20, 0, -1},
 };
+constexpr int32_t kChain_180[] = {180, 146};
+constexpr uint16_t kBases_180[] = {0, 1};
 constexpr UhdmFieldSpec kFields_181[] = {
     {"Resolution_func", UhdmFieldKind::FactoryRef, 0, 2146u},
 };
 constexpr UhdmVpiRelEntry kRels_181[] = {
     {20, 0, -1},
 };
+constexpr int32_t kChain_181[] = {181, 146};
+constexpr uint16_t kBases_181[] = {0, 1};
 constexpr UhdmFieldSpec kFields_182[] = {
     {"VpiSigned", UhdmFieldKind::Bool, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_182[] = {
     {65, 0},
 };
+constexpr int32_t kChain_182[] = {182, 146};
+constexpr uint16_t kBases_182[] = {0, 1};
 constexpr UhdmFieldSpec kFields_183[] = {
     {"VpiSigned", UhdmFieldKind::Bool, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_183[] = {
     {65, 0},
 };
+constexpr int32_t kChain_183[] = {183, 146};
+constexpr uint16_t kBases_183[] = {0, 1};
 constexpr UhdmFieldSpec kFields_184[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiSigned", UhdmFieldKind::Bool, 64, 0u},
@@ -2137,12 +2503,16 @@ constexpr UhdmVpiRelEntry kRels_184[] = {
     {102, 2, -1},
     {115, -1, 3},
 };
+constexpr int32_t kChain_184[] = {184, 146};
+constexpr uint16_t kBases_184[] = {0, 4};
 constexpr UhdmFieldSpec kFields_185[] = {
     {"VpiSigned", UhdmFieldKind::Bool, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_185[] = {
     {65, 0},
 };
+constexpr int32_t kChain_185[] = {185, 146};
+constexpr uint16_t kBases_185[] = {0, 1};
 constexpr UhdmFieldSpec kFields_186[] = {
     {"VpiValue", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiSigned", UhdmFieldKind::Bool, 64, 0u},
@@ -2154,12 +2524,16 @@ constexpr UhdmVpiPropEntry kProps_186[] = {
 constexpr UhdmVpiRelEntry kRels_186[] = {
     {102, 2, -1},
 };
+constexpr int32_t kChain_186[] = {186, 146};
+constexpr uint16_t kBases_186[] = {0, 3};
 constexpr UhdmFieldSpec kFields_187[] = {
     {"VpiSigned", UhdmFieldKind::Bool, 0, 0u},
 };
 constexpr UhdmVpiPropEntry kProps_187[] = {
     {65, 0},
 };
+constexpr int32_t kChain_187[] = {187, 146};
+constexpr uint16_t kBases_187[] = {0, 1};
 constexpr UhdmFieldSpec kFields_188[] = {
     {"Base_typespec", UhdmFieldKind::ObjRef, 1, 0u},
     {"Enum_consts", UhdmFieldKind::FactoryList, 2, 2111u},
@@ -2168,6 +2542,14 @@ constexpr UhdmVpiRelEntry kRels_188[] = {
     {703, 0, -1},
     {634, -1, 1},
 };
+constexpr int32_t kChain_188[] = {188, 146};
+constexpr uint16_t kBases_188[] = {0, 2};
+constexpr int32_t kChain_189[] = {189, 146};
+constexpr uint16_t kBases_189[] = {0, 0};
+constexpr int32_t kChain_190[] = {190, 146};
+constexpr uint16_t kBases_190[] = {0, 0};
+constexpr int32_t kChain_191[] = {191, 146};
+constexpr uint16_t kBases_191[] = {0, 0};
 constexpr UhdmFieldSpec kFields_192[] = {
     {"VpiPacked", UhdmFieldKind::Bool, 0, 0u},
     {"Resolution_func", UhdmFieldKind::FactoryRef, 8, 2146u},
@@ -2180,6 +2562,8 @@ constexpr UhdmVpiRelEntry kRels_192[] = {
     {20, 1, -1},
     {644, -1, 2},
 };
+constexpr int32_t kChain_192[] = {192, 146};
+constexpr uint16_t kBases_192[] = {0, 3};
 constexpr UhdmFieldSpec kFields_193[] = {
     {"VpiPacked", UhdmFieldKind::Bool, 0, 0u},
     {"VpiTagged", UhdmFieldKind::Bool, 1, 0u},
@@ -2192,6 +2576,8 @@ constexpr UhdmVpiPropEntry kProps_193[] = {
 constexpr UhdmVpiRelEntry kRels_193[] = {
     {644, -1, 2},
 };
+constexpr int32_t kChain_193[] = {193, 146};
+constexpr uint16_t kBases_193[] = {0, 3};
 constexpr UhdmFieldSpec kFields_194[] = {
     {"VpiVector", UhdmFieldKind::Bool, 0, 0u},
     {"VpiSigned", UhdmFieldKind::Bool, 1, 0u},
@@ -2214,6 +2600,8 @@ constexpr UhdmVpiRelEntry kRels_194[] = {
     {115, -1, 7},
     {83, 3, -1},
 };
+constexpr int32_t kChain_194[] = {194, 146};
+constexpr uint16_t kBases_194[] = {0, 8};
 constexpr UhdmFieldSpec kFields_195[] = {
     {"VpiVector", UhdmFieldKind::Bool, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -2234,6 +2622,8 @@ constexpr UhdmVpiRelEntry kRels_195[] = {
     {115, -1, 6},
     {83, 2, -1},
 };
+constexpr int32_t kChain_195[] = {195, 146};
+constexpr uint16_t kBases_195[] = {0, 7};
 constexpr UhdmFieldSpec kFields_196[] = {
     {"VpiArrayType", UhdmFieldKind::Int64, 0, 0u},
     {"Left_expr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -2254,6 +2644,10 @@ constexpr UhdmVpiRelEntry kRels_196[] = {
     {115, -1, 6},
     {83, 2, -1},
 };
+constexpr int32_t kChain_196[] = {196, 146};
+constexpr uint16_t kBases_196[] = {0, 7};
+constexpr int32_t kChain_197[] = {197, 146};
+constexpr uint16_t kBases_197[] = {0, 0};
 constexpr UhdmFieldSpec kFields_198[] = {
     {"VpiPacked", UhdmFieldKind::Bool, 0, 0u},
     {"Ranges", UhdmFieldKind::FactoryList, 1, 2296u},
@@ -2264,6 +2658,12 @@ constexpr UhdmVpiPropEntry kProps_198[] = {
 constexpr UhdmVpiRelEntry kRels_198[] = {
     {115, -1, 1},
 };
+constexpr int32_t kChain_198[] = {198, 146};
+constexpr uint16_t kBases_198[] = {0, 2};
+constexpr int32_t kChain_199[] = {199, 146};
+constexpr uint16_t kBases_199[] = {0, 0};
+constexpr int32_t kChain_200[] = {200, 146};
+constexpr uint16_t kBases_200[] = {0, 0};
 constexpr UhdmFieldSpec kFields_201[] = {
     {"VpiDefName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiIsModPort", UhdmFieldKind::Bool, 64, 0u},
@@ -2276,6 +2676,8 @@ constexpr UhdmVpiPropEntry kProps_201[] = {
 constexpr UhdmVpiRelEntry kRels_201[] = {
     {40, -1, 2},
 };
+constexpr int32_t kChain_201[] = {201, 146};
+constexpr uint16_t kBases_201[] = {0, 3};
 constexpr UhdmFieldSpec kFields_202[] = {
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiImported", UhdmFieldKind::Symbol, 16, 0u},
@@ -2292,6 +2694,8 @@ constexpr UhdmVpiRelEntry kRels_202[] = {
     {102, 4, -1},
     {605, 3, -1},
 };
+constexpr int32_t kChain_202[] = {202, 146};
+constexpr uint16_t kBases_202[] = {0, 5};
 constexpr UhdmFieldSpec kFields_203[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiRefFile", UhdmFieldKind::Symbol, 16, 0u},
@@ -2317,6 +2721,8 @@ constexpr UhdmVpiRelEntry kRels_203[] = {
     {102, 9, -1},
     {605, 7, -1},
 };
+constexpr int32_t kChain_203[] = {203};
+constexpr uint16_t kBases_203[] = {0};
 constexpr UhdmFieldSpec kFields_204[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiValue", UhdmFieldKind::Symbol, 8, 0u},
@@ -2328,6 +2734,8 @@ constexpr UhdmVpiPropEntry kProps_204[] = {
     {2, 0},
     {4, 3},
 };
+constexpr int32_t kChain_204[] = {204};
+constexpr uint16_t kBases_204[] = {0};
 constexpr UhdmFieldSpec kFields_205[] = {
     {"VpiVector", UhdmFieldKind::Bool, 0, 0u},
     {"VpiSigned", UhdmFieldKind::Bool, 1, 0u},
@@ -2350,6 +2758,8 @@ constexpr UhdmVpiRelEntry kRels_205[] = {
     {115, -1, 7},
     {83, 3, -1},
 };
+constexpr int32_t kChain_205[] = {205, 146};
+constexpr uint16_t kBases_205[] = {0, 8};
 constexpr UhdmFieldSpec kFields_206[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Scope", UhdmFieldKind::ObjRef, 1, 0u},
@@ -2362,6 +2772,10 @@ constexpr UhdmVpiRelEntry kRels_206[] = {
     {89, -1, 2},
     {84, 1, -1},
 };
+constexpr int32_t kChain_206[] = {206, 56};
+constexpr uint16_t kBases_206[] = {0, 3};
+constexpr int32_t kChain_207[] = {207};
+constexpr uint16_t kBases_207[] = {0};
 constexpr UhdmFieldSpec kFields_208[] = {
     {"VpiFuncType", UhdmFieldKind::Int64, 0, 0u},
     {"VpiUserDefn", UhdmFieldKind::Bool, 64, 0u},
@@ -2374,6 +2788,8 @@ constexpr UhdmVpiPropEntry kProps_208[] = {
 constexpr UhdmVpiRelEntry kRels_208[] = {
     {67, 2, -1},
 };
+constexpr int32_t kChain_208[] = {208, 206, 56};
+constexpr uint16_t kBases_208[] = {0, 3, 6};
 constexpr UhdmFieldSpec kFields_209[] = {
     {"VpiUserDefn", UhdmFieldKind::Bool, 0, 0u},
     {"User_systf", UhdmFieldKind::FactoryRef, 8, 2393u},
@@ -2384,6 +2800,8 @@ constexpr UhdmVpiPropEntry kProps_209[] = {
 constexpr UhdmVpiRelEntry kRels_209[] = {
     {67, 1, -1},
 };
+constexpr int32_t kChain_209[] = {209, 206, 56};
+constexpr uint16_t kBases_209[] = {0, 2, 5};
 constexpr UhdmFieldSpec kFields_210[] = {
     {"VpiUserDefn", UhdmFieldKind::Bool, 0, 0u},
     {"Prefix", UhdmFieldKind::ObjRef, 1, 0u},
@@ -2398,6 +2816,8 @@ constexpr UhdmVpiRelEntry kRels_210[] = {
     {714, 1, -1},
     {715, 2, -1},
 };
+constexpr int32_t kChain_210[] = {210, 206, 56};
+constexpr uint16_t kBases_210[] = {0, 4, 7};
 constexpr UhdmFieldSpec kFields_211[] = {
     {"VpiUserDefn", UhdmFieldKind::Bool, 0, 0u},
     {"Prefix", UhdmFieldKind::ObjRef, 1, 0u},
@@ -2412,6 +2832,8 @@ constexpr UhdmVpiRelEntry kRels_211[] = {
     {59, 3, -1},
     {715, 2, -1},
 };
+constexpr int32_t kChain_211[] = {211, 206, 56};
+constexpr uint16_t kBases_211[] = {0, 4, 7};
 constexpr UhdmFieldSpec kFields_212[] = {
     {"VpiFuncType", UhdmFieldKind::Int64, 0, 0u},
     {"Function", UhdmFieldKind::FactoryRef, 8, 2146u},
@@ -2422,12 +2844,18 @@ constexpr UhdmVpiPropEntry kProps_212[] = {
 constexpr UhdmVpiRelEntry kRels_212[] = {
     {20, 1, -1},
 };
+constexpr int32_t kChain_212[] = {212, 206, 56};
+constexpr uint16_t kBases_212[] = {0, 2, 5};
 constexpr UhdmFieldSpec kFields_213[] = {
     {"Task", UhdmFieldKind::FactoryRef, 0, 2359u},
 };
 constexpr UhdmVpiRelEntry kRels_213[] = {
     {59, 0, -1},
 };
+constexpr int32_t kChain_213[] = {213, 206, 56};
+constexpr uint16_t kBases_213[] = {0, 1, 4};
+constexpr int32_t kChain_214[] = {214};
+constexpr uint16_t kBases_214[] = {0};
 constexpr UhdmFieldSpec kFields_215[] = {
     {"Solve_befores", UhdmFieldKind::ObjList, 1, 0u},
     {"Solve_afters", UhdmFieldKind::ObjList, 2, 0u},
@@ -2436,6 +2864,8 @@ constexpr UhdmVpiRelEntry kRels_215[] = {
     {732, -1, 1},
     {731, -1, 0},
 };
+constexpr int32_t kChain_215[] = {215};
+constexpr uint16_t kBases_215[] = {0};
 constexpr UhdmFieldSpec kFields_216[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"VpiFullName", UhdmFieldKind::Symbol, 8, 0u},
@@ -2460,12 +2890,16 @@ constexpr UhdmVpiRelEntry kRels_216[] = {
     {105, -1, 7},
     {746, -1, 8},
 };
+constexpr int32_t kChain_216[] = {216};
+constexpr uint16_t kBases_216[] = {0};
 constexpr UhdmFieldSpec kFields_217[] = {
     {"Item", UhdmFieldKind::FactoryRef, 0, 2071u},
 };
 constexpr UhdmVpiRelEntry kRels_217[] = {
     {726, 0, -1},
 };
+constexpr int32_t kChain_217[] = {217, 146};
+constexpr uint16_t kBases_217[] = {0, 1};
 constexpr UhdmFieldSpec kFields_218[] = {
     {"VpiDistType", UhdmFieldKind::Int64, 0, 0u},
     {"Value_range", UhdmFieldKind::ObjRef, 1, 0u},
@@ -2478,6 +2912,8 @@ constexpr UhdmVpiRelEntry kRels_218[] = {
     {720, 1, -1},
     {722, 2, -1},
 };
+constexpr int32_t kChain_218[] = {218};
+constexpr uint16_t kBases_218[] = {0};
 constexpr UhdmFieldSpec kFields_219[] = {
     {"VpiSoft", UhdmFieldKind::Bool, 0, 0u},
     {"Expr", UhdmFieldKind::ObjRef, 2, 0u},
@@ -2490,6 +2926,8 @@ constexpr UhdmVpiRelEntry kRels_219[] = {
     {645, -1, 2},
     {102, 1, -1},
 };
+constexpr int32_t kChain_219[] = {219, 214};
+constexpr uint16_t kBases_219[] = {0, 3};
 constexpr UhdmFieldSpec kFields_220[] = {
     {"Condition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Constraint_exprs", UhdmFieldKind::ObjList, 2, 0u},
@@ -2498,6 +2936,8 @@ constexpr UhdmVpiRelEntry kRels_220[] = {
     {71, 0, -1},
     {747, -1, 1},
 };
+constexpr int32_t kChain_220[] = {220, 214};
+constexpr uint16_t kBases_220[] = {0, 2};
 constexpr UhdmFieldSpec kFields_221[] = {
     {"Condition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Constraint_exprs", UhdmFieldKind::ObjList, 2, 0u},
@@ -2506,6 +2946,8 @@ constexpr UhdmVpiRelEntry kRels_221[] = {
     {71, 0, -1},
     {747, -1, 1},
 };
+constexpr int32_t kChain_221[] = {221, 214};
+constexpr uint16_t kBases_221[] = {0, 2};
 constexpr UhdmFieldSpec kFields_222[] = {
     {"Condition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Constraint_exprs", UhdmFieldKind::ObjList, 2, 0u},
@@ -2516,6 +2958,8 @@ constexpr UhdmVpiRelEntry kRels_222[] = {
     {747, -1, 1},
     {748, -1, 2},
 };
+constexpr int32_t kChain_222[] = {222, 214};
+constexpr uint16_t kBases_222[] = {0, 3};
 constexpr UhdmFieldSpec kFields_223[] = {
     {"Variable", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiLoopVars", UhdmFieldKind::ObjList, 2, 0u},
@@ -2526,12 +2970,16 @@ constexpr UhdmVpiRelEntry kRels_223[] = {
     {737, -1, 1},
     {100, 0, -1},
 };
+constexpr int32_t kChain_223[] = {223, 214};
+constexpr uint16_t kBases_223[] = {0, 3};
 constexpr UhdmFieldSpec kFields_224[] = {
     {"Expr", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_224[] = {
     {102, 0, -1},
 };
+constexpr int32_t kChain_224[] = {224, 214};
+constexpr uint16_t kBases_224[] = {0, 1};
 constexpr UhdmFieldSpec kFields_225[] = {
     {"VpiName", UhdmFieldKind::Symbol, 0, 0u},
     {"Attributes", UhdmFieldKind::FactoryList, 1, 2030u},
@@ -2542,6 +2990,8 @@ constexpr UhdmVpiPropEntry kProps_225[] = {
 constexpr UhdmVpiRelEntry kRels_225[] = {
     {105, -1, 1},
 };
+constexpr int32_t kChain_225[] = {225};
+constexpr uint16_t kBases_225[] = {0};
 constexpr UhdmFieldSpec kFields_226[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -2550,6 +3000,8 @@ constexpr UhdmVpiRelEntry kRels_226[] = {
     {71, 0, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_226[] = {226, 225};
+constexpr uint16_t kBases_226[] = {0, 2};
 constexpr UhdmFieldSpec kFields_227[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"VpiStmt", UhdmFieldKind::ObjRef, 2, 0u},
@@ -2560,6 +3012,8 @@ constexpr UhdmVpiRelEntry kRels_227[] = {
     {73, 2, -1},
     {104, 1, -1},
 };
+constexpr int32_t kChain_227[] = {227, 225};
+constexpr uint16_t kBases_227[] = {0, 3};
 constexpr UhdmFieldSpec kFields_228[] = {
     {"VpiLocalVarDecls", UhdmFieldKind::Int64, 0, 0u},
     {"VpiForInitStmt", UhdmFieldKind::ObjRef, 3, 0u},
@@ -2578,6 +3032,8 @@ constexpr UhdmVpiRelEntry kRels_228[] = {
     {75, 1, 5},
     {104, 4, -1},
 };
+constexpr int32_t kChain_228[] = {228, 225};
+constexpr uint16_t kBases_228[] = {0, 7};
 constexpr UhdmFieldSpec kFields_229[] = {
     {"VpiCondition", UhdmFieldKind::ObjRef, 1, 0u},
     {"Case_items", UhdmFieldKind::FactoryList, 2, 2042u},
@@ -2586,12 +3042,16 @@ constexpr UhdmVpiRelEntry kRels_229[] = {
     {6, -1, 1},
     {71, 0, -1},
 };
+constexpr int32_t kChain_229[] = {229, 225};
+constexpr uint16_t kBases_229[] = {0, 2};
 constexpr UhdmFieldSpec kFields_230[] = {
     {"VpiStmt", UhdmFieldKind::ObjRef, 1, 0u},
 };
 constexpr UhdmVpiRelEntry kRels_230[] = {
     {104, 0, -1},
 };
+constexpr int32_t kChain_230[] = {230, 225};
+constexpr uint16_t kBases_230[] = {0, 1};
 constexpr UhdmFieldSpec kFields_231[] = {
     {"VpiName", UhdmFieldKind::Symbol, 8, 0u},
     {"VpiElaborated", UhdmFieldKind::Bool, 0, 0u},
@@ -2630,239 +3090,241 @@ constexpr UhdmVpiRelEntry kRels_231[] = {
     {127, -1, 12},
     {725, -1, 10},
 };
+constexpr int32_t kChain_231[] = {231};
+constexpr uint16_t kBases_231[] = {0};
 
 constexpr UhdmClassSpec kClasses[231] = {
-    {1, "attribute", 0, 2030u, 105, 13, 5, 1, kFields_1, kProps_1, {}},
-    {2, "virtual_interface_var", 0, 2406u, 728, 205, 0, 1, {}, {}, {}},
-    {3, "let_decl", 0, 2204u, 903, 107, 1, 3, kFields_3, kProps_3, kRels_3},
-    {4, "concurrent_assertions", 0, 0u, 0, -1, 3, 5, kFields_4, kProps_4, kRels_4},
-    {5, "process_stmt", 0, 0u, 0, -1, 1, 3, kFields_5, {}, kRels_5},
-    {6, "always", 5, 2013u, 1, 3, 1, 1, kFields_6, kProps_6, {}},
-    {7, "final_stmt", 5, 2139u, 676, 68, 0, 1, {}, {}, {}},
-    {8, "initial", 5, 2178u, 24, 96, 0, 1, {}, {}, {}},
-    {9, "atomic_stmt", 0, 0u, 0, -1, 1, 2, kFields_9, kProps_9, kRels_9},
-    {10, "delay_control", 9, 2094u, 11, 51, 1, 3, kFields_10, {}, kRels_10},
-    {11, "delay_term", 0, 2095u, 108, 52, 0, 1, {}, {}, {}},
-    {12, "event_control", 9, 2119u, 13, 63, 0, 3, kFields_12, {}, kRels_12},
-    {13, "repeat_control", 9, 2311u, 52, 159, 0, 1, {}, {}, {}},
-    {14, "scope", 0, 0u, 0, -1, 2, 18, kFields_14, kProps_14, kRels_14},
-    {15, "begin", 14, 2034u, 4, 14, 0, 2, kFields_15, {}, kRels_15},
-    {16, "named_begin", 14, 2233u, 33, 122, 1, 2, kFields_16, kProps_16, kRels_16},
-    {17, "named_fork", 14, 2240u, 35, 125, 2, 2, kFields_17, kProps_17, kRels_17},
-    {18, "fork_stmt", 14, 2144u, 18, 72, 1, 2, kFields_18, kProps_18, kRels_18},
-    {19, "for_stmt", 14, 2140u, 15, 73, 1, 7, kFields_19, kProps_19, kRels_19},
-    {20, "if_stmt", 9, 2166u, 22, 88, 1, 3, kFields_20, kProps_20, kRels_20},
-    {21, "event_stmt", 9, 2120u, 14, 64, 2, 1, kFields_21, kProps_21, kRels_21},
-    {22, "thread_obj", 0, 2373u, 647, 188, 0, 1, {}, {}, {}},
-    {23, "forever_stmt", 9, 2143u, 17, 71, 0, 2, kFields_23, {}, kRels_23},
-    {24, "waits", 9, 0u, 0, -1, 0, 2, kFields_24, {}, kRels_24},
-    {25, "wait_stmt", 24, 2430u, 69, 208, 0, 2, kFields_25, {}, kRels_25},
-    {26, "wait_fork", 24, 2429u, 672, 207, 0, 1, {}, {}, {}},
-    {27, "ordered_wait", 24, 2252u, 671, 129, 0, 3, kFields_27, {}, kRels_27},
-    {28, "disables", 9, 0u, 0, -1, 0, 1, {}, {}, {}},
-    {29, "disable", 28, 2098u, 12, 54, 0, 2, kFields_29, {}, kRels_29},
-    {30, "disable_fork", 28, 2099u, 673, 55, 0, 1, {}, {}, {}},
-    {31, "continue_stmt", 9, 2086u, 685, 47, 0, 1, {}, {}, {}},
-    {32, "break_stmt", 9, 2039u, 684, 18, 0, 1, {}, {}, {}},
-    {33, "return_stmt", 9, 2315u, 666, 161, 0, 2, kFields_33, {}, kRels_33},
-    {34, "while_stmt", 9, 2433u, 70, 209, 0, 3, kFields_34, {}, kRels_34},
-    {35, "repeat", 9, 2310u, 51, 158, 0, 3, kFields_35, {}, kRels_35},
-    {36, "do_while", 9, 2104u, 670, 58, 0, 3, kFields_36, {}, kRels_36},
-    {37, "if_else", 9, 2165u, 23, 87, 1, 4, kFields_37, kProps_37, kRels_37},
-    {38, "case_stmt", 9, 2047u, 5, 24, 3, 3, kFields_38, kProps_38, kRels_38},
-    {39, "force", 9, 2141u, 16, 69, 0, 3, kFields_39, {}, kRels_39},
-    {40, "assign_stmt", 9, 2026u, 2, 11, 0, 3, kFields_40, {}, kRels_40},
-    {41, "deassign", 9, 2088u, 9, 49, 0, 2, kFields_41, {}, kRels_41},
-    {42, "release", 9, 2309u, 50, 157, 0, 2, kFields_42, {}, kRels_42},
-    {43, "null_stmt", 9, 2248u, 38, 127, 0, 1, {}, {}, {}},
-    {44, "expect_stmt", 9, 2122u, 674, 66, 1, 3, kFields_44, {}, kRels_44},
-    {45, "foreach_stmt", 14, 2142u, 675, 70, 0, 4, kFields_45, {}, kRels_45},
-    {46, "gen_scope", 14, 2155u, 134, 83, 1, 21, kFields_46, kProps_46, kRels_46},
-    {47, "gen_var", 0, 2161u, 135, 85, 2, 2, kFields_47, kProps_47, kRels_47},
-    {48, "gen_scope_array", 0, 2156u, 133, 84, 4, 3, kFields_48, kProps_48, kRels_48},
-    {49, "assert_stmt", 4, 2023u, 686, 9, 1, 2, kFields_49, {}, kRels_49},
-    {50, "cover", 4, 2087u, 688, 48, 2, 1, kFields_50, kProps_50, kRels_50},
-    {51, "assume", 4, 2028u, 687, 12, 1, 1, kFields_51, {}, kRels_51},
-    {52, "restrict", 4, 2313u, 901, 160, 1, 1, kFields_52, {}, kRels_52},
-    {53, "immediate_assert", 9, 2167u, 665, 89, 3, 4, kFields_53, kProps_53, kRels_53},
-    {54, "immediate_assume", 9, 2168u, 694, 90, 3, 4, kFields_54, kProps_54, kRels_54},
-    {55, "immediate_cover", 9, 2169u, 695, 91, 3, 3, kFields_55, kProps_55, kRels_55},
-    {56, "expr", 0, 0u, 0, -1, 3, 2, kFields_56, kProps_56, kRels_56},
-    {57, "case_item", 0, 2042u, 6, 21, 0, 3, kFields_57, {}, kRels_57},
-    {58, "assignment", 9, 2027u, 3, 10, 5, 3, kFields_58, kProps_58, kRels_58},
-    {59, "any_pattern", 0, 2014u, 667, 4, 1, 1, kFields_59, kProps_59, {}},
-    {60, "tagged_pattern", 0, 2358u, 668, 183, 1, 3, kFields_60, kProps_60, kRels_60},
-    {61, "struct_pattern", 0, 2348u, 669, 175, 1, 2, kFields_61, kProps_61, kRels_61},
-    {62, "unsupported_expr", 56, 2390u, 4001, 199, 0, 1, {}, {}, {}},
-    {63, "unsupported_stmt", 9, 2391u, 4000, 200, 1, 1, kFields_63, {}, {}},
-    {64, "include_file_info", 0, 2172u, 3023, 94, 1, 1, kFields_64, kProps_64, {}},
-    {65, "sequence_inst", 0, 2329u, 664, 164, 3, 2, kFields_65, kProps_65, kRels_65},
-    {66, "seq_formal_decl", 0, 2322u, 679, 162, 2, 4, kFields_66, kProps_66, kRels_66},
-    {67, "sequence_decl", 0, 2325u, 661, 163, 2, 5, kFields_67, kProps_67, kRels_67},
-    {68, "prop_formal_decl", 0, 2284u, 699, 147, 2, 3, kFields_68, kProps_68, kRels_68},
-    {69, "property_inst", 0, 2292u, 660, 144, 3, 3, kFields_69, kProps_69, kRels_69},
-    {70, "property_spec", 0, 2294u, 656, 145, 0, 4, kFields_70, {}, kRels_70},
-    {71, "property_decl", 0, 2287u, 655, 143, 3, 4, kFields_71, kProps_71, kRels_71},
-    {72, "clocked_property", 0, 2061u, 902, 35, 0, 3, kFields_72, {}, kRels_72},
-    {73, "case_property_item", 0, 2045u, 905, 23, 0, 3, kFields_73, {}, kRels_73},
-    {74, "case_property", 0, 2044u, 662, 22, 0, 3, kFields_74, {}, kRels_74},
-    {75, "multiclock_sequence_expr", 0, 2232u, 658, 121, 0, 2, kFields_75, {}, kRels_75},
-    {76, "clocked_seq", 0, 2062u, 659, 36, 0, 3, kFields_76, {}, kRels_76},
-    {77, "simple_expr", 56, 0u, 0, -1, 0, 2, kFields_77, {}, kRels_77},
-    {78, "constant", 56, 2071u, 7, 39, 1, 1, kFields_78, kProps_78, {}},
-    {79, "let_expr", 56, 2206u, 904, 108, 1, 2, kFields_79, {}, kRels_79},
-    {80, "operation", 56, 2251u, 39, 128, 2, 3, kFields_80, kProps_80, kRels_80},
-    {81, "ref_obj", 77, 2302u, 608, 152, 4, 2, kFields_81, kProps_81, kRels_81},
-    {82, "ref_module", 0, 2300u, 5011, 151, 2, 3, kFields_82, kProps_82, kRels_82},
-    {83, "ref_typespec", 77, 2304u, 769, 153, 3, 2, kFields_83, kProps_83, kRels_83},
-    {84, "part_select", 81, 2262u, 42, 136, 1, 3, kFields_84, kProps_84, kRels_84},
-    {85, "indexed_part_select", 81, 2176u, 130, 95, 2, 3, kFields_85, kProps_85, kRels_85},
-    {86, "var_select", 81, 2397u, 68, 204, 1, 3, kFields_86, kProps_86, kRels_86},
-    {87, "bit_select", 81, 2035u, 106, 15, 1, 2, kFields_87, kProps_87, kRels_87},
-    {88, "variables", 77, 0u, 0, -1, 9, 11, kFields_88, kProps_88, kRels_88},
-    {89, "hier_path", 77, 2163u, 5000, 86, 2, 3, kFields_89, kProps_89, kRels_89},
-    {90, "ref_var", 88, 2305u, 5003, 154, 2, 3, kFields_90, kProps_90, kRels_90},
-    {91, "short_real_var", 88, 2334u, 613, 169, 0, 1, {}, {}, {}},
-    {92, "real_var", 88, 2299u, 47, 150, 0, 1, {}, {}, {}},
-    {93, "byte_var", 88, 2041u, 614, 20, 0, 1, {}, {}, {}},
-    {94, "short_int_var", 88, 2332u, 611, 167, 0, 1, {}, {}, {}},
-    {95, "int_var", 88, 2186u, 612, 105, 0, 1, {}, {}, {}},
-    {96, "long_int_var", 88, 2216u, 610, 113, 0, 1, {}, {}, {}},
-    {97, "integer_var", 88, 2189u, 25, 99, 0, 1, {}, {}, {}},
-    {98, "time_var", 88, 2377u, 63, 191, 0, 1, {}, {}, {}},
-    {99, "array_var", 88, 2020u, 3010, 8, 1, 6, kFields_99, kProps_99, kRels_99},
-    {100, "array_expr", 56, 2016u, 5010, 5, 0, 2, kFields_100, {}, kRels_100},
-    {101, "reg_array", 0, 2307u, 116, 156, 1, 4, kFields_101, kProps_101, kRels_101},
-    {102, "reg", 0, 2306u, 48, 155, 0, 4, kFields_102, {}, kRels_102},
-    {103, "packed_array_var", 88, 2257u, 623, 133, 1, 7, kFields_103, kProps_103, kRels_103},
-    {104, "bit_var", 88, 2037u, 620, 17, 0, 5, kFields_104, {}, kRels_104},
-    {105, "logic_var", 88, 2213u, 3009, 111, 0, 5, kFields_105, {}, kRels_105},
-    {106, "struct_var", 88, 2350u, 618, 177, 1, 4, kFields_106, kProps_106, kRels_106},
-    {107, "union_var", 88, 2389u, 619, 198, 1, 4, kFields_107, kProps_107, kRels_107},
-    {108, "enum_var", 88, 2118u, 617, 62, 1, 2, kFields_108, kProps_108, kRels_108},
-    {109, "string_var", 88, 2346u, 616, 173, 0, 1, {}, {}, {}},
-    {110, "chandle_var", 88, 2050u, 622, 26, 0, 2, kFields_110, {}, kRels_110},
-    {111, "var_bit", 88, 2395u, 3008, 203, 1, 3, kFields_111, kProps_111, kRels_111},
-    {112, "task_func", 14, 0u, 0, -1, 6, 7, kFields_112, kProps_112, kRels_112},
-    {113, "task", 112, 2359u, 59, 184, 0, 1, {}, {}, {}},
-    {114, "function", 112, 2146u, 20, 75, 3, 1, kFields_114, kProps_114, {}},
-    {115, "modport", 0, 2225u, 606, 117, 2, 2, kFields_115, kProps_115, kRels_115},
-    {116, "interface_tf_decl", 0, 2195u, 607, 102, 1, 3, kFields_116, kProps_116, kRels_116},
-    {117, "cont_assign", 0, 2082u, 8, 45, 4, 5, kFields_117, kProps_117, kRels_117},
-    {118, "cont_assign_bit", 0, 2083u, 128, 46, 5, 4, kFields_118, kProps_118, kRels_118},
-    {119, "ports", 0, 0u, 0, -1, 8, 5, kFields_119, kProps_119, kRels_119},
-    {120, "port", 119, 2268u, 44, 138, 0, 3, kFields_120, {}, kRels_120},
-    {121, "port_bit", 119, 2269u, 45, 139, 0, 1, {}, {}, {}},
-    {122, "checker_port", 119, 2054u, 5008, 30, 2, 2, kFields_122, {}, kRels_122},
-    {123, "checker_inst_port", 0, 2053u, 5009, 29, 2, 1, kFields_123, {}, kRels_123},
-    {124, "primitive", 0, 0u, 0, -1, 9, 5, kFields_124, kProps_124, kRels_124},
-    {125, "gate", 124, 2148u, 21, 76, 0, 1, {}, {}, {}},
-    {126, "switch_tran", 124, 2352u, 55, 179, 0, 1, {}, {}, {}},
-    {127, "udp", 124, 2385u, 65, 194, 1, 1, kFields_127, {}, kRels_127},
-    {128, "mod_path", 0, 2223u, 31, 116, 0, 2, kFields_128, {}, kRels_128},
-    {129, "tchk", 0, 2365u, 61, 186, 6, 4, kFields_129, kProps_129, kRels_129},
-    {130, "range", 0, 2296u, 115, 148, 1, 3, kFields_130, kProps_130, kRels_130},
-    {131, "udp_defn", 0, 2387u, 66, 196, 5, 4, kFields_131, kProps_131, kRels_131},
-    {132, "table_entry", 0, 2356u, 58, 182, 2, 2, kFields_132, kProps_132, kRels_132},
-    {133, "io_decl", 0, 2199u, 28, 106, 4, 6, kFields_133, kProps_133, kRels_133},
-    {134, "alias_stmt", 0, 2005u, 646, 2, 0, 1, {}, {}, {}},
-    {135, "clocking_block", 14, 2064u, 650, 37, 7, 3, kFields_135, kProps_135, kRels_135},
-    {136, "clocking_io_decl", 0, 2067u, 651, 38, 6, 2, kFields_136, kProps_136, kRels_136},
-    {137, "param_assign", 0, 2258u, 40, 134, 1, 4, kFields_137, kProps_137, kRels_137},
-    {138, "instance_array", 0, 0u, 0, -1, 3, 9, kFields_138, kProps_138, kRels_138},
-    {139, "interface_array", 138, 2191u, 603, 100, 0, 2, kFields_139, {}, kRels_139},
-    {140, "program_array", 138, 2281u, 604, 142, 0, 1, {}, {}, {}},
-    {141, "module_array", 138, 2227u, 112, 118, 0, 2, kFields_141, {}, kRels_141},
-    {142, "primitive_array", 138, 0u, 0, -1, 0, 3, kFields_142, {}, kRels_142},
-    {143, "gate_array", 142, 2149u, 111, 77, 0, 1, {}, {}, {}},
-    {144, "switch_array", 142, 2351u, 117, 178, 0, 1, {}, {}, {}},
-    {145, "udp_array", 142, 2386u, 118, 195, 0, 1, {}, {}, {}},
-    {146, "typespec", 0, 0u, 0, -1, 1, 3, kFields_146, kProps_146, kRels_146},
-    {147, "net_drivers", 0, 0u, 0, -1, 0, 1, {}, {}, {}},
-    {148, "net_loads", 0, 0u, 0, -1, 0, 1, {}, {}, {}},
-    {149, "prim_term", 0, 2272u, 46, 140, 3, 3, kFields_149, kProps_149, kRels_149},
-    {150, "path_term", 0, 2264u, 43, 137, 0, 2, kFields_150, {}, kRels_150},
-    {151, "tchk_term", 0, 2368u, 62, 187, 1, 3, kFields_151, kProps_151, kRels_151},
-    {152, "nets", 77, 0u, 0, -1, 9, 11, kFields_152, kProps_152, kRels_152},
-    {153, "net_bit", 152, 2242u, 37, 126, 0, 2, kFields_153, {}, kRels_153},
-    {154, "net", 152, 0u, 0, -1, 0, 4, kFields_154, {}, kRels_154},
-    {155, "struct_net", 154, 2347u, 683, 174, 1, 2, kFields_155, kProps_155, kRels_155},
-    {156, "enum_net", 154, 2113u, 680, 60, 1, 1, kFields_156, kProps_156, {}},
-    {157, "integer_net", 154, 2187u, 681, 97, 0, 1, {}, {}, {}},
-    {158, "time_net", 154, 2375u, 682, 189, 0, 1, {}, {}, {}},
-    {159, "logic_net", 154, 2211u, 36, 109, 0, 4, kFields_159, {}, kRels_159},
-    {160, "array_net", 152, 2017u, 114, 6, 0, 4, kFields_160, {}, kRels_160},
-    {161, "packed_array_net", 154, 2255u, 693, 131, 1, 5, kFields_161, kProps_161, kRels_161},
-    {162, "event_typespec", 146, 2121u, 698, 65, 0, 1, {}, {}, {}},
-    {163, "named_event", 0, 2234u, 34, 123, 6, 3, kFields_163, kProps_163, kRels_163},
-    {164, "named_event_array", 0, 2235u, 129, 124, 0, 1, {}, {}, {}},
-    {165, "parameter", 77, 2260u, 41, 135, 5, 5, kFields_165, kProps_165, kRels_165},
-    {166, "def_param", 0, 2089u, 10, 50, 1, 2, kFields_166, {}, kRels_166},
-    {167, "spec_param", 77, 2341u, 54, 171, 0, 2, kFields_167, {}, kRels_167},
-    {168, "class_typespec", 146, 2058u, 630, 33, 4, 10, kFields_168, kProps_168, kRels_168},
-    {169, "extends", 0, 2138u, 677, 67, 1, 2, kFields_169, {}, kRels_169},
-    {170, "class_defn", 14, 2055u, 652, 31, 3, 5, kFields_170, kProps_170, kRels_170},
-    {171, "class_obj", 14, 2057u, 621, 32, 2, 5, kFields_171, kProps_171, kRels_171},
-    {172, "class_var", 88, 2060u, 615, 34, 2, 1, kFields_172, kProps_172, kRels_172},
-    {173, "instance", 14, 0u, 0, -1, 13, 10, kFields_173, kProps_173, kRels_173},
-    {174, "interface_inst", 173, 2194u, 601, 101, 4, 15, kFields_174, kProps_174, kRels_174},
-    {175, "program", 173, 2280u, 602, 141, 3, 10, kFields_175, kProps_175, kRels_175},
-    {176, "package", 173, 2254u, 600, 130, 2, 1, kFields_176, kProps_176, {}},
-    {177, "module_inst", 173, 2229u, 32, 119, 7, 22, kFields_177, kProps_177, kRels_177},
-    {178, "checker_decl", 173, 2051u, 5006, 27, 1, 4, kFields_178, {}, kRels_178},
-    {179, "checker_inst", 173, 2052u, 5007, 28, 0, 2, kFields_179, {}, kRels_179},
-    {180, "short_real_typespec", 146, 2333u, 626, 168, 1, 1, kFields_180, {}, kRels_180},
-    {181, "real_typespec", 146, 2298u, 637, 149, 1, 1, kFields_181, {}, kRels_181},
-    {182, "byte_typespec", 146, 2040u, 627, 19, 1, 1, kFields_182, kProps_182, {}},
-    {183, "short_int_typespec", 146, 2331u, 628, 166, 1, 1, kFields_183, kProps_183, {}},
-    {184, "int_typespec", 146, 2185u, 629, 104, 2, 3, kFields_184, kProps_184, kRels_184},
-    {185, "long_int_typespec", 146, 2215u, 625, 112, 1, 1, kFields_185, kProps_185, {}},
-    {186, "integer_typespec", 146, 2188u, 635, 98, 2, 2, kFields_186, kProps_186, kRels_186},
-    {187, "time_typespec", 146, 2376u, 636, 190, 1, 1, kFields_187, kProps_187, {}},
-    {188, "enum_typespec", 146, 2117u, 633, 61, 0, 3, kFields_188, {}, kRels_188},
-    {189, "string_typespec", 146, 2345u, 631, 172, 0, 1, {}, {}, {}},
-    {190, "chandle_typespec", 146, 2049u, 632, 25, 0, 1, {}, {}, {}},
-    {191, "module_typespec", 146, 2230u, 768, 120, 0, 1, {}, {}, {}},
-    {192, "struct_typespec", 146, 2349u, 638, 176, 2, 2, kFields_192, kProps_192, kRels_192},
-    {193, "union_typespec", 146, 2388u, 639, 197, 1, 2, kFields_193, kProps_193, kRels_193},
-    {194, "logic_typespec", 146, 2212u, 641, 110, 3, 5, kFields_194, kProps_194, kRels_194},
-    {195, "packed_array_typespec", 146, 2256u, 692, 132, 2, 6, kFields_195, kProps_195, kRels_195},
-    {196, "array_typespec", 146, 2019u, 642, 7, 2, 6, kFields_196, kProps_196, kRels_196},
-    {197, "void_typespec", 146, 2408u, 643, 206, 0, 1, {}, {}, {}},
-    {198, "unsupported_typespec", 146, 2392u, 4002, 201, 1, 2, kFields_198, kProps_198, kRels_198},
-    {199, "sequence_typespec", 146, 2330u, 696, 165, 0, 1, {}, {}, {}},
-    {200, "property_typespec", 146, 2295u, 697, 146, 0, 1, {}, {}, {}},
-    {201, "interface_typespec", 146, 2197u, 3001, 103, 2, 2, kFields_201, kProps_201, kRels_201},
-    {202, "type_parameter", 146, 2380u, 609, 192, 3, 3, kFields_202, kProps_202, kRels_202},
-    {203, "typespec_member", 0, 2383u, 644, 193, 7, 4, kFields_203, kProps_203, kRels_203},
-    {204, "enum_const", 0, 2111u, 634, 59, 4, 1, kFields_204, kProps_204, {}},
-    {205, "bit_typespec", 146, 2036u, 640, 16, 3, 5, kFields_205, kProps_205, kRels_205},
-    {206, "tf_call", 56, 0u, 0, -1, 1, 3, kFields_206, kProps_206, kRels_206},
-    {207, "user_systf", 0, 2393u, 67, 202, 0, 1, {}, {}, {}},
-    {208, "sys_func_call", 206, 2353u, 56, 180, 3, 1, kFields_208, kProps_208, kRels_208},
-    {209, "sys_task_call", 206, 2355u, 57, 181, 2, 1, kFields_209, kProps_209, kRels_209},
-    {210, "method_func_call", 206, 2220u, 648, 114, 2, 3, kFields_210, kProps_210, kRels_210},
-    {211, "method_task_call", 206, 2222u, 649, 115, 2, 3, kFields_211, kProps_211, kRels_211},
-    {212, "func_call", 206, 2145u, 19, 74, 2, 1, kFields_212, kProps_212, kRels_212},
-    {213, "task_call", 206, 2360u, 60, 185, 1, 1, kFields_213, {}, kRels_213},
-    {214, "constraint_expr", 0, 0u, 0, -1, 0, 1, {}, {}, {}},
-    {215, "constraint_ordering", 0, 2080u, 654, 41, 0, 3, kFields_215, {}, kRels_215},
-    {216, "constraint", 0, 2075u, 653, 40, 5, 3, kFields_216, kProps_216, kRels_216},
-    {217, "import_typespec", 146, 2171u, 2171, 93, 1, 1, kFields_217, {}, kRels_217},
-    {218, "dist_item", 0, 2101u, 645, 56, 1, 3, kFields_218, kProps_218, kRels_218},
-    {219, "distribution", 214, 2103u, 678, 57, 1, 3, kFields_219, kProps_219, kRels_219},
-    {220, "implication", 214, 2170u, 749, 92, 0, 3, kFields_220, {}, kRels_220},
-    {221, "constr_if", 214, 2073u, 738, 43, 0, 3, kFields_221, {}, kRels_221},
-    {222, "constr_if_else", 214, 2074u, 739, 44, 0, 4, kFields_222, {}, kRels_222},
-    {223, "constr_foreach", 214, 2072u, 736, 42, 0, 4, kFields_223, {}, kRels_223},
-    {224, "soft_disable", 214, 2338u, 3006, 170, 0, 2, kFields_224, {}, kRels_224},
-    {225, "gen_stmt", 0, 0u, 0, -1, 1, 2, kFields_225, kProps_225, kRels_225},
-    {226, "gen_if", 225, 2152u, 5013, 80, 0, 3, kFields_226, {}, kRels_226},
-    {227, "gen_if_else", 225, 2153u, 5014, 81, 0, 4, kFields_227, {}, kRels_227},
-    {228, "gen_for", 225, 2151u, 15, 79, 1, 7, kFields_228, kProps_228, kRels_228},
-    {229, "gen_case", 225, 2150u, 5016, 78, 0, 3, kFields_229, {}, kRels_229},
-    {230, "gen_region", 225, 2154u, 5017, 82, 0, 2, kFields_230, {}, kRels_230},
-    {231, "design", 0, 2097u, 3000, 53, 2, 15, kFields_231, kProps_231, kRels_231},
+    {1, "attribute", 0, 2030u, 105, 13, 5, 1, kFields_1, kProps_1, {}, kChain_1, kBases_1, 5u},
+    {2, "virtual_interface_var", 0, 2406u, 728, 205, 0, 1, {}, {}, {}, kChain_2, kBases_2, 0u},
+    {3, "let_decl", 0, 2204u, 903, 107, 1, 3, kFields_3, kProps_3, kRels_3, kChain_3, kBases_3, 3u},
+    {4, "concurrent_assertions", 0, 0u, 0, -1, 3, 5, kFields_4, kProps_4, kRels_4, kChain_4, kBases_4, 7u},
+    {5, "process_stmt", 0, 0u, 0, -1, 1, 3, kFields_5, {}, kRels_5, kChain_5, kBases_5, 3u},
+    {6, "always", 5, 2013u, 1, 3, 1, 1, kFields_6, kProps_6, {}, kChain_6, kBases_6, 4u},
+    {7, "final_stmt", 5, 2139u, 676, 68, 0, 1, {}, {}, {}, kChain_7, kBases_7, 3u},
+    {8, "initial", 5, 2178u, 24, 96, 0, 1, {}, {}, {}, kChain_8, kBases_8, 3u},
+    {9, "atomic_stmt", 0, 0u, 0, -1, 1, 2, kFields_9, kProps_9, kRels_9, kChain_9, kBases_9, 2u},
+    {10, "delay_control", 9, 2094u, 11, 51, 1, 3, kFields_10, {}, kRels_10, kChain_10, kBases_10, 5u},
+    {11, "delay_term", 0, 2095u, 108, 52, 0, 1, {}, {}, {}, kChain_11, kBases_11, 0u},
+    {12, "event_control", 9, 2119u, 13, 63, 0, 3, kFields_12, {}, kRels_12, kChain_12, kBases_12, 4u},
+    {13, "repeat_control", 9, 2311u, 52, 159, 0, 1, {}, {}, {}, kChain_13, kBases_13, 2u},
+    {14, "scope", 0, 0u, 0, -1, 2, 18, kFields_14, kProps_14, kRels_14, kChain_14, kBases_14, 19u},
+    {15, "begin", 14, 2034u, 4, 14, 0, 2, kFields_15, {}, kRels_15, kChain_15, kBases_15, 20u},
+    {16, "named_begin", 14, 2233u, 33, 122, 1, 2, kFields_16, kProps_16, kRels_16, kChain_16, kBases_16, 21u},
+    {17, "named_fork", 14, 2240u, 35, 125, 2, 2, kFields_17, kProps_17, kRels_17, kChain_17, kBases_17, 22u},
+    {18, "fork_stmt", 14, 2144u, 18, 72, 1, 2, kFields_18, kProps_18, kRels_18, kChain_18, kBases_18, 21u},
+    {19, "for_stmt", 14, 2140u, 15, 73, 1, 7, kFields_19, kProps_19, kRels_19, kChain_19, kBases_19, 26u},
+    {20, "if_stmt", 9, 2166u, 22, 88, 1, 3, kFields_20, kProps_20, kRels_20, kChain_20, kBases_20, 5u},
+    {21, "event_stmt", 9, 2120u, 14, 64, 2, 1, kFields_21, kProps_21, kRels_21, kChain_21, kBases_21, 4u},
+    {22, "thread_obj", 0, 2373u, 647, 188, 0, 1, {}, {}, {}, kChain_22, kBases_22, 0u},
+    {23, "forever_stmt", 9, 2143u, 17, 71, 0, 2, kFields_23, {}, kRels_23, kChain_23, kBases_23, 3u},
+    {24, "waits", 9, 0u, 0, -1, 0, 2, kFields_24, {}, kRels_24, kChain_24, kBases_24, 3u},
+    {25, "wait_stmt", 24, 2430u, 69, 208, 0, 2, kFields_25, {}, kRels_25, kChain_25, kBases_25, 4u},
+    {26, "wait_fork", 24, 2429u, 672, 207, 0, 1, {}, {}, {}, kChain_26, kBases_26, 3u},
+    {27, "ordered_wait", 24, 2252u, 671, 129, 0, 3, kFields_27, {}, kRels_27, kChain_27, kBases_27, 5u},
+    {28, "disables", 9, 0u, 0, -1, 0, 1, {}, {}, {}, kChain_28, kBases_28, 2u},
+    {29, "disable", 28, 2098u, 12, 54, 0, 2, kFields_29, {}, kRels_29, kChain_29, kBases_29, 3u},
+    {30, "disable_fork", 28, 2099u, 673, 55, 0, 1, {}, {}, {}, kChain_30, kBases_30, 2u},
+    {31, "continue_stmt", 9, 2086u, 685, 47, 0, 1, {}, {}, {}, kChain_31, kBases_31, 2u},
+    {32, "break_stmt", 9, 2039u, 684, 18, 0, 1, {}, {}, {}, kChain_32, kBases_32, 2u},
+    {33, "return_stmt", 9, 2315u, 666, 161, 0, 2, kFields_33, {}, kRels_33, kChain_33, kBases_33, 3u},
+    {34, "while_stmt", 9, 2433u, 70, 209, 0, 3, kFields_34, {}, kRels_34, kChain_34, kBases_34, 4u},
+    {35, "repeat", 9, 2310u, 51, 158, 0, 3, kFields_35, {}, kRels_35, kChain_35, kBases_35, 4u},
+    {36, "do_while", 9, 2104u, 670, 58, 0, 3, kFields_36, {}, kRels_36, kChain_36, kBases_36, 4u},
+    {37, "if_else", 9, 2165u, 23, 87, 1, 4, kFields_37, kProps_37, kRels_37, kChain_37, kBases_37, 6u},
+    {38, "case_stmt", 9, 2047u, 5, 24, 3, 3, kFields_38, kProps_38, kRels_38, kChain_38, kBases_38, 7u},
+    {39, "force", 9, 2141u, 16, 69, 0, 3, kFields_39, {}, kRels_39, kChain_39, kBases_39, 4u},
+    {40, "assign_stmt", 9, 2026u, 2, 11, 0, 3, kFields_40, {}, kRels_40, kChain_40, kBases_40, 4u},
+    {41, "deassign", 9, 2088u, 9, 49, 0, 2, kFields_41, {}, kRels_41, kChain_41, kBases_41, 3u},
+    {42, "release", 9, 2309u, 50, 157, 0, 2, kFields_42, {}, kRels_42, kChain_42, kBases_42, 3u},
+    {43, "null_stmt", 9, 2248u, 38, 127, 0, 1, {}, {}, {}, kChain_43, kBases_43, 2u},
+    {44, "expect_stmt", 9, 2122u, 674, 66, 1, 3, kFields_44, {}, kRels_44, kChain_44, kBases_44, 5u},
+    {45, "foreach_stmt", 14, 2142u, 675, 70, 0, 4, kFields_45, {}, kRels_45, kChain_45, kBases_45, 22u},
+    {46, "gen_scope", 14, 2155u, 134, 83, 1, 21, kFields_46, kProps_46, kRels_46, kChain_46, kBases_46, 42u},
+    {47, "gen_var", 0, 2161u, 135, 85, 2, 2, kFields_47, kProps_47, kRels_47, kChain_47, kBases_47, 3u},
+    {48, "gen_scope_array", 0, 2156u, 133, 84, 4, 3, kFields_48, kProps_48, kRels_48, kChain_48, kBases_48, 6u},
+    {49, "assert_stmt", 4, 2023u, 686, 9, 1, 2, kFields_49, {}, kRels_49, kChain_49, kBases_49, 9u},
+    {50, "cover", 4, 2087u, 688, 48, 2, 1, kFields_50, kProps_50, kRels_50, kChain_50, kBases_50, 9u},
+    {51, "assume", 4, 2028u, 687, 12, 1, 1, kFields_51, {}, kRels_51, kChain_51, kBases_51, 8u},
+    {52, "restrict", 4, 2313u, 901, 160, 1, 1, kFields_52, {}, kRels_52, kChain_52, kBases_52, 8u},
+    {53, "immediate_assert", 9, 2167u, 665, 89, 3, 4, kFields_53, kProps_53, kRels_53, kChain_53, kBases_53, 8u},
+    {54, "immediate_assume", 9, 2168u, 694, 90, 3, 4, kFields_54, kProps_54, kRels_54, kChain_54, kBases_54, 8u},
+    {55, "immediate_cover", 9, 2169u, 695, 91, 3, 3, kFields_55, kProps_55, kRels_55, kChain_55, kBases_55, 7u},
+    {56, "expr", 0, 0u, 0, -1, 3, 2, kFields_56, kProps_56, kRels_56, kChain_56, kBases_56, 4u},
+    {57, "case_item", 0, 2042u, 6, 21, 0, 3, kFields_57, {}, kRels_57, kChain_57, kBases_57, 2u},
+    {58, "assignment", 9, 2027u, 3, 10, 5, 3, kFields_58, kProps_58, kRels_58, kChain_58, kBases_58, 9u},
+    {59, "any_pattern", 0, 2014u, 667, 4, 1, 1, kFields_59, kProps_59, {}, kChain_59, kBases_59, 1u},
+    {60, "tagged_pattern", 0, 2358u, 668, 183, 1, 3, kFields_60, kProps_60, kRels_60, kChain_60, kBases_60, 3u},
+    {61, "struct_pattern", 0, 2348u, 669, 175, 1, 2, kFields_61, kProps_61, kRels_61, kChain_61, kBases_61, 2u},
+    {62, "unsupported_expr", 56, 2390u, 4001, 199, 0, 1, {}, {}, {}, kChain_62, kBases_62, 4u},
+    {63, "unsupported_stmt", 9, 2391u, 4000, 200, 1, 1, kFields_63, {}, {}, kChain_63, kBases_63, 3u},
+    {64, "include_file_info", 0, 2172u, 3023, 94, 1, 1, kFields_64, kProps_64, {}, kChain_64, kBases_64, 1u},
+    {65, "sequence_inst", 0, 2329u, 664, 164, 3, 2, kFields_65, kProps_65, kRels_65, kChain_65, kBases_65, 4u},
+    {66, "seq_formal_decl", 0, 2322u, 679, 162, 2, 4, kFields_66, kProps_66, kRels_66, kChain_66, kBases_66, 5u},
+    {67, "sequence_decl", 0, 2325u, 661, 163, 2, 5, kFields_67, kProps_67, kRels_67, kChain_67, kBases_67, 6u},
+    {68, "prop_formal_decl", 0, 2284u, 699, 147, 2, 3, kFields_68, kProps_68, kRels_68, kChain_68, kBases_68, 4u},
+    {69, "property_inst", 0, 2292u, 660, 144, 3, 3, kFields_69, kProps_69, kRels_69, kChain_69, kBases_69, 5u},
+    {70, "property_spec", 0, 2294u, 656, 145, 0, 4, kFields_70, {}, kRels_70, kChain_70, kBases_70, 3u},
+    {71, "property_decl", 0, 2287u, 655, 143, 3, 4, kFields_71, kProps_71, kRels_71, kChain_71, kBases_71, 6u},
+    {72, "clocked_property", 0, 2061u, 902, 35, 0, 3, kFields_72, {}, kRels_72, kChain_72, kBases_72, 2u},
+    {73, "case_property_item", 0, 2045u, 905, 23, 0, 3, kFields_73, {}, kRels_73, kChain_73, kBases_73, 2u},
+    {74, "case_property", 0, 2044u, 662, 22, 0, 3, kFields_74, {}, kRels_74, kChain_74, kBases_74, 2u},
+    {75, "multiclock_sequence_expr", 0, 2232u, 658, 121, 0, 2, kFields_75, {}, kRels_75, kChain_75, kBases_75, 1u},
+    {76, "clocked_seq", 0, 2062u, 659, 36, 0, 3, kFields_76, {}, kRels_76, kChain_76, kBases_76, 2u},
+    {77, "simple_expr", 56, 0u, 0, -1, 0, 2, kFields_77, {}, kRels_77, kChain_77, kBases_77, 5u},
+    {78, "constant", 56, 2071u, 7, 39, 1, 1, kFields_78, kProps_78, {}, kChain_78, kBases_78, 5u},
+    {79, "let_expr", 56, 2206u, 904, 108, 1, 2, kFields_79, {}, kRels_79, kChain_79, kBases_79, 6u},
+    {80, "operation", 56, 2251u, 39, 128, 2, 3, kFields_80, kProps_80, kRels_80, kChain_80, kBases_80, 10u},
+    {81, "ref_obj", 77, 2302u, 608, 152, 4, 2, kFields_81, kProps_81, kRels_81, kChain_81, kBases_81, 11u},
+    {82, "ref_module", 0, 2300u, 5011, 151, 2, 3, kFields_82, kProps_82, kRels_82, kChain_82, kBases_82, 4u},
+    {83, "ref_typespec", 77, 2304u, 769, 153, 3, 2, kFields_83, kProps_83, kRels_83, kChain_83, kBases_83, 9u},
+    {84, "part_select", 81, 2262u, 42, 136, 1, 3, kFields_84, kProps_84, kRels_84, kChain_84, kBases_84, 14u},
+    {85, "indexed_part_select", 81, 2176u, 130, 95, 2, 3, kFields_85, kProps_85, kRels_85, kChain_85, kBases_85, 15u},
+    {86, "var_select", 81, 2397u, 68, 204, 1, 3, kFields_86, kProps_86, kRels_86, kChain_86, kBases_86, 14u},
+    {87, "bit_select", 81, 2035u, 106, 15, 1, 2, kFields_87, kProps_87, kRels_87, kChain_87, kBases_87, 13u},
+    {88, "variables", 77, 0u, 0, -1, 9, 11, kFields_88, kProps_88, kRels_88, kChain_88, kBases_88, 31u},
+    {89, "hier_path", 77, 2163u, 5000, 86, 2, 3, kFields_89, kProps_89, kRels_89, kChain_89, kBases_89, 9u},
+    {90, "ref_var", 88, 2305u, 5003, 154, 2, 3, kFields_90, kProps_90, kRels_90, kChain_90, kBases_90, 36u},
+    {91, "short_real_var", 88, 2334u, 613, 169, 0, 1, {}, {}, {}, kChain_91, kBases_91, 31u},
+    {92, "real_var", 88, 2299u, 47, 150, 0, 1, {}, {}, {}, kChain_92, kBases_92, 31u},
+    {93, "byte_var", 88, 2041u, 614, 20, 0, 1, {}, {}, {}, kChain_93, kBases_93, 31u},
+    {94, "short_int_var", 88, 2332u, 611, 167, 0, 1, {}, {}, {}, kChain_94, kBases_94, 31u},
+    {95, "int_var", 88, 2186u, 612, 105, 0, 1, {}, {}, {}, kChain_95, kBases_95, 31u},
+    {96, "long_int_var", 88, 2216u, 610, 113, 0, 1, {}, {}, {}, kChain_96, kBases_96, 31u},
+    {97, "integer_var", 88, 2189u, 25, 99, 0, 1, {}, {}, {}, kChain_97, kBases_97, 31u},
+    {98, "time_var", 88, 2377u, 63, 191, 0, 1, {}, {}, {}, kChain_98, kBases_98, 31u},
+    {99, "array_var", 88, 2020u, 3010, 8, 1, 6, kFields_99, kProps_99, kRels_99, kChain_99, kBases_99, 37u},
+    {100, "array_expr", 56, 2016u, 5010, 5, 0, 2, kFields_100, {}, kRels_100, kChain_100, kBases_100, 5u},
+    {101, "reg_array", 0, 2307u, 116, 156, 1, 4, kFields_101, kProps_101, kRels_101, kChain_101, kBases_101, 4u},
+    {102, "reg", 0, 2306u, 48, 155, 0, 4, kFields_102, {}, kRels_102, kChain_102, kBases_102, 3u},
+    {103, "packed_array_var", 88, 2257u, 623, 133, 1, 7, kFields_103, kProps_103, kRels_103, kChain_103, kBases_103, 40u},
+    {104, "bit_var", 88, 2037u, 620, 17, 0, 5, kFields_104, {}, kRels_104, kChain_104, kBases_104, 35u},
+    {105, "logic_var", 88, 2213u, 3009, 111, 0, 5, kFields_105, {}, kRels_105, kChain_105, kBases_105, 35u},
+    {106, "struct_var", 88, 2350u, 618, 177, 1, 4, kFields_106, kProps_106, kRels_106, kChain_106, kBases_106, 36u},
+    {107, "union_var", 88, 2389u, 619, 198, 1, 4, kFields_107, kProps_107, kRels_107, kChain_107, kBases_107, 36u},
+    {108, "enum_var", 88, 2118u, 617, 62, 1, 2, kFields_108, kProps_108, kRels_108, kChain_108, kBases_108, 34u},
+    {109, "string_var", 88, 2346u, 616, 173, 0, 1, {}, {}, {}, kChain_109, kBases_109, 31u},
+    {110, "chandle_var", 88, 2050u, 622, 26, 0, 2, kFields_110, {}, kRels_110, kChain_110, kBases_110, 32u},
+    {111, "var_bit", 88, 2395u, 3008, 203, 1, 3, kFields_111, kProps_111, kRels_111, kChain_111, kBases_111, 34u},
+    {112, "task_func", 14, 0u, 0, -1, 6, 7, kFields_112, kProps_112, kRels_112, kChain_112, kBases_112, 35u},
+    {113, "task", 112, 2359u, 59, 184, 0, 1, {}, {}, {}, kChain_113, kBases_113, 35u},
+    {114, "function", 112, 2146u, 20, 75, 3, 1, kFields_114, kProps_114, {}, kChain_114, kBases_114, 38u},
+    {115, "modport", 0, 2225u, 606, 117, 2, 2, kFields_115, kProps_115, kRels_115, kChain_115, kBases_115, 3u},
+    {116, "interface_tf_decl", 0, 2195u, 607, 102, 1, 3, kFields_116, kProps_116, kRels_116, kChain_116, kBases_116, 3u},
+    {117, "cont_assign", 0, 2082u, 8, 45, 4, 5, kFields_117, kProps_117, kRels_117, kChain_117, kBases_117, 8u},
+    {118, "cont_assign_bit", 0, 2083u, 128, 46, 5, 4, kFields_118, kProps_118, kRels_118, kChain_118, kBases_118, 8u},
+    {119, "ports", 0, 0u, 0, -1, 8, 5, kFields_119, kProps_119, kRels_119, kChain_119, kBases_119, 14u},
+    {120, "port", 119, 2268u, 44, 138, 0, 3, kFields_120, {}, kRels_120, kChain_120, kBases_120, 16u},
+    {121, "port_bit", 119, 2269u, 45, 139, 0, 1, {}, {}, {}, kChain_121, kBases_121, 14u},
+    {122, "checker_port", 119, 2054u, 5008, 30, 2, 2, kFields_122, {}, kRels_122, kChain_122, kBases_122, 17u},
+    {123, "checker_inst_port", 0, 2053u, 5009, 29, 2, 1, kFields_123, {}, kRels_123, kChain_123, kBases_123, 2u},
+    {124, "primitive", 0, 0u, 0, -1, 9, 5, kFields_124, kProps_124, kRels_124, kChain_124, kBases_124, 13u},
+    {125, "gate", 124, 2148u, 21, 76, 0, 1, {}, {}, {}, kChain_125, kBases_125, 13u},
+    {126, "switch_tran", 124, 2352u, 55, 179, 0, 1, {}, {}, {}, kChain_126, kBases_126, 13u},
+    {127, "udp", 124, 2385u, 65, 194, 1, 1, kFields_127, {}, kRels_127, kChain_127, kBases_127, 14u},
+    {128, "mod_path", 0, 2223u, 31, 116, 0, 2, kFields_128, {}, kRels_128, kChain_128, kBases_128, 1u},
+    {129, "tchk", 0, 2365u, 61, 186, 6, 4, kFields_129, kProps_129, kRels_129, kChain_129, kBases_129, 9u},
+    {130, "range", 0, 2296u, 115, 148, 1, 3, kFields_130, kProps_130, kRels_130, kChain_130, kBases_130, 3u},
+    {131, "udp_defn", 0, 2387u, 66, 196, 5, 4, kFields_131, kProps_131, kRels_131, kChain_131, kBases_131, 8u},
+    {132, "table_entry", 0, 2356u, 58, 182, 2, 2, kFields_132, kProps_132, kRels_132, kChain_132, kBases_132, 3u},
+    {133, "io_decl", 0, 2199u, 28, 106, 4, 6, kFields_133, kProps_133, kRels_133, kChain_133, kBases_133, 11u},
+    {134, "alias_stmt", 0, 2005u, 646, 2, 0, 1, {}, {}, {}, kChain_134, kBases_134, 0u},
+    {135, "clocking_block", 14, 2064u, 650, 37, 7, 3, kFields_135, kProps_135, kRels_135, kChain_135, kBases_135, 28u},
+    {136, "clocking_io_decl", 0, 2067u, 651, 38, 6, 2, kFields_136, kProps_136, kRels_136, kChain_136, kBases_136, 7u},
+    {137, "param_assign", 0, 2258u, 40, 134, 1, 4, kFields_137, kProps_137, kRels_137, kChain_137, kBases_137, 5u},
+    {138, "instance_array", 0, 0u, 0, -1, 3, 9, kFields_138, kProps_138, kRels_138, kChain_138, kBases_138, 11u},
+    {139, "interface_array", 138, 2191u, 603, 100, 0, 2, kFields_139, {}, kRels_139, kChain_139, kBases_139, 12u},
+    {140, "program_array", 138, 2281u, 604, 142, 0, 1, {}, {}, {}, kChain_140, kBases_140, 11u},
+    {141, "module_array", 138, 2227u, 112, 118, 0, 2, kFields_141, {}, kRels_141, kChain_141, kBases_141, 12u},
+    {142, "primitive_array", 138, 0u, 0, -1, 0, 3, kFields_142, {}, kRels_142, kChain_142, kBases_142, 13u},
+    {143, "gate_array", 142, 2149u, 111, 77, 0, 1, {}, {}, {}, kChain_143, kBases_143, 13u},
+    {144, "switch_array", 142, 2351u, 117, 178, 0, 1, {}, {}, {}, kChain_144, kBases_144, 13u},
+    {145, "udp_array", 142, 2386u, 118, 195, 0, 1, {}, {}, {}, kChain_145, kBases_145, 13u},
+    {146, "typespec", 0, 0u, 0, -1, 1, 3, kFields_146, kProps_146, kRels_146, kChain_146, kBases_146, 3u},
+    {147, "net_drivers", 0, 0u, 0, -1, 0, 1, {}, {}, {}, kChain_147, kBases_147, 0u},
+    {148, "net_loads", 0, 0u, 0, -1, 0, 1, {}, {}, {}, kChain_148, kBases_148, 0u},
+    {149, "prim_term", 0, 2272u, 46, 140, 3, 3, kFields_149, kProps_149, kRels_149, kChain_149, kBases_149, 5u},
+    {150, "path_term", 0, 2264u, 43, 137, 0, 2, kFields_150, {}, kRels_150, kChain_150, kBases_150, 1u},
+    {151, "tchk_term", 0, 2368u, 62, 187, 1, 3, kFields_151, kProps_151, kRels_151, kChain_151, kBases_151, 3u},
+    {152, "nets", 77, 0u, 0, -1, 9, 11, kFields_152, kProps_152, kRels_152, kChain_152, kBases_152, 34u},
+    {153, "net_bit", 152, 2242u, 37, 126, 0, 2, kFields_153, {}, kRels_153, kChain_153, kBases_153, 35u},
+    {154, "net", 152, 0u, 0, -1, 0, 4, kFields_154, {}, kRels_154, kChain_154, kBases_154, 37u},
+    {155, "struct_net", 154, 2347u, 683, 174, 1, 2, kFields_155, kProps_155, kRels_155, kChain_155, kBases_155, 39u},
+    {156, "enum_net", 154, 2113u, 680, 60, 1, 1, kFields_156, kProps_156, {}, kChain_156, kBases_156, 38u},
+    {157, "integer_net", 154, 2187u, 681, 97, 0, 1, {}, {}, {}, kChain_157, kBases_157, 37u},
+    {158, "time_net", 154, 2375u, 682, 189, 0, 1, {}, {}, {}, kChain_158, kBases_158, 37u},
+    {159, "logic_net", 154, 2211u, 36, 109, 0, 4, kFields_159, {}, kRels_159, kChain_159, kBases_159, 40u},
+    {160, "array_net", 152, 2017u, 114, 6, 0, 4, kFields_160, {}, kRels_160, kChain_160, kBases_160, 37u},
+    {161, "packed_array_net", 154, 2255u, 693, 131, 1, 5, kFields_161, kProps_161, kRels_161, kChain_161, kBases_161, 42u},
+    {162, "event_typespec", 146, 2121u, 698, 65, 0, 1, {}, {}, {}, kChain_162, kBases_162, 3u},
+    {163, "named_event", 0, 2234u, 34, 123, 6, 3, kFields_163, kProps_163, kRels_163, kChain_163, kBases_163, 9u},
+    {164, "named_event_array", 0, 2235u, 129, 124, 0, 1, {}, {}, {}, kChain_164, kBases_164, 0u},
+    {165, "parameter", 77, 2260u, 41, 135, 5, 5, kFields_165, kProps_165, kRels_165, kChain_165, kBases_165, 15u},
+    {166, "def_param", 0, 2089u, 10, 50, 1, 2, kFields_166, {}, kRels_166, kChain_166, kBases_166, 2u},
+    {167, "spec_param", 77, 2341u, 54, 171, 0, 2, kFields_167, {}, kRels_167, kChain_167, kBases_167, 6u},
+    {168, "class_typespec", 146, 2058u, 630, 33, 4, 10, kFields_168, kProps_168, kRels_168, kChain_168, kBases_168, 16u},
+    {169, "extends", 0, 2138u, 677, 67, 1, 2, kFields_169, {}, kRels_169, kChain_169, kBases_169, 2u},
+    {170, "class_defn", 14, 2055u, 652, 31, 3, 5, kFields_170, kProps_170, kRels_170, kChain_170, kBases_170, 27u},
+    {171, "class_obj", 14, 2057u, 621, 32, 2, 5, kFields_171, kProps_171, kRels_171, kChain_171, kBases_171, 25u},
+    {172, "class_var", 88, 2060u, 615, 34, 2, 1, kFields_172, kProps_172, kRels_172, kChain_172, kBases_172, 33u},
+    {173, "instance", 14, 0u, 0, -1, 13, 10, kFields_173, kProps_173, kRels_173, kChain_173, kBases_173, 45u},
+    {174, "interface_inst", 173, 2194u, 601, 101, 4, 15, kFields_174, kProps_174, kRels_174, kChain_174, kBases_174, 63u},
+    {175, "program", 173, 2280u, 602, 141, 3, 10, kFields_175, kProps_175, kRels_175, kChain_175, kBases_175, 57u},
+    {176, "package", 173, 2254u, 600, 130, 2, 1, kFields_176, kProps_176, {}, kChain_176, kBases_176, 47u},
+    {177, "module_inst", 173, 2229u, 32, 119, 7, 22, kFields_177, kProps_177, kRels_177, kChain_177, kBases_177, 73u},
+    {178, "checker_decl", 173, 2051u, 5006, 27, 1, 4, kFields_178, {}, kRels_178, kChain_178, kBases_178, 49u},
+    {179, "checker_inst", 173, 2052u, 5007, 28, 0, 2, kFields_179, {}, kRels_179, kChain_179, kBases_179, 46u},
+    {180, "short_real_typespec", 146, 2333u, 626, 168, 1, 1, kFields_180, {}, kRels_180, kChain_180, kBases_180, 4u},
+    {181, "real_typespec", 146, 2298u, 637, 149, 1, 1, kFields_181, {}, kRels_181, kChain_181, kBases_181, 4u},
+    {182, "byte_typespec", 146, 2040u, 627, 19, 1, 1, kFields_182, kProps_182, {}, kChain_182, kBases_182, 4u},
+    {183, "short_int_typespec", 146, 2331u, 628, 166, 1, 1, kFields_183, kProps_183, {}, kChain_183, kBases_183, 4u},
+    {184, "int_typespec", 146, 2185u, 629, 104, 2, 3, kFields_184, kProps_184, kRels_184, kChain_184, kBases_184, 7u},
+    {185, "long_int_typespec", 146, 2215u, 625, 112, 1, 1, kFields_185, kProps_185, {}, kChain_185, kBases_185, 4u},
+    {186, "integer_typespec", 146, 2188u, 635, 98, 2, 2, kFields_186, kProps_186, kRels_186, kChain_186, kBases_186, 6u},
+    {187, "time_typespec", 146, 2376u, 636, 190, 1, 1, kFields_187, kProps_187, {}, kChain_187, kBases_187, 4u},
+    {188, "enum_typespec", 146, 2117u, 633, 61, 0, 3, kFields_188, {}, kRels_188, kChain_188, kBases_188, 5u},
+    {189, "string_typespec", 146, 2345u, 631, 172, 0, 1, {}, {}, {}, kChain_189, kBases_189, 3u},
+    {190, "chandle_typespec", 146, 2049u, 632, 25, 0, 1, {}, {}, {}, kChain_190, kBases_190, 3u},
+    {191, "module_typespec", 146, 2230u, 768, 120, 0, 1, {}, {}, {}, kChain_191, kBases_191, 3u},
+    {192, "struct_typespec", 146, 2349u, 638, 176, 2, 2, kFields_192, kProps_192, kRels_192, kChain_192, kBases_192, 6u},
+    {193, "union_typespec", 146, 2388u, 639, 197, 1, 2, kFields_193, kProps_193, kRels_193, kChain_193, kBases_193, 6u},
+    {194, "logic_typespec", 146, 2212u, 641, 110, 3, 5, kFields_194, kProps_194, kRels_194, kChain_194, kBases_194, 11u},
+    {195, "packed_array_typespec", 146, 2256u, 692, 132, 2, 6, kFields_195, kProps_195, kRels_195, kChain_195, kBases_195, 10u},
+    {196, "array_typespec", 146, 2019u, 642, 7, 2, 6, kFields_196, kProps_196, kRels_196, kChain_196, kBases_196, 10u},
+    {197, "void_typespec", 146, 2408u, 643, 206, 0, 1, {}, {}, {}, kChain_197, kBases_197, 3u},
+    {198, "unsupported_typespec", 146, 2392u, 4002, 201, 1, 2, kFields_198, kProps_198, kRels_198, kChain_198, kBases_198, 5u},
+    {199, "sequence_typespec", 146, 2330u, 696, 165, 0, 1, {}, {}, {}, kChain_199, kBases_199, 3u},
+    {200, "property_typespec", 146, 2295u, 697, 146, 0, 1, {}, {}, {}, kChain_200, kBases_200, 3u},
+    {201, "interface_typespec", 146, 2197u, 3001, 103, 2, 2, kFields_201, kProps_201, kRels_201, kChain_201, kBases_201, 6u},
+    {202, "type_parameter", 146, 2380u, 609, 192, 3, 3, kFields_202, kProps_202, kRels_202, kChain_202, kBases_202, 8u},
+    {203, "typespec_member", 0, 2383u, 644, 193, 7, 4, kFields_203, kProps_203, kRels_203, kChain_203, kBases_203, 10u},
+    {204, "enum_const", 0, 2111u, 634, 59, 4, 1, kFields_204, kProps_204, {}, kChain_204, kBases_204, 4u},
+    {205, "bit_typespec", 146, 2036u, 640, 16, 3, 5, kFields_205, kProps_205, kRels_205, kChain_205, kBases_205, 11u},
+    {206, "tf_call", 56, 0u, 0, -1, 1, 3, kFields_206, kProps_206, kRels_206, kChain_206, kBases_206, 7u},
+    {207, "user_systf", 0, 2393u, 67, 202, 0, 1, {}, {}, {}, kChain_207, kBases_207, 0u},
+    {208, "sys_func_call", 206, 2353u, 56, 180, 3, 1, kFields_208, kProps_208, kRels_208, kChain_208, kBases_208, 10u},
+    {209, "sys_task_call", 206, 2355u, 57, 181, 2, 1, kFields_209, kProps_209, kRels_209, kChain_209, kBases_209, 9u},
+    {210, "method_func_call", 206, 2220u, 648, 114, 2, 3, kFields_210, kProps_210, kRels_210, kChain_210, kBases_210, 11u},
+    {211, "method_task_call", 206, 2222u, 649, 115, 2, 3, kFields_211, kProps_211, kRels_211, kChain_211, kBases_211, 11u},
+    {212, "func_call", 206, 2145u, 19, 74, 2, 1, kFields_212, kProps_212, kRels_212, kChain_212, kBases_212, 9u},
+    {213, "task_call", 206, 2360u, 60, 185, 1, 1, kFields_213, {}, kRels_213, kChain_213, kBases_213, 8u},
+    {214, "constraint_expr", 0, 0u, 0, -1, 0, 1, {}, {}, {}, kChain_214, kBases_214, 0u},
+    {215, "constraint_ordering", 0, 2080u, 654, 41, 0, 3, kFields_215, {}, kRels_215, kChain_215, kBases_215, 2u},
+    {216, "constraint", 0, 2075u, 653, 40, 5, 3, kFields_216, kProps_216, kRels_216, kChain_216, kBases_216, 9u},
+    {217, "import_typespec", 146, 2171u, 2171, 93, 1, 1, kFields_217, {}, kRels_217, kChain_217, kBases_217, 4u},
+    {218, "dist_item", 0, 2101u, 645, 56, 1, 3, kFields_218, kProps_218, kRels_218, kChain_218, kBases_218, 3u},
+    {219, "distribution", 214, 2103u, 678, 57, 1, 3, kFields_219, kProps_219, kRels_219, kChain_219, kBases_219, 3u},
+    {220, "implication", 214, 2170u, 749, 92, 0, 3, kFields_220, {}, kRels_220, kChain_220, kBases_220, 2u},
+    {221, "constr_if", 214, 2073u, 738, 43, 0, 3, kFields_221, {}, kRels_221, kChain_221, kBases_221, 2u},
+    {222, "constr_if_else", 214, 2074u, 739, 44, 0, 4, kFields_222, {}, kRels_222, kChain_222, kBases_222, 3u},
+    {223, "constr_foreach", 214, 2072u, 736, 42, 0, 4, kFields_223, {}, kRels_223, kChain_223, kBases_223, 3u},
+    {224, "soft_disable", 214, 2338u, 3006, 170, 0, 2, kFields_224, {}, kRels_224, kChain_224, kBases_224, 1u},
+    {225, "gen_stmt", 0, 0u, 0, -1, 1, 2, kFields_225, kProps_225, kRels_225, kChain_225, kBases_225, 2u},
+    {226, "gen_if", 225, 2152u, 5013, 80, 0, 3, kFields_226, {}, kRels_226, kChain_226, kBases_226, 4u},
+    {227, "gen_if_else", 225, 2153u, 5014, 81, 0, 4, kFields_227, {}, kRels_227, kChain_227, kBases_227, 5u},
+    {228, "gen_for", 225, 2151u, 15, 79, 1, 7, kFields_228, kProps_228, kRels_228, kChain_228, kBases_228, 9u},
+    {229, "gen_case", 225, 2150u, 5016, 78, 0, 3, kFields_229, {}, kRels_229, kChain_229, kBases_229, 4u},
+    {230, "gen_region", 225, 2154u, 5017, 82, 0, 2, kFields_230, {}, kRels_230, kChain_230, kBases_230, 3u},
+    {231, "design", 0, 2097u, 3000, 53, 2, 15, kFields_231, kProps_231, kRels_231, kChain_231, kBases_231, 16u},
 };
 
 constexpr int32_t kConcreteClassIds[208] = {

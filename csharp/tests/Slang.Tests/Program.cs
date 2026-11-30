@@ -1873,5 +1873,87 @@ RunTest("uhdm_nested_concat_flatten_and_static_queries", () =>
     AssertTrue(foundZ, "expected 8-bit port z from [$high(a):$low(a)]");
 });
 
+RunTest("uhdm_audit_regressions_and_dotnet11_features", () =>
+{
+    var tree = ParseOk("""
+        module audit_top (
+            input  logic [7:0] din,
+            output logic [7:0] sum_out,
+            output logic [31:0] udiv_out,
+            output logic [7:0] se_out
+        );
+            function automatic logic [7:0] sum2(input logic [7:0] a, b);
+                return a + b;
+            endfunction
+
+            function automatic int unsigned udiv2(input int unsigned a, b);
+                return a / b;
+            endfunction
+
+            function automatic logic [7:0] side_fx(input logic [7:0] x, output logic [7:0] y);
+                y = x + 8'd1;
+                return x;
+            endfunction
+
+            logic [7:0] tmp_y;
+            assign sum_out  = sum2(8'h12, 8'h34);
+            assign udiv_out = udiv2(32'h80000000, 32'd2);
+            assign se_out   = side_fx(8'h05, tmp_y);
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "audit_top" };
+    var packed = UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes();
+
+    // 1. Verify RootDesignsPointerSlot (slot 0) is populated on the wire.
+    var reader = CapnpMessageReader.FromPacked(packed);
+    var root = reader.GetRootStruct();
+    AssertTrue(!root.IsNull, "expected valid Cap'n Proto root struct");
+    var designList = root.ReadList(0); // RootDesignsPointerSlot
+    AssertEq(designList.Count, 1);
+
+    var reloaded = UhdmDatabase.Load(packed);
+    AssertEq(reloaded.Designs.Count, 1);
+    var design = reloaded.Designs[0];
+
+    // 2. Verify C# 15 extension members, extension indexer, ReadOnlySpan<char> lookups, and UhdmFieldValue union.
+    var top = design.Many(UhdmVpi.UhdmtopModules)[0];
+    AssertTrue(top.IsScope, "expected ModuleInst.IsScope == true");
+    AssertTrue(UhdmObjectType.ModuleInst.IsConcrete, "expected ModuleInst.IsConcrete == true");
+    AssertEq(UhdmObjectType.ModuleInst.ClassName, "module_inst");
+    AssertEq(top.GetFieldString("VpiName".AsSpan()), "audit_top");
+    AssertTrue(top.TryGetFieldValue("VpiName".AsSpan(), out var nameUnion), "expected TryGetFieldValue hit");
+    AssertEq(nameUnion.Value as string, "audit_top");
+    AssertTrue(ReferenceEquals(top[UhdmVpi.VpiParent], design), "expected C# 15 extension indexer [VpiParent] to resolve");
+    AssertEq(top.GetInt(UhdmVpi.VpiType), (long)UhdmVpi.VpiModule);
+    AssertTrue(top.Many(UhdmVpi.VpiVariables)[0].IsSignal, "expected LogicVar.IsSignal == true");
+
+    // 3. side_fx has an output port -> MUST NOT fold; sum2 & udiv2 MUST fold.
+    var calls = reloaded.GetFactory(UhdmObjectType.FuncCall);
+    AssertEq(calls.Count, 1);
+    AssertEq(calls[0].Name, "side_fx");
+
+    var caVals = new Dictionary<string, string>();
+    foreach (var ca in top.Many(UhdmVpi.VpiContAssign))
+    {
+        var lhs = ca.GetFieldRef("Lhs");
+        var rhs = ca.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null && rhs.ObjectType == UhdmObjectType.Constant)
+            caVals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(caVals["sum_out"], "HEX:46");
+    AssertEq(caVals["udiv_out"], "HEX:40000000");
+
+    // 4. Verify Cap'n Proto bounds / zip-bomb rejection.
+    bool threwTrunc = false;
+    try { _ = CapnpPackedStream.Unpack([0xFF, 0x01, 0x02]); }
+    catch (InvalidDataException) { threwTrunc = true; }
+    AssertTrue(threwTrunc, "expected truncated packed stream to throw InvalidDataException");
+
+    bool threwLimit = false;
+    try { _ = CapnpPackedStream.Unpack([0x00, 0xFF], maxUnpackedBytes: 128); }
+    catch (InvalidDataException) { threwLimit = true; }
+    AssertTrue(threwLimit, "expected oversized zero-word run to throw InvalidDataException");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

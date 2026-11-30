@@ -100,6 +100,17 @@ impl Default for ConstBits {
 }
 
 impl ConstBits {
+    #[inline]
+    fn top_mask(w: u32) -> u64 {
+        let rem = w & 63;
+        if rem == 0 {
+            !0u64
+        } else {
+            (1u64 << rem) - 1
+        }
+    }
+
+    #[inline]
     fn words(&self) -> &[u64] {
         if self.nw <= 4 {
             &self.small[..self.nw]
@@ -108,6 +119,7 @@ impl ConstBits {
         }
     }
 
+    #[inline]
     fn words_mut(&mut self) -> &mut [u64] {
         if self.nw <= 4 {
             &mut self.small[..self.nw]
@@ -116,6 +128,7 @@ impl ConstBits {
         }
     }
 
+    #[inline]
     fn zero(width: u32, is_signed: bool) -> Self {
         let w = width.clamp(1, 65536);
         let nw = (w as usize).div_ceil(64);
@@ -129,24 +142,47 @@ impl ConstBits {
         }
     }
 
+    #[inline]
     fn from_u64(v: u64, width: u32, is_signed: bool) -> Self {
-        let mut r = Self::zero(width, is_signed);
+        let w = width.clamp(1, 65536);
+        if w <= 64 {
+            return Self {
+                width: w,
+                is_signed,
+                nw: 1,
+                small: [v & Self::top_mask(w), 0, 0, 0],
+                big: Vec::new(),
+            };
+        }
+        let mut r = Self::zero(w, is_signed);
         r.words_mut()[0] = v;
         r.mask_top();
         r
     }
 
+    #[inline]
     fn from_i64(v: i64, width: u32, is_signed: bool) -> Self {
-        let mut r = Self::zero(width, is_signed);
+        let w = width.clamp(1, 65536);
+        if w <= 64 {
+            return Self {
+                width: w,
+                is_signed,
+                nw: 1,
+                small: [(v as u64) & Self::top_mask(w), 0, 0, 0],
+                big: Vec::new(),
+            };
+        }
+        let mut r = Self::zero(w, is_signed);
         let fill = if v < 0 { !0u64 } else { 0u64 };
-        for w in r.words_mut().iter_mut() {
-            *w = fill;
+        for w_slot in r.words_mut().iter_mut() {
+            *w_slot = fill;
         }
         r.words_mut()[0] = v as u64;
         r.mask_top();
         r
     }
 
+    #[inline]
     fn mask_top(&mut self) {
         let rem = self.width & 63;
         if rem != 0 && self.nw > 0 {
@@ -156,27 +192,46 @@ impl ConstBits {
         }
     }
 
+    #[inline]
     fn is_zero(&self) -> bool {
+        if self.nw == 1 {
+            return self.small[0] == 0;
+        }
         self.words().iter().all(|&w| w == 0)
     }
 
+    #[inline]
     fn is_negative(&self) -> bool {
         self.is_signed && self.width > 0 && self.get_bit(self.width - 1)
     }
 
+    #[inline]
     fn get_bit(&self, idx: u32) -> bool {
         if idx >= self.width {
             return false;
         }
-        let wi = (idx / 64) as usize;
+        if self.nw == 1 {
+            return ((self.small[0] >> idx) & 1) != 0;
+        }
+        let wi = (idx >> 6) as usize;
         ((self.words()[wi] >> (idx & 63)) & 1) != 0
     }
 
+    #[inline]
     fn set_bit(&mut self, idx: u32, val: bool) {
         if idx >= self.width {
             return;
         }
-        let wi = (idx / 64) as usize;
+        if self.nw == 1 {
+            let bit = 1u64 << idx;
+            if val {
+                self.small[0] |= bit;
+            } else {
+                self.small[0] &= !bit;
+            }
+            return;
+        }
+        let wi = (idx >> 6) as usize;
         let bit = 1u64 << (idx & 63);
         if val {
             self.words_mut()[wi] |= bit;
@@ -185,24 +240,41 @@ impl ConstBits {
         }
     }
 
+    #[inline]
     fn to_u64(&self) -> u64 {
         if self.nw == 0 {
             0
+        } else if self.nw <= 4 {
+            self.small[0]
         } else {
-            self.words()[0]
+            self.big[0]
         }
     }
 
-    fn to_i64(&self) -> i64 {
+    #[inline]
+    fn to_extended_u64(&self) -> u64 {
         let mut v = self.to_u64();
-        if self.is_signed && self.width > 0 && self.width < 64 && self.get_bit(self.width - 1) {
+        if self.is_signed && self.width > 0 && self.width < 64 && ((v >> (self.width - 1)) & 1) != 0
+        {
             v |= !0u64 << self.width;
         }
-        v as i64
+        v
     }
 
+    #[inline]
+    fn to_i64(&self) -> i64 {
+        self.to_extended_u64() as i64
+    }
+
+    #[inline]
     fn resize(&self, new_w: u32, new_signed: bool) -> Self {
         let w = new_w.clamp(1, 65536);
+        if w == self.width && new_signed == self.is_signed {
+            return self.clone();
+        }
+        if w <= 64 && self.nw == 1 {
+            return Self::from_u64(self.to_extended_u64(), w, new_signed);
+        }
         let mut r = Self::zero(w, new_signed);
         let copy = self.nw.min(r.nw);
         for i in 0..copy {
@@ -222,7 +294,11 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn bit_not(&self) -> Self {
+        if self.nw == 1 {
+            return Self::from_u64(!self.small[0], self.width, self.is_signed);
+        }
         let mut r = Self::zero(self.width, self.is_signed);
         for i in 0..self.nw {
             r.words_mut()[i] = !self.words()[i];
@@ -231,9 +307,13 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn bit_and(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(self.to_extended_u64() & o.to_extended_u64(), w, sg);
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -244,9 +324,13 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn bit_or(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(self.to_extended_u64() | o.to_extended_u64(), w, sg);
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -257,9 +341,13 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn bit_xor(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(self.to_extended_u64() ^ o.to_extended_u64(), w, sg);
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -270,9 +358,17 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn add(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(
+                self.to_extended_u64().wrapping_add(o.to_extended_u64()),
+                w,
+                sg,
+            );
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -289,9 +385,17 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn sub(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(
+                self.to_extended_u64().wrapping_sub(o.to_extended_u64()),
+                w,
+                sg,
+            );
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -308,13 +412,25 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn neg(&self) -> Self {
+        if self.nw == 1 {
+            return Self::from_u64(0u64.wrapping_sub(self.small[0]), self.width, self.is_signed);
+        }
         Self::zero(self.width, self.is_signed).sub(self)
     }
 
+    #[inline]
     fn mul(&self, o: &Self) -> Self {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            return Self::from_u64(
+                self.to_extended_u64().wrapping_mul(o.to_extended_u64()),
+                w,
+                sg,
+            );
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         let mut r = Self::zero(w, sg);
@@ -331,7 +447,14 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn shl(&self, shift: u32) -> Self {
+        if self.nw == 1 {
+            if shift >= self.width {
+                return Self::zero(self.width, self.is_signed);
+            }
+            return Self::from_u64(self.small[0] << shift, self.width, self.is_signed);
+        }
         let mut r = Self::zero(self.width, self.is_signed);
         if shift >= self.width {
             return r;
@@ -349,7 +472,14 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn lshr(&self, shift: u32) -> Self {
+        if self.nw == 1 {
+            if shift >= self.width {
+                return Self::zero(self.width, self.is_signed);
+            }
+            return Self::from_u64(self.small[0] >> shift, self.width, self.is_signed);
+        }
         let mut r = Self::zero(self.width, self.is_signed);
         if shift >= self.width {
             return r;
@@ -370,6 +500,13 @@ impl ConstBits {
     fn ashr(&self, shift: u32) -> Self {
         if !self.is_negative() {
             return self.lshr(shift);
+        }
+        if self.nw == 1 {
+            if shift >= self.width {
+                return Self::from_u64(!0u64, self.width, self.is_signed);
+            }
+            let v = (self.small[0] >> shift) | (!0u64 << (self.width - shift));
+            return Self::from_u64(v, self.width, self.is_signed);
         }
         if shift >= self.width {
             let mut r = Self::zero(self.width, self.is_signed);
@@ -400,9 +537,24 @@ impl ConstBits {
         0
     }
 
+    #[inline]
     fn cmp_val(&self, o: &Self) -> i32 {
         let w = self.width.max(o.width);
         let sg = self.is_signed && o.is_signed;
+        if w <= 64 && self.nw == 1 && o.nw == 1 {
+            let mask = Self::top_mask(w);
+            let av = self.to_extended_u64() & mask;
+            let bv = o.to_extended_u64() & mask;
+            if sg && w > 0 {
+                let sbit = 1u64 << (w - 1);
+                let na = (av & sbit) != 0;
+                let nb = (bv & sbit) != 0;
+                if na != nb {
+                    return if na { -1 } else { 1 };
+                }
+            }
+            return if av < bv { -1 } else if av > bv { 1 } else { 0 };
+        }
         let a = self.resize(w, sg);
         let b = o.resize(w, sg);
         if sg {
@@ -415,15 +567,21 @@ impl ConstBits {
         a.cmp_unsigned(&b)
     }
 
+    #[inline]
     fn eq_val(&self, o: &Self) -> bool {
         self.cmp_val(o) == 0
     }
 
+    #[inline]
     fn slice(&self, hi: i64, lo: i64) -> Self {
         if hi < lo {
             return Self::zero(1, false);
         }
         let w = ((hi - lo + 1) as u32).clamp(1, 65536);
+        if self.nw == 1 && w <= 64 && lo >= 0 {
+            let v = if lo < 64 { self.small[0] >> (lo as u32) } else { 0 };
+            return Self::from_u64(v, w, false);
+        }
         let mut r = Self::zero(w, false);
         for b in 0..w {
             let src = lo + b as i64;
@@ -452,7 +610,7 @@ impl ConstBits {
         for p in parts {
             total = total.saturating_add(p.width);
         }
-        if total == 0 {
+        if total == 0 || total > 65536 {
             return Self::zero(1, false);
         }
         let mut r = Self::zero(total, false);
@@ -468,7 +626,11 @@ impl ConstBits {
         r
     }
 
+    #[inline]
     fn popcount(&self) -> u32 {
+        if self.nw == 1 {
+            return self.small[0].count_ones();
+        }
         self.words().iter().map(|w| w.count_ones()).sum()
     }
 
@@ -490,14 +652,14 @@ impl ConstBits {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for n in (0..nibbles).rev() {
             let bit_lo = (n * 4) as u32;
-            let mut v = 0u8;
-            for k in 0..4u32 {
-                if bit_lo + k < self.width && self.get_bit(bit_lo + k) {
-                    v |= 1u8 << k;
-                }
-            }
+            let wi = (bit_lo >> 6) as usize;
+            let v = if wi < self.nw {
+                ((self.words()[wi] >> (bit_lo & 63)) & 0xF) as usize
+            } else {
+                0
+            };
             if !out.is_empty() || v != 0 || n == 0 {
-                out.push(HEX[v as usize] as char);
+                out.push(HEX[v] as char);
             }
         }
         out
@@ -549,6 +711,9 @@ impl LocalConstArray {
 struct ConstEvalFrame {
     scalars: HashMap<String, ConstBits>,
     arrays: HashMap<String, LocalConstArray>,
+    local_params: HashMap<String, i64>,
+    local_wide_params: HashMap<String, ConstBits>,
+    local_string_params: HashMap<String, String>,
     return_name: String,
     return_val: Option<ConstBits>,
     steps: usize,
@@ -757,17 +922,34 @@ impl<'a> ElaboratorImpl<'a> {
         n.end_column_no = (n.column_no as usize + tok.raw_text().len()) as u16;
     }
 
+    #[inline]
     fn eval_clog2(v: i64) -> i64 {
         if v <= 1 {
             return 0;
         }
-        let mut x = (v - 1) as u64;
-        let mut r = 0i64;
-        while x > 0 {
-            x >>= 1;
-            r += 1;
+        (64 - ((v - 1) as u64).leading_zeros()) as i64
+    }
+
+    #[inline]
+    fn safe_sdiv(a: i64, b: i64) -> Option<i64> {
+        if b == 0 {
+            return None;
         }
-        r
+        if a == i64::MIN && b == -1 {
+            return Some(i64::MIN);
+        }
+        Some(a / b)
+    }
+
+    #[inline]
+    fn safe_smod(a: i64, b: i64) -> Option<i64> {
+        if b == 0 {
+            return None;
+        }
+        if a == i64::MIN && b == -1 {
+            return Some(0);
+        }
+        Some(a % b)
     }
 
     fn eval_power(base: i64, exp: i64) -> Option<i64> {
@@ -855,8 +1037,19 @@ impl<'a> ElaboratorImpl<'a> {
     }
 
     fn eval_const_string(&mut self, expr: &SyntaxNode, scope: &ScopeContext) -> Option<String> {
+        self.eval_const_string_with_frame(expr, scope, None)
+    }
+
+    fn eval_const_string_with_frame(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &ScopeContext,
+        frame: Option<&ConstEvalFrame>,
+    ) -> Option<String> {
         match expr {
-            SyntaxNode::ParenthesizedExpression(pe) => self.eval_const_string(&pe.expression, scope),
+            SyntaxNode::ParenthesizedExpression(pe) => {
+                self.eval_const_string_with_frame(&pe.expression, scope, frame)
+            }
             SyntaxNode::LiteralExpression(lit) if lit.kind == SyntaxKind::StringLiteralExpression => {
                 let raw = lit.literal.raw_text();
                 if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
@@ -866,15 +1059,21 @@ impl<'a> ElaboratorImpl<'a> {
                 }
             }
             SyntaxNode::IdentifierName(id) => {
-                scope.lookup_string_param(id.identifier.value_text())
+                let nm = id.identifier.value_text();
+                if let Some(fr) = frame {
+                    if let Some(v) = fr.local_string_params.get(nm) {
+                        return Some(v.clone());
+                    }
+                }
+                scope.lookup_string_param(nm)
             }
             SyntaxNode::ConditionalExpression(ce) => {
                 let first_cond = ce.predicate.conditions.nodes().next()?;
                 let cv = self.eval_const(&first_cond.expr, scope)?;
                 if cv != 0 {
-                    self.eval_const_string(&ce.left, scope)
+                    self.eval_const_string_with_frame(&ce.left, scope, frame)
                 } else {
-                    self.eval_const_string(&ce.right, scope)
+                    self.eval_const_string_with_frame(&ce.right, scope, frame)
                 }
             }
             _ => None,
@@ -1027,13 +1226,19 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                 }
                 let lv = self.eval_const(&b.left, scope)?;
+                if b.kind == SyntaxKind::LogicalAndExpression && lv == 0 {
+                    return Some(0);
+                }
+                if b.kind == SyntaxKind::LogicalOrExpression && lv != 0 {
+                    return Some(1);
+                }
                 let rv = self.eval_const(&b.right, scope)?;
                 match b.kind {
                     SyntaxKind::AddExpression => Some(lv.wrapping_add(rv)),
                     SyntaxKind::SubtractExpression => Some(lv.wrapping_sub(rv)),
                     SyntaxKind::MultiplyExpression => Some(lv.wrapping_mul(rv)),
-                    SyntaxKind::DivideExpression => (rv != 0).then(|| lv / rv),
-                    SyntaxKind::ModExpression => (rv != 0).then(|| lv % rv),
+                    SyntaxKind::DivideExpression => Self::safe_sdiv(lv, rv),
+                    SyntaxKind::ModExpression => Self::safe_smod(lv, rv),
                     SyntaxKind::PowerExpression => Self::eval_power(lv, rv),
                     SyntaxKind::BinaryAndExpression => Some(lv & rv),
                     SyntaxKind::BinaryOrExpression => Some(lv | rv),
@@ -1456,6 +1661,12 @@ impl<'a> ElaboratorImpl<'a> {
                     if let Some(v) = fr.scalars.get(nm) {
                         return Some(v.clone());
                     }
+                    if let Some(v) = fr.local_wide_params.get(nm) {
+                        return Some(v.clone());
+                    }
+                    if let Some(&pv) = fr.local_params.get(nm) {
+                        return Some(ConstBits::from_i64(pv, 32, true));
+                    }
                 }
                 if let Some(wb) = scope.lookup_wide_param(nm) {
                     return Some(wb);
@@ -1490,23 +1701,100 @@ impl<'a> ElaboratorImpl<'a> {
                 None
             }
             SyntaxNode::IdentifierSelectName(isn) => {
-                let sels: Vec<&ElementSelectSyntax> = isn.selectors.iter().collect();
-                self.eval_select_chain_bits(isn.identifier.value_text(), None, &sels, scope, frame, depth)
+                let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
+                let mut n = 0usize;
+                let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
+                for s in isn.selectors.iter() {
+                    if let Some(ref mut v) = overflow {
+                        v.push(s);
+                    } else if n < 8 {
+                        stk[n] = Some(s);
+                        n += 1;
+                    } else {
+                        let mut v = Vec::with_capacity(16);
+                        for x in stk.iter().flatten() {
+                            v.push(*x);
+                        }
+                        v.push(s);
+                        overflow = Some(v);
+                    }
+                }
+                if let Some(v) = overflow {
+                    self.eval_select_chain_bits(
+                        isn.identifier.value_text(),
+                        None,
+                        &v,
+                        scope,
+                        frame,
+                        depth,
+                    )
+                } else {
+                    let mut refs: [&ElementSelectSyntax; 8] = [stk[0]?; 8];
+                    for i in 1..n {
+                        refs[i] = stk[i].unwrap();
+                    }
+                    self.eval_select_chain_bits(
+                        isn.identifier.value_text(),
+                        None,
+                        &refs[..n],
+                        scope,
+                        frame,
+                        depth,
+                    )
+                }
             }
             SyntaxNode::ElementSelectExpression(_) => {
-                let mut sels: Vec<&ElementSelectSyntax> = Vec::new();
+                let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
+                let mut n = 0usize;
+                let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
                 let mut cur: &SyntaxNode = expr;
                 while let SyntaxNode::ElementSelectExpression(es) = cur {
-                    sels.push(es.select.as_ref());
+                    let s = es.select.as_ref();
+                    if let Some(ref mut v) = overflow {
+                        v.push(s);
+                    } else if n < 8 {
+                        stk[n] = Some(s);
+                        n += 1;
+                    } else {
+                        let mut v = Vec::with_capacity(16);
+                        for x in stk.iter().flatten() {
+                            v.push(*x);
+                        }
+                        v.push(s);
+                        overflow = Some(v);
+                    }
                     cur = es.left.as_ref();
                 }
-                sels.reverse();
-                match cur {
-                    SyntaxNode::IdentifierName(id) => {
-                        self.eval_select_chain_bits(id.identifier.value_text(), None, &sels, scope, frame, depth)
+                if let Some(mut v) = overflow {
+                    v.reverse();
+                    match cur {
+                        SyntaxNode::IdentifierName(id) => self.eval_select_chain_bits(
+                            id.identifier.value_text(),
+                            None,
+                            &v,
+                            scope,
+                            frame,
+                            depth,
+                        ),
+                        other => self.eval_select_chain_bits("", Some(other), &v, scope, frame, depth),
                     }
-                    other => {
-                        self.eval_select_chain_bits("", Some(other), &sels, scope, frame, depth)
+                } else {
+                    let mut refs: [&ElementSelectSyntax; 8] = [stk[0]?; 8];
+                    for i in 0..n {
+                        refs[i] = stk[n - 1 - i].unwrap();
+                    }
+                    match cur {
+                        SyntaxNode::IdentifierName(id) => self.eval_select_chain_bits(
+                            id.identifier.value_text(),
+                            None,
+                            &refs[..n],
+                            scope,
+                            frame,
+                            depth,
+                        ),
+                        other => {
+                            self.eval_select_chain_bits("", Some(other), &refs[..n], scope, frame, depth)
+                        }
                     }
                 }
             }
@@ -1592,8 +1880,8 @@ impl<'a> ElaboratorImpl<'a> {
                         | SyntaxKind::CaseInequalityExpression
                 ) {
                     if let (Some(ls), Some(rs)) = (
-                        self.eval_const_string(&b.left, scope),
-                        self.eval_const_string(&b.right, scope),
+                        self.eval_const_string_with_frame(&b.left, scope, frame.as_deref()),
+                        self.eval_const_string_with_frame(&b.right, scope, frame.as_deref()),
                     ) {
                         let eq = ls == rs;
                         let v = match b.kind {
@@ -1619,24 +1907,26 @@ impl<'a> ElaboratorImpl<'a> {
                     SyntaxKind::SubtractExpression => Some(lv.sub(&rv)),
                     SyntaxKind::MultiplyExpression => Some(lv.mul(&rv)),
                     SyntaxKind::DivideExpression => {
-                        let d = rv.to_i64();
-                        (d != 0).then(|| {
-                            ConstBits::from_i64(
-                                lv.to_i64() / d,
-                                lv.width.max(rv.width),
-                                lv.is_signed && rv.is_signed,
-                            )
-                        })
+                        let w = lv.width.max(rv.width);
+                        let sg = lv.is_signed && rv.is_signed;
+                        if sg {
+                            Self::safe_sdiv(lv.to_i64(), rv.to_i64())
+                                .map(|q| ConstBits::from_i64(q, w, true))
+                        } else {
+                            let ud = rv.to_u64();
+                            (ud != 0).then(|| ConstBits::from_u64(lv.to_u64() / ud, w, false))
+                        }
                     }
                     SyntaxKind::ModExpression => {
-                        let d = rv.to_i64();
-                        (d != 0).then(|| {
-                            ConstBits::from_i64(
-                                lv.to_i64() % d,
-                                lv.width.max(rv.width),
-                                lv.is_signed && rv.is_signed,
-                            )
-                        })
+                        let w = lv.width.max(rv.width);
+                        let sg = lv.is_signed && rv.is_signed;
+                        if sg {
+                            Self::safe_smod(lv.to_i64(), rv.to_i64())
+                                .map(|rem| ConstBits::from_i64(rem, w, true))
+                        } else {
+                            let ud = rv.to_u64();
+                            (ud != 0).then(|| ConstBits::from_u64(lv.to_u64() % ud, w, false))
+                        }
                     }
                     SyntaxKind::PowerExpression => {
                         let p = Self::eval_power(lv.to_i64(), rv.to_i64())?;
@@ -1786,8 +2076,9 @@ impl<'a> ElaboratorImpl<'a> {
                 if sels.len() < ndims {
                     return None;
                 }
-                let mut idxs = Vec::with_capacity(ndims);
-                for s in &sels[..ndims] {
+                let mut idx_stk = [0i64; 8];
+                let mut idx_vec: Option<Vec<i64>> = (ndims > 8).then(|| Vec::with_capacity(ndims));
+                for (i, s) in sels[..ndims].iter().enumerate() {
                     let selector = s.selector.as_deref()?;
                     let SyntaxNode::BitSelect(bs) = selector else {
                         return None;
@@ -1795,15 +2086,33 @@ impl<'a> ElaboratorImpl<'a> {
                     let iv = self
                         .eval_const_bits(&bs.expr, scope, frame.as_deref_mut(), depth)?
                         .to_i64();
-                    idxs.push(iv);
+                    if let Some(ref mut v) = idx_vec {
+                        v.push(iv);
+                    } else {
+                        idx_stk[i] = iv;
+                    }
                 }
+                let idx_slice: &[i64] = match idx_vec.as_deref() {
+                    Some(v) => v,
+                    None => &idx_stk[..ndims],
+                };
                 let fr = frame.as_deref()?;
                 let arr = fr.arrays.get(base_name)?;
-                let fi = arr.flat_index(&idxs)?;
+                let fi = arr.flat_index(idx_slice)?;
                 sel_idx = ndims;
                 arr.elems[fi].clone()
             } else if let Some(v) = frame.as_deref().and_then(|fr| fr.scalars.get(base_name)) {
                 v.clone()
+            } else if let Some(v) = frame
+                .as_deref()
+                .and_then(|fr| fr.local_wide_params.get(base_name))
+            {
+                v.clone()
+            } else if let Some(&pv) = frame
+                .as_deref()
+                .and_then(|fr| fr.local_params.get(base_name))
+            {
+                ConstBits::from_i64(pv, 32, true)
             } else if let Some(wb) = scope.lookup_wide_param(base_name) {
                 wb
             } else if let Some(pv) = scope.lookup_param(base_name) {
@@ -1939,6 +2248,9 @@ impl<'a> ElaboratorImpl<'a> {
         let mut frame = ConstEvalFrame {
             scalars: HashMap::new(),
             arrays: HashMap::new(),
+            local_params: HashMap::new(),
+            local_wide_params: HashMap::new(),
+            local_string_params: HashMap::new(),
             return_name: fname.clone(),
             return_val: None,
             steps: 0,
@@ -1994,12 +2306,45 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
-        let mut fscope = outer_scope.child();
+        // Pre-bind Verilog-1995 non-ANSI PortDeclaration items (and reject output/inout/ref)
+        for item in fd.items.iter() {
+            if let SyntaxNode::PortDeclaration(pd) = item {
+                let (dir_kind, dt) = match pd.header.as_ref() {
+                    SyntaxNode::VariablePortHeader(vph) => {
+                        (vph.direction.kind, Some(vph.data_type.as_ref()))
+                    }
+                    SyntaxNode::NetPortHeader(nph) => {
+                        (nph.direction.kind, Some(nph.data_type.as_ref()))
+                    }
+                    _ => (TokenKind::Unknown, None),
+                };
+                if matches!(
+                    dir_kind,
+                    TokenKind::OutputKeyword | TokenKind::InOutKeyword | TokenKind::RefKeyword
+                ) {
+                    return None;
+                }
+                let (ew, es) = dt
+                    .map(|t| self.resolve_type_width_const(t, outer_scope))
+                    .unwrap_or((32, false));
+                for d in pd.declarators.nodes() {
+                    let nm = d.name.value_text().to_string();
+                    let val = if arg_idx < args.len() {
+                        args[arg_idx].resize(ew, es)
+                    } else {
+                        ConstBits::zero(ew, es)
+                    };
+                    frame.scalars.insert(nm, val);
+                    arg_idx += 1;
+                }
+            }
+        }
+
         for item in fd.items.iter() {
             if frame.aborted {
                 return None;
             }
-            let fl = self.exec_const_stmt_bits(item, &mut fscope, &mut frame, depth);
+            let fl = self.exec_const_stmt_bits(item, outer_scope, &mut frame, depth);
             if frame.aborted {
                 return None;
             }
@@ -2023,7 +2368,7 @@ impl<'a> ElaboratorImpl<'a> {
     fn exec_const_stmt_bits(
         &mut self,
         item: &SyntaxNode,
-        fscope: &mut ScopeContext,
+        fscope: &ScopeContext,
         frame: &mut ConstEvalFrame,
         depth: usize,
     ) -> u8 {
@@ -2060,35 +2405,21 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 0
             }
-            SyntaxNode::PortDeclaration(pd) => {
-                let dt = match pd.header.as_ref() {
-                    SyntaxNode::VariablePortHeader(vph) => Some(vph.data_type.as_ref()),
-                    SyntaxNode::NetPortHeader(nph) => Some(nph.data_type.as_ref()),
-                    _ => None,
-                };
-                let (ew, es) = dt
-                    .map(|t| self.resolve_type_width_const(t, fscope))
-                    .unwrap_or((32, false));
-                for d in pd.declarators.nodes() {
-                    let nm = d.name.value_text().to_string();
-                    if !frame.scalars.contains_key(&nm) {
-                        frame.scalars.insert(nm, ConstBits::zero(ew, es));
-                    }
-                }
-                0
-            }
+            SyntaxNode::PortDeclaration(_) => 0,
             SyntaxNode::ParameterDeclarationStatement(pds) => {
                 if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
                     for d in pd.declarators.nodes() {
                         if let Some(init) = &d.initializer {
                             let nm = d.name.value_text().to_string();
-                            if let Some(sv) = self.eval_const_string(&init.expr, fscope) {
-                                fscope.string_params.insert(nm, sv);
+                            if let Some(sv) =
+                                self.eval_const_string_with_frame(&init.expr, fscope, Some(frame))
+                            {
+                                frame.local_string_params.insert(nm, sv);
                             } else if let Some(bv) =
                                 self.eval_const_bits(&init.expr, fscope, Some(frame), depth)
                             {
-                                fscope.params.insert(nm.clone(), bv.to_i64());
-                                fscope.wide_params.insert(nm, bv);
+                                frame.local_params.insert(nm.clone(), bv.to_i64());
+                                frame.local_wide_params.insert(nm, bv);
                             }
                         }
                     }
@@ -2313,12 +2644,24 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxKind::SubtractAssignmentExpression => lv.sub(rv).resize(lv.width, lv.is_signed),
             SyntaxKind::MultiplyAssignmentExpression => lv.mul(rv).resize(lv.width, lv.is_signed),
             SyntaxKind::DivideAssignmentExpression => {
-                let d = rv.to_i64();
-                ConstBits::from_i64(if d != 0 { lv.to_i64() / d } else { 0 }, lv.width, lv.is_signed)
+                if lv.is_signed && rv.is_signed {
+                    let q = Self::safe_sdiv(lv.to_i64(), rv.to_i64()).unwrap_or(0);
+                    ConstBits::from_i64(q, lv.width, true)
+                } else {
+                    let ud = rv.to_u64();
+                    let q = if ud != 0 { lv.to_u64() / ud } else { 0 };
+                    ConstBits::from_u64(q, lv.width, lv.is_signed)
+                }
             }
             SyntaxKind::ModAssignmentExpression => {
-                let d = rv.to_i64();
-                ConstBits::from_i64(if d != 0 { lv.to_i64() % d } else { 0 }, lv.width, lv.is_signed)
+                if lv.is_signed && rv.is_signed {
+                    let rem = Self::safe_smod(lv.to_i64(), rv.to_i64()).unwrap_or(0);
+                    ConstBits::from_i64(rem, lv.width, true)
+                } else {
+                    let ud = rv.to_u64();
+                    let rem = if ud != 0 { lv.to_u64() % ud } else { 0 };
+                    ConstBits::from_u64(rem, lv.width, lv.is_signed)
+                }
             }
             SyntaxKind::AndAssignmentExpression => lv.bit_and(rv).resize(lv.width, lv.is_signed),
             SyntaxKind::OrAssignmentExpression => lv.bit_or(rv).resize(lv.width, lv.is_signed),
@@ -2348,19 +2691,24 @@ impl<'a> ElaboratorImpl<'a> {
         match e {
             SyntaxNode::PostfixUnaryExpression(pu) => {
                 if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
-                    let nm = id.identifier.value_text().to_string();
-                    let cur = frame
-                        .scalars
-                        .get(&nm)
-                        .cloned()
-                        .unwrap_or_else(|| ConstBits::zero(32, true));
-                    let one = ConstBits::from_u64(1, cur.width, cur.is_signed);
-                    let nv = if pu.kind == SyntaxKind::PostincrementExpression {
-                        cur.add(&one)
+                    let nm = id.identifier.value_text();
+                    let one = ConstBits::from_u64(1, 32, true);
+                    if let Some(slot) = frame.scalars.get_mut(nm) {
+                        let o = ConstBits::from_u64(1, slot.width, slot.is_signed);
+                        *slot = if pu.kind == SyntaxKind::PostincrementExpression {
+                            slot.add(&o)
+                        } else {
+                            slot.sub(&o)
+                        };
                     } else {
-                        cur.sub(&one)
-                    };
-                    frame.scalars.insert(nm, nv);
+                        let cur = ConstBits::zero(32, true);
+                        let nv = if pu.kind == SyntaxKind::PostincrementExpression {
+                            cur.add(&one)
+                        } else {
+                            cur.sub(&one)
+                        };
+                        frame.scalars.insert(nm.to_string(), nv);
+                    }
                 }
             }
             SyntaxNode::PrefixUnaryExpression(pu)
@@ -2371,19 +2719,24 @@ impl<'a> ElaboratorImpl<'a> {
                 ) =>
             {
                 if let SyntaxNode::IdentifierName(id) = pu.operand.as_ref() {
-                    let nm = id.identifier.value_text().to_string();
-                    let cur = frame
-                        .scalars
-                        .get(&nm)
-                        .cloned()
-                        .unwrap_or_else(|| ConstBits::zero(32, true));
-                    let one = ConstBits::from_u64(1, cur.width, cur.is_signed);
-                    let nv = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
-                        cur.add(&one)
+                    let nm = id.identifier.value_text();
+                    let one = ConstBits::from_u64(1, 32, true);
+                    if let Some(slot) = frame.scalars.get_mut(nm) {
+                        let o = ConstBits::from_u64(1, slot.width, slot.is_signed);
+                        *slot = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
+                            slot.add(&o)
+                        } else {
+                            slot.sub(&o)
+                        };
                     } else {
-                        cur.sub(&one)
-                    };
-                    frame.scalars.insert(nm, nv);
+                        let cur = ConstBits::zero(32, true);
+                        let nv = if pu.kind == SyntaxKind::UnaryPreincrementExpression {
+                            cur.add(&one)
+                        } else {
+                            cur.sub(&one)
+                        };
+                        frame.scalars.insert(nm.to_string(), nv);
+                    }
                 }
             }
             SyntaxNode::BinaryExpression(bin) => {
@@ -2393,48 +2746,120 @@ impl<'a> ElaboratorImpl<'a> {
                 };
                 match bin.left.as_ref() {
                     SyntaxNode::IdentifierName(id) => {
-                        let nm = id.identifier.value_text().to_string();
-                        let lv = frame
-                            .scalars
-                            .get(&nm)
-                            .cloned()
-                            .unwrap_or_else(|| ConstBits::zero(32, true));
-                        if let Some(nv) = Self::apply_compound_op(bin.kind, &lv, &rv) {
-                            frame.scalars.insert(nm, nv);
+                        let nm = id.identifier.value_text();
+                        if let Some(slot) = frame.scalars.get_mut(nm) {
+                            if let Some(nv) = Self::apply_compound_op(bin.kind, slot, &rv) {
+                                *slot = nv;
+                            } else {
+                                frame.aborted = true;
+                            }
                         } else {
-                            frame.aborted = true;
+                            let lv = ConstBits::zero(32, true);
+                            if let Some(nv) = Self::apply_compound_op(bin.kind, &lv, &rv) {
+                                frame.scalars.insert(nm.to_string(), nv);
+                            } else {
+                                frame.aborted = true;
+                            }
                         }
                     }
                     SyntaxNode::IdentifierSelectName(isn) => {
-                        let sels: Vec<&ElementSelectSyntax> = isn.selectors.iter().collect();
-                        self.exec_select_assign_bits(
-                            isn.identifier.value_text(),
-                            &sels,
-                            bin.kind,
-                            &rv,
-                            fscope,
-                            frame,
-                            depth,
-                        );
-                    }
-                    SyntaxNode::ElementSelectExpression(_) => {
-                        let mut sels: Vec<&ElementSelectSyntax> = Vec::new();
-                        let mut cur = bin.left.as_ref();
-                        while let SyntaxNode::ElementSelectExpression(es) = cur {
-                            sels.push(es.select.as_ref());
-                            cur = es.left.as_ref();
+                        let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
+                        let mut n = 0usize;
+                        let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
+                        for s in isn.selectors.iter() {
+                            if let Some(ref mut v) = overflow {
+                                v.push(s);
+                            } else if n < 8 {
+                                stk[n] = Some(s);
+                                n += 1;
+                            } else {
+                                let mut v = Vec::with_capacity(16);
+                                for x in stk.iter().flatten() {
+                                    v.push(*x);
+                                }
+                                v.push(s);
+                                overflow = Some(v);
+                            }
                         }
-                        sels.reverse();
-                        if let SyntaxNode::IdentifierName(id) = cur {
+                        if let Some(v) = overflow {
                             self.exec_select_assign_bits(
-                                id.identifier.value_text(),
-                                &sels,
+                                isn.identifier.value_text(),
+                                &v,
                                 bin.kind,
                                 &rv,
                                 fscope,
                                 frame,
                                 depth,
                             );
+                        } else if n > 0 {
+                            let mut refs: [&ElementSelectSyntax; 8] = [stk[0].unwrap(); 8];
+                            for i in 1..n {
+                                refs[i] = stk[i].unwrap();
+                            }
+                            self.exec_select_assign_bits(
+                                isn.identifier.value_text(),
+                                &refs[..n],
+                                bin.kind,
+                                &rv,
+                                fscope,
+                                frame,
+                                depth,
+                            );
+                        } else {
+                            frame.aborted = true;
+                        }
+                    }
+                    SyntaxNode::ElementSelectExpression(_) => {
+                        let mut stk: [Option<&ElementSelectSyntax>; 8] = [None; 8];
+                        let mut n = 0usize;
+                        let mut overflow: Option<Vec<&ElementSelectSyntax>> = None;
+                        let mut cur = bin.left.as_ref();
+                        while let SyntaxNode::ElementSelectExpression(es) = cur {
+                            let s = es.select.as_ref();
+                            if let Some(ref mut v) = overflow {
+                                v.push(s);
+                            } else if n < 8 {
+                                stk[n] = Some(s);
+                                n += 1;
+                            } else {
+                                let mut v = Vec::with_capacity(16);
+                                for x in stk.iter().flatten() {
+                                    v.push(*x);
+                                }
+                                v.push(s);
+                                overflow = Some(v);
+                            }
+                            cur = es.left.as_ref();
+                        }
+                        if let SyntaxNode::IdentifierName(id) = cur {
+                            if let Some(mut v) = overflow {
+                                v.reverse();
+                                self.exec_select_assign_bits(
+                                    id.identifier.value_text(),
+                                    &v,
+                                    bin.kind,
+                                    &rv,
+                                    fscope,
+                                    frame,
+                                    depth,
+                                );
+                            } else if n > 0 {
+                                let mut refs: [&ElementSelectSyntax; 8] = [stk[0].unwrap(); 8];
+                                for i in 0..n {
+                                    refs[i] = stk[n - 1 - i].unwrap();
+                                }
+                                self.exec_select_assign_bits(
+                                    id.identifier.value_text(),
+                                    &refs[..n],
+                                    bin.kind,
+                                    &rv,
+                                    fscope,
+                                    frame,
+                                    depth,
+                                );
+                            } else {
+                                frame.aborted = true;
+                            }
                         } else {
                             frame.aborted = true;
                         }
@@ -2464,8 +2889,9 @@ impl<'a> ElaboratorImpl<'a> {
                 frame.aborted = true;
                 return;
             }
-            let mut idxs = Vec::with_capacity(ndims);
-            for s in &sels[..ndims] {
+            let mut idx_stk = [0i64; 8];
+            let mut idx_vec: Option<Vec<i64>> = (ndims > 8).then(|| Vec::with_capacity(ndims));
+            for (i, s) in sels[..ndims].iter().enumerate() {
                 let Some(SyntaxNode::BitSelect(bs)) = s.selector.as_deref() else {
                     frame.aborted = true;
                     return;
@@ -2474,19 +2900,27 @@ impl<'a> ElaboratorImpl<'a> {
                     frame.aborted = true;
                     return;
                 };
-                idxs.push(iv.to_i64());
+                if let Some(ref mut v) = idx_vec {
+                    v.push(iv.to_i64());
+                } else {
+                    idx_stk[i] = iv.to_i64();
+                }
             }
+            let idx_slice: &[i64] = match idx_vec.as_deref() {
+                Some(v) => v,
+                None => &idx_stk[..ndims],
+            };
             let fi = frame
                 .arrays
                 .get(base_name)
-                .and_then(|a| a.flat_index(&idxs));
+                .and_then(|a| a.flat_index(idx_slice));
             let Some(fi) = fi else {
                 return;
             };
             if sels.len() == ndims {
-                let lv = frame.arrays.get(base_name).unwrap().elems[fi].clone();
-                if let Some(nv) = Self::apply_compound_op(op_kind, &lv, rv) {
-                    frame.arrays.get_mut(base_name).unwrap().elems[fi] = nv;
+                let elem = &mut frame.arrays.get_mut(base_name).unwrap().elems[fi];
+                if let Some(nv) = Self::apply_compound_op(op_kind, elem, rv) {
+                    *elem = nv;
                 } else {
                     frame.aborted = true;
                 }

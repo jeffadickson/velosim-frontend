@@ -44,7 +44,7 @@ Zero external dependencies (standard C++23 only — no Boost, no fmtlib, no Cap'
 cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build
 
-# Run all 60 unit, UHDM, IEEE 1800 compliance, and live differential CST JSON parity tests
+# Run all 62 unit, UHDM, IEEE 1800 compliance, and live differential CST JSON parity tests
 ctest --test-dir cpp/build --output-on-failure
 
 # Parse and emit CST JSON
@@ -67,7 +67,7 @@ Zero external crate dependencies.
 ```bash
 cd rust
 
-# Run all 60 unit, UHDM, IEEE 1800 compliance, and differential CST tests
+# Run all 62 unit, UHDM, IEEE 1800 compliance, and differential CST tests
 cargo test
 
 # Build release CLI (thin LTO)
@@ -91,9 +91,9 @@ cargo build --release
 Zero external NuGet dependencies, 100% NativeAOT compatible (`<IsAotCompatible>true</IsAotCompatible>`), leveraging C# 15 / .NET 11 features:
 
 - **Closed class hierarchies (`public closed class`)** across `SyntaxNode` and all 45 intermediate CST bases for exhaustive compiler-checked pattern matching.
-- **Type unions (`public union`) & generic unions**: `TokenValue`, `TriviaPayload`, `DiagArg`, `BufferEntry`, `SyntaxChild`, and `SyntaxElement<T>`.
-- **Extension blocks & C# 15 extension indexers**, collection expression arguments (`[with(capacity: ...)]`), and labeled `break`/`continue`.
-- **Streaming zero-reflection UTF-8 `FastJsonWriter`** with lazy pre-quoted UTF-8 caches, plus zero-reflection `CapnpWire` / `UhdmDatabase` / `UhdmElaborator`.
+- **Type unions (`public union`) & generic unions**: `TokenValue`, `TriviaPayload`, `DiagArg`, `BufferEntry`, `SyntaxChild`, `SyntaxElement<T>`, and `UhdmFieldValue`.
+- **Extension blocks & C# 15 extension indexers** (including `UhdmNode[int vpiRelation]`, `IsScope`, `IsSignal`, `UhdmObjectType.IsConcrete`/`ClassName`), collection expression arguments (`[with(capacity: ...)]`), and labeled `break`/`continue`.
+- **Zero-reflection high-throughput runtime**: streaming UTF-8 `FastJsonWriter`, SIMD `Vector64<byte>` Cap'n Proto packing with direct single-segment serialization, zero-boxing flat `UhdmSlot[]` nodes with `FrozenDictionary` + `AlternateLookup<ReadOnlySpan<char>>`, and `[InlineArray(4)]` inline-storage `ConstBits`.
 
 ```bash
 cd csharp
@@ -101,7 +101,7 @@ cd csharp
 # Build library, CLI, and test runner
 dotnet build -c Release Slang.slnx
 
-# Run all 61 unit, C# 15 feature, UHDM, IEEE 1800 compliance, and differential CST tests
+# Run all 63 unit, C# 15 feature, UHDM, IEEE 1800 compliance, and differential CST tests
 dotnet run -c Release --project tests/Slang.Tests/Slang.Tests.csproj
 
 # Run CLI (JIT) — CST JSON or VeloSim-compatible .uhdm

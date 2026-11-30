@@ -53,6 +53,9 @@ struct UhdmClassSpec {
     std::span<const UhdmFieldSpec> fields;
     std::span<const UhdmVpiPropEntry> vpi_props;
     std::span<const UhdmVpiRelEntry> vpi_rels;
+    std::span<const int32_t> chain_ids;
+    std::span<const uint16_t> chain_field_bases;
+    uint16_t total_field_count;
 
     int32_t find_field_index(std::string_view field_name) const noexcept;
     int32_t find_vpi_prop_field(int32_t vpi_prop) const noexcept;

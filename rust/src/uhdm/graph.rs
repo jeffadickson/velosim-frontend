@@ -14,7 +14,12 @@ use super::schema::{
     OBJ_INDEX_POINTER_COUNT, OBJ_TYPE_BYTE_OFFSET, ROOT_DATA_WORDS, ROOT_DESIGNS_POINTER_SLOT,
     ROOT_POINTER_COUNT, ROOT_SYMBOLS_POINTER_SLOT,
 };
-use super::vpi::{UhdmObjectType, FORMAT_VERSION};
+use super::vpi::{
+    UhdmObjectType, FORMAT_VERSION, VPI_COLUMN_NO, VPI_END_COLUMN_NO, VPI_END_LINE_NO, VPI_FILE,
+    VPI_LINE_NO, VPI_PARENT, VPI_TYPE,
+};
+
+const BAD_SYMBOL: &str = "@@BAD_SYMBOL@@";
 
 /// Handle to a node stored inside a `UhdmDatabase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -45,8 +50,8 @@ pub struct UhdmNode {
     pub end_line_no: u32,
     pub column_no: u16,
     pub end_column_no: u16,
-    /// Map of (class_id, field_index) -> value.
-    fields: HashMap<(usize, usize), UhdmFieldValue>,
+    /// Compact flat list of ((class_id, field_index), value) — avoids per-node SipHash overhead.
+    fields: Vec<((u16, u16), UhdmFieldValue)>,
 }
 
 impl UhdmNode {
@@ -66,48 +71,85 @@ impl UhdmNode {
         self.spec.name
     }
 
-    fn resolve_field(&self, name: &str) -> Option<(usize, usize, &'static schema::UhdmFieldSpec)> {
-        let mut cur = Some(self.spec);
-        while let Some(c) = cur {
-            if let Some(idx) = c.find_field_index(name) {
-                return Some((c.class_id, idx, &c.fields[idx]));
+    #[inline]
+    fn field_get(&self, cid: usize, idx: usize) -> Option<&UhdmFieldValue> {
+        let key = (cid as u16, idx as u16);
+        for (k, v) in &self.fields {
+            if *k == key {
+                return Some(v);
             }
-            cur = schema::by_class_id(c.base_class_id);
+        }
+        None
+    }
+
+    #[inline]
+    fn field_set(&mut self, cid: usize, idx: usize, val: UhdmFieldValue) {
+        let key = (cid as u16, idx as u16);
+        for (k, v) in &mut self.fields {
+            if *k == key {
+                *v = val;
+                return;
+            }
+        }
+        self.fields.push((key, val));
+    }
+
+    #[inline]
+    fn field_push_list(&mut self, cid: usize, idx: usize, target: UhdmNodeId) {
+        let key = (cid as u16, idx as u16);
+        for (k, v) in &mut self.fields {
+            if *k == key {
+                if let UhdmFieldValue::List(vec) = v {
+                    vec.push(target);
+                }
+                return;
+            }
+        }
+        self.fields.push((key, UhdmFieldValue::List(vec![target])));
+    }
+
+    fn resolve_field(&self, name: &str) -> Option<(usize, usize, &'static schema::UhdmFieldSpec)> {
+        for &cid in self.spec.chain_ids {
+            if let Some(c) = schema::by_class_id(cid) {
+                if let Some(idx) = c.find_field_index(name) {
+                    return Some((c.class_id, idx, &c.fields[idx]));
+                }
+            }
         }
         None
     }
 
     fn resolve_vpi_prop(&self, vpi_prop: i32) -> Option<(usize, usize, &'static schema::UhdmFieldSpec)> {
-        let mut cur = Some(self.spec);
-        while let Some(c) = cur {
-            if let Some(idx) = c.find_vpi_prop_field(vpi_prop) {
-                return Some((c.class_id, idx, &c.fields[idx]));
+        for &cid in self.spec.chain_ids {
+            if let Some(c) = schema::by_class_id(cid) {
+                if let Some(idx) = c.find_vpi_prop_field(vpi_prop) {
+                    return Some((c.class_id, idx, &c.fields[idx]));
+                }
             }
-            cur = schema::by_class_id(c.base_class_id);
         }
         None
     }
 
     fn resolve_vpi_rel(&self, vpi_rel: i32) -> Option<(usize, isize, isize)> {
-        let mut cur = Some(self.spec);
-        while let Some(c) = cur {
-            if let Some((s, v)) = c.find_vpi_rel(vpi_rel) {
-                return Some((c.class_id, s, v));
+        for &cid in self.spec.chain_ids {
+            if let Some(c) = schema::by_class_id(cid) {
+                if let Some((s, v)) = c.find_vpi_rel(vpi_rel) {
+                    return Some((c.class_id, s, v));
+                }
             }
-            cur = schema::by_class_id(c.base_class_id);
         }
         None
     }
 
     pub fn set_string(&mut self, name: &str, value: impl Into<String>) {
         if let Some((cid, idx, _)) = self.resolve_field(name) {
-            self.fields.insert((cid, idx), UhdmFieldValue::Str(value.into()));
+            self.field_set(cid, idx, UhdmFieldValue::Str(value.into()));
         }
     }
 
     pub fn set_bool(&mut self, name: &str, value: bool) {
         if let Some((cid, idx, _)) = self.resolve_field(name) {
-            self.fields.insert((cid, idx), UhdmFieldValue::Bool(value));
+            self.field_set(cid, idx, UhdmFieldValue::Bool(value));
         }
     }
 
@@ -121,7 +163,7 @@ impl UhdmNode {
                 UhdmFieldKind::UInt16 => UhdmFieldValue::UInt16(value as u16),
                 _ => UhdmFieldValue::Int64(value),
             };
-            self.fields.insert((cid, idx), v);
+            self.field_set(cid, idx, v);
         }
     }
 
@@ -133,34 +175,25 @@ impl UhdmNode {
                 UhdmFieldKind::UInt16 => UhdmFieldValue::UInt16(value as u16),
                 _ => UhdmFieldValue::UInt64(value),
             };
-            self.fields.insert((cid, idx), v);
+            self.field_set(cid, idx, v);
         }
     }
 
     pub fn set_ref(&mut self, name: &str, target: UhdmNodeId) {
         if let Some((cid, idx, _)) = self.resolve_field(name) {
-            self.fields.insert((cid, idx), UhdmFieldValue::Ref(target));
+            self.field_set(cid, idx, UhdmFieldValue::Ref(target));
         }
     }
 
     pub fn add_list_ref(&mut self, name: &str, target: UhdmNodeId) {
         if let Some((cid, idx, _)) = self.resolve_field(name) {
-            match self.fields.entry((cid, idx)) {
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    if let UhdmFieldValue::List(vec) = e.get_mut() {
-                        vec.push(target);
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(UhdmFieldValue::List(vec![target]));
-                }
-            }
+            self.field_push_list(cid, idx, target);
         }
     }
 
     pub fn get_field(&self, name: &str) -> Option<&UhdmFieldValue> {
         let (cid, idx, _) = self.resolve_field(name)?;
-        self.fields.get(&(cid, idx))
+        self.field_get(cid, idx)
     }
 
     pub fn get_string_field(&self, name: &str) -> Option<&str> {
@@ -205,16 +238,27 @@ impl UhdmNode {
 
     // VPI-compatible accessors
     pub fn get_string(&self, vpi_prop: i32) -> Option<&str> {
+        if vpi_prop == VPI_FILE {
+            return (!self.file.is_empty()).then_some(self.file.as_str());
+        }
         let (cid, idx, _) = self.resolve_vpi_prop(vpi_prop)?;
-        match self.fields.get(&(cid, idx))? {
+        match self.field_get(cid, idx)? {
             UhdmFieldValue::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
     pub fn get_int(&self, vpi_prop: i32) -> Option<i64> {
+        match vpi_prop {
+            VPI_TYPE => return Some(self.spec.vpi_type as i64),
+            VPI_LINE_NO => return Some(self.line_no as i64),
+            VPI_END_LINE_NO => return Some(self.end_line_no as i64),
+            VPI_COLUMN_NO => return Some(self.column_no as i64),
+            VPI_END_COLUMN_NO => return Some(self.end_column_no as i64),
+            _ => {}
+        }
         let (cid, idx, _) = self.resolve_vpi_prop(vpi_prop)?;
-        match self.fields.get(&(cid, idx))? {
+        match self.field_get(cid, idx)? {
             UhdmFieldValue::Int64(v) => Some(*v),
             UhdmFieldValue::UInt64(v) => Some(*v as i64),
             UhdmFieldValue::UInt32(v) => Some(*v as i64),
@@ -229,11 +273,14 @@ impl UhdmNode {
     }
 
     pub fn one(&self, vpi_rel: i32) -> Option<UhdmNodeId> {
+        if vpi_rel == VPI_PARENT {
+            return self.parent;
+        }
         let (cid, single, _) = self.resolve_vpi_rel(vpi_rel)?;
         if single < 0 {
             return None;
         }
-        match self.fields.get(&(cid, single as usize))? {
+        match self.field_get(cid, single as usize)? {
             UhdmFieldValue::Ref(id) => Some(*id),
             _ => None,
         }
@@ -246,7 +293,7 @@ impl UhdmNode {
         if vec_idx < 0 {
             return &[];
         }
-        match self.fields.get(&(cid, vec_idx as usize)) {
+        match self.field_get(cid, vec_idx as usize) {
             Some(UhdmFieldValue::List(v)) => v.as_slice(),
             _ => &[],
         }
@@ -319,28 +366,18 @@ impl UhdmDatabase {
             end_line_no: 0,
             column_no: 0,
             end_column_no: 0,
-            fields: HashMap::new(),
+            fields: Vec::new(),
         });
         self.object_id = self.next_uhdm_id;
         id
     }
 
-    fn class_chain(spec: &'static UhdmClassSpec) -> Vec<&'static UhdmClassSpec> {
-        let mut chain = Vec::new();
-        let mut cur = Some(spec);
-        while let Some(c) = cur {
-            chain.push(c);
-            cur = schema::by_class_id(c.base_class_id);
-        }
-        chain
-    }
-
     /// Serializes this database to standard packed Cap'n Proto `.uhdm` bytes.
     pub fn to_packed_bytes(&self) -> Vec<u8> {
-        // 1. Build symbol table (index 0 = "<bad_symbol>", matching chipsalliance/UHDM)
-        let mut symbols: Vec<String> = vec!["<bad_symbol>".to_string()];
+        // 1. Build symbol table (index 0 = "@@BAD_SYMBOL@@", matching chipsalliance/UHDM & VeloSim)
+        let mut symbols: Vec<String> = vec![BAD_SYMBOL.to_string()];
         let mut sym_map: HashMap<String, u64> = HashMap::new();
-        sym_map.insert("<bad_symbol>".to_string(), 0);
+        sym_map.insert(BAD_SYMBOL.to_string(), 0);
         // Pre-intern all strings in deterministic node order
         {
             let mut intern = |s: &str| -> u64 {
@@ -359,13 +396,9 @@ impl UhdmDatabase {
                 if !n.file.is_empty() {
                     intern(&n.file);
                 }
-                for c in Self::class_chain(n.spec) {
-                    for (fi, f) in c.fields.iter().enumerate() {
-                        if f.kind == UhdmFieldKind::Symbol {
-                            if let Some(UhdmFieldValue::Str(s)) = n.fields.get(&(c.class_id, fi)) {
-                                intern(s);
-                            }
-                        }
+                for (_, val) in &n.fields {
+                    if let UhdmFieldValue::Str(s) = val {
+                        intern(s);
                     }
                 }
             }
@@ -395,7 +428,7 @@ impl UhdmDatabase {
                 let dn = self.node(did);
                 let e = dlist.elem(i);
                 writer.set_u64(e, OBJ_INDEX_BYTE_OFFSET, dn.factory_index);
-                writer.set_u64(e, OBJ_TYPE_BYTE_OFFSET, dn.spec.uhdm_type as u64);
+                writer.set_u32(e, OBJ_TYPE_BYTE_OFFSET, dn.spec.uhdm_type);
             }
         }
 
@@ -420,13 +453,16 @@ impl UhdmDatabase {
                 spec.data_words,
                 spec.pointer_count,
             );
+            let chain_ids = spec.chain_ids;
             for (idx, &nid) in ids.iter().enumerate() {
                 let node = self.node(nid);
                 let mut cur_struct: StructHandle = list.elem(idx);
-                let chain = Self::class_chain(spec);
-                for (ci, cls) in chain.iter().enumerate() {
+                for (ci, &cid) in chain_ids.iter().enumerate() {
+                    let Some(cls) = schema::by_class_id(cid) else {
+                        break;
+                    };
                     for (fi, f) in cls.fields.iter().enumerate() {
-                        let Some(val) = node.fields.get(&(cls.class_id, fi)) else {
+                        let Some(val) = node.field_get(cid, fi) else {
                             continue;
                         };
                         match f.kind {
@@ -476,15 +512,31 @@ impl UhdmDatabase {
                                         OBJ_INDEX_POINTER_COUNT,
                                     );
                                     writer.set_u64(r, OBJ_INDEX_BYTE_OFFSET, tn.factory_index);
-                                    writer.set_u64(r, OBJ_TYPE_BYTE_OFFSET, tn.spec.uhdm_type as u64);
+                                    writer.set_u32(r, OBJ_TYPE_BYTE_OFFSET, tn.spec.uhdm_type);
                                 }
                             }
                             UhdmFieldKind::FactoryList => {
                                 if let UhdmFieldValue::List(vec) = val {
                                     if !vec.is_empty() {
-                                        let indices: Vec<u64> =
-                                            vec.iter().map(|&tid| self.node(tid).factory_index).collect();
-                                        writer.allocate_u64_list(cur_struct.ptr_word(f.offset), &indices);
+                                        if vec.len() <= 64 {
+                                            let mut buf = [0u64; 64];
+                                            for (k, &tid) in vec.iter().enumerate() {
+                                                buf[k] = self.node(tid).factory_index;
+                                            }
+                                            writer.allocate_u64_list(
+                                                cur_struct.ptr_word(f.offset),
+                                                &buf[..vec.len()],
+                                            );
+                                        } else {
+                                            let indices: Vec<u64> = vec
+                                                .iter()
+                                                .map(|&tid| self.node(tid).factory_index)
+                                                .collect();
+                                            writer.allocate_u64_list(
+                                                cur_struct.ptr_word(f.offset),
+                                                &indices,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -500,11 +552,15 @@ impl UhdmDatabase {
                                         for (k, &tid) in vec.iter().enumerate() {
                                             let tn = self.node(tid);
                                             let e = ol.elem(k);
-                                            writer.set_u64(e, OBJ_INDEX_BYTE_OFFSET, tn.factory_index);
                                             writer.set_u64(
                                                 e,
+                                                OBJ_INDEX_BYTE_OFFSET,
+                                                tn.factory_index,
+                                            );
+                                            writer.set_u32(
+                                                e,
                                                 OBJ_TYPE_BYTE_OFFSET,
-                                                tn.spec.uhdm_type as u64,
+                                                tn.spec.uhdm_type,
                                             );
                                         }
                                     }
@@ -514,13 +570,14 @@ impl UhdmDatabase {
                     }
 
                     // Pointer slot 0 links to the base struct (or `Any` at the end of the chain)
-                    if ci + 1 < chain.len() {
-                        let base_cls = chain[ci + 1];
-                        cur_struct = writer.allocate_struct(
-                            cur_struct.ptr_word(0),
-                            base_cls.data_words,
-                            base_cls.pointer_count,
-                        );
+                    if ci + 1 < chain_ids.len() {
+                        if let Some(base_cls) = schema::by_class_id(chain_ids[ci + 1]) {
+                            cur_struct = writer.allocate_struct(
+                                cur_struct.ptr_word(0),
+                                base_cls.data_words,
+                                base_cls.pointer_count,
+                            );
+                        }
                     } else {
                         let any_s = writer.allocate_struct(
                             cur_struct.ptr_word(0),
@@ -535,7 +592,11 @@ impl UhdmDatabase {
                         writer.set_u32(any_s, ANY_VPI_LINE_NO_BYTE_OFFSET, node.line_no);
                         writer.set_u32(any_s, ANY_VPI_END_LINE_NO_BYTE_OFFSET, node.end_line_no);
                         writer.set_u16(any_s, ANY_VPI_COLUMN_NO_BYTE_OFFSET, node.column_no);
-                        writer.set_u16(any_s, ANY_VPI_END_COLUMN_NO_BYTE_OFFSET, node.end_column_no);
+                        writer.set_u16(
+                            any_s,
+                            ANY_VPI_END_COLUMN_NO_BYTE_OFFSET,
+                            node.end_column_no,
+                        );
                         if let Some(pid) = node.parent {
                             let pn = self.node(pid);
                             let pr = writer.allocate_struct(
@@ -544,7 +605,7 @@ impl UhdmDatabase {
                                 OBJ_INDEX_POINTER_COUNT,
                             );
                             writer.set_u64(pr, OBJ_INDEX_BYTE_OFFSET, pn.factory_index);
-                            writer.set_u64(pr, OBJ_TYPE_BYTE_OFFSET, pn.spec.uhdm_type as u64);
+                            writer.set_u32(pr, OBJ_TYPE_BYTE_OFFSET, pn.spec.uhdm_type);
                         }
                     }
                 }
@@ -566,8 +627,15 @@ impl UhdmDatabase {
             .root_struct()
             .ok_or_else(|| "missing Cap'n Proto root struct".to_string())?;
 
+        let version = root.read_u32(0);
+        if version != 0 && version != FORMAT_VERSION {
+            return Err(format!(
+                "unsupported UHDM format version {version} (expected {FORMAT_VERSION})"
+            ));
+        }
+
         let mut db = Self::new();
-        db.version = root.read_u32(0);
+        db.version = if version == 0 { FORMAT_VERSION } else { version };
 
         // Read symbol table
         let mut symbols: Vec<String> = Vec::new();
@@ -581,12 +649,16 @@ impl UhdmDatabase {
             if id == 0 {
                 return String::new();
             }
-            symbols.get(id as usize).cloned().unwrap_or_default()
+            match symbols.get(id as usize) {
+                Some(s) if s != BAD_SYMBOL && s != "<bad_symbol>" => s.clone(),
+                _ => String::new(),
+            }
         };
 
         // Pass 1: allocate nodes for every populated concrete factory
         let mut lookup: HashMap<(u32, u64), UhdmNodeId> = HashMap::new();
-        let mut factory_structs: Vec<(UhdmNodeId, &'static UhdmClassSpec, CapnpStruct<'_>)> = Vec::new();
+        let mut factory_structs: Vec<(UhdmNodeId, &'static UhdmClassSpec, CapnpStruct<'_>)> =
+            Vec::new();
         for &cid in schema::CONCRETE_CLASS_IDS {
             let Some(spec) = schema::by_class_id(cid) else {
                 continue;
@@ -612,58 +684,58 @@ impl UhdmDatabase {
 
         // Pass 2: populate all fields and base chain + Any metadata
         for (nid, spec, st) in factory_structs {
-            let chain = Self::class_chain(spec);
+            let chain_ids = spec.chain_ids;
             let mut cur_opt = Some(st);
-            for (ci, cls) in chain.iter().enumerate() {
+            for (ci, &cid) in chain_ids.iter().enumerate() {
                 let Some(cur) = cur_opt else { break };
+                let Some(cls) = schema::by_class_id(cid) else {
+                    break;
+                };
                 for (fi, f) in cls.fields.iter().enumerate() {
                     match f.kind {
                         UhdmFieldKind::Symbol => {
                             let sid = cur.read_u64(f.offset);
                             if sid != 0 {
-                                db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::Str(get_sym(sid)));
+                                let s = get_sym(sid);
+                                if !s.is_empty() {
+                                    db.node_mut(nid)
+                                        .field_set(cid, fi, UhdmFieldValue::Str(s));
+                                }
                             }
                         }
                         UhdmFieldKind::Bool => {
                             let b = cur.read_bool(f.offset);
                             if b {
                                 db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::Bool(true));
+                                    .field_set(cid, fi, UhdmFieldValue::Bool(true));
                             }
                         }
                         UhdmFieldKind::Int64 => {
                             let v = cur.read_i64(f.offset);
                             if v != 0 {
                                 db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::Int64(v));
+                                    .field_set(cid, fi, UhdmFieldValue::Int64(v));
                             }
                         }
                         UhdmFieldKind::UInt64 => {
                             let v = cur.read_u64(f.offset);
                             if v != 0 {
                                 db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::UInt64(v));
+                                    .field_set(cid, fi, UhdmFieldValue::UInt64(v));
                             }
                         }
                         UhdmFieldKind::UInt32 => {
                             let v = cur.read_u32(f.offset);
                             if v != 0 {
                                 db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::UInt32(v));
+                                    .field_set(cid, fi, UhdmFieldValue::UInt32(v));
                             }
                         }
                         UhdmFieldKind::UInt16 => {
                             let v = cur.read_u16(f.offset);
                             if v != 0 {
                                 db.node_mut(nid)
-                                    .fields
-                                    .insert((cls.class_id, fi), UhdmFieldValue::UInt16(v));
+                                    .field_set(cid, fi, UhdmFieldValue::UInt16(v));
                             }
                         }
                         UhdmFieldKind::FactoryRef => {
@@ -671,20 +743,18 @@ impl UhdmDatabase {
                             if fidx != 0 {
                                 if let Some(&tid) = lookup.get(&(f.target_uhdm_type, fidx)) {
                                     db.node_mut(nid)
-                                        .fields
-                                        .insert((cls.class_id, fi), UhdmFieldValue::Ref(tid));
+                                        .field_set(cid, fi, UhdmFieldValue::Ref(tid));
                                 }
                             }
                         }
                         UhdmFieldKind::ObjRef => {
                             if let Some(r) = cur.get_struct(f.offset) {
                                 let fidx = r.read_u64(OBJ_INDEX_BYTE_OFFSET);
-                                let otype = r.read_u64(OBJ_TYPE_BYTE_OFFSET) as u32;
+                                let otype = r.read_u32(OBJ_TYPE_BYTE_OFFSET);
                                 if fidx != 0 {
                                     if let Some(&tid) = lookup.get(&(otype, fidx)) {
                                         db.node_mut(nid)
-                                            .fields
-                                            .insert((cls.class_id, fi), UhdmFieldValue::Ref(tid));
+                                            .field_set(cid, fi, UhdmFieldValue::Ref(tid));
                                     }
                                 }
                             }
@@ -700,8 +770,7 @@ impl UhdmDatabase {
                                 }
                                 if !vec.is_empty() {
                                     db.node_mut(nid)
-                                        .fields
-                                        .insert((cls.class_id, fi), UhdmFieldValue::List(vec));
+                                        .field_set(cid, fi, UhdmFieldValue::List(vec));
                                 }
                             }
                         }
@@ -711,7 +780,7 @@ impl UhdmDatabase {
                                 for k in 0..ol.len() {
                                     if let Some(r) = ol.get_struct(k) {
                                         let fidx = r.read_u64(OBJ_INDEX_BYTE_OFFSET);
-                                        let otype = r.read_u64(OBJ_TYPE_BYTE_OFFSET) as u32;
+                                        let otype = r.read_u32(OBJ_TYPE_BYTE_OFFSET);
                                         if let Some(&tid) = lookup.get(&(otype, fidx)) {
                                             vec.push(tid);
                                         }
@@ -719,14 +788,13 @@ impl UhdmDatabase {
                                 }
                                 if !vec.is_empty() {
                                     db.node_mut(nid)
-                                        .fields
-                                        .insert((cls.class_id, fi), UhdmFieldValue::List(vec));
+                                        .field_set(cid, fi, UhdmFieldValue::List(vec));
                                 }
                             }
                         }
                     }
                 }
-                if ci + 1 < chain.len() {
+                if ci + 1 < chain_ids.len() {
                     cur_opt = cur.get_struct(0);
                 } else if let Some(any_s) = cur.get_struct(0) {
                     let uid = any_s.read_u64(ANY_UHDM_ID_BYTE_OFFSET);
@@ -737,7 +805,7 @@ impl UhdmDatabase {
                     let ecno = any_s.read_u16(ANY_VPI_END_COLUMN_NO_BYTE_OFFSET);
                     let parent = any_s.get_struct(ANY_VPI_PARENT_PTR_SLOT).and_then(|pr| {
                         let fidx = pr.read_u64(OBJ_INDEX_BYTE_OFFSET);
-                        let otype = pr.read_u64(OBJ_TYPE_BYTE_OFFSET) as u32;
+                        let otype = pr.read_u32(OBJ_TYPE_BYTE_OFFSET);
                         lookup.get(&(otype, fidx)).copied()
                     });
                     let n = db.node_mut(nid);
@@ -752,16 +820,21 @@ impl UhdmDatabase {
             }
         }
 
-        // Design roots
+        // Design roots (prefer RootDesignsPointerSlot, fall back to Design factory)
         if let Some(dlist) = root.get_list(ROOT_DESIGNS_POINTER_SLOT) {
             for i in 0..dlist.len() {
                 if let Some(r) = dlist.get_struct(i) {
                     let fidx = r.read_u64(OBJ_INDEX_BYTE_OFFSET);
-                    let otype = r.read_u64(OBJ_TYPE_BYTE_OFFSET) as u32;
+                    let otype = r.read_u32(OBJ_TYPE_BYTE_OFFSET);
                     if let Some(&did) = lookup.get(&(otype, fidx)) {
                         db.designs.push(did);
                     }
                 }
+            }
+        }
+        if db.designs.is_empty() {
+            if let Some(design_ids) = db.factories.get(&(UhdmObjectType::Design as u32)) {
+                db.designs.extend_from_slice(design_ids);
             }
         }
 

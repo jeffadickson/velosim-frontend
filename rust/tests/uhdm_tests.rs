@@ -1034,3 +1034,91 @@ endmodule
     }
     assert!(found_z, "expected 8-bit port z from [$high(a):$low(a)]");
 }
+
+#[test]
+fn uhdm_audit_regressions() {
+    use slang::uhdm::capnp_wire::CapnpMessageReader;
+    use slang::uhdm::schema::ROOT_DESIGNS_POINTER_SLOT;
+
+    let tree = parse_ok(
+        r#"module audit_top (
+    input  logic [7:0] din,
+    output logic [7:0] sum_out,
+    output logic [31:0] udiv_out,
+    output logic [7:0] se_out
+);
+    function automatic logic [7:0] sum2(input logic [7:0] a, b);
+        return a + b;
+    endfunction
+
+    function automatic int unsigned udiv2(input int unsigned a, b);
+        return a / b;
+    endfunction
+
+    function automatic logic [7:0] side_fx(input logic [7:0] x, output logic [7:0] y);
+        y = x + 8'd1;
+        return x;
+    endfunction
+
+    logic [7:0] tmp_y;
+    assign sum_out  = sum2(8'h12, 8'h34);
+    assign udiv_out = udiv2(32'h80000000, 32'd2);
+    assign se_out   = side_fx(8'h05, tmp_y);
+endmodule
+"#,
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "audit_top".to_string();
+    let packed = UhdmElaborator::elaborate(&[&tree], &opts).to_packed_bytes();
+
+    // 1. Verify RootDesignsPointerSlot (slot 0) is populated on the wire.
+    let reader = CapnpMessageReader::from_packed_bytes(&packed).expect("valid reader");
+    let root = reader.root_struct().expect("valid root struct");
+    let dlist = root
+        .get_list(ROOT_DESIGNS_POINTER_SLOT)
+        .expect("root designs list");
+    assert_eq!(dlist.len(), 1);
+
+    let reloaded = UhdmDatabase::from_packed_bytes(&packed).expect("reload");
+    assert_eq!(reloaded.designs().len(), 1);
+    let design_id = reloaded.designs()[0];
+    let top_id = reloaded.node(design_id).many(UHDM_TOP_MODULES)[0];
+    let top = reloaded.node(top_id);
+    assert_eq!(top.one(VPI_PARENT), Some(design_id));
+    assert_eq!(top.get_int(VPI_TYPE), Some(VPI_MODULE as i64));
+
+    // 2. side_fx has an output port -> MUST NOT fold; sum2 & udiv2 MUST fold.
+    let calls: Vec<_> = reloaded
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::FuncCall)
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].get_string(VPI_NAME), Some("side_fx"));
+
+    let mut ca_vals = std::collections::HashMap::new();
+    for &cid in top.many(VPI_CONT_ASSIGN) {
+        let ca = reloaded.node(cid);
+        if let (Some(lid), Some(rid)) = (ca.get_ref_field("Lhs"), ca.get_ref_field("Rhs")) {
+            let lhs = reloaded.node(lid);
+            let rhs = reloaded.node(rid);
+            if rhs.object_type() == UhdmObjectType::Constant {
+                if let (Some(k), Some(v)) = (
+                    lhs.get_string(VPI_NAME),
+                    rhs.get_string_field("VpiValue"),
+                ) {
+                    ca_vals.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+    assert_eq!(ca_vals.get("sum_out").map(String::as_str), Some("HEX:46"));
+    assert_eq!(
+        ca_vals.get("udiv_out").map(String::as_str),
+        Some("HEX:40000000")
+    );
+
+    // 3. Verify Cap'n Proto bounds / zip-bomb rejection.
+    assert!(CapnpPackedStream::unpack(&[0xFF, 0x01, 0x02]).is_err());
+    assert!(CapnpPackedStream::unpack_with_limit(&[0x00, 0xFF], 128).is_err());
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <span>
 #include <string>
@@ -29,16 +30,15 @@ using UhdmFieldValue = std::variant<
     UhdmNode*,
     std::vector<UhdmNode*>>;
 
-/// Clean-room UHDM node across all 208 concrete UHDM classes with VPI-compatible traversal
-/// (`one`, `many`, `get_int`, `get_string`) and direct named member accessors.
+/// Clean-room UHDM node across all 208 concrete UHDM classes with flattened single-allocation storage,
+/// VPI-compatible traversal (`one`, `many`, `get_int`, `get_string`), and direct named accessors.
 class UhdmNode {
 public:
     UhdmNode(const UhdmClassSpec* spec, uint64_t uhdm_id);
 
     const UhdmClassSpec* spec() const noexcept { return spec_; }
-    const std::vector<const UhdmClassSpec*>& chain() const noexcept { return chain_; }
-    std::vector<std::vector<UhdmFieldValue>>& level_values() noexcept { return level_values_; }
-    const std::vector<std::vector<UhdmFieldValue>>& level_values() const noexcept { return level_values_; }
+    std::vector<UhdmFieldValue>& flat_values() noexcept { return values_; }
+    const std::vector<UhdmFieldValue>& flat_values() const noexcept { return values_; }
 
     UhdmObjectType object_type() const noexcept { return static_cast<UhdmObjectType>(spec_->uhdm_type); }
     int32_t vpi_type() const noexcept { return spec_->vpi_type; }
@@ -78,8 +78,7 @@ public:
 
 private:
     const UhdmClassSpec* spec_;
-    std::vector<const UhdmClassSpec*> chain_;
-    std::vector<std::vector<UhdmFieldValue>> level_values_;
+    std::vector<UhdmFieldValue> values_;
 };
 
 /// In-memory UHDM database supporting wire-compatible Cap'n Proto `.uhdm` load/save and inspection.
@@ -118,7 +117,7 @@ private:
 
     uint32_t version_ = UhdmVpi::FormatVersion;
     uint64_t next_object_id_ = 0;
-    std::vector<std::unique_ptr<UhdmNode>> owned_nodes_;
+    std::deque<UhdmNode> owned_nodes_;
     std::unordered_map<uint32_t, std::vector<UhdmNode*>> factories_;
 };
 

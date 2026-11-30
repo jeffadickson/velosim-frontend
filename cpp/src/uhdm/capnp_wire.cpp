@@ -39,9 +39,19 @@ inline void write_le64(uint8_t* p, uint64_t v) noexcept {
 }
 
 inline uint8_t compute_tag(const uint8_t* word) noexcept {
+    if (read_le64(word) == 0ULL) return 0;
     uint8_t tag = 0;
     for (int b = 0; b < 8; ++b) {
         if (word[b] != 0) tag |= static_cast<uint8_t>(1u << b);
+    }
+    return tag;
+}
+
+inline uint8_t compute_tag_word(uint64_t w) noexcept {
+    if (w == 0ULL) return 0;
+    uint8_t tag = 0;
+    for (int b = 0; b < 8; ++b) {
+        if (((w >> (b * 8)) & 0xFFULL) != 0) tag |= static_cast<uint8_t>(1u << b);
     }
     return tag;
 }
@@ -90,15 +100,15 @@ std::vector<uint8_t> CapnpPackedStream::unpack(std::span<const uint8_t> packed, 
         } else {
             if (out.size() + 8 > max_unpacked_bytes)
                 throw std::runtime_error("Cap'n Proto unpacked stream exceeds size limit.");
-            uint8_t word[8];
-            for (int b = 0; b < 8; ++b) {
-                if (tag & (1u << b)) {
-                    if (i >= packed.size())
-                        throw std::runtime_error("Truncated Cap'n Proto packed word.");
-                    word[b] = packed[i++];
-                } else {
-                    word[b] = 0;
-                }
+            size_t pop = static_cast<size_t>(std::popcount(tag));
+            if (i + pop > packed.size())
+                throw std::runtime_error("Truncated Cap'n Proto packed word.");
+            uint8_t word[8] = {0};
+            unsigned m = tag;
+            while (m != 0) {
+                int b = std::countr_zero(m);
+                word[b] = packed[i++];
+                m &= m - 1;
             }
             out.insert(out.end(), word, word + 8);
         }
@@ -111,7 +121,7 @@ std::vector<uint8_t> CapnpPackedStream::pack(std::span<const uint8_t> unpacked) 
         throw std::invalid_argument("Unpacked Cap'n Proto message must be a non-empty multiple of 8 bytes.");
 
     std::vector<uint8_t> out;
-    out.reserve(unpacked.size());
+    out.reserve(unpacked.size() / 2 + 64);
     size_t word_count = unpacked.size() / 8;
     size_t w = 0;
 
@@ -123,7 +133,7 @@ std::vector<uint8_t> CapnpPackedStream::pack(std::span<const uint8_t> unpacked) 
         if (tag == 0x00) {
             uint8_t run = 0;
             ++w;
-            while (w < word_count && run < 255 && compute_tag(unpacked.data() + w * 8) == 0x00) {
+            while (w < word_count && run < 255 && read_le64(unpacked.data() + w * 8) == 0ULL) {
                 ++run;
                 ++w;
             }
@@ -143,8 +153,11 @@ std::vector<uint8_t> CapnpPackedStream::pack(std::span<const uint8_t> unpacked) 
                 out.insert(out.end(), run_ptr, run_ptr + static_cast<size_t>(run) * 8);
             }
         } else {
-            for (int b = 0; b < 8; ++b) {
-                if (tag & (1u << b)) out.push_back(slice[b]);
+            unsigned m = tag;
+            while (m != 0) {
+                int b = std::countr_zero(m);
+                out.push_back(slice[b]);
+                m &= m - 1;
             }
             ++w;
         }
@@ -246,24 +259,31 @@ CapnpMessageReader::ResolvedPointer CapnpMessageReader::resolve_far(int32_t segm
 
     bool is_double_far = ((raw >> 2) & 1ULL) != 0;
     int32_t pad_offset = static_cast<int32_t>((raw >> 3) & 0x1FFFFFFFULL);
-    int32_t target_segment = static_cast<int32_t>(raw >> 32);
-    account_words(1);
+    uint32_t target_seg_u = static_cast<uint32_t>(raw >> 32);
+    if (target_seg_u >= segment_offsets_.size())
+        throw std::runtime_error("Cap'n Proto far pointer segment index out of range.");
+    int32_t target_segment = static_cast<int32_t>(target_seg_u);
 
     if (!is_double_far) {
+        account_words(1);
         uint64_t landing = read_word(target_segment, pad_offset);
         if ((landing & 0x3ULL) == 2ULL)
             throw std::runtime_error("Nested Cap'n Proto far pointer is invalid.");
         return {target_segment, pad_offset, landing};
     }
 
+    account_words(2);
     uint64_t far_to_content = read_word(target_segment, pad_offset);
     uint64_t tag_word = read_word(target_segment, pad_offset + 1);
     if ((far_to_content & 0x3ULL) != 2ULL || ((far_to_content >> 2) & 1ULL) != 0)
         throw std::runtime_error("Invalid Cap'n Proto double-far landing pad.");
+    if ((tag_word & 0x3ULL) > 1ULL || (tag_word & 0xFFFFFFFCULL) != 0ULL)
+        throw std::runtime_error("Invalid Cap'n Proto double-far tag word.");
     int32_t content_word = static_cast<int32_t>((far_to_content >> 3) & 0x1FFFFFFFULL);
-    int32_t content_segment = static_cast<int32_t>(far_to_content >> 32);
-    uint64_t zero_offset_tag = tag_word & ~0xFFFFFFFCULL;
-    return {content_segment, content_word - 1, zero_offset_tag};
+    uint32_t content_seg_u = static_cast<uint32_t>(far_to_content >> 32);
+    if (content_seg_u >= segment_offsets_.size())
+        throw std::runtime_error("Cap'n Proto double-far content segment out of range.");
+    return {static_cast<int32_t>(content_seg_u), content_word - 1, tag_word};
 }
 
 CapnpStruct CapnpMessageReader::read_struct_at_pointer(int32_t segment, int32_t pointer_word_index, int32_t depth) const {
@@ -512,8 +532,10 @@ void CapnpMessageWriter::set_u64(int32_t struct_data_word_start, int32_t byte_of
 
 void CapnpMessageWriter::write_struct_pointer(int32_t pointer_word_index, int32_t target_word,
                                               int32_t data_words, int32_t pointer_count) {
-    int32_t offset = target_word - (pointer_word_index + 1);
-    uint64_t low = static_cast<uint32_t>(offset << 2);
+    int64_t offset = static_cast<int64_t>(target_word) - (static_cast<int64_t>(pointer_word_index) + 1);
+    if (offset < -(1LL << 29) || offset >= (1LL << 29))
+        throw std::overflow_error("Cap'n Proto struct pointer offset exceeds 30-bit signed range.");
+    uint64_t low = static_cast<uint32_t>(static_cast<int32_t>(offset)) << 2;
     words_[static_cast<size_t>(pointer_word_index)] =
         low |
         (static_cast<uint64_t>(static_cast<uint16_t>(data_words)) << 32) |
@@ -522,8 +544,12 @@ void CapnpMessageWriter::write_struct_pointer(int32_t pointer_word_index, int32_
 
 void CapnpMessageWriter::write_list_pointer(int32_t pointer_word_index, int32_t target_word,
                                             int32_t element_size, int32_t element_count) {
-    int32_t offset = target_word - (pointer_word_index + 1);
-    uint64_t low = 1ULL | static_cast<uint32_t>(offset << 2);
+    int64_t offset = static_cast<int64_t>(target_word) - (static_cast<int64_t>(pointer_word_index) + 1);
+    if (offset < -(1LL << 29) || offset >= (1LL << 29))
+        throw std::overflow_error("Cap'n Proto list pointer offset exceeds 30-bit signed range.");
+    if (element_count < 0 || static_cast<uint32_t>(element_count) >= (1u << 29))
+        throw std::overflow_error("Cap'n Proto list element count exceeds 29-bit limit.");
+    uint64_t low = 1ULL | (static_cast<uint32_t>(static_cast<int32_t>(offset)) << 2);
     words_[static_cast<size_t>(pointer_word_index)] =
         low |
         (static_cast<uint64_t>(static_cast<uint32_t>(element_size)) << 32) |
@@ -540,8 +566,55 @@ std::vector<uint8_t> CapnpMessageWriter::to_unpacked_bytes() const {
 }
 
 std::vector<uint8_t> CapnpMessageWriter::to_packed_bytes() const {
-    auto unpacked = to_unpacked_bytes();
-    return CapnpPackedStream::pack(unpacked);
+    const size_t total_words = 1 + words_.size();
+    const uint64_t header_word = static_cast<uint64_t>(static_cast<uint32_t>(words_.size())) << 32;
+    auto get_word = [&](size_t idx) noexcept -> uint64_t {
+        return idx == 0 ? header_word : words_[idx - 1];
+    };
+
+    std::vector<uint8_t> out;
+    out.reserve(total_words * 4 + 64);
+    uint8_t buf[8];
+    size_t w = 0;
+    while (w < total_words) {
+        uint64_t cur = get_word(w);
+        uint8_t tag = compute_tag_word(cur);
+        out.push_back(tag);
+        if (tag == 0x00) {
+            uint8_t run = 0;
+            ++w;
+            while (w < total_words && run < 255 && get_word(w) == 0ULL) {
+                ++run;
+                ++w;
+            }
+            out.push_back(run);
+        } else if (tag == 0xFF) {
+            write_le64(buf, cur);
+            out.insert(out.end(), buf, buf + 8);
+            ++w;
+            size_t start = w;
+            uint8_t run = 0;
+            while (w < total_words && run < 255 && std::popcount(compute_tag_word(get_word(w))) >= 6) {
+                ++run;
+                ++w;
+            }
+            out.push_back(run);
+            for (size_t k = 0; k < run; ++k) {
+                write_le64(buf, get_word(start + k));
+                out.insert(out.end(), buf, buf + 8);
+            }
+        } else {
+            write_le64(buf, cur);
+            unsigned m = tag;
+            while (m != 0) {
+                int b = std::countr_zero(m);
+                out.push_back(buf[b]);
+                m &= m - 1;
+            }
+            ++w;
+        }
+    }
+    return out;
 }
 
 } // namespace slang::uhdm

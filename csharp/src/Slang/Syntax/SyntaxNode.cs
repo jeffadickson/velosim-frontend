@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 using Slang.Parsing;
 using Slang.Text;
@@ -136,18 +137,73 @@ public readonly struct SeparatedSyntaxList<T> where T : SyntaxNode
     public int Count => _elements?.Length ?? 0;
     public bool IsEmpty => _elements is null || _elements.Length == 0;
 
-    public IEnumerable<T> Nodes
+    public T? FirstNode
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
             var elems = _elements;
-            if (elems is null) yield break;
+            if (elems is null) return null;
             for (int i = 0; i < elems.Length; i++)
             {
                 if (elems[i] is T node)
-                    yield return node;
+                    return node;
             }
+            return null;
         }
+    }
+
+    public NodeCollection Nodes
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => new(_elements);
+    }
+
+    public readonly struct NodeCollection(SyntaxElement<T>[]? elements) : IEnumerable<T>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public NodeEnumerator GetEnumerator() => new(elements);
+
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    public struct NodeEnumerator(SyntaxElement<T>[]? elements) : IEnumerator<T>
+    {
+        private int _index = -1;
+        private T? _current;
+
+        public readonly T Current => _current!;
+        readonly object IEnumerator.Current => _current!;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool MoveNext()
+        {
+            var elems = elements;
+            if (elems is null) return false;
+            int idx = _index + 1;
+            while ((uint)idx < (uint)elems.Length)
+            {
+                if (elems[idx] is T node)
+                {
+                    _index = idx;
+                    _current = node;
+                    return true;
+                }
+                idx++;
+            }
+            _index = elems.Length;
+            _current = null;
+            return false;
+        }
+
+        public void Reset()
+        {
+            _index = -1;
+            _current = null;
+        }
+
+        public readonly void Dispose() { }
     }
 
     public void Print(SyntaxPrinter printer)

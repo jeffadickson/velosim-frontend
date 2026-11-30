@@ -1,34 +1,63 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Slang.Uhdm;
 
 /// <summary>
-/// Clean-room .NET 11 UHDM node across all 208 concrete UHDM classes with VPI-compatible traversal
-/// and direct named member accessors.
+/// C# 15 type union representing any populated UHDM field value.
+/// </summary>
+public union UhdmFieldValue(
+    bool,
+    long,
+    ulong,
+    uint,
+    ushort,
+    string,
+    UhdmNode,
+    IReadOnlyList<UhdmNode>);
+
+/// <summary>
+/// Zero-boxing internal field storage slot (scalar stored unboxed in <see cref="Scalar"/>,
+/// reference types stored in <see cref="Ref"/>).
+/// </summary>
+internal struct UhdmSlot
+{
+    public const byte Empty = 0;
+    public const byte BoolTag = 1;
+    public const byte Int64Tag = 2;
+    public const byte UInt64Tag = 3;
+    public const byte UInt32Tag = 4;
+    public const byte UInt16Tag = 5;
+    public const byte StringTag = 6;
+    public const byte NodeTag = 7;
+    public const byte ListTag = 8;
+
+    public long Scalar;
+    public object? Ref;
+    public byte Tag;
+
+    public readonly bool HasValue => Tag != Empty;
+}
+
+/// <summary>
+/// Clean-room .NET 11 UHDM node across all 208 concrete UHDM classes with zero-boxing flat storage,
+/// O(1) FrozenDictionary VPI traversal, and ReadOnlySpan&lt;char&gt; field lookups.
 /// </summary>
 public sealed class UhdmNode
 {
     private readonly UhdmClassSpec spec;
-    private readonly UhdmClassSpec[] chain;
-    private readonly object?[][] levelValues;
+    private readonly UhdmSlot[] slots;
 
     internal UhdmNode(UhdmClassSpec spec, ulong uhdmId)
     {
         this.spec = spec;
         UhdmId = uhdmId;
-
-        var list = new List<UhdmClassSpec>(6);
-        for (var cur = spec; cur is not null; cur = cur.BaseClass)
-            list.Add(cur);
-        chain = list.ToArray();
-        levelValues = new object?[chain.Length][];
-        for (int i = 0; i < chain.Length; i++)
-            levelValues[i] = new object?[chain[i].Fields.Length];
+        slots = spec.TotalFieldCount > 0 ? new UhdmSlot[spec.TotalFieldCount] : [];
     }
 
     internal UhdmClassSpec Spec => spec;
-    internal UhdmClassSpec[] Chain => chain;
-    internal object?[][] LevelValues => levelValues;
+    internal UhdmSlot[] Slots => slots;
 
     public UhdmObjectType ObjectType => (UhdmObjectType)spec.UhdmType;
     public int VpiType => spec.VpiType;
@@ -45,26 +74,29 @@ public sealed class UhdmNode
     public string DefName => GetString(UhdmVpi.VpiDefName);
     public string FullName => GetString(UhdmVpi.VpiFullName);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public UhdmNode? One(int vpiRelation)
     {
         if (vpiRelation == UhdmVpi.VpiParent) return Parent;
-        for (int i = 0; i < chain.Length; i++)
-        {
-            if (chain[i].VpiRelationFieldIndex.TryGetValue(vpiRelation, out var pair) && pair.SingleFieldIndex >= 0)
-                return levelValues[i][pair.SingleFieldIndex] as UhdmNode;
-        }
+        if (spec.FlatVpiRelationSlot.TryGetValue(vpiRelation, out var pair) && pair.SingleSlot >= 0)
+            return slots[pair.SingleSlot].Ref as UhdmNode;
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IReadOnlyList<UhdmNode> Many(int vpiRelation)
     {
-        for (int i = 0; i < chain.Length; i++)
-        {
-            if (chain[i].VpiRelationFieldIndex.TryGetValue(vpiRelation, out var pair) && pair.VectorFieldIndex >= 0)
-                return levelValues[i][pair.VectorFieldIndex] as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[];
-        }
+        if (spec.FlatVpiRelationSlot.TryGetValue(vpiRelation, out var pair) && pair.VectorSlot >= 0)
+            return slots[pair.VectorSlot].Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[];
         return [];
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long SlotToInt(in UhdmSlot slot) => slot.Tag switch
+    {
+        UhdmSlot.BoolTag or UhdmSlot.Int64Tag or UhdmSlot.UInt64Tag or UhdmSlot.UInt32Tag or UhdmSlot.UInt16Tag => slot.Scalar,
+        _ => 0L,
+    };
 
     public long GetInt(int vpiProperty)
     {
@@ -76,22 +108,9 @@ public sealed class UhdmNode
             case UhdmVpi.VpiEndLineNo: return EndLineNo;
             case UhdmVpi.VpiEndColumnNo: return EndColumnNo;
         }
-        for (int i = 0; i < chain.Length; i++)
-        {
-            if (chain[i].VpiPropertyFieldIndex.TryGetValue(vpiProperty, out int fieldIdx))
-            {
-                return levelValues[i][fieldIdx] switch
-                {
-                    bool b => b ? 1L : 0L,
-                    long l => l,
-                    ulong u => unchecked((long)u),
-                    uint u32 => u32,
-                    ushort u16 => u16,
-                    _ => 0L,
-                };
-            }
-        }
-        return 0L;
+        return spec.FlatVpiPropertySlot.TryGetValue(vpiProperty, out int slotIdx)
+            ? SlotToInt(in slots[slotIdx])
+            : 0L;
     }
 
     public bool GetBool(int vpiProperty) => GetInt(vpiProperty) != 0;
@@ -99,98 +118,110 @@ public sealed class UhdmNode
     public string GetString(int vpiProperty)
     {
         if (vpiProperty == UhdmVpi.VpiFile) return File;
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatVpiPropertySlot.TryGetValue(vpiProperty, out int slotIdx))
         {
-            if (chain[i].VpiPropertyFieldIndex.TryGetValue(vpiProperty, out int fieldIdx))
+            string value = slots[slotIdx].Ref as string ?? string.Empty;
+            if (vpiProperty == UhdmVpi.VpiFullName)
             {
-                string value = levelValues[i][fieldIdx] as string ?? string.Empty;
-                if (vpiProperty == UhdmVpi.VpiFullName)
-                {
-                    if (value.Length == 0) value = ComputeFullName();
-                    string localName = GetString(UhdmVpi.VpiName);
-                    return value.Length > 0 && value != localName ? value : string.Empty;
-                }
-                return value;
+                if (value.Length == 0) value = ComputeFullName();
+                string localName = GetString(UhdmVpi.VpiName);
+                return value.Length > 0 && value != localName ? value : string.Empty;
             }
+            return value;
         }
         return string.Empty;
     }
 
-    public string GetFieldString(string fieldName)
-    {
-        for (int i = 0; i < chain.Length; i++)
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
-                return levelValues[i][idx] as string ?? string.Empty;
-        return string.Empty;
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public string GetFieldString(ReadOnlySpan<char> fieldName) =>
+        spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
+            ? slots[slotIdx].Ref as string ?? string.Empty
+            : string.Empty;
 
-    public long GetFieldInt(string fieldName)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long GetFieldInt(ReadOnlySpan<char> fieldName) =>
+        spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
+            ? SlotToInt(in slots[slotIdx])
+            : 0L;
+
+    public bool GetFieldBool(ReadOnlySpan<char> fieldName) => GetFieldInt(fieldName) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public UhdmNode? GetFieldRef(ReadOnlySpan<char> fieldName) =>
+        spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
+            ? slots[slotIdx].Ref as UhdmNode
+            : null;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public IReadOnlyList<UhdmNode> GetFieldList(ReadOnlySpan<char> fieldName) =>
+        spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx)
+            ? slots[slotIdx].Ref as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[]
+            : [];
+
+    public bool TryGetFieldValue(ReadOnlySpan<char> fieldName, out UhdmFieldValue value)
     {
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatFieldSpanLookup.TryGetValue(fieldName, out int slotIdx))
         {
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
+            ref readonly var s = ref slots[slotIdx];
+            switch (s.Tag)
             {
-                return levelValues[i][idx] switch
-                {
-                    bool b => b ? 1L : 0L,
-                    long l => l,
-                    ulong u => unchecked((long)u),
-                    uint u32 => u32,
-                    ushort u16 => u16,
-                    _ => 0L,
-                };
+                case UhdmSlot.BoolTag: value = s.Scalar != 0; return true;
+                case UhdmSlot.Int64Tag: value = s.Scalar; return true;
+                case UhdmSlot.UInt64Tag: value = unchecked((ulong)s.Scalar); return true;
+                case UhdmSlot.UInt32Tag: value = unchecked((uint)s.Scalar); return true;
+                case UhdmSlot.UInt16Tag: value = unchecked((ushort)s.Scalar); return true;
+                case UhdmSlot.StringTag when s.Ref is string str: value = str; return true;
+                case UhdmSlot.NodeTag when s.Ref is UhdmNode n: value = n; return true;
+                case UhdmSlot.ListTag when s.Ref is List<UhdmNode> list: value = (IReadOnlyList<UhdmNode>)list; return true;
             }
         }
-        return 0L;
-    }
-
-    public bool GetFieldBool(string fieldName) => GetFieldInt(fieldName) != 0;
-
-    public UhdmNode? GetFieldRef(string fieldName)
-    {
-        for (int i = 0; i < chain.Length; i++)
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
-                return levelValues[i][idx] as UhdmNode;
-        return null;
-    }
-
-    public IReadOnlyList<UhdmNode> GetFieldList(string fieldName)
-    {
-        for (int i = 0; i < chain.Length; i++)
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
-                return levelValues[i][idx] as List<UhdmNode> ?? (IReadOnlyList<UhdmNode>)[];
-        return [];
+        value = default;
+        return false;
     }
 
     public UhdmNode SetString(string fieldName, string value)
     {
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
-            {
-                levelValues[i][idx] = value;
-                return this;
-            }
+            ref var s = ref slots[slotIdx];
+            s.Ref = value;
+            s.Scalar = 0;
+            s.Tag = UhdmSlot.StringTag;
+            return this;
         }
         throw new ArgumentException($"UHDM class '{ClassName}' has no string field '{fieldName}'.", nameof(fieldName));
     }
 
     public UhdmNode SetInt(string fieldName, long value)
     {
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
+            ref var s = ref slots[slotIdx];
+            s.Ref = null;
+            switch (spec.FlatFieldKinds[slotIdx])
             {
-                levelValues[i][idx] = chain[i].Fields[idx].Kind switch
-                {
-                    UhdmFieldKind.Bool => value != 0,
-                    UhdmFieldKind.UInt64 => unchecked((ulong)value),
-                    UhdmFieldKind.UInt32 => unchecked((uint)value),
-                    UhdmFieldKind.UInt16 => unchecked((ushort)value),
-                    _ => value,
-                };
-                return this;
+                case UhdmFieldKind.Bool:
+                    s.Scalar = value != 0 ? 1L : 0L;
+                    s.Tag = UhdmSlot.BoolTag;
+                    break;
+                case UhdmFieldKind.UInt64:
+                    s.Scalar = value;
+                    s.Tag = UhdmSlot.UInt64Tag;
+                    break;
+                case UhdmFieldKind.UInt32:
+                    s.Scalar = unchecked((uint)value);
+                    s.Tag = UhdmSlot.UInt32Tag;
+                    break;
+                case UhdmFieldKind.UInt16:
+                    s.Scalar = unchecked((ushort)value);
+                    s.Tag = UhdmSlot.UInt16Tag;
+                    break;
+                default:
+                    s.Scalar = value;
+                    s.Tag = UhdmSlot.Int64Tag;
+                    break;
             }
+            return this;
         }
         throw new ArgumentException($"UHDM class '{ClassName}' has no integer field '{fieldName}'.", nameof(fieldName));
     }
@@ -199,13 +230,21 @@ public sealed class UhdmNode
 
     public UhdmNode SetRef(string fieldName, UhdmNode? target)
     {
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
+            ref var s = ref slots[slotIdx];
+            s.Scalar = 0;
+            if (target is null)
             {
-                levelValues[i][idx] = target;
-                return this;
+                s.Ref = null;
+                s.Tag = UhdmSlot.Empty;
             }
+            else
+            {
+                s.Ref = target;
+                s.Tag = UhdmSlot.NodeTag;
+            }
+            return this;
         }
         throw new ArgumentException($"UHDM class '{ClassName}' has no reference field '{fieldName}'.", nameof(fieldName));
     }
@@ -213,19 +252,18 @@ public sealed class UhdmNode
     public UhdmNode AddListRef(string fieldName, UhdmNode target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        for (int i = 0; i < chain.Length; i++)
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx))
         {
-            if (chain[i].FieldIndexByName.TryGetValue(fieldName, out int idx))
+            ref var s = ref slots[slotIdx];
+            if (s.Ref is not List<UhdmNode> list)
             {
-                var list = levelValues[i][idx] as List<UhdmNode>;
-                if (list is null)
-                {
-                    list = [];
-                    levelValues[i][idx] = list;
-                }
-                list.Add(target);
-                return this;
+                list = [];
+                s.Ref = list;
+                s.Scalar = 0;
+                s.Tag = UhdmSlot.ListTag;
             }
+            list.Add(target);
+            return this;
         }
         throw new ArgumentException($"UHDM class '{ClassName}' has no list reference field '{fieldName}'.", nameof(fieldName));
     }
@@ -234,7 +272,7 @@ public sealed class UhdmNode
     {
         if (ObjectType == UhdmObjectType.ModuleInst && Parent is { ObjectType: UhdmObjectType.ModuleInst })
             return DefName;
-        var names = new List<string>();
+        List<string> names = [with(capacity: 8)];
         UhdmNode? cur = this;
         var visited = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
         bool colon = false;
@@ -262,6 +300,33 @@ public sealed class UhdmNode
 }
 
 /// <summary>
+/// C# 15 extension blocks for ergonomic UHDM node and object type queries.
+/// </summary>
+public static class UhdmExtensions
+{
+    extension(UhdmNode node)
+    {
+        public UhdmNode? this[int vpiRelation] => node.One(vpiRelation);
+
+        public bool IsScope => node.ObjectType is UhdmObjectType.Design or UhdmObjectType.ModuleInst
+            or UhdmObjectType.GenScope or UhdmObjectType.GenScopeArray or UhdmObjectType.Package
+            or UhdmObjectType.Begin or UhdmObjectType.NamedBegin or UhdmObjectType.Function or UhdmObjectType.Task;
+
+        public bool IsSignal => node.ObjectType is UhdmObjectType.LogicNet or UhdmObjectType.LogicVar
+            or UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.BitVar
+            or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar
+            or UhdmObjectType.ArrayNet or UhdmObjectType.ArrayVar or UhdmObjectType.StructVar
+            or UhdmObjectType.EnumVar;
+    }
+
+    extension(UhdmObjectType type)
+    {
+        public bool IsConcrete => UhdmSchema.TryGetByUhdmType((uint)type) is not null;
+        public string ClassName => UhdmSchema.TryGetByUhdmType((uint)type)?.Name ?? type.ToString();
+    }
+}
+
+/// <summary>
 /// Clean-room .NET 11 UHDM database container with wire-compatible Cap'n Proto .uhdm load/save.
 /// </summary>
 public sealed class UhdmDatabase
@@ -279,11 +344,8 @@ public sealed class UhdmDatabase
     {
         var spec = UhdmSchema.GetByUhdmType(type);
         var node = new UhdmNode(spec, ++nextObjectId);
-        if (!factories.TryGetValue(spec.UhdmType, out var list))
-        {
-            list = [];
-            factories[spec.UhdmType] = list;
-        }
+        ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(factories, spec.UhdmType, out bool exists);
+        if (!exists || list is null) list = [];
         list.Add(node);
         return node;
     }
@@ -311,14 +373,14 @@ public sealed class UhdmDatabase
         var symbols = new string[symbolList.Count];
         for (int i = 0; i < symbolList.Count; i++) symbols[i] = symbolList.ReadText(i);
 
-        var factoryLists = new List<(uint UhdmType, CapnpList CapList)>();
+        List<(uint UhdmType, CapnpList CapList)> factoryLists = [with(capacity: 32)];
         foreach (var spec in UhdmSchema.ConcreteClasses)
         {
             if (spec.RootFactoryPointerSlot < 0) continue;
             var capList = root.ReadList(spec.RootFactoryPointerSlot);
             if (capList.Count == 0) continue;
             factoryLists.Add((spec.UhdmType, capList));
-            var nodes = new List<UhdmNode>(capList.Count);
+            List<UhdmNode> nodes = [with(capacity: capList.Count)];
             for (int i = 0; i < capList.Count; i++) nodes.Add(new UhdmNode(spec, 0));
             db.factories[spec.UhdmType] = nodes;
         }
@@ -335,32 +397,70 @@ public sealed class UhdmDatabase
     private static void PopulateChain(UhdmDatabase db, string[] symbols, UhdmNode node, CapnpStruct topStruct)
     {
         var cur = topStruct;
-        for (int level = 0; level < node.Chain.Length; level++)
+        var chain = node.Spec.Chain;
+        var bases = node.Spec.ChainFieldBases;
+        var slots = node.Slots;
+
+        for (int level = 0; level < chain.Length; level++)
         {
-            var spec = node.Chain[level];
-            var values = node.LevelValues[level];
-            for (int f = 0; f < spec.Fields.Length; f++)
+            var spec = chain[level];
+            int slotBase = bases[level];
+            var fields = spec.Fields;
+            for (int f = 0; f < fields.Length; f++)
             {
-                var field = spec.Fields[f];
+                var field = fields[f];
+                ref var slot = ref slots[slotBase + f];
                 switch (field.Kind)
                 {
-                    case UhdmFieldKind.Symbol: values[f] = ResolveSymbol(symbols, cur.ReadUInt64(field.Offset)); break;
-                    case UhdmFieldKind.Bool:   values[f] = cur.ReadBool(field.Offset); break;
-                    case UhdmFieldKind.Int64:  values[f] = cur.ReadInt64(field.Offset); break;
-                    case UhdmFieldKind.UInt64: values[f] = cur.ReadUInt64(field.Offset); break;
-                    case UhdmFieldKind.UInt32: values[f] = cur.ReadUInt32(field.Offset); break;
-                    case UhdmFieldKind.UInt16: values[f] = cur.ReadUInt16(field.Offset); break;
-                    case UhdmFieldKind.ObjRef: values[f] = ResolveObjIndex(db, cur.ReadStruct(field.Offset)); break;
-                    case UhdmFieldKind.FactoryRef: values[f] = ResolveFactoryIndex(db, field.TargetUhdmType, cur.ReadUInt64(field.Offset)); break;
+                    case UhdmFieldKind.Symbol:
+                    {
+                        string s = ResolveSymbol(symbols, cur.ReadUInt64(field.Offset));
+                        if (s.Length > 0) { slot.Ref = s; slot.Tag = UhdmSlot.StringTag; }
+                        break;
+                    }
+                    case UhdmFieldKind.Bool:
+                        slot.Scalar = cur.ReadBool(field.Offset) ? 1L : 0L;
+                        slot.Tag = UhdmSlot.BoolTag;
+                        break;
+                    case UhdmFieldKind.Int64:
+                        slot.Scalar = cur.ReadInt64(field.Offset);
+                        slot.Tag = UhdmSlot.Int64Tag;
+                        break;
+                    case UhdmFieldKind.UInt64:
+                        slot.Scalar = unchecked((long)cur.ReadUInt64(field.Offset));
+                        slot.Tag = UhdmSlot.UInt64Tag;
+                        break;
+                    case UhdmFieldKind.UInt32:
+                        slot.Scalar = cur.ReadUInt32(field.Offset);
+                        slot.Tag = UhdmSlot.UInt32Tag;
+                        break;
+                    case UhdmFieldKind.UInt16:
+                        slot.Scalar = cur.ReadUInt16(field.Offset);
+                        slot.Tag = UhdmSlot.UInt16Tag;
+                        break;
+                    case UhdmFieldKind.ObjRef:
+                        if (ResolveObjIndex(db, cur.ReadStruct(field.Offset)) is { } objTarget)
+                        {
+                            slot.Ref = objTarget;
+                            slot.Tag = UhdmSlot.NodeTag;
+                        }
+                        break;
+                    case UhdmFieldKind.FactoryRef:
+                        if (ResolveFactoryIndex(db, field.TargetUhdmType, cur.ReadUInt64(field.Offset)) is { } facTarget)
+                        {
+                            slot.Ref = facTarget;
+                            slot.Tag = UhdmSlot.NodeTag;
+                        }
+                        break;
                     case UhdmFieldKind.ObjList:
                     {
                         var list = cur.ReadList(field.Offset);
                         if (list.Count > 0)
                         {
-                            var result = new List<UhdmNode>(list.Count);
+                            List<UhdmNode> result = [with(capacity: list.Count)];
                             for (int k = 0; k < list.Count; k++)
                                 if (ResolveObjIndex(db, list.ReadStruct(k)) is { } target) result.Add(target);
-                            values[f] = result;
+                            if (result.Count > 0) { slot.Ref = result; slot.Tag = UhdmSlot.ListTag; }
                         }
                         break;
                     }
@@ -369,10 +469,10 @@ public sealed class UhdmDatabase
                         var list = cur.ReadList(field.Offset);
                         if (list.Count > 0)
                         {
-                            var result = new List<UhdmNode>(list.Count);
+                            List<UhdmNode> result = [with(capacity: list.Count)];
                             for (int k = 0; k < list.Count; k++)
                                 if (ResolveFactoryIndex(db, field.TargetUhdmType, list.ReadUInt64(k)) is { } target) result.Add(target);
-                            values[f] = result;
+                            if (result.Count > 0) { slot.Ref = result; slot.Tag = UhdmSlot.ListTag; }
                         }
                         break;
                     }
@@ -426,26 +526,43 @@ public sealed class UhdmDatabase
 
     public byte[] ToPackedBytes()
     {
-        var symbolMap = new Dictionary<string, ulong>(StringComparer.Ordinal) { [BadSymbol] = 0 };
-        var symbolList = new List<string> { BadSymbol };
+        var symbolMap = new Dictionary<string, ulong>(256, StringComparer.Ordinal) { [BadSymbol] = 0 };
+        List<string> symbolList = [with(capacity: 256), BadSymbol];
         ulong Intern(string? value)
         {
             if (string.IsNullOrEmpty(value) || value == BadSymbol) return 0UL;
-            if (symbolMap.TryGetValue(value, out ulong id)) return id;
+            ref ulong id = ref CollectionsMarshal.GetValueRefOrAddDefault(symbolMap, value, out bool exists);
+            if (exists) return id;
             id = (ulong)symbolList.Count;
             symbolList.Add(value);
-            symbolMap[value] = id;
             return id;
         }
 
-        var nodeIndex = new Dictionary<UhdmNode, ulong>(ReferenceEqualityComparer.Instance);
+        int totalNodes = 0;
+        foreach (var (_, list) in factories) totalNodes += list.Count;
+        var nodeIndex = new Dictionary<UhdmNode, ulong>(totalNodes, ReferenceEqualityComparer.Instance);
         foreach (var (_, list) in factories)
             for (int i = 0; i < list.Count; i++) nodeIndex[list[i]] = (ulong)(i + 1);
 
-        var writer = new CapnpMessageWriter();
+        var writer = new CapnpMessageWriter(Math.Max(totalNodes * 12, 1024));
         int rootStart = writer.AllocateStruct(0, UhdmSchema.RootDataWords, UhdmSchema.RootPointerCount);
         writer.SetUInt32(rootStart, 0, Version);
         writer.SetUInt32(rootStart, 4, (uint)nextObjectId);
+
+        // Root slot 0: designs (List(ObjIndexType)) for full cross-implementation UHDM compatibility
+        if (factories.TryGetValue((uint)UhdmObjectType.Design, out var designList) && designList.Count > 0)
+        {
+            int dPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootDesignsPointerSlot;
+            int dElemStart = writer.AllocateCompositeStructList(dPtrWord, designList.Count,
+                UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
+            for (int i = 0; i < designList.Count; i++)
+            {
+                var d = designList[i];
+                int w = dElemStart + i * UhdmSchema.ObjIndexDataWords;
+                writer.SetUInt64(w, UhdmSchema.ObjIndexByteOffset, (ulong)(i + 1));
+                writer.SetUInt32(w, UhdmSchema.ObjTypeByteOffset, d.Spec.UhdmType);
+            }
+        }
 
         foreach (var spec in UhdmSchema.ConcreteClasses)
         {
@@ -470,30 +587,47 @@ public sealed class UhdmDatabase
         Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex)
     {
         int curStart = structStartWord;
-        for (int level = 0; level < node.Chain.Length; level++)
-        {
-            var spec = node.Chain[level];
-            var values = node.LevelValues[level];
-            int ptrBase = curStart + spec.DataWords;
+        var chain = node.Spec.Chain;
+        var bases = node.Spec.ChainFieldBases;
+        var slots = node.Slots;
+        Span<ulong> stackIndices = stackalloc ulong[64];
 
-            for (int f = 0; f < spec.Fields.Length; f++)
+        for (int level = 0; level < chain.Length; level++)
+        {
+            var spec = chain[level];
+            int slotBase = bases[level];
+            int ptrBase = curStart + spec.DataWords;
+            var fields = spec.Fields;
+
+            for (int f = 0; f < fields.Length; f++)
             {
-                var field = spec.Fields[f];
-                object? val = values[f];
-                if (val is null) continue;
+                ref readonly var slot = ref slots[slotBase + f];
+                if (!slot.HasValue) continue;
+                var field = fields[f];
 
                 switch (field.Kind)
                 {
-                    case UhdmFieldKind.Symbol: writer.SetUInt64(curStart, field.Offset, intern((string)val)); break;
-                    case UhdmFieldKind.Bool:   writer.SetBool(curStart, field.Offset, (bool)val); break;
-                    case UhdmFieldKind.Int64:  writer.SetInt64(curStart, field.Offset, (long)val); break;
-                    case UhdmFieldKind.UInt64: writer.SetUInt64(curStart, field.Offset, (ulong)val); break;
-                    case UhdmFieldKind.UInt32: writer.SetUInt32(curStart, field.Offset, (uint)val); break;
-                    case UhdmFieldKind.UInt16: writer.SetUInt16(curStart, field.Offset, (ushort)val); break;
+                    case UhdmFieldKind.Symbol:
+                        if (slot.Ref is string s) writer.SetUInt64(curStart, field.Offset, intern(s));
+                        break;
+                    case UhdmFieldKind.Bool:
+                        writer.SetBool(curStart, field.Offset, slot.Scalar != 0);
+                        break;
+                    case UhdmFieldKind.Int64:
+                        writer.SetInt64(curStart, field.Offset, slot.Scalar);
+                        break;
+                    case UhdmFieldKind.UInt64:
+                        writer.SetUInt64(curStart, field.Offset, unchecked((ulong)slot.Scalar));
+                        break;
+                    case UhdmFieldKind.UInt32:
+                        writer.SetUInt32(curStart, field.Offset, unchecked((uint)slot.Scalar));
+                        break;
+                    case UhdmFieldKind.UInt16:
+                        writer.SetUInt16(curStart, field.Offset, unchecked((ushort)slot.Scalar));
+                        break;
                     case UhdmFieldKind.ObjRef:
                     {
-                        var target = (UhdmNode)val;
-                        if (nodeIndex.TryGetValue(target, out ulong idx))
+                        if (slot.Ref is UhdmNode target && nodeIndex.TryGetValue(target, out ulong idx))
                         {
                             int objIdxWord = writer.AllocateStruct(ptrBase + field.Offset, UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
                             writer.SetUInt64(objIdxWord, UhdmSchema.ObjIndexByteOffset, idx);
@@ -503,14 +637,13 @@ public sealed class UhdmDatabase
                     }
                     case UhdmFieldKind.FactoryRef:
                     {
-                        var target = (UhdmNode)val;
-                        if (nodeIndex.TryGetValue(target, out ulong idx)) writer.SetUInt64(curStart, field.Offset, idx);
+                        if (slot.Ref is UhdmNode target && nodeIndex.TryGetValue(target, out ulong idx))
+                            writer.SetUInt64(curStart, field.Offset, idx);
                         break;
                     }
                     case UhdmFieldKind.ObjList:
                     {
-                        var items = (List<UhdmNode>)val;
-                        if (items.Count > 0)
+                        if (slot.Ref is List<UhdmNode> items && items.Count > 0)
                         {
                             int elemStart = writer.AllocateCompositeStructList(ptrBase + field.Offset, items.Count, UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
                             for (int k = 0; k < items.Count; k++)
@@ -528,10 +661,11 @@ public sealed class UhdmDatabase
                     }
                     case UhdmFieldKind.FactoryList:
                     {
-                        var items = (List<UhdmNode>)val;
-                        if (items.Count > 0)
+                        if (slot.Ref is List<UhdmNode> items && items.Count > 0)
                         {
-                            var raw = new ulong[items.Count];
+                            Span<ulong> raw = items.Count <= stackIndices.Length
+                                ? stackIndices.Slice(0, items.Count)
+                                : new ulong[items.Count];
                             for (int k = 0; k < items.Count; k++)
                                 raw[k] = nodeIndex.TryGetValue(items[k], out ulong idx) ? idx : 0UL;
                             writer.AllocateUInt64List(ptrBase + field.Offset, raw);
@@ -541,9 +675,9 @@ public sealed class UhdmDatabase
                 }
             }
 
-            if (level + 1 < node.Chain.Length)
+            if (level + 1 < chain.Length)
             {
-                var nextSpec = node.Chain[level + 1];
+                var nextSpec = chain[level + 1];
                 curStart = writer.AllocateStruct(ptrBase, nextSpec.DataWords, nextSpec.PointerCount);
             }
             else

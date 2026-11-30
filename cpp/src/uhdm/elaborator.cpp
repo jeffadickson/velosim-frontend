@@ -4,6 +4,7 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -60,7 +61,11 @@ struct ConstBits {
     uint64_t small[4] = {0, 0, 0, 0};
     std::vector<uint64_t> big;
 
-    static uint32_t num_words(uint32_t w) noexcept { return w == 0 ? 0 : (w + 63) / 64; }
+    static constexpr uint32_t num_words(uint32_t w) noexcept { return w == 0 ? 0 : (w + 63) / 64; }
+    static constexpr uint64_t top_mask(uint32_t w) noexcept {
+        uint32_t rem = w & 63u;
+        return rem == 0 ? ~uint64_t{0} : ((uint64_t{1} << rem) - 1);
+    }
 
     uint64_t* wdata() noexcept { return nw <= 4 ? small : big.data(); }
     const uint64_t* wdata() const noexcept { return nw <= 4 ? small : big.data(); }
@@ -105,7 +110,8 @@ struct ConstBits {
         ConstBits r;
         r.width = w;
         r.is_signed = s;
-        r.alloc_words(num_words(w), 0);
+        r.nw = num_words(w);
+        if (r.nw > 4) r.big.assign(r.nw, 0);
         return r;
     }
 
@@ -119,7 +125,15 @@ struct ConstBits {
     }
 
     static ConstBits from_u64(uint64_t v, uint32_t w = 32, bool s = false) {
-        ConstBits r = zero(w, s);
+        ConstBits r;
+        r.width = w;
+        r.is_signed = s;
+        r.nw = num_words(w);
+        if (r.nw == 1) {
+            r.small[0] = v & top_mask(w);
+            return r;
+        }
+        if (r.nw > 4) r.big.assign(r.nw, 0);
         if (r.nw > 0) r.wdata()[0] = v;
         r.mask_top();
         return r;
@@ -129,7 +143,12 @@ struct ConstBits {
         ConstBits r;
         r.width = w;
         r.is_signed = s;
-        r.alloc_words(num_words(w), v < 0 ? ~uint64_t{0} : uint64_t{0});
+        r.nw = num_words(w);
+        if (r.nw == 1) {
+            r.small[0] = static_cast<uint64_t>(v) & top_mask(w);
+            return r;
+        }
+        r.alloc_words(r.nw, v < 0 ? ~uint64_t{0} : uint64_t{0});
         if (r.nw > 0) r.wdata()[0] = static_cast<uint64_t>(v);
         r.mask_top();
         return r;
@@ -137,13 +156,19 @@ struct ConstBits {
 
     bool get_bit(uint32_t idx) const noexcept {
         if (idx >= width) return false;
-        uint32_t wi = idx / 64;
+        if (nw == 1) return ((small[0] >> idx) & 1u) != 0;
+        uint32_t wi = idx >> 6;
         return wi < nw ? (((wdata()[wi] >> (idx & 63u)) & 1u) != 0) : false;
     }
 
     void set_bit(uint32_t idx, bool val) noexcept {
         if (idx >= width) return;
-        uint32_t wi = idx / 64;
+        if (nw == 1) {
+            if (val) small[0] |= (uint64_t{1} << idx);
+            else small[0] &= ~(uint64_t{1} << idx);
+            return;
+        }
+        uint32_t wi = idx >> 6;
         if (wi >= nw) return;
         if (val) wdata()[wi] |= (uint64_t{1} << (idx & 63u));
         else wdata()[wi] &= ~(uint64_t{1} << (idx & 63u));
@@ -152,12 +177,13 @@ struct ConstBits {
     bool sign_bit() const noexcept { return is_signed && width > 0 && get_bit(width - 1); }
 
     bool is_nonzero() const noexcept {
+        if (nw == 1) return small[0] != 0;
         const uint64_t* d = wdata();
         for (uint32_t i = 0; i < nw; ++i) if (d[i] != 0) return true;
         return false;
     }
 
-    uint64_t to_u64() const noexcept { return nw == 0 ? 0 : wdata()[0]; }
+    uint64_t to_u64() const noexcept { return nw == 0 ? 0 : (nw <= 4 ? small[0] : big[0]); }
 
     int64_t to_i64() const noexcept {
         uint64_t lo = to_u64();
@@ -167,12 +193,24 @@ struct ConstBits {
         return static_cast<int64_t>(lo);
     }
 
+    uint64_t to_extended_u64() const noexcept {
+        uint64_t lo = to_u64();
+        if (is_signed && width > 0 && width < 64 && ((lo >> (width - 1)) & 1u)) {
+            lo |= (~uint64_t{0} << width);
+        }
+        return lo;
+    }
+
     ConstBits resize(uint32_t new_w, bool new_signed = false) const {
         if (new_w == width && new_signed == is_signed) return *this;
+        uint32_t need = num_words(new_w);
+        if (need == 1 && nw == 1) {
+            uint64_t v = to_extended_u64();
+            return from_u64(v, new_w, new_signed);
+        }
         ConstBits r;
         r.width = new_w;
         r.is_signed = new_signed;
-        uint32_t need = num_words(new_w);
         bool neg = sign_bit();
         r.alloc_words(need, neg ? ~uint64_t{0} : uint64_t{0});
         const uint64_t* src = wdata();
@@ -191,6 +229,10 @@ struct ConstBits {
     ConstBits slice(uint32_t hi, uint32_t lo) const {
         if (hi < lo) return zero(0, false);
         uint32_t sw = hi - lo + 1;
+        if (nw == 1 && sw <= 64) {
+            uint64_t v = lo < 64 ? (small[0] >> lo) : 0;
+            return from_u64(v, sw, false);
+        }
         ConstBits r = zero(sw, false);
         for (uint32_t i = 0; i < sw; ++i) {
             if (get_bit(lo + i)) r.set_bit(i, true);
@@ -208,8 +250,10 @@ struct ConstBits {
     }
 
     static ConstBits concat(const std::vector<ConstBits>& parts) {
-        uint32_t total = 0;
-        for (const auto& p : parts) total += p.width;
+        uint64_t total64 = 0;
+        for (const auto& p : parts) total64 += p.width;
+        if (total64 > 65536) return zero(0, false);
+        uint32_t total = static_cast<uint32_t>(total64);
         ConstBits r = zero(total, false);
         uint32_t pos = 0;
         for (size_t i = parts.size(); i-- > 0;) {
@@ -224,8 +268,9 @@ struct ConstBits {
 
     static ConstBits replicate(uint32_t count, const ConstBits& item) {
         if (count == 0 || item.width == 0) return zero(0, false);
-        uint32_t total = count * item.width;
-        if (total > 65536) return zero(0, false);
+        uint64_t total64 = static_cast<uint64_t>(count) * item.width;
+        if (total64 > 65536) return zero(0, false);
+        uint32_t total = static_cast<uint32_t>(total64);
         ConstBits r = zero(total, false);
         for (uint32_t c = 0; c < count; ++c) {
             uint32_t base = c * item.width;
@@ -237,6 +282,7 @@ struct ConstBits {
     }
 
     ConstBits bit_not() const {
+        if (nw == 1) return from_u64(~small[0], width, is_signed);
         ConstBits r = *this;
         uint64_t* d = r.wdata();
         for (uint32_t i = 0; i < r.nw; ++i) d[i] = ~d[i];
@@ -247,6 +293,9 @@ struct ConstBits {
     static ConstBits bit_and(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() & b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
@@ -258,6 +307,9 @@ struct ConstBits {
     static ConstBits bit_or(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() | b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
@@ -269,6 +321,9 @@ struct ConstBits {
     static ConstBits bit_xor(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() ^ b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
@@ -278,6 +333,10 @@ struct ConstBits {
     }
 
     ConstBits shl(uint64_t sh) const {
+        if (nw == 1) {
+            if (sh >= width) return zero(width, is_signed);
+            return from_u64(small[0] << sh, width, is_signed);
+        }
         ConstBits r = zero(width, is_signed);
         if (sh >= width) return r;
         const uint64_t* src = wdata();
@@ -295,6 +354,12 @@ struct ConstBits {
 
     ConstBits shr(uint64_t sh, bool arith = false) const {
         bool fill = arith && sign_bit();
+        if (nw == 1) {
+            if (sh >= width) return fill ? ones(width, is_signed) : zero(width, is_signed);
+            uint64_t v = small[0] >> sh;
+            if (fill) v |= (~uint64_t{0} << (width - static_cast<uint32_t>(sh)));
+            return from_u64(v, width, is_signed);
+        }
         ConstBits r = fill ? ones(width, is_signed) : zero(width, is_signed);
         if (sh >= width) return r;
         const uint64_t* src = wdata();
@@ -320,6 +385,9 @@ struct ConstBits {
     static ConstBits add(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() + b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
@@ -341,6 +409,9 @@ struct ConstBits {
     static ConstBits sub(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() - b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
@@ -359,15 +430,30 @@ struct ConstBits {
         return aa;
     }
 
-    ConstBits neg() const { return sub(zero(width, is_signed), *this); }
+    ConstBits neg() const {
+        if (nw == 1) return from_u64(uint64_t{0} - small[0], width, is_signed);
+        return sub(zero(width, is_signed), *this);
+    }
 
     static ConstBits mul(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            return from_u64(a.to_extended_u64() * b.to_extended_u64(), w, s);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         if (aa.nw == 1) return from_u64(aa.wdata()[0] * bb.wdata()[0], w, s);
         size_t nw32 = static_cast<size_t>(aa.nw) * 2;
-        std::vector<uint32_t> al(nw32, 0), bl(nw32, 0), rl(nw32, 0);
+        uint32_t al_stk[16], bl_stk[16], rl_stk[16];
+        std::vector<uint32_t> al_vec, bl_vec, rl_vec;
+        uint32_t *al, *bl, *rl;
+        if (nw32 <= 16) {
+            al = al_stk; bl = bl_stk; rl = rl_stk;
+            for (size_t i = 0; i < nw32; ++i) rl[i] = 0;
+        } else {
+            al_vec.resize(nw32); bl_vec.resize(nw32); rl_vec.assign(nw32, 0);
+            al = al_vec.data(); bl = bl_vec.data(); rl = rl_vec.data();
+        }
         const uint64_t* ad = aa.wdata();
         const uint64_t* bd = bb.wdata();
         for (uint32_t i = 0; i < aa.nw; ++i) {
@@ -396,6 +482,18 @@ struct ConstBits {
     static int cmp(const ConstBits& a, const ConstBits& b) {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
+        if (w <= 64 && a.nw == 1 && b.nw == 1) {
+            uint64_t mask = top_mask(w);
+            uint64_t av = a.to_extended_u64() & mask;
+            uint64_t bv = b.to_extended_u64() & mask;
+            if (s && w > 0) {
+                uint64_t sign_bit_mask = uint64_t{1} << (w - 1);
+                bool sa = (av & sign_bit_mask) != 0;
+                bool sb = (bv & sign_bit_mask) != 0;
+                if (sa != sb) return sa ? -1 : 1;
+            }
+            return av < bv ? -1 : (av > bv ? 1 : 0);
+        }
         ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
         if (s && w > 0) {
             bool sa = aa.get_bit(w - 1), sb = bb.get_bit(w - 1);
@@ -410,6 +508,7 @@ struct ConstBits {
     }
 
     uint32_t popcount() const noexcept {
+        if (nw == 1) return static_cast<uint32_t>(std::popcount(small[0]));
         uint32_t cnt = 0;
         const uint64_t* d = wdata();
         for (uint32_t i = 0; i < nw; ++i) cnt += static_cast<uint32_t>(std::popcount(d[i]));
@@ -421,12 +520,27 @@ struct ConstBits {
         static constexpr char kHex[] = "0123456789abcdef";
         const uint64_t* d = wdata();
         uint32_t n_nibbles = (width + 3) / 4;
+        if (n_nibbles <= 64) {
+            char buf[64];
+            size_t len = 0;
+            bool started = false;
+            for (uint32_t ni = n_nibbles; ni-- > 0;) {
+                uint32_t bit = ni * 4;
+                uint32_t wi = bit >> 6;
+                uint32_t nib = wi < nw ? static_cast<uint32_t>((d[wi] >> (bit & 63u)) & 0xFu) : 0u;
+                if (nib != 0 || started || ni == 0) {
+                    buf[len++] = kHex[nib];
+                    started = true;
+                }
+            }
+            return std::string(buf, len);
+        }
         std::string out;
         out.reserve(n_nibbles);
         bool started = false;
         for (uint32_t ni = n_nibbles; ni-- > 0;) {
             uint32_t bit = ni * 4;
-            uint32_t wi = bit / 64;
+            uint32_t wi = bit >> 6;
             uint32_t nib = wi < nw ? static_cast<uint32_t>((d[wi] >> (bit & 63u)) & 0xFu) : 0u;
             if (nib != 0 || started || ni == 0) {
                 out.push_back(kHex[nib]);
@@ -443,7 +557,7 @@ struct LocalConstArray {
     std::vector<ArrayDimInfo::Dim> dims;
     std::vector<ConstBits> elems;
 
-    std::optional<size_t> linear_index(const std::vector<int64_t>& idxs) const {
+    std::optional<size_t> linear_index(std::span<const int64_t> idxs) const noexcept {
         if (idxs.size() != dims.size()) return std::nullopt;
         int64_t flat = 0;
         for (size_t i = 0; i < dims.size(); ++i) {
@@ -875,12 +989,9 @@ private:
     // Constant expression evaluator
     // ------------------------------------------------------------------------
 
-    static int64_t eval_clog2(int64_t v) {
+    static int64_t eval_clog2(int64_t v) noexcept {
         if (v <= 1) return 0;
-        uint64_t x = static_cast<uint64_t>(v - 1);
-        int64_t r = 0;
-        while (x > 0) { x >>= 1; ++r; }
-        return r;
+        return static_cast<int64_t>(std::bit_width(static_cast<uint64_t>(v - 1)));
     }
 
     static const ExpressionSyntax* unwrap_prop_expr(const PropertyExprSyntax* p) noexcept {
@@ -891,6 +1002,18 @@ private:
                 return static_cast<const SimpleSequenceExprSyntax*>(seq)->expr;
         }
         return nullptr;
+    }
+
+    static std::optional<int64_t> safe_sdiv(int64_t a, int64_t b) noexcept {
+        if (b == 0) return std::nullopt;
+        if (a == std::numeric_limits<int64_t>::min() && b == -1) return a;
+        return a / b;
+    }
+
+    static std::optional<int64_t> safe_smod(int64_t a, int64_t b) noexcept {
+        if (b == 0) return std::nullopt;
+        if (a == std::numeric_limits<int64_t>::min() && b == -1) return int64_t{0};
+        return a % b;
     }
 
     std::optional<int64_t> eval_const(const ExpressionSyntax* expr, const ScopeContext& scope) {
@@ -940,7 +1063,7 @@ private:
                 return eval_const(static_cast<const PrefixUnaryExpressionSyntax*>(expr)->operand, scope);
             case SyntaxKind::UnaryMinusExpression:
                 if (auto v = eval_const(static_cast<const PrefixUnaryExpressionSyntax*>(expr)->operand, scope))
-                    return -*v;
+                    return static_cast<int64_t>(uint64_t{0} - static_cast<uint64_t>(*v));
                 return std::nullopt;
             case SyntaxKind::UnaryLogicalNotExpression:
                 if (auto v = eval_const(static_cast<const PrefixUnaryExpressionSyntax*>(expr)->operand, scope))
@@ -969,6 +1092,17 @@ private:
                 bool is_eq = (expr->kind == SyntaxKind::EqualityExpression || expr->kind == SyntaxKind::CaseEqualityExpression);
                 return (is_eq ? eq : !eq) ? 1 : 0;
             }
+            case SyntaxKind::LogicalAndExpression:
+            case SyntaxKind::LogicalOrExpression: {
+                const auto* bin = static_cast<const BinaryExpressionSyntax*>(expr);
+                auto l = eval_const(bin->left, scope);
+                if (!l) return std::nullopt;
+                if (expr->kind == SyntaxKind::LogicalAndExpression && *l == 0) return int64_t{0};
+                if (expr->kind == SyntaxKind::LogicalOrExpression && *l != 0) return int64_t{1};
+                auto r = eval_const(bin->right, scope);
+                if (!r) return std::nullopt;
+                return *r != 0 ? int64_t{1} : int64_t{0};
+            }
             case SyntaxKind::AddExpression:
             case SyntaxKind::SubtractExpression:
             case SyntaxKind::MultiplyExpression:
@@ -978,8 +1112,7 @@ private:
             case SyntaxKind::BinaryAndExpression:
             case SyntaxKind::BinaryOrExpression:
             case SyntaxKind::BinaryXorExpression:
-            case SyntaxKind::LogicalAndExpression:
-            case SyntaxKind::LogicalOrExpression:
+            case SyntaxKind::BinaryXnorExpression:
             case SyntaxKind::LessThanExpression:
             case SyntaxKind::LessThanEqualExpression:
             case SyntaxKind::GreaterThanExpression:
@@ -993,19 +1126,18 @@ private:
                 auto r = eval_const(bin->right, scope);
                 if (!l || !r) return std::nullopt;
                 switch (expr->kind) {
-                    case SyntaxKind::AddExpression: return *l + *r;
-                    case SyntaxKind::SubtractExpression: return *l - *r;
-                    case SyntaxKind::MultiplyExpression: return *l * *r;
-                    case SyntaxKind::DivideExpression: return *r != 0 ? std::optional<int64_t>(*l / *r) : std::nullopt;
-                    case SyntaxKind::ModExpression: return *r != 0 ? std::optional<int64_t>(*l % *r) : std::nullopt;
+                    case SyntaxKind::AddExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) + static_cast<uint64_t>(*r));
+                    case SyntaxKind::SubtractExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) - static_cast<uint64_t>(*r));
+                    case SyntaxKind::MultiplyExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) * static_cast<uint64_t>(*r));
+                    case SyntaxKind::DivideExpression: return safe_sdiv(*l, *r);
+                    case SyntaxKind::ModExpression: return safe_smod(*l, *r);
                     case SyntaxKind::PowerExpression: {
                         return eval_power(*l, *r);
                     }
                     case SyntaxKind::BinaryAndExpression: return *l & *r;
                     case SyntaxKind::BinaryOrExpression: return *l | *r;
                     case SyntaxKind::BinaryXorExpression: return *l ^ *r;
-                    case SyntaxKind::LogicalAndExpression: return (*l != 0 && *r != 0) ? 1 : 0;
-                    case SyntaxKind::LogicalOrExpression: return (*l != 0 || *r != 0) ? 1 : 0;
+                    case SyntaxKind::BinaryXnorExpression: return ~(*l ^ *r);
                     case SyntaxKind::LessThanExpression: return *l < *r ? 1 : 0;
                     case SyntaxKind::LessThanEqualExpression: return *l <= *r ? 1 : 0;
                     case SyntaxKind::GreaterThanExpression: return *l > *r ? 1 : 0;
@@ -1315,13 +1447,23 @@ private:
 
     std::pair<uint32_t, bool> resolve_type_width_const(const DataTypeSyntax* dt, const ScopeContext& scope) {
         if (!dt) return {1u, false};
+        auto resolve_signing = [](const IntegerTypeSyntax* ivt, bool default_signed) -> bool {
+            if (ivt->signing.kind == TokenKind::SignedKeyword) return true;
+            if (ivt->signing.kind == TokenKind::UnsignedKeyword) return false;
+            return default_signed;
+        };
         switch (dt->kind) {
             case SyntaxKind::IntegerType:
-            case SyntaxKind::IntType: return {32u, true};
-            case SyntaxKind::ByteType: return {8u, true};
-            case SyntaxKind::ShortIntType: return {16u, true};
-            case SyntaxKind::LongIntType: return {64u, true};
-            case SyntaxKind::TimeType: return {64u, false};
+            case SyntaxKind::IntType:
+                return {32u, resolve_signing(static_cast<const IntegerTypeSyntax*>(dt), true)};
+            case SyntaxKind::ByteType:
+                return {8u, resolve_signing(static_cast<const IntegerTypeSyntax*>(dt), true)};
+            case SyntaxKind::ShortIntType:
+                return {16u, resolve_signing(static_cast<const IntegerTypeSyntax*>(dt), true)};
+            case SyntaxKind::LongIntType:
+                return {64u, resolve_signing(static_cast<const IntegerTypeSyntax*>(dt), true)};
+            case SyntaxKind::TimeType:
+                return {64u, resolve_signing(static_cast<const IntegerTypeSyntax*>(dt), false)};
             case SyntaxKind::LogicType:
             case SyntaxKind::RegType:
             case SyntaxKind::BitType: {
@@ -1369,6 +1511,9 @@ private:
                 return eval_const_bits(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope, frame, depth + 1);
             case SyntaxKind::IntegerLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+                if (auto iv = lit->literal.int_value())
+                    if (auto u = iv->as_u64())
+                        return ConstBits::from_i64(static_cast<int64_t>(*u), 32, true);
                 if (auto v = parse_int_text(lit->literal.raw_text))
                     return ConstBits::from_i64(*v, 32, true);
                 return std::nullopt;
@@ -1397,21 +1542,37 @@ private:
             }
             case SyntaxKind::IdentifierSelectName:
             case SyntaxKind::ElementSelectExpression: {
-                std::vector<const ElementSelectSyntax*> sels;
+                const ElementSelectSyntax* sel_stk[8];
+                std::vector<const ElementSelectSyntax*> sel_vec;
+                const ElementSelectSyntax** sels = sel_stk;
+                size_t sel_count = 0;
+                auto push_sel = [&](const ElementSelectSyntax* s) {
+                    if (sel_vec.empty()) {
+                        if (sel_count < 8) {
+                            sel_stk[sel_count++] = s;
+                            return;
+                        }
+                        sel_vec.assign(sel_stk, sel_stk + sel_count);
+                    }
+                    sel_vec.push_back(s);
+                    sels = sel_vec.data();
+                    sel_count = sel_vec.size();
+                };
+
                 std::string bname;
                 const ExpressionSyntax* cur = expr;
                 if (expr->kind == SyntaxKind::IdentifierSelectName) {
                     const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(expr);
                     bname = std::string(isn->identifier.value_text());
-                    for (const auto* s : isn->selectors) sels.push_back(s);
+                    for (const auto* s : isn->selectors) push_sel(s);
                     cur = nullptr;
                 } else {
                     while (cur && cur->kind == SyntaxKind::ElementSelectExpression) {
                         const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(cur);
-                        sels.push_back(ese->select);
+                        push_sel(ese->select);
                         cur = ese->left;
                     }
-                    std::reverse(sels.begin(), sels.end());
+                    std::reverse(sels, sels + sel_count);
                     if (cur && cur->kind == SyntaxKind::IdentifierName) {
                         bname = std::string(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
                     }
@@ -1422,17 +1583,22 @@ private:
                     if (auto ait = frame->arrays.find(bname); ait != frame->arrays.end()) {
                         const auto& arr = ait->second;
                         size_t nd = arr.dims.size();
-                        if (sels.size() < nd) return std::nullopt;
-                        std::vector<int64_t> idxs;
-                        idxs.reserve(nd);
+                        if (sel_count < nd) return std::nullopt;
+                        int64_t idx_stk[8];
+                        std::vector<int64_t> idx_vec;
+                        int64_t* idxs = idx_stk;
+                        if (nd > 8) {
+                            idx_vec.resize(nd);
+                            idxs = idx_vec.data();
+                        }
                         for (size_t i = 0; i < nd; ++i) {
                             if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect)
                                 return std::nullopt;
                             auto iv = eval_const_bits(static_cast<const BitSelectSyntax*>(sels[i]->selector)->expr, scope, frame, depth + 1);
                             if (!iv) return std::nullopt;
-                            idxs.push_back(iv->to_i64());
+                            idxs[i] = iv->to_i64();
                         }
-                        auto lin = arr.linear_index(idxs);
+                        auto lin = arr.linear_index(std::span<const int64_t>(idxs, nd));
                         if (!lin) return ConstBits::zero(arr.elem_width, arr.is_signed);
                         val = arr.elems[*lin];
                         sel_idx = nd;
@@ -1451,7 +1617,7 @@ private:
                     if (!bv) return std::nullopt;
                     val = std::move(*bv);
                 }
-                for (; sel_idx < sels.size(); ++sel_idx) {
+                for (; sel_idx < sel_count; ++sel_idx) {
                     const auto* s = sels[sel_idx] ? sels[sel_idx]->selector : nullptr;
                     if (!s) return std::nullopt;
                     if (s->kind == SyntaxKind::BitSelect) {
@@ -1604,21 +1770,23 @@ private:
                     case SyntaxKind::SubtractExpression: return ConstBits::sub(*l, *r);
                     case SyntaxKind::MultiplyExpression: return ConstBits::mul(*l, *r);
                     case SyntaxKind::DivideExpression: {
-                        int64_t rv = r->to_i64();
-                        if (rv == 0) return std::nullopt;
                         uint32_t w = std::max(l->width, r->width);
                         bool s = l->is_signed && r->is_signed;
-                        if (s) return ConstBits::from_i64(l->to_i64() / rv, w, true);
+                        if (s) {
+                            auto q = safe_sdiv(l->to_i64(), r->to_i64());
+                            return q ? std::optional<ConstBits>(ConstBits::from_i64(*q, w, true)) : std::nullopt;
+                        }
                         uint64_t urv = r->to_u64();
                         if (urv == 0) return std::nullopt;
                         return ConstBits::from_u64(l->to_u64() / urv, w, false);
                     }
                     case SyntaxKind::ModExpression: {
-                        int64_t rv = r->to_i64();
-                        if (rv == 0) return std::nullopt;
                         uint32_t w = std::max(l->width, r->width);
                         bool s = l->is_signed && r->is_signed;
-                        if (s) return ConstBits::from_i64(l->to_i64() % rv, w, true);
+                        if (s) {
+                            auto rem = safe_smod(l->to_i64(), r->to_i64());
+                            return rem ? std::optional<ConstBits>(ConstBits::from_i64(*rem, w, true)) : std::nullopt;
+                        }
                         uint64_t urv = r->to_u64();
                         if (urv == 0) return std::nullopt;
                         return ConstBits::from_u64(l->to_u64() % urv, w, false);
@@ -1732,32 +1900,60 @@ private:
         return eval_const_func_bits(fdecl, args, *fn_outer, depth + 1);
     }
 
+    static bool is_non_input_port_dir(TokenKind k) noexcept {
+        return k == TokenKind::OutputKeyword || k == TokenKind::InOutKeyword || k == TokenKind::RefKeyword;
+    }
+
+    static bool is_empty_implicit_type(const DataTypeSyntax* dt) noexcept {
+        if (!dt) return true;
+        if (dt->kind != SyntaxKind::ImplicitType) return false;
+        const auto* imp = static_cast<const ImplicitTypeSyntax*>(dt);
+        return imp->signing.is_empty() && imp->dimensions.empty();
+    }
+
     std::optional<ConstBits> eval_const_func_bits(const FunctionDeclarationSyntax* fd,
                                                   const std::vector<ConstBits>& args,
                                                   const ScopeContext& outer_scope,
                                                   int depth) {
         if (!fd || !fd->prototype || depth > 16) return std::nullopt;
         std::string fname = extract_name_text(fd->prototype->name);
-        ScopeContext fscope;
-        fscope.parent = const_cast<ScopeContext*>(&outer_scope);
+        std::optional<ScopeContext> local_scope;
+        auto active_scope = [&]() -> const ScopeContext& {
+            return local_scope ? *local_scope : outer_scope;
+        };
+        auto ensure_local_scope = [&]() -> ScopeContext& {
+            if (!local_scope) {
+                local_scope.emplace();
+                local_scope->parent = const_cast<ScopeContext*>(&outer_scope);
+            }
+            return *local_scope;
+        };
         ConstEvalFrame frame;
 
-        auto [ret_w, ret_s] = resolve_type_width_const(fd->prototype->returnType, fscope);
+        auto [ret_w, ret_s] = resolve_type_width_const(fd->prototype->returnType, active_scope());
         frame.vars[fname] = ConstBits::zero(ret_w, ret_s);
 
         size_t arg_idx = 0;
         if (fd->prototype->portList) {
+            const DataTypeSyntax* prev_type = nullptr;
             for (const auto* fp_base : fd->prototype->portList->ports) {
                 if (fp_base->kind == SyntaxKind::FunctionPort) {
                     const auto* fp = static_cast<const FunctionPortSyntax*>(fp_base);
+                    if (is_non_input_port_dir(fp->direction.kind)) return std::nullopt;
+                    const DataTypeSyntax* eff_type = fp->dataType;
+                    if (is_empty_implicit_type(eff_type) && fp->direction.is_empty() && prev_type != nullptr) {
+                        eff_type = prev_type;
+                    } else if (eff_type && !is_empty_implicit_type(eff_type)) {
+                        prev_type = eff_type;
+                    }
                     if (fp->declarator) {
                         std::string pname(fp->declarator->name.value_text());
-                        auto [pw, ps] = resolve_type_width_const(fp->dataType, fscope);
+                        auto [pw, ps] = resolve_type_width_const(eff_type, active_scope());
                         ConstBits val = ConstBits::zero(pw, ps);
                         if (arg_idx < args.size()) {
                             val = args[arg_idx].resize(pw, ps);
                         } else if (fp->declarator->initializer && fp->declarator->initializer->expr) {
-                            if (auto dv = eval_const_bits(fp->declarator->initializer->expr, fscope, &frame, depth + 1))
+                            if (auto dv = eval_const_bits(fp->declarator->initializer->expr, active_scope(), &frame, depth + 1))
                                 val = dv->resize(pw, ps);
                         }
                         frame.vars[pname] = std::move(val);
@@ -1778,12 +1974,22 @@ private:
                 case SyntaxKind::SubtractAssignmentExpression: return ConstBits::sub(lv, rv);
                 case SyntaxKind::MultiplyAssignmentExpression: return ConstBits::mul(lv, rv);
                 case SyntaxKind::DivideAssignmentExpression: {
-                    int64_t d = rv.to_i64();
-                    return d != 0 ? ConstBits::from_i64(lv.to_i64() / d, lv.width, lv.is_signed) : ConstBits::zero(lv.width, lv.is_signed);
+                    if (lv.is_signed && rv.is_signed) {
+                        auto q = safe_sdiv(lv.to_i64(), rv.to_i64());
+                        return q ? ConstBits::from_i64(*q, lv.width, true) : ConstBits::zero(lv.width, true);
+                    }
+                    uint64_t ud = rv.to_u64();
+                    return ud != 0 ? ConstBits::from_u64(lv.to_u64() / ud, lv.width, lv.is_signed)
+                                   : ConstBits::zero(lv.width, lv.is_signed);
                 }
                 case SyntaxKind::ModAssignmentExpression: {
-                    int64_t d = rv.to_i64();
-                    return d != 0 ? ConstBits::from_i64(lv.to_i64() % d, lv.width, lv.is_signed) : ConstBits::zero(lv.width, lv.is_signed);
+                    if (lv.is_signed && rv.is_signed) {
+                        auto r = safe_smod(lv.to_i64(), rv.to_i64());
+                        return r ? ConstBits::from_i64(*r, lv.width, true) : ConstBits::zero(lv.width, true);
+                    }
+                    uint64_t ud = rv.to_u64();
+                    return ud != 0 ? ConstBits::from_u64(lv.to_u64() % ud, lv.width, lv.is_signed)
+                                   : ConstBits::zero(lv.width, lv.is_signed);
                 }
                 case SyntaxKind::AndAssignmentExpression: return ConstBits::bit_and(lv, rv);
                 case SyntaxKind::OrAssignmentExpression: return ConstBits::bit_or(lv, rv);
@@ -1816,7 +2022,7 @@ private:
             }
             if (e->kind == SyntaxKind::AssignmentExpression || compound_assign_op(e->kind) != 0) {
                 const auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
-                auto rv = eval_const_bits(bin->right, fscope, &frame, depth + 1);
+                auto rv = eval_const_bits(bin->right, active_scope(), &frame, depth + 1);
                 if (!rv) return false;
                 if (!bin->left) return false;
                 if (bin->left->kind == SyntaxKind::IdentifierName) {
@@ -1833,20 +2039,36 @@ private:
                 }
                 if (bin->left->kind == SyntaxKind::IdentifierSelectName ||
                     bin->left->kind == SyntaxKind::ElementSelectExpression) {
-                    std::vector<const ElementSelectSyntax*> sels;
+                    const ElementSelectSyntax* sel_stk[8];
+                    std::vector<const ElementSelectSyntax*> sel_vec;
+                    const ElementSelectSyntax** sels = sel_stk;
+                    size_t sel_count = 0;
+                    auto push_sel = [&](const ElementSelectSyntax* s) {
+                        if (sel_vec.empty()) {
+                            if (sel_count < 8) {
+                                sel_stk[sel_count++] = s;
+                                return;
+                            }
+                            sel_vec.assign(sel_stk, sel_stk + sel_count);
+                        }
+                        sel_vec.push_back(s);
+                        sels = sel_vec.data();
+                        sel_count = sel_vec.size();
+                    };
+
                     std::string bname;
                     if (bin->left->kind == SyntaxKind::IdentifierSelectName) {
                         const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(bin->left);
                         bname = std::string(isn->identifier.value_text());
-                        for (const auto* s : isn->selectors) sels.push_back(s);
+                        for (const auto* s : isn->selectors) push_sel(s);
                     } else {
                         const ExpressionSyntax* cur = bin->left;
                         while (cur && cur->kind == SyntaxKind::ElementSelectExpression) {
                             const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(cur);
-                            sels.push_back(ese->select);
+                            push_sel(ese->select);
                             cur = ese->left;
                         }
-                        std::reverse(sels.begin(), sels.end());
+                        std::reverse(sels, sels + sel_count);
                         if (!cur || cur->kind != SyntaxKind::IdentifierName) return false;
                         bname = std::string(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
                     }
@@ -1855,17 +2077,22 @@ private:
                     if (auto ait = frame.arrays.find(bname); ait != frame.arrays.end()) {
                         auto& arr = ait->second;
                         size_t nd = arr.dims.size();
-                        if (sels.size() < nd) return false;
-                        std::vector<int64_t> idxs;
-                        idxs.reserve(nd);
+                        if (sel_count < nd) return false;
+                        int64_t idx_stk[8];
+                        std::vector<int64_t> idx_vec;
+                        int64_t* idxs = idx_stk;
+                        if (nd > 8) {
+                            idx_vec.resize(nd);
+                            idxs = idx_vec.data();
+                        }
                         for (size_t i = 0; i < nd; ++i) {
                             if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect)
                                 return false;
-                            auto iv = eval_const_bits(static_cast<const BitSelectSyntax*>(sels[i]->selector)->expr, fscope, &frame, depth + 1);
+                            auto iv = eval_const_bits(static_cast<const BitSelectSyntax*>(sels[i]->selector)->expr, active_scope(), &frame, depth + 1);
                             if (!iv) return false;
-                            idxs.push_back(iv->to_i64());
+                            idxs[i] = iv->to_i64();
                         }
-                        auto lin = arr.linear_index(idxs);
+                        auto lin = arr.linear_index(std::span<const int64_t>(idxs, nd));
                         if (!lin) return true; // OOB write is no-op per IEEE 1800
                         target = &arr.elems[*lin];
                         sel_idx = nd;
@@ -1874,17 +2101,17 @@ private:
                     } else {
                         return false;
                     }
-                    if (sel_idx == sels.size()) {
+                    if (sel_idx == sel_count) {
                         ConstBits nv = (e->kind == SyntaxKind::AssignmentExpression)
                             ? *rv : apply_compound(e->kind, *target, *rv);
                         *target = nv.resize(target->width, target->is_signed);
                         return true;
                     }
-                    if (sel_idx + 1 == sels.size()) {
+                    if (sel_idx + 1 == sel_count) {
                         const auto* s = sels[sel_idx] ? sels[sel_idx]->selector : nullptr;
                         if (!s) return false;
                         if (s->kind == SyntaxKind::BitSelect) {
-                            auto iv = eval_const_bits(static_cast<const BitSelectSyntax*>(s)->expr, fscope, &frame, depth + 1);
+                            auto iv = eval_const_bits(static_cast<const BitSelectSyntax*>(s)->expr, active_scope(), &frame, depth + 1);
                             if (!iv) return false;
                             int64_t idx = iv->to_i64();
                             if (idx >= 0 && static_cast<uint32_t>(idx) < target->width) {
@@ -1898,8 +2125,8 @@ private:
                         }
                         if (s->kind == SyntaxKind::SimpleRangeSelect) {
                             const auto* rs = static_cast<const RangeSelectSyntax*>(s);
-                            auto lv = eval_const_bits(rs->left, fscope, &frame, depth + 1);
-                            auto rrv = eval_const_bits(rs->right, fscope, &frame, depth + 1);
+                            auto lv = eval_const_bits(rs->left, active_scope(), &frame, depth + 1);
+                            auto rrv = eval_const_bits(rs->right, active_scope(), &frame, depth + 1);
                             if (!lv || !rrv) return false;
                             int64_t hi = std::max(lv->to_i64(), rrv->to_i64());
                             int64_t lo = std::min(lv->to_i64(), rrv->to_i64());
@@ -1908,8 +2135,8 @@ private:
                         }
                         if (s->kind == SyntaxKind::AscendingRangeSelect || s->kind == SyntaxKind::DescendingRangeSelect) {
                             const auto* rs = static_cast<const RangeSelectSyntax*>(s);
-                            auto bv = eval_const_bits(rs->left, fscope, &frame, depth + 1);
-                            auto wv = eval_const_bits(rs->right, fscope, &frame, depth + 1);
+                            auto bv = eval_const_bits(rs->left, active_scope(), &frame, depth + 1);
+                            auto wv = eval_const_bits(rs->right, active_scope(), &frame, depth + 1);
                             if (!bv || !wv || wv->to_i64() <= 0) return false;
                             int64_t base = bv->to_i64(), sw = wv->to_i64();
                             int64_t lo = (s->kind == SyntaxKind::AscendingRangeSelect) ? base : (base - sw + 1);
@@ -1943,9 +2170,16 @@ private:
                 case SyntaxKind::PortDeclaration: {
                     const auto* pd = static_cast<const PortDeclarationSyntax*>(item);
                     const DataTypeSyntax* dt = nullptr;
-                    if (pd->header && pd->header->kind == SyntaxKind::VariablePortHeader)
-                        dt = static_cast<const VariablePortHeaderSyntax*>(pd->header)->dataType;
-                    auto [pw, ps] = resolve_type_width_const(dt, fscope);
+                    if (pd->header && pd->header->kind == SyntaxKind::VariablePortHeader) {
+                        const auto* vh = static_cast<const VariablePortHeaderSyntax*>(pd->header);
+                        if (is_non_input_port_dir(vh->direction.kind)) { aborted = true; return ConstFlow::Abort; }
+                        dt = vh->dataType;
+                    } else if (pd->header && pd->header->kind == SyntaxKind::NetPortHeader) {
+                        const auto* nh = static_cast<const NetPortHeaderSyntax*>(pd->header);
+                        if (is_non_input_port_dir(nh->direction.kind)) { aborted = true; return ConstFlow::Abort; }
+                        dt = nh->dataType;
+                    }
+                    auto [pw, ps] = resolve_type_width_const(dt, active_scope());
                     for (const auto* d : pd->declarators) {
                         std::string pname(d->name.value_text());
                         ConstBits val = ConstBits::zero(pw, ps);
@@ -1957,7 +2191,7 @@ private:
                 }
                 case SyntaxKind::DataDeclaration: {
                     const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
-                    auto [vw, vs] = resolve_type_width_const(dd->type, fscope);
+                    auto [vw, vs] = resolve_type_width_const(dd->type, active_scope());
                     for (const auto* d : dd->declarators) {
                         std::string vname(d->name.value_text());
                         if (!d->dimensions.empty()) {
@@ -1966,7 +2200,7 @@ private:
                             arr.is_signed = vs;
                             std::vector<std::pair<int64_t, int64_t>> rngs;
                             for (const auto* dim : d->dimensions) {
-                                if (auto rng = eval_dim_range(dim, fscope)) rngs.push_back(*rng);
+                                if (auto rng = eval_dim_range(dim, active_scope())) rngs.push_back(*rng);
                                 else { aborted = true; return ConstFlow::Abort; }
                             }
                             arr.dims.resize(rngs.size());
@@ -1983,7 +2217,7 @@ private:
                         } else {
                             ConstBits init_v = ConstBits::zero(vw, vs);
                             if (d->initializer && d->initializer->expr) {
-                                if (auto iv = eval_const_bits(d->initializer->expr, fscope, &frame, depth + 1))
+                                if (auto iv = eval_const_bits(d->initializer->expr, active_scope(), &frame, depth + 1))
                                     init_v = iv->resize(vw, vs);
                             }
                             frame.vars[vname] = std::move(init_v);
@@ -1995,14 +2229,15 @@ private:
                     const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(item);
                     if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
                         const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                        auto& ls = ensure_local_scope();
                         for (const auto* d : pd->declarators) {
                             std::string pn(d->name.value_text());
                             if (d->initializer && d->initializer->expr) {
-                                if (auto sv = eval_const_string(d->initializer->expr, fscope)) {
-                                    fscope.string_params[pn] = *sv;
-                                } else if (auto v = eval_const_bits(d->initializer->expr, fscope, &frame, depth + 1)) {
-                                    fscope.params[pn] = v->to_i64();
-                                    fscope.wide_params[pn] = *v;
+                                if (auto sv = eval_const_string(d->initializer->expr, ls)) {
+                                    ls.string_params[pn] = *sv;
+                                } else if (auto v = eval_const_bits(d->initializer->expr, ls, &frame, depth + 1)) {
+                                    ls.params[pn] = v->to_i64();
+                                    ls.wide_params[pn] = *v;
                                 }
                             }
                         }
@@ -2020,7 +2255,7 @@ private:
                 case SyntaxKind::ReturnStatement: {
                     const auto* rs = static_cast<const ReturnStatementSyntax*>(item);
                     if (rs->returnValue) {
-                        auto rv = eval_const_bits(rs->returnValue, fscope, &frame, depth + 1);
+                        auto rv = eval_const_bits(rs->returnValue, active_scope(), &frame, depth + 1);
                         if (!rv) { aborted = true; return ConstFlow::Abort; }
                         ret_val = rv->resize(ret_w, ret_s);
                     } else {
@@ -2040,7 +2275,7 @@ private:
                 case SyntaxKind::ConditionalStatement: {
                     const auto* cs = static_cast<const ConditionalStatementSyntax*>(item);
                     auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr;
-                    auto cv = c0 ? eval_const_bits(c0->expr, fscope, &frame, depth + 1) : std::nullopt;
+                    auto cv = c0 ? eval_const_bits(c0->expr, active_scope(), &frame, depth + 1) : std::nullopt;
                     if (!cv) { aborted = true; return ConstFlow::Abort; }
                     if (cv->is_nonzero()) return self(self, cs->statement);
                     if (cs->elseClause && cs->elseClause->clause) return self(self, cs->elseClause->clause);
@@ -2048,7 +2283,7 @@ private:
                 }
                 case SyntaxKind::CaseStatement: {
                     const auto* cs = static_cast<const CaseStatementSyntax*>(item);
-                    auto sel = eval_const_bits(cs->expr, fscope, &frame, depth + 1);
+                    auto sel = eval_const_bits(cs->expr, active_scope(), &frame, depth + 1);
                     if (!sel) { aborted = true; return ConstFlow::Abort; }
                     const SyntaxNode* def_stmt = nullptr;
                     for (const auto* ci : cs->items) {
@@ -2060,12 +2295,12 @@ private:
                             for (const auto* e : sci->expressions) {
                                 if (e->kind == SyntaxKind::ValueRangeExpression) {
                                     const auto* vre = static_cast<const ValueRangeExpressionSyntax*>(e);
-                                    auto lv = eval_const_bits(vre->left, fscope, &frame, depth + 1);
-                                    auto rv = eval_const_bits(vre->right, fscope, &frame, depth + 1);
+                                    auto lv = eval_const_bits(vre->left, active_scope(), &frame, depth + 1);
+                                    auto rv = eval_const_bits(vre->right, active_scope(), &frame, depth + 1);
                                     if (lv && rv && ConstBits::cmp(*sel, *lv) >= 0 && ConstBits::cmp(*sel, *rv) <= 0) {
                                         hit = true; break;
                                     }
-                                } else if (auto ev = eval_const_bits(e, fscope, &frame, depth + 1)) {
+                                } else if (auto ev = eval_const_bits(e, active_scope(), &frame, depth + 1)) {
                                     if (ConstBits::cmp(*sel, *ev) == 0) { hit = true; break; }
                                 }
                             }
@@ -2080,10 +2315,10 @@ private:
                     for (const auto* init_n : fl->initializers) {
                         if (init_n->kind == SyntaxKind::ForVariableDeclaration) {
                             const auto* fvd = static_cast<const ForVariableDeclarationSyntax*>(init_n);
-                            auto [vw, vs] = resolve_type_width_const(fvd->type, fscope);
+                            auto [vw, vs] = resolve_type_width_const(fvd->type, active_scope());
                             ConstBits v = ConstBits::zero(vw, vs);
                             if (fvd->declarator && fvd->declarator->initializer && fvd->declarator->initializer->expr) {
-                                if (auto iv = eval_const_bits(fvd->declarator->initializer->expr, fscope, &frame, depth + 1))
+                                if (auto iv = eval_const_bits(fvd->declarator->initializer->expr, active_scope(), &frame, depth + 1))
                                     v = iv->resize(vw, vs);
                             }
                             if (fvd->declarator) frame.vars[std::string(fvd->declarator->name.value_text())] = std::move(v);
@@ -2095,7 +2330,7 @@ private:
                     }
                     while (steps < kMaxSteps) {
                         if (fl->stopExpr) {
-                            auto c = eval_const_bits(fl->stopExpr, fscope, &frame, depth + 1);
+                            auto c = eval_const_bits(fl->stopExpr, active_scope(), &frame, depth + 1);
                             if (!c) { aborted = true; return ConstFlow::Abort; }
                             if (!c->is_nonzero()) break;
                         }
@@ -2113,7 +2348,7 @@ private:
                     const auto* lp = static_cast<const LoopStatementSyntax*>(item);
                     if (lp->repeatOrWhile.kind == TokenKind::WhileKeyword) {
                         while (steps < kMaxSteps) {
-                            auto c = eval_const_bits(lp->expr, fscope, &frame, depth + 1);
+                            auto c = eval_const_bits(lp->expr, active_scope(), &frame, depth + 1);
                             if (!c) { aborted = true; return ConstFlow::Abort; }
                             if (!c->is_nonzero()) break;
                             ConstFlow bf = self(self, lp->statement);
@@ -2121,7 +2356,7 @@ private:
                             if (bf == ConstFlow::Return) return ConstFlow::Return;
                             if (bf == ConstFlow::Break) break;
                         }
-                    } else if (auto cnt = eval_const_bits(lp->expr, fscope, &frame, depth + 1)) {
+                    } else if (auto cnt = eval_const_bits(lp->expr, active_scope(), &frame, depth + 1)) {
                         int64_t n = cnt->to_i64();
                         for (int64_t k = 0; k < n && steps < kMaxSteps; ++k) {
                             ConstFlow bf = self(self, lp->statement);
@@ -2139,7 +2374,7 @@ private:
                         if (bf == ConstFlow::Abort) return ConstFlow::Abort;
                         if (bf == ConstFlow::Return) return ConstFlow::Return;
                         if (bf == ConstFlow::Break) break;
-                        auto c = eval_const_bits(dw->expr, fscope, &frame, depth + 1);
+                        auto c = eval_const_bits(dw->expr, active_scope(), &frame, depth + 1);
                         if (!c || !c->is_nonzero()) break;
                     }
                     return aborted ? ConstFlow::Abort : ConstFlow::Normal;

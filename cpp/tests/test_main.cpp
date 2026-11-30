@@ -2073,6 +2073,85 @@ endmodule
         assert_true(found_z, "expected 8-bit port z from [$high(a):$low(a)]");
     });
 
+    run_test("uhdm_audit_regressions", [] {
+        auto tree = parse_ok(R"SV(module audit_top (
+    input  logic [7:0] din,
+    output logic [7:0] sum_out,
+    output logic [31:0] udiv_out,
+    output logic [7:0] se_out
+);
+    function automatic logic [7:0] sum2(input logic [7:0] a, b);
+        return a + b;
+    endfunction
+
+    function automatic int unsigned udiv2(input int unsigned a, b);
+        return a / b;
+    endfunction
+
+    function automatic logic [7:0] side_fx(input logic [7:0] x, output logic [7:0] y);
+        y = x + 8'd1;
+        return x;
+    endfunction
+
+    logic [7:0] tmp_y;
+    assign sum_out  = sum2(8'h12, 8'h34);
+    assign udiv_out = udiv2(32'h80000000, 32'd2);
+    assign se_out   = side_fx(8'h05, tmp_y);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "audit_top";
+        auto packed = UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes();
+
+        // 1. Verify RootDesignsPointerSlot (slot 0) is populated on the wire.
+        auto reader = CapnpMessageReader::from_packed(packed);
+        auto root = reader.get_root_struct();
+        assert_true(!root.is_null(), "expected valid Cap'n Proto root struct");
+        auto design_list = root.read_list(UhdmSchema::RootDesignsPointerSlot);
+        assert_eq(design_list.count, int32_t{1});
+
+        auto reloaded = UhdmDatabase::load(packed);
+        assert_eq(reloaded.designs().size(), size_t{1});
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        assert_true(top->one(UhdmVpi::VpiParent) == reloaded.designs()[0], "expected VpiParent to resolve");
+        assert_eq(top->get_int(UhdmVpi::VpiType), int64_t{UhdmVpi::VpiModule});
+
+        // 2. side_fx has an output port -> MUST NOT fold (stays FuncCall); sum2 & udiv2 MUST fold.
+        auto calls = reloaded.get_factory(UhdmObjectType::FuncCall);
+        assert_eq(calls.size(), size_t{1});
+        assert_eq_str(calls[0]->name(), "side_fx");
+
+        std::map<std::string, std::string> ca_vals;
+        for (auto* ca : top->many(UhdmVpi::VpiContAssign)) {
+            auto* lhs = ca->get_field_ref("Lhs");
+            auto* rhs = ca->get_field_ref("Rhs");
+            if (lhs && rhs && rhs->object_type() == UhdmObjectType::Constant)
+                ca_vals[std::string(lhs->name())] = std::string(rhs->get_field_string("VpiValue"));
+        }
+        assert_eq_str(ca_vals["sum_out"], "HEX:46");
+        assert_eq_str(ca_vals["udiv_out"], "HEX:40000000");
+
+        // 3. Verify Cap'n Proto bounds / zip-bomb rejection.
+        bool threw_trunc = false;
+        try {
+            std::vector<uint8_t> bad = { 0xFF, 0x01, 0x02 };
+            (void)CapnpPackedStream::unpack(bad);
+        } catch (const std::exception&) {
+            threw_trunc = true;
+        }
+        assert_true(threw_trunc, "expected truncated packed stream to throw");
+
+        bool threw_limit = false;
+        try {
+            std::vector<uint8_t> bomb = { 0x00, 0xFF }; // 256 zero words = 2048 bytes
+            (void)CapnpPackedStream::unpack(bomb, 128);
+        } catch (const std::exception&) {
+            threw_limit = true;
+        }
+        assert_true(threw_limit, "expected oversized zero-word run to throw");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }
