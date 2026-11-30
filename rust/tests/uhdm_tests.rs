@@ -1311,3 +1311,72 @@ endmodule
     assert!(found_dout, "expected elaborated port dout");
 }
 
+#[test]
+fn uhdm_concurrent_sva_assertions_and_properties() {
+    let sv = r#"
+module sva_top (
+    input logic clk,
+    input logic rst,
+    input logic req,
+    input logic gnt,
+    input logic ack
+);
+    sequence s_req_gnt;
+        req ##[1:$] gnt;
+    endsequence
+
+    property p_liveness;
+        @(posedge clk) disable iff (rst)
+        req |-> s_eventually gnt;
+    endproperty
+
+    p_assert_live: assert property (p_liveness);
+    p_assume_fair: assume property (@(posedge clk) disable iff (rst) req |=> ##2 ack);
+    p_cover_seq:   cover property (@(posedge clk) disable iff (rst) s_req_gnt);
+    p_repeat:      assert property (@(posedge clk) disable iff (rst) req[*2] |-> gnt);
+    always_ff @(posedge clk) if (!$initstate) assert (req || !req);
+endmodule
+"#;
+    let tree = parse_ok(sv);
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "sva_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+
+    assert_eq!(top.get_list_field("Sequence_decls").len(), 1, "expected 1 SequenceDecl");
+    assert_eq!(top.get_list_field("Property_decls").len(), 1, "expected 1 PropertyDecl");
+    let assertions = top.get_list_field("Assertions");
+    assert_eq!(assertions.len(), 4, "expected 4 concurrent assertions");
+
+    assert_eq!(reloaded.node(assertions[0]).object_type(), UhdmObjectType::AssertStmt);
+    assert_eq!(reloaded.node(assertions[0]).get_string_field("VpiName"), Some("p_assert_live"));
+    assert_eq!(reloaded.node(assertions[1]).object_type(), UhdmObjectType::Assume);
+    assert_eq!(reloaded.node(assertions[1]).get_string_field("VpiName"), Some("p_assume_fair"));
+    assert_eq!(reloaded.node(assertions[2]).object_type(), UhdmObjectType::Cover);
+    assert_eq!(reloaded.node(assertions[2]).get_string_field("VpiName"), Some("p_cover_seq"));
+    assert_eq!(reloaded.node(assertions[3]).object_type(), UhdmObjectType::AssertStmt);
+    assert_eq!(reloaded.node(assertions[3]).get_string_field("VpiName"), Some("p_repeat"));
+
+    // Verify SVA opcodes survived roundtrip
+    let has_op = |op: i32| {
+        reloaded.all_nodes().iter().any(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(op as i64)
+        })
+    };
+    assert!(has_op(VPI_OVERLAP_IMPLY_OP), "expected VPI_OVERLAP_IMPLY_OP (|->)");
+    assert!(has_op(VPI_NON_OVERLAP_IMPLY_OP), "expected VPI_NON_OVERLAP_IMPLY_OP (|=>)");
+    assert!(has_op(VPI_S_EVENTUALLY_OP), "expected VPI_S_EVENTUALLY_OP (s_eventually)");
+    assert!(has_op(VPI_CYCLE_DELAY_OP), "expected VPI_CYCLE_DELAY_OP (##)");
+    assert!(has_op(VPI_CONSEC_REPEAT_OP), "expected VPI_CONSEC_REPEAT_OP ([*2])");
+
+    // Verify PropertyInst, SequenceInst, and bare $initstate SysFuncCall resolved
+    assert!(reloaded.all_nodes().iter().any(|n| n.object_type() == UhdmObjectType::PropertyInst));
+    assert!(reloaded.all_nodes().iter().any(|n| n.object_type() == UhdmObjectType::SequenceInst));
+    assert!(reloaded.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::SysFuncCall
+            && n.get_string_field("VpiName") == Some("$initstate")
+    }), "expected bare $initstate SysFuncCall");
+}
+

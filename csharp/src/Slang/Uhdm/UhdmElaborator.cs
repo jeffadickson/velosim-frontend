@@ -3413,6 +3413,46 @@ public sealed class UhdmElaborator
         {
             foreach (var m in members)
             {
+                if (m is SequenceDeclarationSyntax sd)
+                {
+                    string name = sd.Name.ValueText;
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        var sdecl = db.Create(UhdmObjectType.SequenceDecl);
+                        sdecl.Parent = scopeNode;
+                        SetLoc(sdecl, sd, sm);
+                        sdecl.SetString("VpiName", name);
+                        sdecl.SetString("VpiFullName", name);
+                        AttachAttributes(sdecl, sd.Attributes, scope, sm, out _, out _);
+                        if (sd.SeqExpr is not null)
+                            sdecl.SetRef("Sequence_expr_multiclock_group", LowerPropertyExpr(sd.SeqExpr, scope, sdecl, sm));
+                        scopeNode.AddListRef("Sequence_decls", sdecl);
+                        scope.Decls[name] = sdecl;
+                    }
+                }
+            }
+            foreach (var m in members)
+            {
+                if (m is PropertyDeclarationSyntax pd)
+                {
+                    string name = pd.Name.ValueText;
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        var pdecl = db.Create(UhdmObjectType.PropertyDecl);
+                        pdecl.Parent = scopeNode;
+                        SetLoc(pdecl, pd, sm);
+                        pdecl.SetString("VpiName", name);
+                        pdecl.SetString("VpiFullName", name);
+                        AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+                        if (pd.PropertySpec is not null)
+                            pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, scope, pdecl, sm));
+                        scopeNode.AddListRef("Property_decls", pdecl);
+                        scope.Decls[name] = pdecl;
+                    }
+                }
+            }
+            foreach (var m in members)
+            {
                 switch (m)
                 {
                     case ContinuousAssignSyntax caSyn:
@@ -3427,6 +3467,13 @@ public sealed class UhdmElaborator
                                 ca.SetRef("Rhs", LowerExpr(bin.Right, scope, ca, sm));
                                 scopeNode.AddListRef("Cont_assigns", ca);
                             }
+                        }
+                        break;
+                    case ConcurrentAssertionMemberSyntax cam:
+                        if (cam.Statement is not null)
+                        {
+                            var anode = LowerConcurrentAssertion(cam.Statement, cam.Attributes, cam, scope, scopeNode, sm);
+                            scopeNode.AddListRef("Assertions", anode);
                         }
                         break;
                     case ProceduralBlockSyntax pb:
@@ -4414,6 +4461,8 @@ public sealed class UhdmElaborator
                     }
                     return node;
                 }
+                case ConcurrentAssertionStatementSyntax cas:
+                    return LowerConcurrentAssertion(cas, null, cas, scope, parent, sm);
                 case ReturnStatementSyntax rs:
                 {
                     var node = db.Create(UhdmObjectType.ReturnStmt);
@@ -4431,6 +4480,384 @@ public sealed class UhdmElaborator
                     SetLoc(n, stmt, sm);
                     return n;
                 }
+            }
+        }
+
+        private UhdmNode LowerConcurrentAssertion(
+            ConcurrentAssertionStatementSyntax cas,
+            SyntaxList<AttributeInstanceSyntax>? outerAttrs,
+            SyntaxNode locSyn,
+            ScopeContext scope,
+            UhdmNode parent,
+            SourceManager sm)
+        {
+            var ot = cas.Keyword.Kind switch
+            {
+                TokenKind.AssertKeyword => UhdmObjectType.AssertStmt,
+                TokenKind.AssumeKeyword => UhdmObjectType.Assume,
+                TokenKind.RestrictKeyword => UhdmObjectType.Restrict,
+                _ => UhdmObjectType.Cover,
+            };
+            var node = db.Create(ot);
+            node.Parent = parent;
+            SetLoc(node, locSyn, sm);
+            if (cas.Label is not null && !cas.Label.Name.IsEmpty)
+                node.SetString("VpiName", cas.Label.Name.ValueText);
+            if (outerAttrs is { } oa)
+                AttachAttributes(node, oa, scope, sm, out _, out _);
+            AttachAttributes(node, cas.Attributes, scope, sm, out _, out _);
+            if (cas.PropertySpec is not null)
+            {
+                var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
+                node.SetRef("VpiProperty", pspec);
+                if (pspec.One(UhdmVpi.VpiClockingEvent) is { } ce)
+                    node.SetRef("Clocking_event", ce);
+            }
+            if (cas.Action?.Statement is not null and not EmptyStatementSyntax &&
+                LowerStmt(cas.Action.Statement, scope, node, sm) is { } st)
+                node.SetRef("Stmt", st);
+            return node;
+        }
+
+        private UhdmNode LowerClockingEvent(SyntaxNode clk, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var ec = db.Create(UhdmObjectType.EventControl);
+            ec.Parent = parent;
+            SetLoc(ec, clk, sm);
+            if (clk is EventControlWithExpressionSyntax ecwe && ecwe.Expr is not null)
+            {
+                if (LowerEventExpr(ecwe.Expr, scope, ec, sm) is { } cond)
+                    ec.SetRef("VpiCondition", cond);
+            }
+            else if (clk is EventControlSyntax ecn && ecn.EventName is not null)
+            {
+                ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+            }
+            else if (clk is EventExpressionSyntax ev && LowerEventExpr(ev, scope, ec, sm) is { } cond2)
+            {
+                ec.SetRef("VpiCondition", cond2);
+            }
+            return ec;
+        }
+
+        private UhdmNode LowerPropertySpec(PropertySpecSyntax ps, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var node = db.Create(UhdmObjectType.PropertySpec);
+            node.Parent = parent;
+            SetLoc(node, ps, sm);
+            if (ps.Clocking is not null)
+                node.SetRef("VpiClockingEvent", LowerClockingEvent(ps.Clocking, scope, node, sm));
+            if (ps.Disable?.Expr is not null)
+                node.SetRef("VpiDisableCondition", LowerExpr(ps.Disable.Expr, scope, node, sm));
+            if (ps.Expr is not null)
+                node.SetRef("VpiPropertyExpr", LowerPropertyExpr(ps.Expr, scope, node, sm));
+            return node;
+        }
+
+        private UhdmNode MakeSvaIntConst(long val, int size, UhdmNode parent)
+        {
+            var c = db.Create(UhdmObjectType.Constant);
+            c.Parent = parent;
+            c.SetInt("VpiConstType", UhdmVpi.VpiIntConst);
+            c.SetInt("VpiSize", size);
+            c.SetString("VpiValue", $"INT:{val}");
+            c.SetString("VpiDecompile", val.ToString());
+            return c;
+        }
+
+        private UhdmNode MakeSvaInfConst(UhdmNode parent)
+        {
+            var c = db.Create(UhdmObjectType.Constant);
+            c.Parent = parent;
+            c.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
+            c.SetString("VpiValue", "STRING:$");
+            c.SetString("VpiDecompile", "$");
+            return c;
+        }
+
+        private UhdmNode LowerSvaBound(SyntaxNode expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (expr is LiteralExpressionSyntax lit &&
+                (lit.Kind == SyntaxKind.WildcardLiteralExpression || lit.Literal.Kind == TokenKind.Dollar))
+            {
+                var c = MakeSvaInfConst(parent);
+                SetLoc(c, expr, sm);
+                return c;
+            }
+            if (expr is ExpressionSyntax e)
+                return LowerExpr(e, scope, parent, sm);
+            return MakeSvaIntConst(0, 32, parent);
+        }
+
+        private UhdmNode LowerSvaRange(SyntaxNode? sel, Token opTok, SyntaxNode locSyn, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var rng = db.Create(UhdmObjectType.Range);
+            rng.Parent = parent;
+            SetLoc(rng, locSyn, sm);
+            if (sel is null && opTok.Kind == TokenKind.Star)
+            {
+                rng.SetRef("Left_expr", MakeSvaIntConst(0, 32, rng));
+                rng.SetRef("Right_expr", MakeSvaInfConst(rng));
+                return rng;
+            }
+            if (sel is null && opTok.Kind == TokenKind.Plus)
+            {
+                rng.SetRef("Left_expr", MakeSvaIntConst(1, 32, rng));
+                rng.SetRef("Right_expr", MakeSvaInfConst(rng));
+                return rng;
+            }
+            if (sel is RangeSelectSyntax rs)
+            {
+                if (rs.Left is not null) rng.SetRef("Left_expr", LowerSvaBound(rs.Left, scope, rng, sm));
+                if (rs.Right is not null) rng.SetRef("Right_expr", LowerSvaBound(rs.Right, scope, rng, sm));
+            }
+            else if (sel is BitSelectSyntax bs && bs.Expr is not null)
+            {
+                rng.SetRef("Left_expr", LowerSvaBound(bs.Expr, scope, rng, sm));
+                rng.SetRef("Right_expr", LowerSvaBound(bs.Expr, scope, rng, sm));
+            }
+            else if (sel is not null)
+            {
+                rng.SetRef("Left_expr", LowerSvaBound(sel, scope, rng, sm));
+                rng.SetRef("Right_expr", LowerSvaBound(sel, scope, rng, sm));
+            }
+            else
+            {
+                rng.SetRef("Left_expr", MakeSvaIntConst(0, 32, rng));
+                rng.SetRef("Right_expr", MakeSvaIntConst(0, 32, rng));
+            }
+            return rng;
+        }
+
+        private UhdmNode ApplySequenceRepetition(UhdmNode inner, SequenceRepetitionSyntax rep, SyntaxNode locSyn, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            int opType = rep.Op.Kind switch
+            {
+                TokenKind.MinusArrow => UhdmVpi.VpiGotoRepeatOp,
+                TokenKind.Equals => UhdmVpi.VpiNonConsecRepeatOp,
+                _ => UhdmVpi.VpiConsecRepeatOp,
+            };
+            var op = db.Create(UhdmObjectType.Operation);
+            op.Parent = parent;
+            SetLoc(op, locSyn, sm);
+            op.SetInt("VpiOpType", opType);
+            inner.Parent = op;
+            var rng = LowerSvaRange(rep.Selector, rep.Op, locSyn, scope, op, sm);
+            op.AddListRef("Operands", inner);
+            op.AddListRef("Operands", rng);
+            return op;
+        }
+
+        private UhdmNode LowerPropertyExpr(SyntaxNode expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            switch (expr)
+            {
+                case SimplePropertyExprSyntax sp when sp.Expr is not null:
+                    return LowerPropertyExpr(sp.Expr, scope, parent, sm);
+                case SimpleSequenceExprSyntax ss when ss.Expr is not null:
+                {
+                    var inner = LowerPropertyExpr(ss.Expr, scope, parent, sm);
+                    return ss.Repetition is not null
+                        ? ApplySequenceRepetition(inner, ss.Repetition, expr, scope, parent, sm)
+                        : inner;
+                }
+                case ParenthesizedPropertyExprSyntax pp when pp.Expr is not null:
+                    return LowerPropertyExpr(pp.Expr, scope, parent, sm);
+                case ParenthesizedSequenceExprSyntax ps when ps.Expr is not null:
+                {
+                    var inner = LowerPropertyExpr(ps.Expr, scope, parent, sm);
+                    return ps.Repetition is not null
+                        ? ApplySequenceRepetition(inner, ps.Repetition, expr, scope, parent, sm)
+                        : inner;
+                }
+                case ClockingPropertyExprSyntax cp:
+                {
+                    var node = db.Create(UhdmObjectType.ClockedProperty);
+                    node.Parent = parent;
+                    SetLoc(node, expr, sm);
+                    if (cp.Event is not null)
+                        node.SetRef("VpiClockingEvent", LowerClockingEvent(cp.Event, scope, node, sm));
+                    if (cp.Expr is not null)
+                        node.SetRef("VpiPropertyExpr", LowerPropertyExpr(cp.Expr, scope, node, sm));
+                    return node;
+                }
+                case ClockingSequenceExprSyntax cs:
+                {
+                    var node = db.Create(UhdmObjectType.ClockedProperty);
+                    node.Parent = parent;
+                    SetLoc(node, expr, sm);
+                    if (cs.Event is not null)
+                        node.SetRef("VpiClockingEvent", LowerClockingEvent(cs.Event, scope, node, sm));
+                    if (cs.Expr is not null)
+                        node.SetRef("VpiPropertyExpr", LowerPropertyExpr(cs.Expr, scope, node, sm));
+                    return node;
+                }
+                case BinaryPropertyExprSyntax bp:
+                {
+                    int opType = bp.Op.Kind switch
+                    {
+                        TokenKind.OrMinusArrow => UhdmVpi.VpiOverlapImplyOp,
+                        TokenKind.OrEqualsArrow => UhdmVpi.VpiNonOverlapImplyOp,
+                        TokenKind.HashMinusHash => UhdmVpi.VpiOverlapFollowedByOp,
+                        TokenKind.HashEqualsHash => UhdmVpi.VpiNonOverlapFollowedByOp,
+                        TokenKind.AndKeyword => UhdmVpi.VpiLogAndOp,
+                        TokenKind.OrKeyword => UhdmVpi.VpiLogOrOp,
+                        TokenKind.IffKeyword => UhdmVpi.VpiIffOp,
+                        TokenKind.ImpliesKeyword => UhdmVpi.VpiImplyOp,
+                        TokenKind.UntilKeyword => UhdmVpi.VpiUntilOp,
+                        TokenKind.SUntilKeyword => UhdmVpi.VpiSUntilOp,
+                        TokenKind.UntilWithKeyword => UhdmVpi.VpiUntilWithOp,
+                        TokenKind.SUntilWithKeyword => UhdmVpi.VpiSUntilWithOp,
+                        _ => UhdmVpi.VpiLogAndOp,
+                    };
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (bp.Left is not null) op.AddListRef("Operands", LowerPropertyExpr(bp.Left, scope, op, sm));
+                    if (bp.Right is not null) op.AddListRef("Operands", LowerPropertyExpr(bp.Right, scope, op, sm));
+                    return op;
+                }
+                case BinarySequenceExprSyntax bs:
+                {
+                    int opType = bs.Op.Kind == TokenKind.OrKeyword ? UhdmVpi.VpiLogOrOp : UhdmVpi.VpiLogAndOp;
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (bs.Left is not null) op.AddListRef("Operands", LowerPropertyExpr(bs.Left, scope, op, sm));
+                    if (bs.Right is not null) op.AddListRef("Operands", LowerPropertyExpr(bs.Right, scope, op, sm));
+                    return op;
+                }
+                case UnaryPropertyExprSyntax up:
+                {
+                    int opType = up.Op.Kind switch
+                    {
+                        TokenKind.NotKeyword => UhdmVpi.VpiNotOp,
+                        TokenKind.NextTimeKeyword => UhdmVpi.VpiNexttimeOp,
+                        TokenKind.SNextTimeKeyword => UhdmVpi.VpiSNexttimeOp,
+                        TokenKind.AlwaysKeyword => UhdmVpi.VpiAlwaysOp,
+                        TokenKind.SAlwaysKeyword => UhdmVpi.VpiSAlwaysOp,
+                        TokenKind.EventuallyKeyword => UhdmVpi.VpiEventuallyOp,
+                        TokenKind.SEventuallyKeyword => UhdmVpi.VpiSEventuallyOp,
+                        _ => UhdmVpi.VpiNotOp,
+                    };
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (up.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(up.Expr, scope, op, sm));
+                    return op;
+                }
+                case UnarySelectPropertyExprSyntax usp:
+                {
+                    int opType = usp.Op.Kind switch
+                    {
+                        TokenKind.NextTimeKeyword => UhdmVpi.VpiNexttimeOp,
+                        TokenKind.SNextTimeKeyword => UhdmVpi.VpiSNexttimeOp,
+                        TokenKind.AlwaysKeyword => UhdmVpi.VpiAlwaysOp,
+                        TokenKind.SAlwaysKeyword => UhdmVpi.VpiSAlwaysOp,
+                        TokenKind.EventuallyKeyword => UhdmVpi.VpiEventuallyOp,
+                        TokenKind.SEventuallyKeyword => UhdmVpi.VpiSEventuallyOp,
+                        _ => UhdmVpi.VpiAlwaysOp,
+                    };
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (usp.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(usp.Expr, scope, op, sm));
+                    if (usp.Selector is not null)
+                        op.AddListRef("Operands", LowerSvaRange(usp.Selector, Token.Empty, expr, scope, op, sm));
+                    return op;
+                }
+                case StrongWeakPropertyExprSyntax sw:
+                {
+                    int opType = sw.Keyword.Kind == TokenKind.StrongKeyword
+                        ? UhdmVpi.VpiStrongOp
+                        : UhdmVpi.VpiWeakOp;
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (sw.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(sw.Expr, scope, op, sm));
+                    return op;
+                }
+                case ConditionalPropertyExprSyntax cp:
+                {
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", cp.ElseClause is not null ? UhdmVpi.VpiIfElseOp : UhdmVpi.VpiIfOp);
+                    if (cp.Condition is not null) op.AddListRef("Operands", LowerExpr(cp.Condition, scope, op, sm));
+                    if (cp.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(cp.Expr, scope, op, sm));
+                    if (cp.ElseClause?.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(cp.ElseClause.Expr, scope, op, sm));
+                    return op;
+                }
+                case DelayedSequenceExprSyntax ds:
+                {
+                    UhdmNode? cur = ds.First is not null ? LowerPropertyExpr(ds.First, scope, parent, sm) : null;
+                    for (int ei = 0; ei < ds.Elements.Count; ei++)
+                    {
+                        var elem = ds.Elements[ei];
+                        var op = db.Create(UhdmObjectType.Operation);
+                        op.Parent = parent;
+                        SetLoc(op, expr, sm);
+                        op.SetInt("VpiOpType", UhdmVpi.VpiCycleDelayOp);
+                        UhdmNode rng;
+                        if (elem.DelayVal is not null)
+                        {
+                            rng = db.Create(UhdmObjectType.Range);
+                            rng.Parent = op;
+                            SetLoc(rng, elem.DelayVal, sm);
+                            rng.SetRef("Left_expr", LowerSvaBound(elem.DelayVal, scope, rng, sm));
+                            rng.SetRef("Right_expr", LowerSvaBound(elem.DelayVal, scope, rng, sm));
+                        }
+                        else
+                        {
+                            rng = LowerSvaRange(elem.Range, elem.Op, expr, scope, op, sm);
+                        }
+                        if (cur is not null)
+                        {
+                            cur.Parent = op;
+                            op.AddListRef("Operands", cur);
+                        }
+                        op.AddListRef("Operands", rng);
+                        if (elem.Expr is not null)
+                            op.AddListRef("Operands", LowerPropertyExpr(elem.Expr, scope, op, sm));
+                        cur = op;
+                    }
+                    return cur ?? MakeSvaIntConst(1, 1, parent);
+                }
+                case IdentifierNameSyntax id:
+                {
+                    string nm = id.Identifier.ValueText;
+                    if (scope.LookupDecl(nm) is { } decl)
+                    {
+                        if (decl.ObjectType == UhdmObjectType.PropertyDecl)
+                        {
+                            var pinst = db.Create(UhdmObjectType.PropertyInst);
+                            pinst.Parent = parent;
+                            SetLoc(pinst, expr, sm);
+                            pinst.SetString("VpiName", nm);
+                            pinst.SetRef("Property_decl", decl);
+                            return pinst;
+                        }
+                        if (decl.ObjectType == UhdmObjectType.SequenceDecl)
+                        {
+                            var sinst = db.Create(UhdmObjectType.SequenceInst);
+                            sinst.Parent = parent;
+                            SetLoc(sinst, expr, sm);
+                            sinst.SetString("VpiName", nm);
+                            sinst.SetRef("Sequence_decl", decl);
+                            return sinst;
+                        }
+                    }
+                    return LowerExpr(id, scope, parent, sm);
+                }
+                case ExpressionSyntax e:
+                    return LowerExpr(e, scope, parent, sm);
+                default:
+                    return MakeSvaIntConst(1, 1, parent);
             }
         }
 
@@ -4754,6 +5181,14 @@ public sealed class UhdmElaborator
                     op.AddListRef("Operands", LowerExpr(ce.Left, scope, op, sm));
                     op.AddListRef("Operands", LowerExpr(ce.Right, scope, op, sm));
                     return op;
+                }
+                case SystemNameSyntax sn:
+                {
+                    var call = db.Create(UhdmObjectType.SysFuncCall);
+                    call.Parent = parent;
+                    SetLoc(call, sn, sm);
+                    call.SetString("VpiName", sn.SystemIdentifier.ValueText);
+                    return call;
                 }
                 case InvocationExpressionSyntax inv:
                 {

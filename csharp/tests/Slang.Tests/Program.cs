@@ -2411,5 +2411,60 @@ RunTest("uhdm_scoped_packed_dims_pkg_typedef", () =>
     AssertTrue(foundMemD && foundMemQ, "expected both mem_d and mem_q variables in elaborated UHDM");
 });
 
+RunTest("uhdm_concurrent_sva_assertions_and_properties", () =>
+{
+    var tree = ParseOk("""
+        module sva_top (
+            input logic clk,
+            input logic rst,
+            input logic req,
+            input logic gnt,
+            input logic ack
+        );
+            sequence s_req_gnt;
+                req ##[1:$] gnt;
+            endsequence
+
+            property p_liveness;
+                @(posedge clk) disable iff (rst)
+                req |-> s_eventually gnt;
+            endproperty
+
+            p_assert_live: assert property (p_liveness);
+            p_assume_fair: assume property (@(posedge clk) disable iff (rst) req |=> ##2 ack);
+            p_cover_seq:   cover property (@(posedge clk) disable iff (rst) s_req_gnt);
+            p_repeat:      assert property (@(posedge clk) disable iff (rst) req[*2] |-> gnt);
+            always_ff @(posedge clk) if (!$initstate) assert (req || !req);
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "sva_top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    AssertEq(top.GetFieldList("Sequence_decls").Count, 1, "expected 1 SequenceDecl");
+    AssertEq(top.GetFieldList("Property_decls").Count, 1, "expected 1 PropertyDecl");
+    var assertions = top.GetFieldList("Assertions");
+    AssertEq(assertions.Count, 4, "expected 4 concurrent assertions");
+
+    AssertEq(assertions[0].ObjectType, UhdmObjectType.AssertStmt, "assert 0 type");
+    AssertEq(assertions[0].GetFieldString("VpiName"), "p_assert_live", "assert 0 name");
+    AssertEq(assertions[1].ObjectType, UhdmObjectType.Assume, "assert 1 type");
+    AssertEq(assertions[1].GetFieldString("VpiName"), "p_assume_fair", "assert 1 name");
+    AssertEq(assertions[2].ObjectType, UhdmObjectType.Cover, "assert 2 type");
+    AssertEq(assertions[2].GetFieldString("VpiName"), "p_cover_seq", "assert 2 name");
+    AssertEq(assertions[3].ObjectType, UhdmObjectType.AssertStmt, "assert 3 type");
+    AssertEq(assertions[3].GetFieldString("VpiName"), "p_repeat", "assert 3 name");
+
+    bool HasOp(long op) => reloaded.GetFactory(UhdmObjectType.Operation).Any(n => n.GetFieldInt("VpiOpType") == op);
+    AssertTrue(HasOp(UhdmVpi.VpiOverlapImplyOp), "expected VpiOverlapImplyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiNonOverlapImplyOp), "expected VpiNonOverlapImplyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiSEventuallyOp), "expected VpiSEventuallyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiCycleDelayOp), "expected VpiCycleDelayOp");
+    AssertTrue(HasOp(UhdmVpi.VpiConsecRepeatOp), "expected VpiConsecRepeatOp");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.PropertyInst).Count > 0, "expected PropertyInst");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.SequenceInst).Count > 0, "expected SequenceInst");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.SysFuncCall).Any(n => n.GetFieldString("VpiName") == "$initstate"), "expected $initstate SysFuncCall");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

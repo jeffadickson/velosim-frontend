@@ -3662,6 +3662,38 @@ private:
     void elaborate_scope_behavior(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                   UhdmNode* scope_node, const text::SourceManager* sm, int32_t depth) {
         for (const auto* m : members) {
+            if (!m || m->kind != SyntaxKind::SequenceDeclaration) continue;
+            const auto* sd = static_cast<const SequenceDeclarationSyntax*>(m);
+            std::string name(sd->name.value_text());
+            if (name.empty()) continue;
+            UhdmNode* sdecl = db_.create(UhdmObjectType::SequenceDecl);
+            sdecl->parent = scope_node;
+            set_loc(sdecl, sd, sm);
+            sdecl->set_string("VpiName", name);
+            sdecl->set_string("VpiFullName", name);
+            attach_attributes(sdecl, sd->attributes, scope, sm);
+            if (sd->seqExpr)
+                sdecl->set_ref("Sequence_expr_multiclock_group", lower_property_expr(sd->seqExpr, scope, sdecl, sm));
+            scope_node->add_list_ref("Sequence_decls", sdecl);
+            scope.decls[name] = sdecl;
+        }
+        for (const auto* m : members) {
+            if (!m || m->kind != SyntaxKind::PropertyDeclaration) continue;
+            const auto* pd = static_cast<const PropertyDeclarationSyntax*>(m);
+            std::string name(pd->name.value_text());
+            if (name.empty()) continue;
+            UhdmNode* pdecl = db_.create(UhdmObjectType::PropertyDecl);
+            pdecl->parent = scope_node;
+            set_loc(pdecl, pd, sm);
+            pdecl->set_string("VpiName", name);
+            pdecl->set_string("VpiFullName", name);
+            attach_attributes(pdecl, pd->attributes, scope, sm);
+            if (pd->propertySpec)
+                pdecl->set_ref("Property_spec", lower_property_spec(pd->propertySpec, scope, pdecl, sm));
+            scope_node->add_list_ref("Property_decls", pdecl);
+            scope.decls[name] = pdecl;
+        }
+        for (const auto* m : members) {
             if (!m) continue;
             switch (m->kind) {
                 case SyntaxKind::ContinuousAssign: {
@@ -3678,6 +3710,15 @@ private:
                             ca->set_ref("Rhs", rhs);
                             scope_node->add_list_ref("Cont_assigns", ca);
                         }
+                    }
+                    break;
+                }
+                case SyntaxKind::ConcurrentAssertionMember: {
+                    const auto* cam = static_cast<const ConcurrentAssertionMemberSyntax*>(m);
+                    if (cam->statement) {
+                        UhdmNode* anode = lower_concurrent_assertion(
+                            cam->statement, &cam->attributes, cam, scope, scope_node, sm);
+                        scope_node->add_list_ref("Assertions", anode);
                     }
                     break;
                 }
@@ -4768,6 +4809,14 @@ private:
                 }
                 return node;
             }
+            case SyntaxKind::AssertPropertyStatement:
+            case SyntaxKind::AssumePropertyStatement:
+            case SyntaxKind::CoverPropertyStatement:
+            case SyntaxKind::CoverSequenceStatement:
+            case SyntaxKind::RestrictPropertyStatement: {
+                const auto* cas = static_cast<const ConcurrentAssertionStatementSyntax*>(stmt);
+                return lower_concurrent_assertion(cas, nullptr, cas, scope, parent, sm);
+            }
             case SyntaxKind::ReturnStatement: {
                 const auto* rs = static_cast<const ReturnStatementSyntax*>(stmt);
                 UhdmNode* node = db_.create(UhdmObjectType::ReturnStmt);
@@ -4787,6 +4836,367 @@ private:
                 set_loc(n, stmt, sm);
                 return n;
             }
+        }
+    }
+
+    UhdmNode* lower_concurrent_assertion(
+        const ConcurrentAssertionStatementSyntax* cas,
+        const SyntaxList<AttributeInstanceSyntax>* outer_attrs,
+        const SyntaxNode* loc_syn,
+        ScopeContext& scope,
+        UhdmNode* parent,
+        const text::SourceManager* sm) {
+        UhdmObjectType ot = UhdmObjectType::Cover;
+        if (cas->keyword.kind == TokenKind::AssertKeyword) ot = UhdmObjectType::AssertStmt;
+        else if (cas->keyword.kind == TokenKind::AssumeKeyword) ot = UhdmObjectType::Assume;
+        else if (cas->keyword.kind == TokenKind::RestrictKeyword) ot = UhdmObjectType::Restrict;
+        UhdmNode* node = db_.create(ot);
+        node->parent = parent;
+        set_loc(node, loc_syn, sm);
+        if (cas->label && !cas->label->name.is_empty())
+            node->set_string("VpiName", std::string(cas->label->name.value_text()));
+        if (outer_attrs)
+            attach_attributes(node, *outer_attrs, scope, sm);
+        attach_attributes(node, cas->attributes, scope, sm);
+        if (cas->propertySpec) {
+            UhdmNode* pspec = lower_property_spec(cas->propertySpec, scope, node, sm);
+            node->set_ref("VpiProperty", pspec);
+            if (UhdmNode* ce = pspec->get_field_ref("VpiClockingEvent"))
+                node->set_ref("Clocking_event", ce);
+        }
+        if (cas->action && cas->action->statement && cas->action->statement->kind != SyntaxKind::EmptyStatement) {
+            if (UhdmNode* s = lower_stmt(cas->action->statement, scope, node, sm))
+                node->set_ref("Stmt", s);
+        }
+        return node;
+    }
+
+    UhdmNode* lower_clocking_event(const SyntaxNode* clk, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        UhdmNode* ec = db_.create(UhdmObjectType::EventControl);
+        ec->parent = parent;
+        set_loc(ec, clk, sm);
+        if (clk->kind == SyntaxKind::EventControlWithExpression) {
+            const auto* ecwe = static_cast<const EventControlWithExpressionSyntax*>(clk);
+            if (ecwe->expr) {
+                if (UhdmNode* cond = lower_event_expr(ecwe->expr, scope, ec, sm))
+                    ec->set_ref("VpiCondition", cond);
+            }
+        } else if (clk->kind == SyntaxKind::EventControl) {
+            const auto* ecn = static_cast<const EventControlSyntax*>(clk);
+            if (ecn->eventName)
+                ec->set_ref("VpiCondition", lower_expr(ecn->eventName, scope, ec, sm));
+        } else if (UhdmNode* cond = lower_event_expr(static_cast<const EventExpressionSyntax*>(clk), scope, ec, sm)) {
+            ec->set_ref("VpiCondition", cond);
+        }
+        return ec;
+    }
+
+    UhdmNode* lower_property_spec(const PropertySpecSyntax* ps, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        UhdmNode* node = db_.create(UhdmObjectType::PropertySpec);
+        node->parent = parent;
+        set_loc(node, ps, sm);
+        if (ps->clocking)
+            node->set_ref("VpiClockingEvent", lower_clocking_event(ps->clocking, scope, node, sm));
+        if (ps->disable && ps->disable->expr)
+            node->set_ref("VpiDisableCondition", lower_expr(ps->disable->expr, scope, node, sm));
+        if (ps->expr)
+            node->set_ref("VpiPropertyExpr", lower_property_expr(ps->expr, scope, node, sm));
+        return node;
+    }
+
+    UhdmNode* make_sva_int_const(int64_t val, int32_t size, UhdmNode* parent) {
+        UhdmNode* c = db_.create(UhdmObjectType::Constant);
+        c->parent = parent;
+        c->set_int("VpiConstType", UhdmVpi::VpiIntConst);
+        c->set_int("VpiSize", size);
+        c->set_string("VpiValue", "INT:" + std::to_string(val));
+        c->set_string("VpiDecompile", std::to_string(val));
+        return c;
+    }
+
+    UhdmNode* make_sva_inf_const(UhdmNode* parent) {
+        UhdmNode* c = db_.create(UhdmObjectType::Constant);
+        c->parent = parent;
+        c->set_int("VpiConstType", UhdmVpi::VpiStringConst);
+        c->set_string("VpiValue", "STRING:$");
+        c->set_string("VpiDecompile", "$");
+        return c;
+    }
+
+    UhdmNode* lower_sva_bound(const SyntaxNode* expr, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        if (!expr) return make_sva_int_const(0, 32, parent);
+        if (expr->kind == SyntaxKind::WildcardLiteralExpression) {
+            UhdmNode* c = make_sva_inf_const(parent);
+            set_loc(c, expr, sm);
+            return c;
+        }
+        return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
+    }
+
+    UhdmNode* lower_sva_range(const SyntaxNode* sel, TokenKind op_kind, const SyntaxNode* loc_syn,
+                              ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        UhdmNode* rng = db_.create(UhdmObjectType::Range);
+        rng->parent = parent;
+        set_loc(rng, loc_syn, sm);
+        if (!sel && op_kind == TokenKind::Star) {
+            rng->set_ref("Left_expr", make_sva_int_const(0, 32, rng));
+            rng->set_ref("Right_expr", make_sva_inf_const(rng));
+            return rng;
+        }
+        if (!sel && op_kind == TokenKind::Plus) {
+            rng->set_ref("Left_expr", make_sva_int_const(1, 32, rng));
+            rng->set_ref("Right_expr", make_sva_inf_const(rng));
+            return rng;
+        }
+        if (sel && (sel->kind == SyntaxKind::SimpleRangeSelect || sel->kind == SyntaxKind::AscendingRangeSelect || sel->kind == SyntaxKind::DescendingRangeSelect)) {
+            const auto* rs = static_cast<const RangeSelectSyntax*>(sel);
+            if (rs->left) rng->set_ref("Left_expr", lower_sva_bound(rs->left, scope, rng, sm));
+            if (rs->right) rng->set_ref("Right_expr", lower_sva_bound(rs->right, scope, rng, sm));
+        } else if (sel && sel->kind == SyntaxKind::BitSelect) {
+            const auto* bs = static_cast<const BitSelectSyntax*>(sel);
+            if (bs->expr) {
+                rng->set_ref("Left_expr", lower_sva_bound(bs->expr, scope, rng, sm));
+                rng->set_ref("Right_expr", lower_sva_bound(bs->expr, scope, rng, sm));
+            }
+        } else if (sel) {
+            rng->set_ref("Left_expr", lower_sva_bound(sel, scope, rng, sm));
+            rng->set_ref("Right_expr", lower_sva_bound(sel, scope, rng, sm));
+        } else {
+            rng->set_ref("Left_expr", make_sva_int_const(0, 32, rng));
+            rng->set_ref("Right_expr", make_sva_int_const(0, 32, rng));
+        }
+        return rng;
+    }
+
+    UhdmNode* apply_sequence_repetition(UhdmNode* inner, const SequenceRepetitionSyntax* rep, const SyntaxNode* loc_syn,
+                                        ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        int32_t op_type = UhdmVpi::VpiConsecRepeatOp;
+        if (rep->op.kind == TokenKind::MinusArrow) op_type = UhdmVpi::VpiGotoRepeatOp;
+        else if (rep->op.kind == TokenKind::Equals) op_type = UhdmVpi::VpiNonConsecRepeatOp;
+        UhdmNode* op = db_.create(UhdmObjectType::Operation);
+        op->parent = parent;
+        set_loc(op, loc_syn, sm);
+        op->set_int("VpiOpType", op_type);
+        inner->parent = op;
+        UhdmNode* rng = lower_sva_range(rep->selector, rep->op.kind, loc_syn, scope, op, sm);
+        op->add_list_ref("Operands", inner);
+        op->add_list_ref("Operands", rng);
+        return op;
+    }
+
+    UhdmNode* lower_property_expr(const SyntaxNode* expr, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        if (!expr) return make_sva_int_const(1, 1, parent);
+        switch (expr->kind) {
+            case SyntaxKind::SimplePropertyExpr: {
+                const auto* sp = static_cast<const SimplePropertyExprSyntax*>(expr);
+                return lower_property_expr(sp->expr, scope, parent, sm);
+            }
+            case SyntaxKind::SimpleSequenceExpr: {
+                const auto* ss = static_cast<const SimpleSequenceExprSyntax*>(expr);
+                UhdmNode* inner = lower_property_expr(ss->expr, scope, parent, sm);
+                return ss->repetition
+                    ? apply_sequence_repetition(inner, ss->repetition, expr, scope, parent, sm)
+                    : inner;
+            }
+            case SyntaxKind::ParenthesizedPropertyExpr: {
+                const auto* pp = static_cast<const ParenthesizedPropertyExprSyntax*>(expr);
+                return lower_property_expr(pp->expr, scope, parent, sm);
+            }
+            case SyntaxKind::ParenthesizedSequenceExpr: {
+                const auto* ps = static_cast<const ParenthesizedSequenceExprSyntax*>(expr);
+                UhdmNode* inner = lower_property_expr(ps->expr, scope, parent, sm);
+                return ps->repetition
+                    ? apply_sequence_repetition(inner, ps->repetition, expr, scope, parent, sm)
+                    : inner;
+            }
+            case SyntaxKind::ClockingPropertyExpr: {
+                const auto* cp = static_cast<const ClockingPropertyExprSyntax*>(expr);
+                UhdmNode* node = db_.create(UhdmObjectType::ClockedProperty);
+                node->parent = parent;
+                set_loc(node, expr, sm);
+                if (cp->event) node->set_ref("VpiClockingEvent", lower_clocking_event(cp->event, scope, node, sm));
+                if (cp->expr) node->set_ref("VpiPropertyExpr", lower_property_expr(cp->expr, scope, node, sm));
+                return node;
+            }
+            case SyntaxKind::ClockingSequenceExpr: {
+                const auto* cs = static_cast<const ClockingSequenceExprSyntax*>(expr);
+                UhdmNode* node = db_.create(UhdmObjectType::ClockedProperty);
+                node->parent = parent;
+                set_loc(node, expr, sm);
+                if (cs->event) node->set_ref("VpiClockingEvent", lower_clocking_event(cs->event, scope, node, sm));
+                if (cs->expr) node->set_ref("VpiPropertyExpr", lower_property_expr(cs->expr, scope, node, sm));
+                return node;
+            }
+            case SyntaxKind::ImplicationPropertyExpr:
+            case SyntaxKind::FollowedByPropertyExpr:
+            case SyntaxKind::AndPropertyExpr:
+            case SyntaxKind::OrPropertyExpr:
+            case SyntaxKind::IffPropertyExpr:
+            case SyntaxKind::ImpliesPropertyExpr:
+            case SyntaxKind::UntilPropertyExpr:
+            case SyntaxKind::SUntilPropertyExpr:
+            case SyntaxKind::UntilWithPropertyExpr:
+            case SyntaxKind::SUntilWithPropertyExpr: {
+                const auto* bp = static_cast<const BinaryPropertyExprSyntax*>(expr);
+                int32_t op_type = UhdmVpi::VpiLogAndOp;
+                switch (bp->op.kind) {
+                    case TokenKind::OrMinusArrow: op_type = UhdmVpi::VpiOverlapImplyOp; break;
+                    case TokenKind::OrEqualsArrow: op_type = UhdmVpi::VpiNonOverlapImplyOp; break;
+                    case TokenKind::HashMinusHash: op_type = UhdmVpi::VpiOverlapFollowedByOp; break;
+                    case TokenKind::HashEqualsHash: op_type = UhdmVpi::VpiNonOverlapFollowedByOp; break;
+                    case TokenKind::AndKeyword: op_type = UhdmVpi::VpiLogAndOp; break;
+                    case TokenKind::OrKeyword: op_type = UhdmVpi::VpiLogOrOp; break;
+                    case TokenKind::IffKeyword: op_type = UhdmVpi::VpiIffOp; break;
+                    case TokenKind::ImpliesKeyword: op_type = UhdmVpi::VpiImplyOp; break;
+                    case TokenKind::UntilKeyword: op_type = UhdmVpi::VpiUntilOp; break;
+                    case TokenKind::SUntilKeyword: op_type = UhdmVpi::VpiSUntilOp; break;
+                    case TokenKind::UntilWithKeyword: op_type = UhdmVpi::VpiUntilWithOp; break;
+                    case TokenKind::SUntilWithKeyword: op_type = UhdmVpi::VpiSUntilWithOp; break;
+                    default: break;
+                }
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (bp->left) op->add_list_ref("Operands", lower_property_expr(bp->left, scope, op, sm));
+                if (bp->right) op->add_list_ref("Operands", lower_property_expr(bp->right, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::AndSequenceExpr:
+            case SyntaxKind::OrSequenceExpr:
+            case SyntaxKind::IntersectSequenceExpr:
+            case SyntaxKind::ThroughoutSequenceExpr:
+            case SyntaxKind::WithinSequenceExpr: {
+                const auto* bs = static_cast<const BinarySequenceExprSyntax*>(expr);
+                int32_t op_type = bs->op.kind == TokenKind::OrKeyword ? UhdmVpi::VpiLogOrOp : UhdmVpi::VpiLogAndOp;
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (bs->left) op->add_list_ref("Operands", lower_property_expr(bs->left, scope, op, sm));
+                if (bs->right) op->add_list_ref("Operands", lower_property_expr(bs->right, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::UnaryPropertyExpr: {
+                const auto* up = static_cast<const UnaryPropertyExprSyntax*>(expr);
+                int32_t op_type = UhdmVpi::VpiNotOp;
+                switch (up->op.kind) {
+                    case TokenKind::NotKeyword: op_type = UhdmVpi::VpiNotOp; break;
+                    case TokenKind::NextTimeKeyword: op_type = UhdmVpi::VpiNexttimeOp; break;
+                    case TokenKind::SNextTimeKeyword: op_type = UhdmVpi::VpiSNexttimeOp; break;
+                    case TokenKind::AlwaysKeyword: op_type = UhdmVpi::VpiAlwaysOp; break;
+                    case TokenKind::SAlwaysKeyword: op_type = UhdmVpi::VpiSAlwaysOp; break;
+                    case TokenKind::EventuallyKeyword: op_type = UhdmVpi::VpiEventuallyOp; break;
+                    case TokenKind::SEventuallyKeyword: op_type = UhdmVpi::VpiSEventuallyOp; break;
+                    default: break;
+                }
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (up->expr) op->add_list_ref("Operands", lower_property_expr(up->expr, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::UnarySelectPropertyExpr: {
+                const auto* usp = static_cast<const UnarySelectPropertyExprSyntax*>(expr);
+                int32_t op_type = UhdmVpi::VpiAlwaysOp;
+                switch (usp->op.kind) {
+                    case TokenKind::NextTimeKeyword: op_type = UhdmVpi::VpiNexttimeOp; break;
+                    case TokenKind::SNextTimeKeyword: op_type = UhdmVpi::VpiSNexttimeOp; break;
+                    case TokenKind::AlwaysKeyword: op_type = UhdmVpi::VpiAlwaysOp; break;
+                    case TokenKind::SAlwaysKeyword: op_type = UhdmVpi::VpiSAlwaysOp; break;
+                    case TokenKind::EventuallyKeyword: op_type = UhdmVpi::VpiEventuallyOp; break;
+                    case TokenKind::SEventuallyKeyword: op_type = UhdmVpi::VpiSEventuallyOp; break;
+                    default: break;
+                }
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (usp->expr) op->add_list_ref("Operands", lower_property_expr(usp->expr, scope, op, sm));
+                if (usp->selector)
+                    op->add_list_ref("Operands", lower_sva_range(usp->selector, TokenKind::Unknown, expr, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::StrongWeakPropertyExpr: {
+                const auto* sw = static_cast<const StrongWeakPropertyExprSyntax*>(expr);
+                int32_t op_type = sw->keyword.kind == TokenKind::StrongKeyword
+                    ? UhdmVpi::VpiStrongOp
+                    : UhdmVpi::VpiWeakOp;
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (sw->expr) op->add_list_ref("Operands", lower_property_expr(sw->expr, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::ConditionalPropertyExpr: {
+                const auto* cp = static_cast<const ConditionalPropertyExprSyntax*>(expr);
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", cp->elseClause ? UhdmVpi::VpiIfElseOp : UhdmVpi::VpiIfOp);
+                if (cp->condition) op->add_list_ref("Operands", lower_expr(cp->condition, scope, op, sm));
+                if (cp->expr) op->add_list_ref("Operands", lower_property_expr(cp->expr, scope, op, sm));
+                if (cp->elseClause && cp->elseClause->expr)
+                    op->add_list_ref("Operands", lower_property_expr(cp->elseClause->expr, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::DelayedSequenceExpr: {
+                const auto* ds = static_cast<const DelayedSequenceExprSyntax*>(expr);
+                UhdmNode* cur = ds->first ? lower_property_expr(ds->first, scope, parent, sm) : nullptr;
+                for (const auto* elem : ds->elements) {
+                    if (!elem) continue;
+                    UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                    op->parent = parent;
+                    set_loc(op, expr, sm);
+                    op->set_int("VpiOpType", UhdmVpi::VpiCycleDelayOp);
+                    UhdmNode* rng = nullptr;
+                    if (elem->delayVal) {
+                        rng = db_.create(UhdmObjectType::Range);
+                        rng->parent = op;
+                        set_loc(rng, elem->delayVal, sm);
+                        rng->set_ref("Left_expr", lower_sva_bound(elem->delayVal, scope, rng, sm));
+                        rng->set_ref("Right_expr", lower_sva_bound(elem->delayVal, scope, rng, sm));
+                    } else {
+                        rng = lower_sva_range(elem->range, elem->op.kind, expr, scope, op, sm);
+                    }
+                    if (cur) {
+                        cur->parent = op;
+                        op->add_list_ref("Operands", cur);
+                    }
+                    op->add_list_ref("Operands", rng);
+                    if (elem->expr)
+                        op->add_list_ref("Operands", lower_property_expr(elem->expr, scope, op, sm));
+                    cur = op;
+                }
+                return cur ? cur : make_sva_int_const(1, 1, parent);
+            }
+            case SyntaxKind::IdentifierName: {
+                const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
+                std::string nm(id->identifier.value_text());
+                if (UhdmNode* decl = scope.lookup_decl(nm)) {
+                    if (decl->object_type() == UhdmObjectType::PropertyDecl) {
+                        UhdmNode* pinst = db_.create(UhdmObjectType::PropertyInst);
+                        pinst->parent = parent;
+                        set_loc(pinst, expr, sm);
+                        pinst->set_string("VpiName", nm);
+                        pinst->set_ref("Property_decl", decl);
+                        return pinst;
+                    }
+                    if (decl->object_type() == UhdmObjectType::SequenceDecl) {
+                        UhdmNode* sinst = db_.create(UhdmObjectType::SequenceInst);
+                        sinst->parent = parent;
+                        set_loc(sinst, expr, sm);
+                        sinst->set_string("VpiName", nm);
+                        sinst->set_ref("Sequence_decl", decl);
+                        return sinst;
+                    }
+                }
+                return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
+            }
+            default:
+                return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
         }
     }
 
@@ -5121,6 +5531,14 @@ private:
                 op->add_list_ref("Operands", lower_expr(ce->left, scope, op, sm));
                 op->add_list_ref("Operands", lower_expr(ce->right, scope, op, sm));
                 return op;
+            }
+            case SyntaxKind::SystemName: {
+                const auto* sn = static_cast<const SystemNameSyntax*>(expr);
+                UhdmNode* call = db_.create(UhdmObjectType::SysFuncCall);
+                call->parent = parent;
+                set_loc(call, sn, sm);
+                call->set_string("VpiName", std::string(sn->systemIdentifier.value_text()));
+                return call;
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);

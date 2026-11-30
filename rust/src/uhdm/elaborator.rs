@@ -5600,6 +5600,56 @@ impl<'a> ElaboratorImpl<'a> {
         depth: usize,
     ) {
         for mem in members.iter() {
+            if let SyntaxNode::SequenceDeclaration(sd) = mem {
+                let name = sd.name.value_text().to_string();
+                if !name.is_empty() {
+                    let sdecl = self.db.create(UhdmObjectType::SequenceDecl);
+                    self.db.node_mut(sdecl).parent = Some(parent);
+                    self.set_loc(sdecl, mem, sm);
+                    self.db.node_mut(sdecl).set_string("VpiName", &name);
+                    let full = if hier_path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{hier_path}.{name}")
+                    };
+                    self.db.node_mut(sdecl).set_string("VpiFullName", &full);
+                    self.attach_attributes(sdecl, &sd.attributes, scope, sm);
+                    let seq_expr = self.lower_property_expr(&sd.seq_expr, scope, sdecl, sm);
+                    self.db
+                        .node_mut(sdecl)
+                        .set_ref("Sequence_expr_multiclock_group", seq_expr);
+                    self.db
+                        .node_mut(parent)
+                        .add_list_ref("Sequence_decls", sdecl);
+                    scope.decls.insert(name, sdecl);
+                }
+            }
+        }
+        for mem in members.iter() {
+            if let SyntaxNode::PropertyDeclaration(pd) = mem {
+                let name = pd.name.value_text().to_string();
+                if !name.is_empty() {
+                    let pdecl = self.db.create(UhdmObjectType::PropertyDecl);
+                    self.db.node_mut(pdecl).parent = Some(parent);
+                    self.set_loc(pdecl, mem, sm);
+                    self.db.node_mut(pdecl).set_string("VpiName", &name);
+                    let full = if hier_path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{hier_path}.{name}")
+                    };
+                    self.db.node_mut(pdecl).set_string("VpiFullName", &full);
+                    self.attach_attributes(pdecl, &pd.attributes, scope, sm);
+                    let pspec = self.lower_property_spec(&pd.property_spec, scope, pdecl, sm);
+                    self.db.node_mut(pdecl).set_ref("Property_spec", pspec);
+                    self.db
+                        .node_mut(parent)
+                        .add_list_ref("Property_decls", pdecl);
+                    scope.decls.insert(name, pdecl);
+                }
+            }
+        }
+        for mem in members.iter() {
             self.elaborate_one_member(mem, scope, parent, hier_path, sm, depth);
         }
     }
@@ -5630,6 +5680,17 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::ProceduralBlock(pb) => {
                 self.elaborate_procedural_block(pb, scope, parent, sm);
+            }
+            SyntaxNode::ConcurrentAssertionMember(cam) => {
+                let node = self.lower_concurrent_assertion(
+                    &cam.statement,
+                    Some(&cam.attributes),
+                    mem,
+                    scope,
+                    parent,
+                    sm,
+                );
+                self.db.node_mut(parent).add_list_ref("Assertions", node);
             }
             SyntaxNode::HierarchyInstantiation(hi) => {
                 self.elaborate_hierarchy_inst(hi, scope, parent, hier_path, sm, depth);
@@ -6644,7 +6705,482 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 Some(node)
             }
+            SyntaxNode::ConcurrentAssertionStatement(cas) => {
+                Some(self.lower_concurrent_assertion(cas, None, stmt, scope, parent, sm))
+            }
             _ => None,
+        }
+    }
+
+    fn lower_concurrent_assertion(
+        &mut self,
+        cas: &ConcurrentAssertionStatementSyntax,
+        outer_attrs: Option<&SyntaxList<AttributeInstanceSyntax>>,
+        loc_syn: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let ot = match cas.keyword.kind {
+            TokenKind::AssertKeyword => UhdmObjectType::AssertStmt,
+            TokenKind::AssumeKeyword => UhdmObjectType::Assume,
+            TokenKind::RestrictKeyword => UhdmObjectType::Restrict,
+            _ => UhdmObjectType::Cover,
+        };
+        let node = self.db.create(ot);
+        self.db.node_mut(node).parent = Some(parent);
+        self.set_loc(node, loc_syn, sm);
+        if let Some(lbl) = &cas.label {
+            if !lbl.name.is_empty() {
+                self.db
+                    .node_mut(node)
+                    .set_string("VpiName", lbl.name.value_text());
+            }
+        }
+        if let Some(attrs) = outer_attrs {
+            self.attach_attributes(node, attrs, scope, sm);
+        }
+        self.attach_attributes(node, &cas.attributes, scope, sm);
+        let pspec = self.lower_property_spec(&cas.property_spec, scope, node, sm);
+        self.db.node_mut(node).set_ref("VpiProperty", pspec);
+        if let Some(ce) = self.db.node(pspec).get_ref_field("VpiClockingEvent") {
+            self.db.node_mut(node).set_ref("Clocking_event", ce);
+        }
+        if let Some(st) = &cas.action.statement {
+            if !matches!(st.as_ref(), SyntaxNode::EmptyStatement(_)) {
+                if let Some(s) = self.lower_stmt(st, scope, node, sm) {
+                    self.db.node_mut(node).set_ref("Stmt", s);
+                }
+            }
+        }
+        node
+    }
+
+    fn lower_clocking_event(
+        &mut self,
+        clk: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> Option<UhdmNodeId> {
+        let ec = self.db.create(UhdmObjectType::EventControl);
+        self.db.node_mut(ec).parent = Some(parent);
+        self.set_loc(ec, clk, sm);
+        match clk {
+            SyntaxNode::EventControlWithExpression(ecwe) => {
+                if let Some(cond) = self.lower_event_expr(&ecwe.expr, scope, ec, sm) {
+                    self.db.node_mut(ec).set_ref("VpiCondition", cond);
+                }
+            }
+            SyntaxNode::EventControl(ecn) => {
+                let cond = self.lower_expr(&ecn.event_name, scope, ec, sm);
+                self.db.node_mut(ec).set_ref("VpiCondition", cond);
+            }
+            other => {
+                if let Some(cond) = self.lower_event_expr(other, scope, ec, sm) {
+                    self.db.node_mut(ec).set_ref("VpiCondition", cond);
+                }
+            }
+        }
+        Some(ec)
+    }
+
+    fn lower_property_spec(
+        &mut self,
+        ps: &PropertySpecSyntax,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let node = self.db.create(UhdmObjectType::PropertySpec);
+        self.db.node_mut(node).parent = Some(parent);
+        self.set_loc(node, &ps.expr, sm);
+        if let Some(clk) = &ps.clocking {
+            if let Some(ce) = self.lower_clocking_event(clk, scope, node, sm) {
+                self.db.node_mut(node).set_ref("VpiClockingEvent", ce);
+            }
+        }
+        if let Some(dis) = &ps.disable {
+            let cond = self.lower_expr(&dis.expr, scope, node, sm);
+            self.db.node_mut(node).set_ref("VpiDisableCondition", cond);
+        }
+        let pexpr = self.lower_property_expr(&ps.expr, scope, node, sm);
+        self.db.node_mut(node).set_ref("VpiPropertyExpr", pexpr);
+        node
+    }
+
+    fn lower_sva_bound(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        if let SyntaxNode::LiteralExpression(lit) = expr {
+            if lit.kind == SyntaxKind::WildcardLiteralExpression
+                || lit.literal.kind == TokenKind::Dollar
+            {
+                let c = self.db.create(UhdmObjectType::Constant);
+                self.db.node_mut(c).parent = Some(parent);
+                self.set_loc(c, expr, sm);
+                self.db
+                    .node_mut(c)
+                    .set_int("VpiConstType", VPI_STRING_CONST as i64);
+                self.db.node_mut(c).set_string("VpiValue", "STRING:$");
+                self.db.node_mut(c).set_string("VpiDecompile", "$");
+                return c;
+            }
+        }
+        self.lower_expr(expr, scope, parent, sm)
+    }
+
+    fn lower_sva_range(
+        &mut self,
+        sel: Option<&SyntaxNode>,
+        op_tok: &Token,
+        loc_syn: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let rng = self.db.create(UhdmObjectType::Range);
+        self.db.node_mut(rng).parent = Some(parent);
+        self.set_loc(rng, loc_syn, sm);
+        if sel.is_none() && op_tok.kind == TokenKind::Star {
+            let zero = self.make_int_const(0, 32);
+            self.db.node_mut(zero).parent = Some(rng);
+            let inf = self.db.create(UhdmObjectType::Constant);
+            self.db.node_mut(inf).parent = Some(rng);
+            self.db
+                .node_mut(inf)
+                .set_int("VpiConstType", VPI_STRING_CONST as i64);
+            self.db.node_mut(inf).set_string("VpiValue", "STRING:$");
+            self.db.node_mut(inf).set_string("VpiDecompile", "$");
+            self.db.node_mut(rng).set_ref("Left_expr", zero);
+            self.db.node_mut(rng).set_ref("Right_expr", inf);
+            return rng;
+        }
+        if sel.is_none() && op_tok.kind == TokenKind::Plus {
+            let one = self.make_int_const(1, 32);
+            self.db.node_mut(one).parent = Some(rng);
+            let inf = self.db.create(UhdmObjectType::Constant);
+            self.db.node_mut(inf).parent = Some(rng);
+            self.db
+                .node_mut(inf)
+                .set_int("VpiConstType", VPI_STRING_CONST as i64);
+            self.db.node_mut(inf).set_string("VpiValue", "STRING:$");
+            self.db.node_mut(inf).set_string("VpiDecompile", "$");
+            self.db.node_mut(rng).set_ref("Left_expr", one);
+            self.db.node_mut(rng).set_ref("Right_expr", inf);
+            return rng;
+        }
+        match sel {
+            Some(SyntaxNode::RangeSelect(rs)) => {
+                let l = self.lower_sva_bound(&rs.left, scope, rng, sm);
+                let r = self.lower_sva_bound(&rs.right, scope, rng, sm);
+                self.db.node_mut(rng).set_ref("Left_expr", l);
+                self.db.node_mut(rng).set_ref("Right_expr", r);
+            }
+            Some(SyntaxNode::BitSelect(bs)) => {
+                let v = self.lower_sva_bound(&bs.expr, scope, rng, sm);
+                let v2 = self.lower_sva_bound(&bs.expr, scope, rng, sm);
+                self.db.node_mut(rng).set_ref("Left_expr", v);
+                self.db.node_mut(rng).set_ref("Right_expr", v2);
+            }
+            Some(other) => {
+                let v = self.lower_sva_bound(other, scope, rng, sm);
+                let v2 = self.lower_sva_bound(other, scope, rng, sm);
+                self.db.node_mut(rng).set_ref("Left_expr", v);
+                self.db.node_mut(rng).set_ref("Right_expr", v2);
+            }
+            None => {
+                let zero = self.make_int_const(0, 32);
+                let zero2 = self.make_int_const(0, 32);
+                self.db.node_mut(zero).parent = Some(rng);
+                self.db.node_mut(zero2).parent = Some(rng);
+                self.db.node_mut(rng).set_ref("Left_expr", zero);
+                self.db.node_mut(rng).set_ref("Right_expr", zero2);
+            }
+        }
+        rng
+    }
+
+    fn apply_sequence_repetition(
+        &mut self,
+        inner: UhdmNodeId,
+        rep: &SequenceRepetitionSyntax,
+        loc_syn: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        let op_type = match rep.op.kind {
+            TokenKind::MinusArrow => VPI_GOTO_REPEAT_OP,
+            TokenKind::Equals => VPI_NON_CONSEC_REPEAT_OP,
+            _ => VPI_CONSEC_REPEAT_OP,
+        };
+        let op = self.db.create(UhdmObjectType::Operation);
+        self.db.node_mut(op).parent = Some(parent);
+        self.set_loc(op, loc_syn, sm);
+        self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+        self.db.node_mut(inner).parent = Some(op);
+        let rng = self.lower_sva_range(
+            rep.selector.as_deref(),
+            &rep.op,
+            loc_syn,
+            scope,
+            op,
+            sm,
+        );
+        self.db.node_mut(op).add_list_ref("Operands", inner);
+        self.db.node_mut(op).add_list_ref("Operands", rng);
+        op
+    }
+
+    fn lower_property_expr(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        match expr {
+            SyntaxNode::SimplePropertyExpr(sp) => {
+                self.lower_property_expr(&sp.expr, scope, parent, sm)
+            }
+            SyntaxNode::SimpleSequenceExpr(ss) => {
+                let inner = self.lower_property_expr(&ss.expr, scope, parent, sm);
+                if let Some(rep) = &ss.repetition {
+                    self.apply_sequence_repetition(inner, rep, expr, scope, parent, sm)
+                } else {
+                    inner
+                }
+            }
+            SyntaxNode::ParenthesizedPropertyExpr(pp) => {
+                self.lower_property_expr(&pp.expr, scope, parent, sm)
+            }
+            SyntaxNode::ParenthesizedSequenceExpr(ps) => {
+                let inner = self.lower_property_expr(&ps.expr, scope, parent, sm);
+                if let Some(rep) = &ps.repetition {
+                    self.apply_sequence_repetition(inner, rep, expr, scope, parent, sm)
+                } else {
+                    inner
+                }
+            }
+            SyntaxNode::ClockingPropertyExpr(cp) => {
+                let node = self.db.create(UhdmObjectType::ClockedProperty);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, expr, sm);
+                if let Some(ce) = self.lower_clocking_event(&cp.event, scope, node, sm) {
+                    self.db.node_mut(node).set_ref("VpiClockingEvent", ce);
+                }
+                if let Some(inner) = &cp.expr {
+                    let pe = self.lower_property_expr(inner, scope, node, sm);
+                    self.db.node_mut(node).set_ref("VpiPropertyExpr", pe);
+                }
+                node
+            }
+            SyntaxNode::ClockingSequenceExpr(cs) => {
+                let node = self.db.create(UhdmObjectType::ClockedProperty);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, expr, sm);
+                if let Some(ce) = self.lower_clocking_event(&cs.event, scope, node, sm) {
+                    self.db.node_mut(node).set_ref("VpiClockingEvent", ce);
+                }
+                let pe = self.lower_property_expr(&cs.expr, scope, node, sm);
+                self.db.node_mut(node).set_ref("VpiPropertyExpr", pe);
+                node
+            }
+            SyntaxNode::BinaryPropertyExpr(bp) => {
+                let op_type = match bp.op.kind {
+                    TokenKind::OrMinusArrow => VPI_OVERLAP_IMPLY_OP,
+                    TokenKind::OrEqualsArrow => VPI_NON_OVERLAP_IMPLY_OP,
+                    TokenKind::HashMinusHash => VPI_OVERLAP_FOLLOWED_BY_OP,
+                    TokenKind::HashEqualsHash => VPI_NON_OVERLAP_FOLLOWED_BY_OP,
+                    TokenKind::AndKeyword => VPI_LOG_AND_OP,
+                    TokenKind::OrKeyword => VPI_LOG_OR_OP,
+                    TokenKind::IffKeyword => VPI_IFF_OP,
+                    TokenKind::ImpliesKeyword => VPI_IMPLY_OP,
+                    TokenKind::UntilKeyword => VPI_UNTIL_OP,
+                    TokenKind::SUntilKeyword => VPI_S_UNTIL_OP,
+                    TokenKind::UntilWithKeyword => VPI_UNTIL_WITH_OP,
+                    TokenKind::SUntilWithKeyword => VPI_S_UNTIL_WITH_OP,
+                    _ => VPI_LOG_AND_OP,
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let l = self.lower_property_expr(&bp.left, scope, op, sm);
+                let r = self.lower_property_expr(&bp.right, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", l);
+                self.db.node_mut(op).add_list_ref("Operands", r);
+                op
+            }
+            SyntaxNode::BinarySequenceExpr(bs) => {
+                let op_type = match bs.op.kind {
+                    TokenKind::OrKeyword => VPI_LOG_OR_OP,
+                    _ => VPI_LOG_AND_OP,
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let l = self.lower_property_expr(&bs.left, scope, op, sm);
+                let r = self.lower_property_expr(&bs.right, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", l);
+                self.db.node_mut(op).add_list_ref("Operands", r);
+                op
+            }
+            SyntaxNode::UnaryPropertyExpr(up) => {
+                let op_type = match up.op.kind {
+                    TokenKind::NotKeyword => VPI_NOT_OP,
+                    TokenKind::NextTimeKeyword => VPI_NEXTTIME_OP,
+                    TokenKind::SNextTimeKeyword => VPI_S_NEXTTIME_OP,
+                    TokenKind::AlwaysKeyword => VPI_ALWAYS_OP,
+                    TokenKind::SAlwaysKeyword => VPI_S_ALWAYS_OP,
+                    TokenKind::EventuallyKeyword => VPI_EVENTUALLY_OP,
+                    TokenKind::SEventuallyKeyword => VPI_S_EVENTUALLY_OP,
+                    _ => VPI_NOT_OP,
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let inner = self.lower_property_expr(&up.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                op
+            }
+            SyntaxNode::UnarySelectPropertyExpr(usp) => {
+                let op_type = match usp.op.kind {
+                    TokenKind::NextTimeKeyword => VPI_NEXTTIME_OP,
+                    TokenKind::SNextTimeKeyword => VPI_S_NEXTTIME_OP,
+                    TokenKind::AlwaysKeyword => VPI_ALWAYS_OP,
+                    TokenKind::SAlwaysKeyword => VPI_S_ALWAYS_OP,
+                    TokenKind::EventuallyKeyword => VPI_EVENTUALLY_OP,
+                    TokenKind::SEventuallyKeyword => VPI_S_EVENTUALLY_OP,
+                    _ => VPI_ALWAYS_OP,
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let inner = self.lower_property_expr(&usp.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                if usp.selector.is_some() {
+                    let empty_tok = Token::empty();
+                    let rng = self.lower_sva_range(
+                        usp.selector.as_deref(),
+                        &empty_tok,
+                        expr,
+                        scope,
+                        op,
+                        sm,
+                    );
+                    self.db.node_mut(op).add_list_ref("Operands", rng);
+                }
+                op
+            }
+            SyntaxNode::StrongWeakPropertyExpr(sw) => {
+                let op_type = if sw.keyword.kind == TokenKind::StrongKeyword {
+                    VPI_STRONG_OP
+                } else {
+                    VPI_WEAK_OP
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let inner = self.lower_property_expr(&sw.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                op
+            }
+            SyntaxNode::ConditionalPropertyExpr(cp) => {
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                let op_type = if cp.else_clause.is_some() {
+                    VPI_IF_ELSE_OP
+                } else {
+                    VPI_IF_OP
+                };
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let cond = self.lower_expr(&cp.condition, scope, op, sm);
+                let then_p = self.lower_property_expr(&cp.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", cond);
+                self.db.node_mut(op).add_list_ref("Operands", then_p);
+                if let Some(ec) = &cp.else_clause {
+                    let else_p = self.lower_property_expr(&ec.expr, scope, op, sm);
+                    self.db.node_mut(op).add_list_ref("Operands", else_p);
+                }
+                op
+            }
+            SyntaxNode::DelayedSequenceExpr(ds) => {
+                let mut cur: Option<UhdmNodeId> = ds
+                    .first
+                    .as_deref()
+                    .map(|f| self.lower_property_expr(f, scope, parent, sm));
+                for elem in ds.elements.iter() {
+                    let op = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(op).parent = Some(parent);
+                    self.set_loc(op, expr, sm);
+                    self.db
+                        .node_mut(op)
+                        .set_int("VpiOpType", VPI_CYCLE_DELAY_OP as i64);
+                    let rng = if let Some(dv) = &elem.delay_val {
+                        let r = self.db.create(UhdmObjectType::Range);
+                        self.db.node_mut(r).parent = Some(op);
+                        self.set_loc(r, dv, sm);
+                        let v1 = self.lower_sva_bound(dv, scope, r, sm);
+                        let v2 = self.lower_sva_bound(dv, scope, r, sm);
+                        self.db.node_mut(r).set_ref("Left_expr", v1);
+                        self.db.node_mut(r).set_ref("Right_expr", v2);
+                        r
+                    } else {
+                        self.lower_sva_range(
+                            elem.range.as_deref(),
+                            &elem.op,
+                            expr,
+                            scope,
+                            op,
+                            sm,
+                        )
+                    };
+                    let rhs = self.lower_property_expr(&elem.expr, scope, op, sm);
+                    if let Some(lhs) = cur {
+                        self.db.node_mut(lhs).parent = Some(op);
+                        self.db.node_mut(op).add_list_ref("Operands", lhs);
+                    }
+                    self.db.node_mut(op).add_list_ref("Operands", rng);
+                    self.db.node_mut(op).add_list_ref("Operands", rhs);
+                    cur = Some(op);
+                }
+                cur.unwrap_or_else(|| self.make_int_const(1, 1))
+            }
+            SyntaxNode::IdentifierName(id) => {
+                let name = id.identifier.value_text();
+                if let Some(decl_id) = scope.lookup_decl(name) {
+                    let decl_ty = self.db.node(decl_id).object_type();
+                    if decl_ty == UhdmObjectType::PropertyDecl {
+                        let pinst = self.db.create(UhdmObjectType::PropertyInst);
+                        self.db.node_mut(pinst).parent = Some(parent);
+                        self.set_loc(pinst, expr, sm);
+                        self.db.node_mut(pinst).set_string("VpiName", name);
+                        self.db.node_mut(pinst).set_ref("Property_decl", decl_id);
+                        return pinst;
+                    }
+                    if decl_ty == UhdmObjectType::SequenceDecl {
+                        let sinst = self.db.create(UhdmObjectType::SequenceInst);
+                        self.db.node_mut(sinst).parent = Some(parent);
+                        self.set_loc(sinst, expr, sm);
+                        self.db.node_mut(sinst).set_string("VpiName", name);
+                        self.db.node_mut(sinst).set_ref("Sequence_decl", decl_id);
+                        return sinst;
+                    }
+                }
+                self.lower_expr(expr, scope, parent, sm)
+            }
+            _ => self.lower_expr(expr, scope, parent, sm),
         }
     }
 
@@ -7747,6 +8283,15 @@ impl<'a> ElaboratorImpl<'a> {
                 let body = self.lower_concat_list(&mc.concatenation, expr, scope, op, sm);
                 self.db.node_mut(op).add_list_ref("Operands", body);
                 op
+            }
+            SyntaxNode::SystemName(sn) => {
+                let call = self.db.create(UhdmObjectType::SysFuncCall);
+                self.db.node_mut(call).parent = Some(parent);
+                self.set_loc(call, expr, sm);
+                self.db
+                    .node_mut(call)
+                    .set_string("VpiName", sn.system_identifier.value_text());
+                call
             }
             SyntaxNode::InvocationExpression(inv) => {
                 if let Some(fb) = self.try_fold_const_call(inv, scope, None, 0) {

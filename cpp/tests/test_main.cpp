@@ -2590,6 +2590,71 @@ endmodule
         assert_eq_str(pvals["H"], "INT:11");
     });
 
+    run_test("uhdm_concurrent_sva_assertions_and_properties", [] {
+        auto tree = parse_ok(R"SV(
+module sva_top (
+    input logic clk,
+    input logic rst,
+    input logic req,
+    input logic gnt,
+    input logic ack
+);
+    sequence s_req_gnt;
+        req ##[1:$] gnt;
+    endsequence
+
+    property p_liveness;
+        @(posedge clk) disable iff (rst)
+        req |-> s_eventually gnt;
+    endproperty
+
+    p_assert_live: assert property (p_liveness);
+    p_assume_fair: assume property (@(posedge clk) disable iff (rst) req |=> ##2 ack);
+    p_cover_seq:   cover property (@(posedge clk) disable iff (rst) s_req_gnt);
+    p_repeat:      assert property (@(posedge clk) disable iff (rst) req[*2] |-> gnt);
+    always_ff @(posedge clk) if (!$initstate) assert (req || !req);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "sva_top";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+
+        assert_eq(top->get_field_list("Sequence_decls").size(), size_t{1});
+        assert_eq(top->get_field_list("Property_decls").size(), size_t{1});
+        auto assertions = top->get_field_list("Assertions");
+        assert_eq(assertions.size(), size_t{4});
+
+        assert_true(assertions[0]->object_type() == UhdmObjectType::AssertStmt, "assert 0 type");
+        assert_eq_str(assertions[0]->get_field_string("VpiName"), "p_assert_live");
+        assert_true(assertions[1]->object_type() == UhdmObjectType::Assume, "assert 1 type");
+        assert_eq_str(assertions[1]->get_field_string("VpiName"), "p_assume_fair");
+        assert_true(assertions[2]->object_type() == UhdmObjectType::Cover, "assert 2 type");
+        assert_eq_str(assertions[2]->get_field_string("VpiName"), "p_cover_seq");
+        assert_true(assertions[3]->object_type() == UhdmObjectType::AssertStmt, "assert 3 type");
+        assert_eq_str(assertions[3]->get_field_string("VpiName"), "p_repeat");
+
+        auto has_op = [&](int64_t op_type) {
+            for (auto* op : reloaded.get_factory(UhdmObjectType::Operation)) {
+                if (op->get_field_int("VpiOpType") == op_type) return true;
+            }
+            return false;
+        };
+        assert_true(has_op(UhdmVpi::VpiOverlapImplyOp), "expected VpiOverlapImplyOp");
+        assert_true(has_op(UhdmVpi::VpiNonOverlapImplyOp), "expected VpiNonOverlapImplyOp");
+        assert_true(has_op(UhdmVpi::VpiSEventuallyOp), "expected VpiSEventuallyOp");
+        assert_true(has_op(UhdmVpi::VpiCycleDelayOp), "expected VpiCycleDelayOp");
+        assert_true(has_op(UhdmVpi::VpiConsecRepeatOp), "expected VpiConsecRepeatOp");
+        assert_true(!reloaded.get_factory(UhdmObjectType::PropertyInst).empty(), "expected PropertyInst");
+        assert_true(!reloaded.get_factory(UhdmObjectType::SequenceInst).empty(), "expected SequenceInst");
+        bool has_initstate = false;
+        for (auto* sf : reloaded.get_factory(UhdmObjectType::SysFuncCall)) {
+            if (sf->get_field_string("VpiName") == "$initstate") has_initstate = true;
+        }
+        assert_true(has_initstate, "expected bare $initstate SysFuncCall");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }
