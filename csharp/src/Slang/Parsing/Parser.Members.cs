@@ -347,7 +347,7 @@ public sealed partial class Parser
     {
         if (Base.PeekKind() == TokenKind.Identifier)
         {
-            if (ScanQualifiedName(0) is int after && Base.PeekKindAt(after) == TokenKind.Identifier)
+            if (ScanQualifiedName(0) is int afterName && Base.PeekKindAt(ScanDimensions(afterName)) == TokenKind.Identifier)
                 return ParseDataType(allowImplicit: false);
             return new ImplicitTypeSyntax(Token.Empty, SyntaxList<VariableDimensionSyntax>.Empty, Token.Empty);
         }

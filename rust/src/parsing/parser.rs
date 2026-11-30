@@ -617,7 +617,32 @@ impl<'a> Parser<'a> {
                 .into()
             }
             TokenKind::Identifier | TokenKind::UnitSystemName | TokenKind::LocalKeyword => {
-                let name = self.parse_name_with_options(NameOptions::IsType);
+                let mut name = self.parse_name_with_options(NameOptions::IsType);
+                if let SyntaxNode::IdentifierName(id) = name {
+                    if self.base.peek_kind() == TokenKind::OpenBracket
+                        && !matches!(
+                            self.base.peek_kind_at(1),
+                            TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
+                        )
+                    {
+                        let mut selectors = Vec::new();
+                        while self.base.peek_kind() == TokenKind::OpenBracket
+                            && !matches!(
+                                self.base.peek_kind_at(1),
+                                TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
+                            )
+                        {
+                            selectors.push(self.parse_element_select());
+                        }
+                        name = IdentifierSelectNameSyntax {
+                            identifier: id.identifier,
+                            selectors: SyntaxList::new(selectors),
+                        }
+                        .into();
+                    } else {
+                        name = id.into();
+                    }
+                }
                 NamedTypeSyntax {
                     name: Box::new(name),
                 }
@@ -1079,12 +1104,13 @@ impl<'a> Parser<'a> {
             return false;
         }
 
-        // User-defined type name: `foo_t bar;` or `pkg::foo_t #(8) bar = ...;`
+        // User-defined type name: `foo_t bar;`, `foo_t [1:0] bar;`, or `pkg::foo_t #(8) bar = ...;`
         if matches!(k, TokenKind::Identifier | TokenKind::UnitSystemName) {
-            let Some(after_type) = self.scan_qualified_name(idx) else {
+            let Some(after_name_only) = self.scan_qualified_name(idx) else {
                 return false;
             };
-            // After type name, must be an identifier (variable name), NOT `(` or `=` or `.`
+            let after_type = self.scan_dimensions(after_name_only);
+            // After type name (and optional packed dimensions), must be an identifier (variable name), NOT `(` or `=` or `.`
             if self.base.peek_kind_at(after_type) == TokenKind::Identifier {
                 // Distinguish from module instantiation (`mod inst (...)`)!
                 if idx == 0 && self.is_hierarchy_instantiation(0) {

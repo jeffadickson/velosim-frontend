@@ -337,8 +337,25 @@ DataTypeSyntax* Parser::parse_data_type(bool allow_implicit) {
         }
         case TokenKind::Identifier:
         case TokenKind::UnitSystemName:
-        case TokenKind::LocalKeyword:
-            return make<NamedTypeSyntax>(parse_name(NameOptions::IsType));
+        case TokenKind::LocalKeyword: {
+            NameSyntax* name = parse_name(NameOptions::IsType);
+            if (name->kind == SyntaxKind::IdentifierName &&
+                base_.peek_kind() == TokenKind::OpenBracket &&
+                base_.peek_kind_at(1) != TokenKind::Star &&
+                base_.peek_kind_at(1) != TokenKind::MinusArrow &&
+                base_.peek_kind_at(1) != TokenKind::Equals) {
+                std::vector<ElementSelectSyntax*> sels;
+                while (base_.peek_kind() == TokenKind::OpenBracket &&
+                       base_.peek_kind_at(1) != TokenKind::Star &&
+                       base_.peek_kind_at(1) != TokenKind::MinusArrow &&
+                       base_.peek_kind_at(1) != TokenKind::Equals) {
+                    sels.push_back(parse_element_select());
+                }
+                auto* id = static_cast<IdentifierNameSyntax*>(name);
+                name = make<IdentifierSelectNameSyntax>(id->identifier, make_list(sels));
+            }
+            return make<NamedTypeSyntax>(name);
+        }
         default:
             if (allow_implicit)
                 return make<ImplicitTypeSyntax>(Token::empty(), SyntaxList<VariableDimensionSyntax>::empty_list(), Token::empty());
@@ -592,10 +609,11 @@ bool Parser::is_variable_declaration() {
     }
 
     if (k == TokenKind::Identifier || k == TokenKind::UnitSystemName) {
-        if (auto after_type = scan_qualified_name(idx)) {
-            if (base_.peek_kind_at(*after_type) == TokenKind::Identifier) {
+        if (auto after_name_only = scan_qualified_name(idx)) {
+            size_t after_type = scan_dimensions(*after_name_only);
+            if (base_.peek_kind_at(after_type) == TokenKind::Identifier) {
                 if (idx == 0 && is_hierarchy_instantiation(0)) return false;
-                size_t after_name = scan_dimensions(*after_type + 1);
+                size_t after_name = scan_dimensions(after_type + 1);
                 auto ak = base_.peek_kind_at(after_name);
                 return ak == TokenKind::Semicolon || ak == TokenKind::Comma || ak == TokenKind::Equals;
             }

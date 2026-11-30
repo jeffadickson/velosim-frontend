@@ -807,7 +807,9 @@ impl<'a> Parser<'a> {
             };
         }
         let stmt = self.parse_statement();
-        let else_clause = if self.base.peek_kind() == TokenKind::ElseKeyword {
+        let else_clause = if !matches!(stmt, SyntaxNode::EmptyStatement(_))
+            && self.base.peek_kind() == TokenKind::ElseKeyword
+        {
             let else_keyword = self.base.consume();
             let clause = self.parse_statement();
             Some(Box::new(ElseClauseSyntax {

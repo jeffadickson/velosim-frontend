@@ -53,7 +53,9 @@ ExpressionSyntax* Parser::parse_sub_expression(ExprOptions opts, int min_prec) {
             if (base_.peek_kind() == TokenKind::Question) {
                 Token q = base_.consume();
                 auto attrs = parse_attributes();
-                auto* true_expr = parse_sub_expression(opts, 0);
+                ExprOptions true_opts = opts;
+                true_opts.allow_min_typ_max = false;
+                auto* true_expr = parse_sub_expression(true_opts, 0);
                 Token colon = base_.expect(TokenKind::Colon);
                 auto* false_expr = parse_sub_expression(opts, 3);
                 left = make<ConditionalExpressionSyntax>(cond_pred, q, attrs, true_expr, colon, false_expr);
@@ -170,6 +172,7 @@ ExpressionSyntax* Parser::parse_primary_expression() {
             ExprOptions inner;
             inner.allow_assignment = true;
             inner.allow_min_typ_max = true;
+            inner.disallow_less_than_equals = true;
             auto* e = parse_sub_expression(inner, 0);
             Token cp = base_.expect(TokenKind::CloseParenthesis);
             return make<ParenthesizedExpressionSyntax>(op, e, cp);

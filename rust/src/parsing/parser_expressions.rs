@@ -74,7 +74,9 @@ impl<'a> Parser<'a> {
                 if self.base.peek_kind() == TokenKind::Question {
                     let question = self.base.consume();
                     let attributes = self.parse_attributes();
-                    let true_expr = self.parse_sub_expression(opts, 0);
+                    let mut true_opts = opts;
+                    true_opts.allow_min_typ_max = false;
+                    let true_expr = self.parse_sub_expression(true_opts, 0);
                     let colon = self.base.expect(TokenKind::Colon);
                     let false_expr = self.parse_sub_expression(opts, 3);
                     left = ConditionalExpressionSyntax {
@@ -310,6 +312,7 @@ impl<'a> Parser<'a> {
                 let mut inner_opts = ExprOptions::default();
                 inner_opts.allow_min_typ_max = true;
                 inner_opts.allow_assignment = true;
+                inner_opts.disallow_less_than_equals = true;
                 let expression = self.parse_sub_expression(inner_opts, 0);
                 let close_paren = self.base.expect(TokenKind::CloseParenthesis);
                 ParenthesizedExpressionSyntax {

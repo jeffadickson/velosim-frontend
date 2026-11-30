@@ -382,7 +382,7 @@ public sealed partial class Parser
         if (Base.PeekKind() == TokenKind.ElseKeyword)
             return new ActionBlockSyntax(null, new ElseClauseSyntax(Base.Consume(), ParseStatement()));
         var stmt = ParseStatement();
-        ElseClauseSyntax? elseClause = Base.PeekKind() == TokenKind.ElseKeyword
+        ElseClauseSyntax? elseClause = stmt is not EmptyStatementSyntax && Base.PeekKind() == TokenKind.ElseKeyword
             ? new ElseClauseSyntax(Base.Consume(), ParseStatement())
             : null;
         return new ActionBlockSyntax(stmt, elseClause);

@@ -385,7 +385,7 @@ PortHeaderSyntax* Parser::parse_port_header(bool is_ansi) {
 
 DataTypeSyntax* Parser::parse_port_data_type() {
     if (base_.peek_kind() == TokenKind::Identifier) {
-        if (auto after = scan_qualified_name(0); after && base_.peek_kind_at(*after) == TokenKind::Identifier)
+        if (auto after = scan_qualified_name(0); after && base_.peek_kind_at(scan_dimensions(*after)) == TokenKind::Identifier)
             return parse_data_type(false);
         return make<ImplicitTypeSyntax>(Token::empty(), SyntaxList<VariableDimensionSyntax>::empty_list(), Token::empty());
     }

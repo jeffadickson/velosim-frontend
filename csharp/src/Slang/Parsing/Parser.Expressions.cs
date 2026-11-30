@@ -38,7 +38,7 @@ public sealed partial class Parser
                 {
                     var q = Base.Consume();
                     var attrs = ParseAttributes();
-                    var trueExpr = ParseSubExpression(opts, 0);
+                    var trueExpr = ParseSubExpression(opts with { AllowMinTypMax = false }, 0);
                     var colon = Base.Expect(TokenKind.Colon);
                     var falseExpr = ParseSubExpression(opts, 3);
                     left = new ConditionalExpressionSyntax(condPred, q, attrs, trueExpr, colon, falseExpr);
@@ -154,7 +154,7 @@ public sealed partial class Parser
             case TokenKind.OpenParenthesis:
                 return new ParenthesizedExpressionSyntax(
                     Base.Consume(),
-                    ParseSubExpression(new ExprOptions(AllowAssignment: true, AllowMinTypMax: true), 0),
+                    ParseSubExpression(new ExprOptions(AllowAssignment: true, AllowMinTypMax: true, DisallowLessThanEquals: true), 0),
                     Base.Expect(TokenKind.CloseParenthesis));
 
             case TokenKind.OpenBrace:

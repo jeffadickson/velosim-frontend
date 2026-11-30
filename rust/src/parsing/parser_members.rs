@@ -590,7 +590,8 @@ impl<'a> Parser<'a> {
         let k = self.base.peek_kind();
         // Plain identifier followed by `,` / `)` / `[` / `=` / `;` is the declarator name, NOT a type!
         if k == TokenKind::Identifier {
-            if let Some(after) = self.scan_qualified_name(0) {
+            if let Some(after_name) = self.scan_qualified_name(0) {
+                let after = self.scan_dimensions(after_name);
                 if self.base.peek_kind_at(after) == TokenKind::Identifier {
                     return self.parse_data_type(false);
                 }

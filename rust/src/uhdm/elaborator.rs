@@ -3886,12 +3886,35 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::NamedType(nt) => {
                 let mut found: Option<UhdmNodeId> = None;
+                let mut extra_dims: Vec<(i64, i64)> = Vec::new();
                 match nt.name.as_ref() {
                     SyntaxNode::IdentifierName(id) => {
                         let nm = id.identifier.value_text();
                         found = scope
                             .lookup_typedef(nm)
                             .or_else(|| self.top_typedefs.get(nm).copied());
+                    }
+                    SyntaxNode::IdentifierSelectName(isn) => {
+                        let nm = isn.identifier.value_text();
+                        found = scope
+                            .lookup_typedef(nm)
+                            .or_else(|| self.top_typedefs.get(nm).copied());
+                        for sel in isn.selectors.iter() {
+                            if let Some(snode) = &sel.selector {
+                                match snode.as_ref() {
+                                    SyntaxNode::RangeSelect(rs) => {
+                                        let l = self.eval_const(&rs.left, scope).unwrap_or(0);
+                                        let r = self.eval_const(&rs.right, scope).unwrap_or(0);
+                                        extra_dims.push((l, r));
+                                    }
+                                    SyntaxNode::BitSelect(bs) => {
+                                        let sz = self.eval_const(&bs.expr, scope).unwrap_or(1);
+                                        extra_dims.push((0, (sz - 1).max(0)));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                     SyntaxNode::ScopedName(sn) => {
                         if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(s)) =
@@ -3912,7 +3935,29 @@ impl<'a> ElaboratorImpl<'a> {
                     _ => {}
                 }
                 if let Some(id) = found {
-                    return id;
+                    if extra_dims.is_empty() {
+                        return id;
+                    }
+                    let base_w = self.typespec_width(id).max(1);
+                    let mut all_dims = extra_dims;
+                    if let Some(base_dims) = self.packed_dims_by_ts.get(&id).cloned() {
+                        all_dims.extend(base_dims);
+                    } else if base_w > 1 {
+                        all_dims.push((base_w - 1, 0));
+                    }
+                    let mut tw = 1i64;
+                    for &(l, r) in &all_dims {
+                        tw = tw.saturating_mul((l - r).abs() + 1);
+                    }
+                    let ts = self.db.create(UhdmObjectType::LogicTypespec);
+                    self.set_loc(ts, dt, sm);
+                    self.db.node_mut(ts).parent = parent;
+                    let rng = self.make_range(tw - 1, 0, Some(ts));
+                    self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                    if all_dims.len() >= 2 {
+                        self.packed_dims_by_ts.insert(ts, all_dims);
+                    }
+                    return ts;
                 }
                 let ts = self.db.create(UhdmObjectType::LogicTypespec);
                 self.set_loc(ts, dt, sm);
@@ -5456,6 +5501,40 @@ impl<'a> ElaboratorImpl<'a> {
             match item {
                 SyntaxNode::DataDeclaration(dd) => {
                     self.elaborate_data_decl(dd, &mut fscope, tf, sm);
+                }
+                SyntaxNode::PortDeclaration(pd) => {
+                    let (dir, dt) = match pd.header.as_ref() {
+                        SyntaxNode::VariablePortHeader(vph) => (
+                            if vph.direction.kind != TokenKind::Unknown {
+                                Self::vpi_direction(vph.direction.kind)
+                            } else {
+                                VPI_INPUT
+                            },
+                            Some(vph.data_type.as_ref()),
+                        ),
+                        SyntaxNode::NetPortHeader(nph) => (
+                            if nph.direction.kind != TokenKind::Unknown {
+                                Self::vpi_direction(nph.direction.kind)
+                            } else {
+                                VPI_INPUT
+                            },
+                            Some(nph.data_type.as_ref()),
+                        ),
+                        _ => (VPI_INPUT, None),
+                    };
+                    let pts = self.lower_typespec(dt, &mut fscope, Some(tf), sm, "");
+                    for decl in pd.declarators.nodes() {
+                        let pname = decl.name.value_text().to_string();
+                        let io = self.db.create(UhdmObjectType::IoDecl);
+                        self.db.node_mut(io).parent = Some(tf);
+                        self.set_loc_token(io, &decl.name, sm);
+                        self.db.node_mut(io).set_string("VpiName", &pname);
+                        self.db.node_mut(io).set_int("VpiDirection", dir as i64);
+                        self.db.node_mut(io).set_ref("Typespec", pts);
+                        self.db.node_mut(tf).add_list_ref("Io_decls", io);
+                        fscope.decls.insert(pname.clone(), io);
+                        fscope.var_typespecs.insert(pname, pts);
+                    }
                 }
                 _ => {
                     if let Some(st) = self.lower_stmt(item, &mut fscope, body, sm) {

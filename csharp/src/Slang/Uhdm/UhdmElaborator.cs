@@ -2885,6 +2885,44 @@ public sealed class UhdmElaborator
                 }
                 case NamedTypeSyntax nt:
                 {
+                    if (nt.Name is IdentifierSelectNameSyntax isn)
+                    {
+                        string bname = isn.Identifier.ValueText;
+                        if (scope.LookupTypedef(bname) is TypeInfo btd)
+                        {
+                            long baseW = Math.Max(1, btd.Width);
+                            var allDims = new List<(long Left, long Right)>();
+                            foreach (var sel in isn.Selectors.Items)
+                            {
+                                if (sel.Selector is RangeSelectSyntax rs)
+                                {
+                                    long l = EvalConst(rs.Left, scope) ?? 0;
+                                    long r = EvalConst(rs.Right, scope) ?? 0;
+                                    allDims.Add((l, r));
+                                }
+                                else if (sel.Selector is BitSelectSyntax bs)
+                                {
+                                    long sz = EvalConst(bs.Expr, scope) ?? 1;
+                                    allDims.Add((0, Math.Max(0, sz - 1)));
+                                }
+                            }
+                            if (btd.PackedDims is { Length: > 0 })
+                                allDims.AddRange(btd.PackedDims);
+                            else if (baseW > 1)
+                                allDims.Add((baseW - 1, 0));
+                            long tw = 1;
+                            foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
+                            var pts = db.Create(UhdmObjectType.LogicTypespec);
+                            pts.Parent = owner;
+                            pts.AddListRef("Ranges", MakeRange(tw - 1, 0, pts));
+                            info.Typespec = pts;
+                            info.Width = tw;
+                            info.IsSigned = btd.IsSigned;
+                            info.IsTwoState = btd.IsTwoState;
+                            info.PackedDims = [.. allDims];
+                            return info;
+                        }
+                    }
                     string tname = ExtractNameText(nt.Name);
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;
                     if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
@@ -3473,6 +3511,37 @@ public sealed class UhdmElaborator
                     var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
                     foreach (var decl in dd.Declarators.Nodes)
                         EmitSignalDecl(fnScope, tf, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                }
+                else if (item is PortDeclarationSyntax pd)
+                {
+                    long dir = UhdmVpi.VpiInput;
+                    DataTypeSyntax? dt = null;
+                    if (pd.Header is VariablePortHeaderSyntax vph)
+                    {
+                        dir = TokenToVpiDir(vph.Direction.Kind);
+                        dt = vph.DataType;
+                    }
+                    else if (pd.Header is NetPortHeaderSyntax nph)
+                    {
+                        dir = TokenToVpiDir(nph.Direction.Kind);
+                        dt = nph.DataType;
+                    }
+                    var pti = ResolveDataType(dt, fnScope, tf, sm);
+                    foreach (var decl in pd.Declarators.Nodes)
+                    {
+                        string pname = decl.Name.ValueText;
+                        var io = db.Create(UhdmObjectType.IoDecl);
+                        io.Parent = tf;
+                        SetLoc(io, decl, sm);
+                        io.SetString("VpiName", pname);
+                        io.SetInt("VpiDirection", dir);
+                        io.SetInt("VpiSize", pti.Width);
+                        io.SetBool("VpiSigned", pti.IsSigned);
+                        io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                        tf.AddListRef("Io_decls", io);
+                        fnScope.Decls[pname] = io;
+                        fnScope.DeclTypes[pname] = pti;
+                    }
                 }
                 else if (item is StatementSyntax st && LowerStmt(st, fnScope, bodyBlk, sm) is { } lowered)
                 {

@@ -394,12 +394,30 @@ public sealed partial class Parser
             case TokenKind.SignedKeyword or TokenKind.UnsignedKeyword or TokenKind.OpenBracket:
                 return new ImplicitTypeSyntax(ConsumeSigning(), ParseVariableDimensions(), Token.Empty);
             case TokenKind.Identifier or TokenKind.UnitSystemName or TokenKind.LocalKeyword:
-                return new NamedTypeSyntax(ParseName(NameOptions.IsType));
+                return new NamedTypeSyntax(ParseNamedTypeName());
             default:
                 if (allowImplicit)
                     return new ImplicitTypeSyntax(Token.Empty, SyntaxList<VariableDimensionSyntax>.Empty, Token.Empty);
-                return new NamedTypeSyntax(ParseName(NameOptions.IsType));
+                return new NamedTypeSyntax(ParseNamedTypeName());
         }
+    }
+
+    private NameSyntax ParseNamedTypeName()
+    {
+        var name = ParseName(NameOptions.IsType);
+        if (name is IdentifierNameSyntax id
+            && Base.PeekKind() == TokenKind.OpenBracket
+            && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals))
+        {
+            List<ElementSelectSyntax> selectors = [];
+            while (Base.PeekKind() == TokenKind.OpenBracket
+                && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals))
+            {
+                selectors.Add(ParseElementSelect());
+            }
+            return new IdentifierSelectNameSyntax(id.Identifier, new SyntaxList<ElementSelectSyntax>(selectors));
+        }
+        return name;
     }
 
     public Token ConsumeSigning() =>
@@ -650,8 +668,9 @@ public sealed partial class Parser
         if (k == TokenKind.TypeKeyword && Base.PeekKindAt(idx + 1) == TokenKind.OpenParenthesis)
             return ScanBalancedParens(idx + 1) is int after && Base.PeekKindAt(after) == TokenKind.Identifier;
 
-        if (k is TokenKind.Identifier or TokenKind.UnitSystemName && ScanQualifiedName(idx) is int afterType)
+        if (k is TokenKind.Identifier or TokenKind.UnitSystemName && ScanQualifiedName(idx) is int afterNameOnly)
         {
+            int afterType = ScanDimensions(afterNameOnly);
             if (Base.PeekKindAt(afterType) == TokenKind.Identifier)
             {
                 if (idx == 0 && IsHierarchyInstantiation(0)) return false;

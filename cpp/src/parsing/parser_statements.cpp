@@ -440,7 +440,7 @@ ActionBlockSyntax* Parser::parse_action_block() {
     }
     auto* stmt = parse_statement();
     ElseClauseSyntax* else_clause = nullptr;
-    if (base_.peek_kind() == TokenKind::ElseKeyword) {
+    if (stmt->kind != SyntaxKind::EmptyStatement && base_.peek_kind() == TokenKind::ElseKeyword) {
         Token ek = base_.consume();
         else_clause = make<ElseClauseSyntax>(ek, parse_statement());
     }
