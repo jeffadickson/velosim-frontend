@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -8,13 +9,15 @@
 #include "slang/diagnostics/diagnostics.hpp"
 #include "slang/parsing/preprocessor.hpp"
 #include "slang/parsing/token.hpp"
+#include "slang/util/contracts.hpp"
 
 namespace slang::parsing {
 
 /// Base recursive-descent parser infrastructure with a zero-shift power-of-2 ring buffer.
 class ParserBase {
 public:
-    explicit ParserBase(Preprocessor& preprocessor, size_t max_depth = 1024);
+    explicit ParserBase(Preprocessor& preprocessor, size_t max_depth = 1024)
+        SLANG_PRE(max_depth > 0);
 
     Preprocessor& preprocessor() noexcept { return pp_; }
     util::Arena& arena() noexcept { return pp_.arena(); }
@@ -22,14 +25,18 @@ public:
 
     bool enter_recursion() {
         if (++depth_ > max_depth_) [[unlikely]] {
+            --depth_;
             add_diag(diagnostics::DiagCode::ParseTreeTooDeep, peek().location);
             return false;
         }
+        SLANG_CONTRACT_ASSERT(depth_ <= max_depth_);
         return true;
     }
 
-    void leave_recursion() noexcept {
-        if (depth_ > 0) depth_--;
+    void leave_recursion() noexcept
+        SLANG_PRE(depth_ > 0)
+    {
+        --depth_;
     }
 
     void add_diag(diagnostics::DiagCode code, text::SourceLocation loc) {
@@ -43,11 +50,13 @@ public:
 
     const Token& peek() {
         if (count_ == 0) [[unlikely]] fill_buffer(0);
+        SLANG_CONTRACT_ASSERT(count_ > 0 && std::has_single_bit(buffer_.size()));
         return buffer_[head_];
     }
 
     const Token& peek_at(size_t offset) {
         if (count_ <= offset) [[unlikely]] fill_buffer(offset);
+        SLANG_CONTRACT_ASSERT(count_ > offset && mask_ == buffer_.size() - 1);
         return buffer_[(head_ + offset) & mask_];
     }
 
@@ -57,6 +66,7 @@ public:
 
     Token consume() {
         if (count_ == 0) [[unlikely]] fill_buffer(0);
+        SLANG_CONTRACT_ASSERT(count_ > 0);
         Token tok = buffer_[head_];
         head_ = (head_ + 1) & mask_;
         count_--;

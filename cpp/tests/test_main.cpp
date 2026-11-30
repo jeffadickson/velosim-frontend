@@ -29,6 +29,8 @@
 #include "slang/uhdm/elaborator.hpp"
 #include "slang/uhdm/uhdm_graph.hpp"
 #include "slang/util/arena.hpp"
+#include "slang/util/contracts.hpp"
+#include "slang/util/simd.hpp"
 
 using namespace slang::diagnostics;
 using namespace slang::numeric;
@@ -2653,6 +2655,92 @@ endmodule
             if (sf->get_field_string("VpiName") == "$initstate") has_initstate = true;
         }
         assert_true(has_initstate, "expected bare $initstate SysFuncCall");
+    });
+
+    run_test("cpp26_contracts_and_std_simd", [] {
+        // 1. Verify C++26 compilation, Contracts, std::simd, and C++26 placeholder variables (`_`)
+        SLANG_STATIC_ASSERT_MSG(__cplusplus >= 202400L,
+                                std::string_view("slang_cpp_tests must be compiled as C++26"));
+        SLANG_STATIC_ASSERT_MSG(SLANG_HAS_STD_SIMD == 1,
+                                std::string_view("std::simd / <experimental/simd> must be enabled"));
+#if defined(__cpp_contracts)
+        SLANG_STATIC_ASSERT_MSG(SLANG_HAS_CONTRACTS == 1,
+                                std::string_view("C++26 contracts must be active when __cpp_contracts is defined"));
+#endif
+        SLANG_CONTRACT_ASSERT(slang::util::kSimdByteWidth >= 16);
+        assert_true(slang::util::kSimdByteWidth >= 16, "expected >= 128-bit SIMD byte vectors");
+#if SLANG_HAS_PLACEHOLDER_VARS
+        auto _ = slang::util::kSimdByteWidth;
+        auto _ = slang::util::kSimdU64Width;
+#endif
+
+        // 2. Exhaustive SIMD boundary testing across lengths 0..130 (crossing 16/32/64 byte lanes)
+        for (size_t prefix : {size_t{0}, size_t{1}, size_t{7}, size_t{15}, size_t{16}, size_t{17},
+                              size_t{31}, size_t{32}, size_t{33}, size_t{63}, size_t{64}, size_t{65}, size_t{129}}) {
+            // Horizontal whitespace skipping
+            std::string ws(prefix, ' ');
+            if (prefix > 2) ws[prefix / 2] = '\t';
+            ws.push_back('x');
+            assert_eq(slang::util::simd_skip_horizontal_ws(ws.data(), 0, ws.size()), prefix);
+
+            // Newline search (\n and \r\n across SIMD boundaries)
+            std::string line(prefix, 'a');
+            line += "\r\nb";
+            assert_eq(slang::util::simd_find_newline(line.data(), 0, line.size()), prefix);
+            auto loff = SourceManager::compute_line_offsets(line);
+            assert_eq(loff.size(), size_t{2});
+            assert_eq(loff[0], uint32_t{0});
+            assert_eq(loff[1], static_cast<uint32_t>(prefix + 2));
+
+            // Block comment end (including decoy '*' before real '*/')
+            std::string bc(prefix, 'c');
+            if (prefix > 4) bc[prefix / 2] = '*';
+            bc += "*/tail";
+            assert_eq(slang::util::simd_find_block_comment_end(bc.data(), 0, bc.size()), prefix);
+
+            // Identifier scan
+            std::string id(prefix, 'A');
+            if (prefix > 3) { id[1] = '_'; id[2] = '$'; id[3] = '9'; }
+            id += "+rest";
+            assert_eq(slang::util::simd_skip_identifier(id.data(), 0, id.size()), prefix);
+
+            // String special scan (normal vs triple-quoted)
+            std::string str(prefix, 'z');
+            str += "\n\"";
+            assert_eq(slang::util::simd_find_string_special(str.data(), 0, str.size(), false), prefix);
+            assert_eq(slang::util::simd_find_string_special(str.data(), 0, str.size(), true), prefix + 1);
+
+            // JSON escape scan
+            std::string js(prefix, 'k');
+            js += "\\n";
+            assert_eq(slang::util::simd_find_json_escape(js.data(), 0, js.size()), prefix);
+        }
+
+        // 3. Cap'n Proto SIMD tag computation parity against scalar bitmask for all 256 patterns
+        for (uint32_t pat = 0; pat < 256; ++pat) {
+            uint8_t word[8];
+            for (int b = 0; b < 8; ++b)
+                word[b] = ((pat >> b) & 1u) ? static_cast<uint8_t>(0x11u * (b + 1)) : uint8_t{0};
+            assert_eq(slang::util::simd_compute_capnp_tag(word), static_cast<uint8_t>(pat));
+        }
+
+        // 4. Cap'n Proto SIMD zero-word run counting across 0..40 words
+        std::vector<uint8_t> zbuf(40 * 8, 0);
+        assert_eq(slang::util::simd_count_zero_words(zbuf.data(), 40), size_t{40});
+        for (size_t nz : {size_t{0}, size_t{1}, size_t{3}, size_t{4}, size_t{5}, size_t{17}, size_t{39}}) {
+            std::fill(zbuf.begin(), zbuf.end(), 0);
+            zbuf[nz * 8 + 3] = 0x5A;
+            assert_eq(slang::util::simd_count_zero_words(zbuf.data(), 40), nz);
+        }
+
+        // 5. Wide SVInt (> 256 bits) std::simd unknown detection + contracts
+        std::vector<uint64_t> wide_val(10, 0xCAFEBABE12345678ULL);
+        std::vector<uint64_t> wide_unk(10, 0ULL);
+        SVInt clean = SVInt::from_words(640, wide_val, wide_unk, false);
+        assert_true(!clean.has_unknown(), "expected 640-bit clean SVInt to have no unknowns");
+        wide_unk[7] = 1ULL << 13;
+        SVInt dirty = SVInt::from_words(640, wide_val, wide_unk, false);
+        assert_true(dirty.has_unknown(), "expected 640-bit SVInt with unknown in word 7 to detect unknown");
     });
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";

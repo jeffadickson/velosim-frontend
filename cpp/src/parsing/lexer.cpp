@@ -7,6 +7,8 @@
 
 #include "slang/parsing/number_parser.hpp"
 #include "slang/text/char_info.hpp"
+#include "slang/util/contracts.hpp"
+#include "slang/util/simd.hpp"
 
 namespace slang::parsing {
 
@@ -139,10 +141,9 @@ bool Lexer::is_next_token_on_same_line(bool allow_directives, bool after_continu
     while (p < len) {
         char ch = src[p];
         if (ch == '\r' || ch == '\n') return false;
-        if (is_horizontal_whitespace(ch)) { p++; continue; }
+        if (is_horizontal_whitespace(ch)) { p = util::simd_skip_horizontal_ws(src, p, len); continue; }
         if (ch == '/' && p + 1 < len && src[p + 1] == '/') {
-            p += 2;
-            while (p < len && !is_newline(src[p])) p++;
+            p = util::simd_find_newline(src, p + 2, len);
             if (allow_directives && p > 0 && src[p - 1] == '\\') {
                 if (p < len && src[p] == '\r') p++;
                 if (p < len && src[p] == '\n') p++;
@@ -150,9 +151,8 @@ bool Lexer::is_next_token_on_same_line(bool allow_directives, bool after_continu
             continue;
         }
         if (ch == '/' && p + 1 < len && src[p + 1] == '*') {
-            p += 2;
-            while (p + 1 < len && !(src[p] == '*' && src[p + 1] == '/')) p++;
-            p = (p + 1 < len) ? p + 2 : len;
+            size_t end_c = util::simd_find_block_comment_end(src, p + 2, len);
+            p = (end_c + 1 < len) ? end_c + 2 : len;
             continue;
         }
         if (ch == '`') {
@@ -160,7 +160,7 @@ bool Lexer::is_next_token_on_same_line(bool allow_directives, bool after_continu
             size_t start = p + 1;
             size_t end = start;
             if (end < len && src[end] == '\\') return true;
-            while (end < len && is_identifier_char(src[end])) end++;
+            end = util::simd_skip_identifier(src, end, len);
             auto name = source_.substr(start, end - start);
             return LexerFacts::get_directive_kind(name, options_.enable_legacy_protect) ==
                    syntax::SyntaxKind::MacroUsage;
@@ -179,14 +179,12 @@ std::pair<std::string_view, Token> Lexer::lex_disabled_branch() {
     while (pos_ < len) {
         char c = src[pos_];
         if (c == '/' && pos_ + 1 < len && src[pos_ + 1] == '/') {
-            pos_ += 2;
-            while (pos_ < len && !is_newline(src[pos_])) pos_++;
+            pos_ = util::simd_find_newline(src, pos_ + 2, len);
             continue;
         }
         if (c == '/' && pos_ + 1 < len && src[pos_ + 1] == '*') {
-            pos_ += 2;
-            while (pos_ + 1 < len && !(src[pos_] == '*' && src[pos_ + 1] == '/')) pos_++;
-            pos_ = (pos_ + 1 < len) ? pos_ + 2 : len;
+            size_t end_c = util::simd_find_block_comment_end(src, pos_ + 2, len);
+            pos_ = (end_c + 1 < len) ? end_c + 2 : len;
             continue;
         }
         if (c == '"') {
@@ -205,8 +203,7 @@ std::pair<std::string_view, Token> Lexer::lex_disabled_branch() {
         }
         if (c == '`') {
             size_t dir_pos = pos_;
-            size_t end = dir_pos + 1;
-            while (end < len && is_identifier_char(src[end])) end++;
+            size_t end = util::simd_skip_identifier(src, dir_pos + 1, len);
             auto kind = LexerFacts::get_directive_kind(
                 source_.substr(dir_pos + 1, end - dir_pos - 1),
                 options_.enable_legacy_protect);
@@ -217,8 +214,7 @@ std::pair<std::string_view, Token> Lexer::lex_disabled_branch() {
                 while (pos_ < len) {
                     char dc = src[pos_];
                     if (dc == '/' && pos_ + 1 < len && src[pos_ + 1] == '/') {
-                        pos_ += 2;
-                        while (pos_ < len && !is_newline(src[pos_])) pos_++;
+                        pos_ = util::simd_find_newline(src, pos_ + 2, len);
                         if (pos_ > 0 && src[pos_ - 1] == '\\') {
                             if (pos_ < len && src[pos_] == '\r') pos_++;
                             if (pos_ < len && src[pos_] == '\n') pos_++;
@@ -227,9 +223,8 @@ std::pair<std::string_view, Token> Lexer::lex_disabled_branch() {
                         break;
                     }
                     if (dc == '/' && pos_ + 1 < len && src[pos_ + 1] == '*') {
-                        pos_ += 2;
-                        while (pos_ + 1 < len && !(src[pos_] == '*' && src[pos_ + 1] == '/')) pos_++;
-                        pos_ = (pos_ + 1 < len) ? pos_ + 2 : len;
+                        size_t end_c = util::simd_find_block_comment_end(src, pos_ + 2, len);
+                        pos_ = (end_c + 1 < len) ? end_c + 2 : len;
                         continue;
                     }
                     if (dc == '\\') {
@@ -405,12 +400,8 @@ void Lexer::lex_trivia(bool stop_after_newline) {
     while (pos < len) {
         char c = src[pos];
         if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
-            size_t start = pos++;
-            while (pos < len) {
-                char w = src[pos];
-                if (w == ' ' || w == '\t' || w == '\v' || w == '\f') pos++;
-                else break;
-            }
+            size_t start = pos;
+            pos = util::simd_skip_horizontal_ws(src, pos + 1, len);
             trivia_buf_.push_back(Trivia::from_whitespace({src + start, pos - start}));
         } else if (c == '\n') {
             pos++;
@@ -426,22 +417,14 @@ void Lexer::lex_trivia(bool stop_after_newline) {
             char next = src[pos + 1];
             if (next == '/') {
                 size_t start = pos;
-                pos += 2;
-                while (pos < len && src[pos] != '\n' && src[pos] != '\r') pos++;
+                pos = util::simd_find_newline(src, pos + 2, len);
                 trivia_buf_.push_back(Trivia::from_text(TriviaKind::LineComment, {src + start, pos - start}));
             } else if (next == '*') {
                 size_t start = pos;
-                pos += 2;
-                bool terminated = false;
-                while (pos + 1 < len) {
-                    if (src[pos] == '*' && src[pos + 1] == '/') {
-                        pos += 2;
-                        terminated = true;
-                        break;
-                    }
-                    pos++;
-                }
-                if (!terminated) {
+                size_t end_c = util::simd_find_block_comment_end(src, pos + 2, len);
+                if (end_c + 1 < len) {
+                    pos = end_c + 2;
+                } else {
                     pos = len;
                     add_diag(DiagCode::UnterminatedBlockComment, start);
                 }
@@ -626,11 +609,7 @@ Token Lexer::lex_token(KeywordVersion keyword_version) {
 }
 
 void Lexer::scan_identifier() noexcept {
-    const char* src = source_.data();
-    size_t pos = pos_;
-    const size_t len = source_.size();
-    while (pos < len && is_identifier_char(src[pos])) pos++;
-    pos_ = pos;
+    pos_ = util::simd_skip_identifier(source_.data(), pos_, source_.size());
 }
 
 Token Lexer::lex_dollar_sign() {
@@ -682,7 +661,15 @@ Token Lexer::lex_string_literal() {
     }
 
     std::string val;
+    const char* src = source_.data();
+    const size_t len = source_.size();
     while (!at_end()) {
+        size_t next_special = util::simd_find_string_special(src, pos_, len, triple);
+        if (next_special > pos_) {
+            val.append(src + pos_, next_special - pos_);
+            pos_ = next_special;
+            if (at_end()) break;
+        }
         size_t offset = pos_;
         char c = peek(0);
         if (c == '\\') {

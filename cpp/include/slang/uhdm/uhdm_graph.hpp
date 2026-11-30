@@ -13,6 +13,7 @@
 #include "slang/uhdm/capnp_wire.hpp"
 #include "slang/uhdm/uhdm_schema.g.hpp"
 #include "slang/uhdm/uhdm_vpi.g.hpp"
+#include "slang/util/contracts.hpp"
 
 namespace slang::uhdm {
 
@@ -34,7 +35,8 @@ using UhdmFieldValue = std::variant<
 /// VPI-compatible traversal (`one`, `many`, `get_int`, `get_string`), and direct named accessors.
 class UhdmNode {
 public:
-    UhdmNode(const UhdmClassSpec* spec, uint64_t uhdm_id);
+    UhdmNode(const UhdmClassSpec* spec, [[maybe_unused]] uint64_t uhdm_id)
+        SLANG_PRE(spec != nullptr);
 
     const UhdmClassSpec* spec() const noexcept { return spec_; }
     std::vector<UhdmFieldValue>& flat_values() noexcept { return values_; }
@@ -88,7 +90,8 @@ public:
 
     uint32_t version() const noexcept { return version_; }
 
-    UhdmNode* create(UhdmObjectType type);
+    UhdmNode* create(UhdmObjectType type)
+        SLANG_POST(r, r != nullptr && r->uhdm_id > 0);
     std::span<UhdmNode* const> designs() const;
     std::span<UhdmNode* const> get_factory(UhdmObjectType type) const;
 

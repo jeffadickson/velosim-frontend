@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <fstream>
 
+#include "slang/util/contracts.hpp"
+#include "slang/util/simd.hpp"
+
 namespace fs = std::filesystem;
 
 namespace slang::text {
@@ -308,16 +311,18 @@ std::vector<uint32_t> SourceManager::compute_line_offsets(std::string_view text)
     const char* p = text.data();
     const size_t n = text.size();
     for (size_t i = 0; i < n;) {
+        i = util::simd_find_newline(p, i, n);
+        if (i >= n) break;
         if (p[i] == '\n') {
             i++;
             offsets.push_back(static_cast<uint32_t>(i));
-        } else if (p[i] == '\r') {
+        } else {
+            // '\r' (optionally followed by '\n')
             i += (i + 1 < n && p[i + 1] == '\n') ? 2 : 1;
             offsets.push_back(static_cast<uint32_t>(i));
-        } else {
-            i++;
         }
     }
+    SLANG_CONTRACT_ASSERT(!offsets.empty() && offsets[0] == 0);
     return offsets;
 }
 

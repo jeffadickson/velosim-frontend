@@ -6,54 +6,62 @@
 #include <limits>
 #include <stdexcept>
 
+#include "slang/util/contracts.hpp"
+#include "slang/util/simd.hpp"
+
 namespace slang::uhdm {
 
 namespace {
 
-inline uint16_t read_le16(const uint8_t* p) noexcept {
+inline uint16_t read_le16(const uint8_t* p) noexcept
+    SLANG_PRE(p != nullptr)
+{
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
 
-inline uint32_t read_le32(const uint8_t* p) noexcept {
+inline uint32_t read_le32(const uint8_t* p) noexcept
+    SLANG_PRE(p != nullptr)
+{
     return static_cast<uint32_t>(p[0]) |
            (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) |
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-inline uint64_t read_le64(const uint8_t* p) noexcept {
+inline uint64_t read_le64(const uint8_t* p) noexcept
+    SLANG_PRE(p != nullptr)
+{
     return static_cast<uint64_t>(read_le32(p)) |
            (static_cast<uint64_t>(read_le32(p + 4)) << 32);
 }
 
-inline void write_le32(uint8_t* p, uint32_t v) noexcept {
+inline void write_le32(uint8_t* p, [[maybe_unused]] uint32_t v) noexcept
+    SLANG_PRE(p != nullptr)
+{
     p[0] = static_cast<uint8_t>(v & 0xFFu);
     p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
     p[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
     p[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
 }
 
-inline void write_le64(uint8_t* p, uint64_t v) noexcept {
+inline void write_le64(uint8_t* p, [[maybe_unused]] uint64_t v) noexcept
+    SLANG_PRE(p != nullptr)
+{
     write_le32(p, static_cast<uint32_t>(v & 0xFFFFFFFFu));
     write_le32(p + 4, static_cast<uint32_t>(v >> 32));
 }
 
-inline uint8_t compute_tag(const uint8_t* word) noexcept {
-    if (read_le64(word) == 0ULL) return 0;
-    uint8_t tag = 0;
-    for (int b = 0; b < 8; ++b) {
-        if (word[b] != 0) tag |= static_cast<uint8_t>(1u << b);
-    }
-    return tag;
+inline uint8_t compute_tag(const uint8_t* word) noexcept
+    SLANG_PRE(word != nullptr)
+{
+    return util::simd_compute_capnp_tag(word);
 }
 
 inline uint8_t compute_tag_word(uint64_t w) noexcept {
     if (w == 0ULL) return 0;
-    uint8_t tag = 0;
-    for (int b = 0; b < 8; ++b) {
-        if (((w >> (b * 8)) & 0xFFULL) != 0) tag |= static_cast<uint8_t>(1u << b);
-    }
-    return tag;
+    alignas(8) uint8_t bytes[8];
+    std::memcpy(bytes, &w, 8);
+    return util::simd_compute_capnp_tag(bytes);
 }
 
 } // namespace
@@ -113,6 +121,7 @@ std::vector<uint8_t> CapnpPackedStream::unpack(std::span<const uint8_t> packed, 
             out.insert(out.end(), word, word + 8);
         }
     }
+    SLANG_CONTRACT_ASSERT((out.size() & 7u) == 0);
     return out;
 }
 
@@ -131,13 +140,11 @@ std::vector<uint8_t> CapnpPackedStream::pack(std::span<const uint8_t> unpacked) 
         out.push_back(tag);
 
         if (tag == 0x00) {
-            uint8_t run = 0;
             ++w;
-            while (w < word_count && run < 255 && read_le64(unpacked.data() + w * 8) == 0ULL) {
-                ++run;
-                ++w;
-            }
-            out.push_back(run);
+            size_t max_run = std::min<size_t>(255, word_count - w);
+            size_t run = util::simd_count_zero_words(unpacked.data() + w * 8, max_run);
+            w += run;
+            out.push_back(static_cast<uint8_t>(run));
         } else if (tag == 0xFF) {
             out.insert(out.end(), slice, slice + 8);
             ++w;

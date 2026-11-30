@@ -10,6 +10,9 @@
 #include <string_view>
 #include <vector>
 
+#include "slang/util/contracts.hpp"
+#include "slang/util/simd.hpp"
+
 namespace slang::text {
 
 /// Zero-dependency, high-throughput UTF-8 JSON writer supporting both direct
@@ -54,7 +57,9 @@ public:
         push_container(false);
     }
 
-    void write_end_object() {
+    void write_end_object()
+        SLANG_PRE(depth_ > 0 && !in_array_)
+    {
         bool had_items = need_comma_;
         pop_container();
         if (pretty_ && had_items)
@@ -72,7 +77,9 @@ public:
         push_container(true);
     }
 
-    void write_end_array() {
+    void write_end_array()
+        SLANG_PRE(depth_ > 0 && in_array_)
+    {
         bool had_items = need_comma_;
         pop_container();
         if (pretty_ && had_items)
@@ -100,6 +107,7 @@ public:
         if (pretty_)
             *p++ = ' ';
         pos_ = static_cast<size_t>(p - buf_.data());
+        SLANG_CONTRACT_ASSERT(pos_ <= buf_.size());
         need_comma_ = false;
     }
 
@@ -126,6 +134,7 @@ public:
             p += prequoted_value.size();
         }
         pos_ = static_cast<size_t>(p - buf_.data());
+        SLANG_CONTRACT_ASSERT(pos_ <= buf_.size());
         need_comma_ = true;
     }
 
@@ -163,17 +172,19 @@ public:
         ensure(len + 2);
         char* dst = buf_.data() + pos_;
         *dst++ = '"';
-        for (size_t i = 0; i < len; i++) {
-            uint8_t uc = static_cast<uint8_t>(data[i]);
-            if (kNeedsEscape[uc]) [[unlikely]] {
-                pos_ = static_cast<size_t>(dst - buf_.data());
-                write_escaped_remainder(s, i);
-                return;
-            }
-            *dst++ = static_cast<char>(uc);
+        size_t first_esc = util::simd_find_json_escape(data, 0, len);
+        if (first_esc > 0) {
+            std::memcpy(dst, data, first_esc);
+            dst += first_esc;
+        }
+        if (first_esc < len) [[unlikely]] {
+            pos_ = static_cast<size_t>(dst - buf_.data());
+            write_escaped_remainder(s, first_esc);
+            return;
         }
         *dst++ = '"';
         pos_ = static_cast<size_t>(dst - buf_.data());
+        SLANG_CONTRACT_ASSERT(pos_ <= buf_.size());
     }
 
     void write_newline() { write_char('\n'); }

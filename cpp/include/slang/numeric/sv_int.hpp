@@ -4,9 +4,11 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "slang/util/arena.hpp"
+#include "slang/util/contracts.hpp"
 
 namespace slang::numeric {
 
@@ -25,7 +27,7 @@ inline constexpr char to_char(Logic bit) noexcept {
         case Logic::X: return 'x';
         case Logic::Z: return 'z';
     }
-    return 'x';
+    std::unreachable();
 }
 
 inline constexpr bool is_unknown(Logic bit) noexcept {

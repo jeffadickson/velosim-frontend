@@ -26,8 +26,8 @@ int64_t field_value_to_int(const UhdmFieldValue& v) noexcept {
 // UhdmNode
 // ============================================================================
 
-UhdmNode::UhdmNode(const UhdmClassSpec* spec, uint64_t id)
-    : uhdm_id(id), spec_(spec), values_(spec ? spec->total_field_count : 0u) {}
+UhdmNode::UhdmNode(const UhdmClassSpec* spec, [[maybe_unused]] uint64_t id)
+    : uhdm_id(id), spec_(spec), values_(spec->total_field_count) {}
 
 UhdmNode* UhdmNode::one(int32_t vpi_relation) const {
     if (vpi_relation == UhdmVpi::VpiParent) return parent;
@@ -266,7 +266,7 @@ std::string UhdmNode::compute_full_name() const {
 // UhdmDatabase
 // ============================================================================
 
-UhdmNode* UhdmDatabase::create(UhdmObjectType type) {
+UhdmNode* UhdmDatabase::create([[maybe_unused]] UhdmObjectType type) {
     const UhdmClassSpec* spec = UhdmSchema::try_get_by_uhdm_type(type);
     if (!spec) throw std::invalid_argument("Unknown UhdmObjectType");
     UhdmNode* raw = &owned_nodes_.emplace_back(spec, ++next_object_id_);
