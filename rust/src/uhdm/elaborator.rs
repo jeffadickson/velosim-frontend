@@ -7608,6 +7608,28 @@ impl<'a> ElaboratorImpl<'a> {
                         return op;
                     }
                 }
+                if matches!(
+                    b.kind,
+                    SyntaxKind::EqualityExpression
+                        | SyntaxKind::InequalityExpression
+                        | SyntaxKind::CaseEqualityExpression
+                        | SyntaxKind::CaseInequalityExpression
+                ) {
+                    if let (Some(ls), Some(rs)) = (
+                        self.eval_const_string(&b.left, scope),
+                        self.eval_const_string(&b.right, scope),
+                    ) {
+                        let is_eq = matches!(
+                            b.kind,
+                            SyntaxKind::EqualityExpression | SyntaxKind::CaseEqualityExpression
+                        );
+                        let val = i64::from((ls == rs) == is_eq);
+                        let c = self.make_uint_const(val, 1);
+                        self.db.node_mut(c).parent = Some(parent);
+                        self.set_loc(c, expr, sm);
+                        return c;
+                    }
+                }
                 let op_type = match b.kind {
                     SyntaxKind::AddExpression => VPI_ADD_OP,
                     SyntaxKind::SubtractExpression => VPI_SUB_OP,

@@ -1955,5 +1955,113 @@ RunTest("uhdm_audit_regressions_and_dotnet11_features", () =>
     AssertTrue(threwLimit, "expected oversized zero-word run to throw InvalidDataException");
 });
 
+RunTest("uhdm_formal_silicon_parser_and_elaborator_regressions", () =>
+{
+    const string src = """
+        module formal_regressions #(
+            parameter int unsigned DataWidth = 8,
+            parameter type data_t = logic [DataWidth-1:0]
+        ) (
+            input  wire        clk,
+            input  wire        rst,
+            input  wire        s0,
+            input  wire        s1,
+            input  wire [7:0]  a,
+            input  wire [7:0]  b,
+            input  wire [7:0]  c,
+            input  wire        v,
+            input  wire        stall,
+            input  wire [3:0]  cnt,
+            output wire [7:0]  y,
+            output reg         zero,
+            output reg  [3:0]  f_nreqs, f_nacks, f_outstanding
+        );
+            // 1. Nested ternary ?: must NOT be parsed as Min:Typ:Max
+            assign y = s0 ? (s1 ? a : b) : c;
+
+            // 2. Parenthesized <= inside NBA RHS must be LessThanEqual (VpiLeOp), not NBA
+            always @(posedge clk) begin
+                zero <= (cnt <= 4'd1);
+            end
+
+            // 3. Empty assertion action block `;` must NOT steal enclosing if-else
+            always @(posedge clk)
+            if (rst)
+                assume(!v);
+            else if (stall)
+            begin
+                assume(v);
+                assume(a == 8'h5a);
+            end
+
+            // 4. Packed array dimensions on user-defined typedef
+            data_t [1:0] mem_d, mem_q;
+            always_comb mem_d = mem_q;
+
+            // 5. Verilog-2001 non-ANSI PortDeclaration inside function body
+            function [7:0] mask_fn;
+                input [7:0] x;
+                input [7:0] m;
+                mask_fn = x & m;
+            endfunction
+
+            // 6. Multi-declarator ANSI output ports f_nreqs, f_nacks, f_outstanding
+            always @(posedge clk) begin
+                f_nreqs <= cnt;
+                f_nacks <= cnt;
+                f_outstanding <= cnt;
+            end
+        endmodule
+        """;
+
+    var tree = SyntaxTree.FromText(src);
+    AssertEq(tree.Diagnostics.Count, 0);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions()).Database;
+    var top = db.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    // 1. Nested ternary -> 2 VpiConditionOp
+    int condOps = db.GetFactory(UhdmObjectType.Operation)
+        .Count(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp);
+    AssertEq(condOps, 2);
+
+    // 2. Parenthesized <= inside NBA -> 1 VpiLeOp
+    int leOps = db.GetFactory(UhdmObjectType.Operation)
+        .Count(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiLeOp);
+    AssertEq(leOps, 1);
+
+    // 3. Empty action block `;` did not steal else-if -> 3 ImmediateAssume
+    int assumes = db.GetFactory(UhdmObjectType.ImmediateAssume).Count;
+    AssertEq(assumes, 3);
+
+    // 4. Packed typedef arrays mem_d and mem_q exist as 16-bit LogicVar
+    bool foundMemD = false, foundMemQ = false;
+    foreach (var vn in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (vn.Name is "mem_d" or "mem_q")
+        {
+            AssertEq(vn.ObjectType, UhdmObjectType.LogicVar);
+            AssertEq(vn.GetFieldInt("VpiSize"), 16L);
+            if (vn.Name == "mem_d") foundMemD = true;
+            if (vn.Name == "mem_q") foundMemQ = true;
+        }
+    }
+    AssertTrue(foundMemD && foundMemQ, "expected packed typedef arrays mem_d and mem_q");
+
+    // 5. Verilog-2001 non-ANSI function PortDeclaration -> 2 Io_decls
+    var fn = top.Many(UhdmVpi.VpiTaskFunc)[0];
+    AssertEq(fn.Many(UhdmVpi.VpiIODecl).Count, 2);
+
+    // 6. Multi-declarator ANSI ports f_nreqs, f_nacks, f_outstanding all Output + 4-bit
+    foreach (var pname in new[] { "f_nreqs", "f_nacks", "f_outstanding" })
+    {
+        var port = top.Many(UhdmVpi.VpiPort).FirstOrDefault(p => p.Name == pname);
+        AssertTrue(port is not null, $"missing port {pname}");
+        AssertEq(port!.GetFieldInt("VpiDirection"), (long)UhdmVpi.VpiOutput);
+        var lc = port.GetFieldRef("Low_conn")!;
+        var sig = lc.GetFieldRef("Actual_group") ?? lc;
+        AssertEq(sig.GetFieldInt("VpiSize"), 4L);
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

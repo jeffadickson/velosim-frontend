@@ -5363,6 +5363,18 @@ private:
                             return op;
                         }
                     }
+                    if (b->kind == SyntaxKind::EqualityExpression || b->kind == SyntaxKind::InequalityExpression ||
+                        b->kind == SyntaxKind::CaseEqualityExpression || b->kind == SyntaxKind::CaseInequalityExpression) {
+                        if (auto ls = eval_const_string(b->left, scope)) {
+                            if (auto rs = eval_const_string(b->right, scope)) {
+                                bool is_eq = (b->kind == SyntaxKind::EqualityExpression || b->kind == SyntaxKind::CaseEqualityExpression);
+                                UhdmNode* c = make_uint_const((*ls == *rs) == is_eq ? 1 : 0, 1, false);
+                                c->parent = parent;
+                                set_loc(c, expr, sm);
+                                return c;
+                            }
+                        }
+                    }
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
                     op->parent = parent;
                     set_loc(op, expr, sm);

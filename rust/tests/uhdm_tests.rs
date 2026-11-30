@@ -1122,3 +1122,138 @@ endmodule
     assert!(CapnpPackedStream::unpack(&[0xFF, 0x01, 0x02]).is_err());
     assert!(CapnpPackedStream::unpack_with_limit(&[0x00, 0xFF], 128).is_err());
 }
+
+#[test]
+fn uhdm_formal_silicon_parser_and_elaborator_regressions() {
+    let src = r#"
+module formal_regressions #(
+    parameter int unsigned DataWidth = 8,
+    parameter type data_t = logic [DataWidth-1:0]
+) (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        s0,
+    input  wire        s1,
+    input  wire [7:0]  a,
+    input  wire [7:0]  b,
+    input  wire [7:0]  c,
+    input  wire        v,
+    input  wire        stall,
+    input  wire [3:0]  cnt,
+    output wire [7:0]  y,
+    output reg         zero,
+    output reg  [3:0]  f_nreqs, f_nacks, f_outstanding
+);
+    // 1. Nested ternary ?: must NOT be parsed as Min:Typ:Max
+    assign y = s0 ? (s1 ? a : b) : c;
+
+    // 2. Parenthesized <= inside NBA RHS must be LessThanEqual (VPI_LE_OP), not NBA
+    always @(posedge clk) begin
+        zero <= (cnt <= 4'd1);
+    end
+
+    // 3. Empty assertion action block `;` must NOT steal enclosing if-else
+    always @(posedge clk)
+    if (rst)
+        assume(!v);
+    else if (stall)
+    begin
+        assume(v);
+        assume(a == 8'h5a);
+    end
+
+    // 4. Packed array dimensions on user-defined typedef
+    data_t [1:0] mem_d, mem_q;
+    always_comb mem_d = mem_q;
+
+    // 5. Verilog-2001 non-ANSI PortDeclaration inside function body
+    function [7:0] mask_fn;
+        input [7:0] x;
+        input [7:0] m;
+        mask_fn = x & m;
+    endfunction
+
+    // 6. Multi-declarator ANSI output ports f_nreqs, f_nacks, f_outstanding
+    always @(posedge clk) begin
+        f_nreqs <= cnt;
+        f_nacks <= cnt;
+        f_outstanding <= cnt;
+    end
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected parse diagnostics: {:?}",
+        tree.diagnostics()
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let design = db.designs()[0];
+    let top_id = db.node(design).get_list_field("TopModules")[0];
+    let top = db.node(top_id);
+
+    // 1. Verify nested ternary produced two VPI_CONDITION_OP operations
+    let cond_ops = db
+        .all_nodes()
+        .iter()
+        .filter(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(VPI_CONDITION_OP as i64)
+        })
+        .count();
+    assert_eq!(cond_ops, 2, "expected 2 nested VPI_CONDITION_OP nodes");
+
+    // 2. Verify `(cnt <= 4'd1)` lowered to VPI_LE_OP
+    let le_ops = db
+        .all_nodes()
+        .iter()
+        .filter(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(VPI_LE_OP as i64)
+        })
+        .count();
+    assert_eq!(le_ops, 1, "expected 1 VPI_LE_OP for parenthesized <= inside NBA");
+
+    // 3. Verify all 3 ImmediateAssume nodes exist (else-if not stolen by assume(!v);)
+    let assumes = db
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::ImmediateAssume)
+        .count();
+    assert_eq!(assumes, 3, "expected 3 ImmediateAssume nodes");
+
+    // 4. Verify mem_d and mem_q exist as packed 16-bit LogicVars
+    let mut found_mem_d = false;
+    let mut found_mem_q = false;
+    for &vid in top.get_list_field("Variables") {
+        let vn = db.node(vid);
+        let nm = vn.get_string_field("VpiName").unwrap_or("");
+        if nm == "mem_d" || nm == "mem_q" {
+            assert_eq!(vn.object_type(), UhdmObjectType::LogicVar);
+            assert_eq!(vn.get_int_field("VpiSize"), Some(16));
+            if nm == "mem_d" { found_mem_d = true; }
+            if nm == "mem_q" { found_mem_q = true; }
+        }
+    }
+    assert!(found_mem_d && found_mem_q, "expected packed typedef arrays mem_d and mem_q");
+
+    // 5. Verify non-ANSI function PortDeclaration emitted 2 Io_decls
+    let fn_id = top.get_list_field("Task_funcs")[0];
+    let fn_ios = db.node(fn_id).get_list_field("Io_decls");
+    assert_eq!(fn_ios.len(), 2, "expected 2 Io_decls for non-ANSI function mask_fn");
+
+    // 6. Verify f_nreqs, f_nacks, f_outstanding ALL inherited output direction and 4-bit width
+    for pname in ["f_nreqs", "f_nacks", "f_outstanding"] {
+        let port_id = top
+            .get_list_field("Ports")
+            .iter()
+            .copied()
+            .find(|&pid| db.node(pid).get_string_field("VpiName") == Some(pname))
+            .unwrap_or_else(|| panic!("missing port {pname}"));
+        let pn = db.node(port_id);
+        assert_eq!(pn.get_int_field("VpiDirection"), Some(VPI_OUTPUT as i64), "port {pname} dir");
+        let lc = pn.get_ref_field("Low_conn").expect("Low_conn");
+        let sig = db.node(lc).get_ref_field("Actual_group").unwrap_or(lc);
+        assert_eq!(db.node(sig).get_int_field("VpiSize"), Some(4), "port {pname} width");
+    }
+}

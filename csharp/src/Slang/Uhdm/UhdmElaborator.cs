@@ -4996,6 +4996,18 @@ public sealed class UhdmElaborator
                             return sh;
                         }
                     }
+                    if (b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression
+                        or SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression)
+                    {
+                        if (EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
+                        {
+                            bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
+                            var c = MakeUIntConst((ls == rs) == isEq ? 1 : 0, 1, false);
+                            c.Parent = parent;
+                            SetLoc(c, b, sm);
+                            return c;
+                        }
+                    }
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, b, sm);

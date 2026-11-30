@@ -2152,6 +2152,96 @@ endmodule
         assert_true(threw_limit, "expected oversized zero-word run to throw");
     });
 
+    run_test("uhdm_formal_silicon_parser_and_elaborator_regressions", []() {
+        const char* src = R"(
+module formal_regressions #(
+    parameter int unsigned DataWidth = 8,
+    parameter type data_t = logic [DataWidth-1:0]
+) (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        s0,
+    input  wire        s1,
+    input  wire [7:0]  a,
+    input  wire [7:0]  b,
+    input  wire [7:0]  c,
+    input  wire        v,
+    input  wire        stall,
+    input  wire [3:0]  cnt,
+    output wire [7:0]  y,
+    output reg         zero,
+    output reg  [3:0]  f_nreqs, f_nacks, f_outstanding
+);
+    assign y = s0 ? (s1 ? a : b) : c;
+    always @(posedge clk) begin
+        zero <= (cnt <= 4'd1);
+    end
+    always @(posedge clk)
+    if (rst)
+        assume(!v);
+    else if (stall)
+    begin
+        assume(v);
+        assume(a == 8'h5a);
+    end
+    data_t [1:0] mem_d, mem_q;
+    always_comb mem_d = mem_q;
+    function [7:0] mask_fn;
+        input [7:0] x;
+        input [7:0] m;
+        mask_fn = x & m;
+    endfunction
+    always @(posedge clk) begin
+        f_nreqs <= cnt;
+        f_nacks <= cnt;
+        f_outstanding <= cnt;
+    end
+endmodule
+)";
+        auto tree = SyntaxTree::from_text(src);
+        assert_eq(tree.diagnostics().size(), size_t{0});
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto res = UhdmElaborator::elaborate(trees, ElaborationOptions{});
+        auto& db = res.database;
+        auto* top = db.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+
+        size_t cond_ops = 0, le_ops = 0;
+        for (auto* op : db.get_factory(UhdmObjectType::Operation)) {
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiConditionOp) cond_ops++;
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiLeOp) le_ops++;
+        }
+        assert_eq(cond_ops, size_t{2});
+        assert_eq(le_ops, size_t{1});
+        assert_eq(db.get_factory(UhdmObjectType::ImmediateAssume).size(), size_t{3});
+
+        bool found_mem_d = false, found_mem_q = false;
+        for (auto* vn : top->many(UhdmVpi::VpiVariables)) {
+            if (vn->name() == "mem_d" || vn->name() == "mem_q") {
+                assert_true(vn->object_type() == UhdmObjectType::LogicVar, "expected LogicVar");
+                assert_eq(vn->get_field_int("VpiSize"), int64_t{16});
+                if (vn->name() == "mem_d") found_mem_d = true;
+                if (vn->name() == "mem_q") found_mem_q = true;
+            }
+        }
+        assert_true(found_mem_d && found_mem_q, "expected packed typedef arrays mem_d and mem_q");
+
+        auto* fn = top->many(UhdmVpi::VpiTaskFunc)[0];
+        assert_eq(fn->many(UhdmVpi::VpiIODecl).size(), size_t{2});
+
+        for (const char* pname : { "f_nreqs", "f_nacks", "f_outstanding" }) {
+            UhdmNode* port = nullptr;
+            for (auto* p : top->many(UhdmVpi::VpiPort)) {
+                if (p->name() == pname) { port = p; break; }
+            }
+            assert_true(port != nullptr, "missing ANSI output port");
+            assert_eq(port->get_field_int("VpiDirection"), int64_t{UhdmVpi::VpiOutput});
+            auto* lc = port->get_field_ref("Low_conn");
+            auto* sig = lc->get_field_ref("Actual_group");
+            if (!sig) sig = lc;
+            assert_eq(sig->get_field_int("VpiSize"), int64_t{4});
+        }
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }
