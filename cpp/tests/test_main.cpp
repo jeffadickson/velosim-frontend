@@ -2523,6 +2523,73 @@ endmodule
 )SV");
     });
 
+    run_test("ieee1800_advanced_preprocessor_compliance", [] {
+        auto tree = parse_ok(R"SV(`ifdef UNDEF_BRANCH
+`define Q `endif
+bogus_should_be_skipped
+`endif
+
+`define FOO(x) x
+`define TOP(a, b) a + b
+`define IGNORE(x) 1
+`define REPEAT(n, d) `REPEAT_``n(d)
+`define REPEAT_1(d) d
+`define REPEAT_2(d) `REPEAT_1(d) + d
+`define FUNC(n) n
+`define FROB(asdf) `asdf
+`define FROB_DEF(asdf) `asdf STUFF 7
+`FROB_DEF(define)
+
+`define OUTER(n) \
+  `define INNER(x) (x + n) \
+  `define INNER2 `INNER(2) + `INNER(3) \
+  localparam int P_OUTER = `INNER(1) + `INNER2;
+
+`define DEF_WITH_BLANK(d) d \
+
+`define COND_MAC \
+  `ifdef NEVER_DEF \
+    `unknown_skipped \
+  `else \
+    42 \
+  `endif
+
+`define LINE_CONT_COMMENT(v) v // comment with continuation \
+  + 1
+
+module adv_pp;
+    localparam int A = `FOO(`FOO(3));
+    localparam int B = `TOP(`TOP(1, 2), `TOP(3, 4));
+    localparam int C = `IGNORE(`UNDEF_ARG_OK);
+    localparam int D = `REPEAT(`FUNC(2), 5);
+    localparam int E = `FROB(STUFF);
+    `OUTER(4)
+    localparam int F = `DEF_WITH_BLANK(9);
+    localparam int G = `COND_MAC;
+    localparam int H = `LINE_CONT_COMMENT(10);
+endmodule
+)SV");
+        assert_true(!tree.diagnostics().has_errors(), "expected advanced IEEE 1800 preprocessor constructs to pass");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        std::map<std::string, std::string> pvals;
+        for (auto* p : top->many(UhdmVpi::VpiParamAssign)) {
+            auto* lhs = p->get_field_ref("Lhs");
+            auto* rhs = p->get_field_ref("Rhs");
+            if (lhs && rhs) pvals[std::string(lhs->name())] = std::string(rhs->get_field_string("VpiValue"));
+        }
+        assert_eq_str(pvals["A"], "INT:3");
+        assert_eq_str(pvals["B"], "INT:10");
+        assert_eq_str(pvals["C"], "INT:1");
+        assert_eq_str(pvals["D"], "INT:10");
+        assert_eq_str(pvals["E"], "INT:7");
+        assert_eq_str(pvals["P_OUTER"], "INT:18");
+        assert_eq_str(pvals["F"], "INT:9");
+        assert_eq_str(pvals["G"], "INT:42");
+        assert_eq_str(pvals["H"], "INT:11");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

@@ -86,12 +86,14 @@ private:
 
     Token next_internal();
     std::optional<Token> next_from_expansion();
+    const Token* peek_expansion_token() const noexcept;
     Token next_raw_token();
-    bool is_next_raw_on_same_line(bool allow_directives = false) const noexcept;
+    bool is_next_raw_on_same_line(bool allow_directives = false, bool after_continuation = false) const noexcept;
     std::optional<Token> next_raw_on_same_line();
     bool is_next_char_open_paren() const noexcept;
     Token next_macro_def_token();
     Token next_token_for_macro_call();
+    std::pair<std::string_view, Token> skip_disabled_branch();
 
     void push_directive_trivia(const syntax::SyntaxNode* node);
     void handle_directive(const Token& directive);
@@ -118,6 +120,7 @@ private:
     void handle_pragma(const Token& directive);
     syntax::PragmaExpressionSyntax* parse_pragma_expr(const Token& first);
     void handle_macro_usage(const Token& directive);
+    std::vector<Token> expand_actual_arg(std::vector<Token> arg_toks);
     std::vector<Token> expand_macro_body(
         const std::vector<Token>& body,
         const std::unordered_map<std::string_view, std::span<const Token>>& arg_map,

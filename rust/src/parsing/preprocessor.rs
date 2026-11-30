@@ -249,7 +249,9 @@ impl<'a> Preprocessor<'a> {
     fn next_internal(&mut self) -> Token {
         loop {
             // 1. Pull from scratch / expansion stack first
-            if let Some(tok) = self.next_from_expansion() {
+            let raw = if let Some(tok) = self.scratch_tokens.pop() {
+                tok
+            } else if let Some(tok) = self.next_from_expansion() {
                 if tok.kind == TokenKind::Directive {
                     if let Some(expanded) = self.handle_directive(tok) {
                         return expanded;
@@ -257,10 +259,11 @@ impl<'a> Preprocessor<'a> {
                     continue;
                 }
                 return tok;
-            }
+            } else {
+                // 2. Pull raw token from top lexer
+                self.next_raw_token()
+            };
 
-            // 2. Pull raw token from top lexer
-            let raw = self.next_raw_token();
             match raw.kind {
                 TokenKind::EndOfFile => {
                     if self.lexer_stack.len() > 1 {
@@ -306,7 +309,18 @@ impl<'a> Preprocessor<'a> {
                 return Some(tok);
             }
             let finished = self.expansion_stack.pop().unwrap();
-            self.active_macros.remove(&finished.macro_name);
+            if !finished.macro_name.is_empty() {
+                self.active_macros.remove(&finished.macro_name);
+            }
+        }
+        None
+    }
+
+    fn peek_expansion_token(&self) -> Option<&Token> {
+        for frame in self.expansion_stack.iter().rev() {
+            if frame.index < frame.tokens.len() {
+                return Some(&frame.tokens[frame.index]);
+            }
         }
         None
     }
@@ -315,6 +329,9 @@ impl<'a> Preprocessor<'a> {
     fn next_raw_token(&mut self) -> Token {
         if let Some(tok) = self.scratch_tokens.pop() {
             return tok;
+        }
+        if let Some(exp) = self.next_from_expansion() {
+            return exp;
         }
         let kv = self.current_keyword_version();
         let Some(state) = self.lexer_stack.last_mut() else {
@@ -350,9 +367,24 @@ impl<'a> Preprocessor<'a> {
         tok
     }
 
-    fn is_next_raw_on_same_line(&self, allow_directives: bool) -> bool {
+    fn is_next_raw_on_same_line(&self, allow_directives: bool, after_continuation: bool) -> bool {
         if let Some(tok) = self.scratch_tokens.last() {
-            return tok.is_on_same_line();
+            if !after_continuation && !tok.is_on_same_line() {
+                return false;
+            }
+            if !allow_directives && tok.kind == TokenKind::Directive {
+                return tok.directive_kind() == SyntaxKind::MacroUsage;
+            }
+            return true;
+        }
+        if let Some(et) = self.peek_expansion_token() {
+            if !after_continuation && !et.is_on_same_line() {
+                return false;
+            }
+            if !allow_directives && et.kind == TokenKind::Directive {
+                return et.directive_kind() == SyntaxKind::MacroUsage;
+            }
+            return true;
         }
         let Some(state) = self.lexer_stack.last() else {
             return false;
@@ -362,15 +394,53 @@ impl<'a> Preprocessor<'a> {
             state.pos,
             self.options.lexer_options.enable_legacy_protect,
             allow_directives,
+            after_continuation,
         )
     }
 
     fn next_raw_on_same_line(&mut self) -> Option<Token> {
-        if self.is_next_raw_on_same_line(false) {
+        if self.is_next_raw_on_same_line(false, false) {
             Some(self.next_raw_token())
         } else {
             None
         }
+    }
+
+    fn skip_disabled_branch(&mut self) -> (String, Token) {
+        let mut nesting = 0usize;
+        while let Some(exp) = self.next_from_expansion() {
+            if exp.kind == TokenKind::Directive {
+                let dk = exp.directive_kind();
+                if dk == SyntaxKind::DefineDirective {
+                    while let Some(next_et) = self.peek_expansion_token() {
+                        if !next_et.is_on_same_line() {
+                            break;
+                        }
+                        let _ = self.next_from_expansion();
+                    }
+                    continue;
+                }
+                if dk == SyntaxKind::IfDefDirective || dk == SyntaxKind::IfNDefDirective {
+                    nesting += 1;
+                    continue;
+                }
+                if dk == SyntaxKind::EndIfDirective && nesting > 0 {
+                    nesting -= 1;
+                    continue;
+                }
+                if nesting == 0
+                    && matches!(
+                        dk,
+                        SyntaxKind::EndIfDirective
+                            | SyntaxKind::ElseDirective
+                            | SyntaxKind::ElsIfDirective
+                    )
+                {
+                    return (String::new(), exp);
+                }
+            }
+        }
+        self.lex_disabled_branch()
     }
 
     fn lex_disabled_branch(&mut self) -> (String, Token) {
@@ -394,7 +464,9 @@ impl<'a> Preprocessor<'a> {
     }
 
     fn push_directive_trivia(&mut self, node: SyntaxNode) {
-        self.pending_trivia.push(Trivia::new_directive(node));
+        if self.expansion_stack.is_empty() {
+            self.pending_trivia.push(Trivia::new_directive(node));
+        }
     }
 
     fn handle_directive(&mut self, directive: Token) -> Option<Token> {
@@ -698,8 +770,9 @@ impl<'a> Preprocessor<'a> {
         let mut body = Vec::new();
         let mut body_for_def = Vec::new();
         let mut continuation_active = false;
+        let mut pending_eol = false;
         loop {
-            if !continuation_active && !self.is_next_raw_on_same_line(true) {
+            if !self.is_next_raw_on_same_line(true, continuation_active) {
                 break;
             }
             let tok = self.next_raw_token();
@@ -710,10 +783,21 @@ impl<'a> Preprocessor<'a> {
             if tok.kind == TokenKind::LineContinuation {
                 body.push(tok);
                 continuation_active = true;
+                pending_eol = true;
                 continue;
             }
             continuation_active = false;
-            body_for_def.push(tok.clone());
+            let mut def_tok = tok.clone();
+            if pending_eol {
+                pending_eol = false;
+                if def_tok.is_on_same_line() {
+                    let mut tr = Vec::with_capacity(def_tok.trivia().len() + 1);
+                    tr.push(Trivia::new_static_text(TriviaKind::EndOfLine, "\n"));
+                    tr.extend_from_slice(def_tok.trivia());
+                    def_tok.set_trivia(tr);
+                }
+            }
+            body_for_def.push(def_tok);
             body.push(tok);
         }
 
@@ -738,8 +822,11 @@ impl<'a> Preprocessor<'a> {
     }
 
     fn is_next_char_open_paren(&self) -> bool {
-        if !self.scratch_tokens.is_empty() {
-            return false;
+        if let Some(t) = self.scratch_tokens.last() {
+            return t.kind == TokenKind::OpenParenthesis && t.trivia.is_empty();
+        }
+        if let Some(et) = self.peek_expansion_token() {
+            return et.kind == TokenKind::OpenParenthesis && et.trivia.is_empty();
         }
         let Some(state) = self.lexer_stack.last() else {
             return false;
@@ -782,7 +869,7 @@ impl<'a> Preprocessor<'a> {
 
     fn parse_cond_or(&mut self) -> (SyntaxNode, bool) {
         let (mut left, mut val) = self.parse_cond_and();
-        while self.is_next_raw_on_same_line(false) {
+        while self.is_next_raw_on_same_line(false, false) {
             let tok = self.next_raw_token();
             if matches!(
                 tok.kind,
@@ -812,7 +899,7 @@ impl<'a> Preprocessor<'a> {
 
     fn parse_cond_and(&mut self) -> (SyntaxNode, bool) {
         let (mut left, mut val) = self.parse_cond_primary();
-        while self.is_next_raw_on_same_line(false) {
+        while self.is_next_raw_on_same_line(false, false) {
             let tok = self.next_raw_token();
             if tok.kind == TokenKind::DoubleAnd {
                 let (right, rval) = self.parse_cond_primary();
@@ -896,7 +983,7 @@ impl<'a> Preprocessor<'a> {
 
         let mut disabled_tokens = Vec::new();
         if !take {
-            let (disabled_text, next_dir) = self.lex_disabled_branch();
+            let (disabled_text, next_dir) = self.skip_disabled_branch();
             if !disabled_text.is_empty() {
                 disabled_tokens.push(Token::new(
                     TokenKind::Unknown,
@@ -955,7 +1042,7 @@ impl<'a> Preprocessor<'a> {
 
         let mut disabled_tokens = Vec::new();
         if !take {
-            let (disabled_text, next_dir) = self.lex_disabled_branch();
+            let (disabled_text, next_dir) = self.skip_disabled_branch();
             if !disabled_text.is_empty() {
                 disabled_tokens.push(Token::new(
                     TokenKind::Unknown,
@@ -1009,7 +1096,7 @@ impl<'a> Preprocessor<'a> {
 
         let mut disabled_tokens = Vec::new();
         if !take {
-            let (disabled_text, next_dir) = self.lex_disabled_branch();
+            let (disabled_text, next_dir) = self.skip_disabled_branch();
             if !disabled_text.is_empty() {
                 disabled_tokens.push(Token::new(
                     TokenKind::Unknown,
@@ -1514,6 +1601,18 @@ impl<'a> Preprocessor<'a> {
         };
         self.push_directive_trivia(usage_node.into());
 
+        if def.formal_args.is_some() {
+            for av in &mut actual_arg_values {
+                let has_macro_call = av.iter().any(|t| {
+                    t.kind == TokenKind::Directive && t.directive_kind() == SyntaxKind::MacroUsage
+                });
+                if has_macro_call {
+                    let toks = std::mem::take(av);
+                    *av = self.expand_actual_arg(toks);
+                }
+            }
+        }
+
         // Perform parameter substitution, stringification, and token pasting
         let arg_map: HashMap<&str, Vec<Token>> = if let Some(ref formals) = def.formal_args {
             let mut map = HashMap::new();
@@ -1549,7 +1648,50 @@ impl<'a> Preprocessor<'a> {
         }
     }
 
+    fn expand_actual_arg(&mut self, arg_toks: Vec<Token>) -> Vec<Token> {
+        let saved_depth = self.expansion_stack.len();
+        self.expansion_stack.push(ExpansionFrame {
+            macro_name: String::new(),
+            tokens: arg_toks,
+            index: 0,
+        });
+        let mut result = Vec::new();
+        while self.expansion_stack.len() > saved_depth {
+            let (done, tok_opt) = {
+                let frame = self.expansion_stack.last_mut().unwrap();
+                if frame.index >= frame.tokens.len() {
+                    (true, None)
+                } else {
+                    let t = frame.tokens[frame.index].clone();
+                    frame.index += 1;
+                    (false, Some(t))
+                }
+            };
+            if done {
+                let finished = self.expansion_stack.pop().unwrap();
+                if !finished.macro_name.is_empty() {
+                    self.active_macros.remove(&finished.macro_name);
+                }
+                continue;
+            }
+            let tok = tok_opt.unwrap();
+            if tok.kind == TokenKind::Directive && tok.directive_kind() == SyntaxKind::MacroUsage {
+                let raw_name = tok.raw_text.trim_start_matches('`');
+                let mname = raw_name.strip_prefix('\\').unwrap_or(raw_name);
+                if self.is_macro_defined(mname) {
+                    self.handle_macro_usage(tok);
+                    continue;
+                }
+            }
+            result.push(tok);
+        }
+        result
+    }
+
     fn next_token_for_macro_call(&mut self) -> Token {
+        if let Some(tok) = self.scratch_tokens.pop() {
+            return tok;
+        }
         if let Some(tok) = self.next_from_expansion() {
             return tok;
         }
@@ -1607,6 +1749,33 @@ impl<'a> Preprocessor<'a> {
                 );
                 substituted.push(str_tok);
                 continue;
+            }
+
+            if tok.kind == TokenKind::Directive && tok.directive_kind() == SyntaxKind::MacroUsage {
+                let dname = tok.raw_text.trim_start_matches('`');
+                if let Some(replacement) = arg_map.get(dname) {
+                    if !replacement.is_empty() {
+                        let combined = format!("`{}", replacement[0].raw_text());
+                        let dkind = LexerFacts::get_directive_kind(
+                            &combined[1..],
+                            self.options.lexer_options.enable_legacy_protect,
+                        );
+                        substituted.push(
+                            Token::new(
+                                TokenKind::Directive,
+                                combined,
+                                tok.location,
+                                tok.trivia.clone(),
+                            )
+                            .with_value(TokenValue::Directive(dkind)),
+                        );
+                        for rt in &replacement[1..] {
+                            substituted.push(rt.clone());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                }
             }
 
             if (tok.kind == TokenKind::Identifier || LexerFacts::is_keyword(tok.kind))

@@ -127,10 +127,15 @@ Token Lexer::lex_include_file_name() {
     return lex_token(LexerFacts::get_default_keyword_version(options_.language_version));
 }
 
-bool Lexer::is_next_token_on_same_line(bool allow_directives) const noexcept {
+bool Lexer::is_next_token_on_same_line(bool allow_directives, bool after_continuation) const noexcept {
     const char* src = source_.data();
     size_t p = pos_;
     size_t len = source_.size();
+    if (after_continuation) {
+        while (p < len && is_horizontal_whitespace(src[p])) p++;
+        if (p < len && src[p] == '\r') p++;
+        if (p < len && src[p] == '\n') p++;
+    }
     while (p < len) {
         char ch = src[p];
         if (ch == '\r' || ch == '\n') return false;
@@ -138,6 +143,10 @@ bool Lexer::is_next_token_on_same_line(bool allow_directives) const noexcept {
         if (ch == '/' && p + 1 < len && src[p + 1] == '/') {
             p += 2;
             while (p < len && !is_newline(src[p])) p++;
+            if (allow_directives && p > 0 && src[p - 1] == '\\') {
+                if (p < len && src[p] == '\r') p++;
+                if (p < len && src[p] == '\n') p++;
+            }
             continue;
         }
         if (ch == '/' && p + 1 < len && src[p + 1] == '*') {
@@ -202,6 +211,37 @@ std::pair<std::string_view, Token> Lexer::lex_disabled_branch() {
                 source_.substr(dir_pos + 1, end - dir_pos - 1),
                 options_.enable_legacy_protect);
             using SK = syntax::SyntaxKind;
+            if (kind == SK::DefineDirective) {
+                // Directives inside a `define body do not terminate a skipped `ifdef block (IEEE 1800 §22.5.1)
+                pos_ = end;
+                while (pos_ < len) {
+                    char dc = src[pos_];
+                    if (dc == '/' && pos_ + 1 < len && src[pos_ + 1] == '/') {
+                        pos_ += 2;
+                        while (pos_ < len && !is_newline(src[pos_])) pos_++;
+                        if (pos_ > 0 && src[pos_ - 1] == '\\') {
+                            if (pos_ < len && src[pos_] == '\r') pos_++;
+                            if (pos_ < len && src[pos_] == '\n') pos_++;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (dc == '/' && pos_ + 1 < len && src[pos_ + 1] == '*') {
+                        pos_ += 2;
+                        while (pos_ + 1 < len && !(src[pos_] == '*' && src[pos_ + 1] == '/')) pos_++;
+                        pos_ = (pos_ + 1 < len) ? pos_ + 2 : len;
+                        continue;
+                    }
+                    if (dc == '\\') {
+                        if (pos_ + 1 < len && src[pos_ + 1] == '\n') { pos_ += 2; continue; }
+                        if (pos_ + 2 < len && src[pos_ + 1] == '\r' && src[pos_ + 2] == '\n') { pos_ += 3; continue; }
+                        if (pos_ + 1 < len && src[pos_ + 1] == '\r') { pos_ += 2; continue; }
+                    }
+                    if (is_newline(dc)) { pos_++; break; }
+                    pos_++;
+                }
+                continue;
+            }
             if (kind == SK::IfDefDirective || kind == SK::IfNDefDirective) {
                 nesting++;
                 pos_ = end;

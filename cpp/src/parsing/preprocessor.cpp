@@ -95,6 +95,15 @@ Token Preprocessor::next() {
 
 Token Preprocessor::next_internal() {
     while (true) {
+        if (!scratch_tokens_.empty()) {
+            Token raw = scratch_tokens_.back();
+            scratch_tokens_.pop_back();
+            if (raw.kind == TokenKind::Directive) {
+                handle_directive(raw);
+                continue;
+            }
+            return raw;
+        }
         if (auto exp_tok = next_from_expansion()) {
             if (exp_tok->kind == TokenKind::Directive) {
                 handle_directive(*exp_tok);
@@ -139,10 +148,20 @@ std::optional<Token> Preprocessor::next_from_expansion() {
         auto& frame = expansion_stack_.back();
         if (frame.index < frame.tokens.size())
             return frame.tokens[frame.index++];
-        active_macros_.erase(frame.macro_name);
+        if (!frame.macro_name.empty())
+            active_macros_.erase(frame.macro_name);
         expansion_stack_.pop_back();
     }
     return std::nullopt;
+}
+
+const Token* Preprocessor::peek_expansion_token() const noexcept {
+    for (size_t i = expansion_stack_.size(); i > 0; --i) {
+        const auto& frame = expansion_stack_[i - 1];
+        if (frame.index < frame.tokens.size())
+            return &frame.tokens[frame.index];
+    }
+    return nullptr;
 }
 
 Token Preprocessor::next_raw_token() {
@@ -151,15 +170,28 @@ Token Preprocessor::next_raw_token() {
         scratch_tokens_.pop_back();
         return t;
     }
+    if (auto exp = next_from_expansion())
+        return *exp;
     if (lexer_stack_.empty())
         return Token(TokenKind::EndOfFile, {}, SourceLocation::no_location());
     return lexer_stack_.back().lex(current_keyword_version());
 }
 
-bool Preprocessor::is_next_raw_on_same_line(bool allow_directives) const noexcept {
-    if (!scratch_tokens_.empty())
-        return scratch_tokens_.back().is_on_same_line();
-    return !lexer_stack_.empty() && lexer_stack_.back().is_next_token_on_same_line(allow_directives);
+bool Preprocessor::is_next_raw_on_same_line(bool allow_directives, bool after_continuation) const noexcept {
+    if (!scratch_tokens_.empty()) {
+        const auto& t = scratch_tokens_.back();
+        if (!after_continuation && !t.is_on_same_line()) return false;
+        if (!allow_directives && t.kind == TokenKind::Directive)
+            return t.directive_kind() == SyntaxKind::MacroUsage;
+        return true;
+    }
+    if (const Token* et = peek_expansion_token()) {
+        if (!after_continuation && !et->is_on_same_line()) return false;
+        if (!allow_directives && et->kind == TokenKind::Directive)
+            return et->directive_kind() == SyntaxKind::MacroUsage;
+        return true;
+    }
+    return !lexer_stack_.empty() && lexer_stack_.back().is_next_token_on_same_line(allow_directives, after_continuation);
 }
 
 std::optional<Token> Preprocessor::next_raw_on_same_line() {
@@ -167,7 +199,14 @@ std::optional<Token> Preprocessor::next_raw_on_same_line() {
 }
 
 bool Preprocessor::is_next_char_open_paren() const noexcept {
-    if (!scratch_tokens_.empty() || lexer_stack_.empty())
+    if (!scratch_tokens_.empty()) {
+        const auto& t = scratch_tokens_.back();
+        return t.kind == TokenKind::OpenParenthesis && t.trivia.empty();
+    }
+    if (const Token* et = peek_expansion_token()) {
+        return et->kind == TokenKind::OpenParenthesis && et->trivia.empty();
+    }
+    if (lexer_stack_.empty())
         return false;
     const auto& lex = lexer_stack_.back();
     auto src = sm_.get_source_text(lex.buffer_id());
@@ -183,12 +222,49 @@ Token Preprocessor::next_macro_def_token() {
 }
 
 Token Preprocessor::next_token_for_macro_call() {
+    if (!scratch_tokens_.empty()) {
+        Token t = scratch_tokens_.back();
+        scratch_tokens_.pop_back();
+        return t;
+    }
     if (auto t = next_from_expansion()) return *t;
     return next_raw_token();
 }
 
+std::pair<std::string_view, Token> Preprocessor::skip_disabled_branch() {
+    int nesting = 0;
+    while (auto exp = next_from_expansion()) {
+        if (exp->kind == TokenKind::Directive) {
+            auto dk = exp->directive_kind();
+            if (dk == SyntaxKind::DefineDirective) {
+                while (const Token* next_et = peek_expansion_token()) {
+                    if (!next_et->is_on_same_line()) break;
+                    (void)next_from_expansion();
+                }
+                continue;
+            }
+            if (dk == SyntaxKind::IfDefDirective || dk == SyntaxKind::IfNDefDirective) {
+                nesting++;
+                continue;
+            }
+            if (dk == SyntaxKind::EndIfDirective && nesting > 0) {
+                nesting--;
+                continue;
+            }
+            if (nesting == 0 && (dk == SyntaxKind::EndIfDirective || dk == SyntaxKind::ElseDirective ||
+                                 dk == SyntaxKind::ElsIfDirective)) {
+                return {{}, *exp};
+            }
+        }
+    }
+    if (!lexer_stack_.empty())
+        return lexer_stack_.back().lex_disabled_branch();
+    return {{}, Token::empty()};
+}
+
 void Preprocessor::push_directive_trivia(const SyntaxNode* node) {
-    pending_trivia_.push_back(Trivia::from_directive(node));
+    if (expansion_stack_.empty())
+        pending_trivia_.push_back(Trivia::from_directive(node));
 }
 
 void Preprocessor::handle_directive(const Token& directive) {
@@ -361,8 +437,9 @@ void Preprocessor::handle_define(const Token& directive) {
     std::vector<Token> body;
     std::vector<Token> body_for_def;
     bool cont = false;
+    bool pending_eol = false;
     while (true) {
-        if (!cont && !is_next_raw_on_same_line(true)) break;
+        if (!is_next_raw_on_same_line(true, cont)) break;
         Token tok = next_raw_token();
         if (tok.kind == TokenKind::EndOfFile) {
             scratch_tokens_.push_back(tok);
@@ -371,10 +448,22 @@ void Preprocessor::handle_define(const Token& directive) {
         if (tok.kind == TokenKind::LineContinuation) {
             body.push_back(tok);
             cont = true;
+            pending_eol = true;
             continue;
         }
         cont = false;
-        body_for_def.push_back(tok);
+        Token def_tok = tok;
+        if (pending_eol) {
+            pending_eol = false;
+            if (def_tok.is_on_same_line()) {
+                std::vector<Trivia> tr;
+                tr.reserve(def_tok.trivia.size() + 1);
+                tr.push_back(Trivia::from_text(TriviaKind::EndOfLine, "\n"));
+                tr.insert(tr.end(), def_tok.trivia.begin(), def_tok.trivia.end());
+                def_tok = def_tok.with_trivia(arena_.copy_vec(tr));
+            }
+        }
+        body_for_def.push_back(def_tok);
         body.push_back(tok);
     }
 
@@ -473,13 +562,7 @@ void Preprocessor::handle_ifdef(const Token& directive, SyntaxKind kind) {
     branch_stack_.push_back(BranchEntry{take, take, false, directive.location});
 
     if (!take) {
-        std::string_view disabled;
-        Token next_dir = Token::empty();
-        if (!lexer_stack_.empty()) {
-            auto pair = lexer_stack_.back().lex_disabled_branch();
-            disabled = pair.first;
-            next_dir = pair.second;
-        }
+        auto [disabled, next_dir] = skip_disabled_branch();
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
@@ -517,13 +600,7 @@ void Preprocessor::handle_elsif(const Token& directive) {
     }
 
     if (!take) {
-        std::string_view disabled;
-        Token next_dir = Token::empty();
-        if (!lexer_stack_.empty()) {
-            auto pair = lexer_stack_.back().lex_disabled_branch();
-            disabled = pair.first;
-            next_dir = pair.second;
-        }
+        auto [disabled, next_dir] = skip_disabled_branch();
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
@@ -557,13 +634,7 @@ void Preprocessor::handle_else(const Token& directive) {
     }
 
     if (!take) {
-        std::string_view disabled;
-        Token next_dir = Token::empty();
-        if (!lexer_stack_.empty()) {
-            auto pair = lexer_stack_.back().lex_disabled_branch();
-            disabled = pair.first;
-            next_dir = pair.second;
-        }
+        auto [disabled, next_dir] = skip_disabled_branch();
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
@@ -897,6 +968,16 @@ void Preprocessor::handle_macro_usage(const Token& directive) {
 
     push_directive_trivia(arena_.emplace<MacroUsageSyntax>(directive, actual_syntax));
 
+    if (def.formal_args) {
+        for (auto& av : actual_values) {
+            bool has_macro_call = std::any_of(av.begin(), av.end(), [](const Token& t) {
+                return t.kind == TokenKind::Directive && t.directive_kind() == SyntaxKind::MacroUsage;
+            });
+            if (has_macro_call)
+                av = expand_actual_arg(std::move(av));
+        }
+    }
+
     std::unordered_map<std::string_view, std::span<const Token>> arg_map;
     if (def.formal_args) {
         for (size_t i = 0; i < def.formal_args->size(); i++) {
@@ -916,6 +997,33 @@ void Preprocessor::handle_macro_usage(const Token& directive) {
         active_macros_.insert(name);
         expansion_stack_.push_back(ExpansionFrame{std::move(name), std::move(expanded), 0});
     }
+}
+
+std::vector<Token> Preprocessor::expand_actual_arg(std::vector<Token> arg_toks) {
+    size_t saved_depth = expansion_stack_.size();
+    expansion_stack_.push_back(ExpansionFrame{{}, std::move(arg_toks), 0});
+    std::vector<Token> result;
+    while (expansion_stack_.size() > saved_depth) {
+        auto& frame = expansion_stack_.back();
+        if (frame.index >= frame.tokens.size()) {
+            if (!frame.macro_name.empty())
+                active_macros_.erase(frame.macro_name);
+            expansion_stack_.pop_back();
+            continue;
+        }
+        Token tok = frame.tokens[frame.index++];
+        if (tok.kind == TokenKind::Directive && tok.directive_kind() == SyntaxKind::MacroUsage) {
+            std::string_view mname = tok.raw_text;
+            while (!mname.empty() && mname.front() == '`') mname.remove_prefix(1);
+            if (!mname.empty() && mname.front() == '\\') mname.remove_prefix(1);
+            if (is_macro_defined(mname)) {
+                handle_macro_usage(tok);
+                continue;
+            }
+        }
+        result.push_back(tok);
+    }
+    return result;
 }
 
 std::vector<Token> Preprocessor::expand_macro_body(
@@ -950,6 +1058,24 @@ std::vector<Token> Preprocessor::expand_macro_body(
             }
             substituted.push_back(Lexer::stringify(arena_, options_.lexer_options, tok, str_body, end_tok));
             continue;
+        }
+
+        if (tok.kind == TokenKind::Directive && tok.directive_kind() == SyntaxKind::MacroUsage) {
+            std::string_view dname = tok.raw_text;
+            while (!dname.empty() && dname.front() == '`') dname.remove_prefix(1);
+            if (auto it = arg_map.find(dname); it != arg_map.end() && !it->second.empty()) {
+                std::string combined = "`";
+                combined.append(it->second[0].raw_text);
+                auto combined_sv = arena_.copy_string(combined);
+                auto dkind = LexerFacts::get_directive_kind(
+                    combined_sv.substr(1), options_.lexer_options.enable_legacy_protect);
+                substituted.emplace_back(TokenKind::Directive, combined_sv, tok.location, tok.trivia,
+                                         false, TokenValue::make_directive(dkind));
+                for (size_t j = 1; j < it->second.size(); j++)
+                    substituted.push_back(it->second[j]);
+                i++;
+                continue;
+            }
         }
 
         if (tok.kind == TokenKind::Identifier || LexerFacts::is_keyword(tok.kind)) {

@@ -212,3 +212,141 @@ fn test_define_with_include_directive_and_coverage_macros() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_ieee1800_22_5_1_macro_and_directive_compliance() {
+    // 1. Token-level checks for exact upstream IEEE 1800 §22.5.1 patterns
+    let token_src = r#"
+`define FOO(x) x
+`FOO(`FOO(3))
+
+`define TOP(a, b) a + b
+`TOP(`TOP(b, 1), `TOP(42, a))
+
+`define IGN(a) foo
+`IGN(`BAZ)
+
+`define REPEAT(n, d) `REPEAT_``n(d)
+`define REPEAT_0(d)
+`define REPEAT_1(d) d
+`define REPEAT_2(d) `REPEAT_1(d) d
+`define REPEAT_3(d) `REPEAT_2(d) d
+`define REPEAT_4(d) `REPEAT_3(d) d
+`define FUNC(n) n
+`REPEAT(`FUNC(4), "hello")
+
+`define BAR 1
+`define FROB(asdf) `asdf
+`FROB(BAR)
+
+`define MAKE(asdf) `asdf STUFF 99
+`MAKE(define)
+`STUFF
+
+`define DEFIF_DEFNOT(d, a) \
+    `undef d \
+    `ifndef a \
+        `DEFINEIT(`define d 7) \
+    `endif
+`define DEFINEIT(d) d \
+
+`DEFIF_DEFNOT(GEN_M, UNDEF_M)
+`GEN_M
+
+`define COND_M \
+    `ifdef GEN_M \
+        32 \
+    `else \
+        63 \
+    `endif \
+
+`COND_M
+
+`ifdef UNDEF_BRANCH
+`define Q `endif
+bogus1
+`endif
+`ifdef UNDEF_BRANCH
+`define Q2(a) a \
+  `endif \
+  `else
+bogus2
+`else
+ok1
+`endif
+
+`define CMNT_CONT bar // comment \
+asdf
+`CMNT_CONT
+"#;
+    let (toks, diags) = preprocess_tokens(token_src);
+    assert!(diags.is_empty(), "diags: {diags:?}");
+    let joined = toks.join(" ");
+    assert!(joined.contains("3 b + 1 + 42 + a foo"), "got: {joined}");
+    assert!(
+        joined.contains(r#""hello" "hello" "hello" "hello""#),
+        "got: {joined}"
+    );
+    assert!(joined.contains("1 99 7 32 ok1 bar asdf"), "got: {joined}");
+    assert!(!joined.contains("bogus"), "got: {joined}");
+
+    // 2. Full SyntaxTree parse + exact lossless to_source_string() roundtrip
+    let sv_src = r#"`define FOO(x) x
+`define TOP(a, b) a + b
+`define IGN(a) 5
+`define REPEAT(n, d) `REPEAT_``n(d)
+`define REPEAT_1(d) d
+`define REPEAT_2(d) `REPEAT_1(d) + d
+`define REPEAT_3(d) `REPEAT_2(d) + d
+`define REPEAT_4(d) `REPEAT_3(d) + d
+`define FUNC(n) n
+`define VAL 11
+`define FROB(asdf) `asdf
+`define MAKE(asdf) `asdf STUFF 99
+`define DEFIF_DEFNOT(d, a) \
+    `undef d \
+    `ifndef a \
+        `DEFINEIT(`define d 7) \
+    `endif
+`define DEFINEIT(d) d \
+
+`define COND_M \
+    `ifdef GEN_M \
+        32 \
+    `else \
+        63 \
+    `endif \
+
+`define CMNT_CONT 10 + // comment \
+20
+module m;
+  int a = `FOO(`FOO(3));
+  int b = `TOP(`TOP(1, 2), `TOP(42, a));
+  int c = `IGN(`BAZ);
+  int r = `REPEAT(`FUNC(4), 1);
+  int d = `FROB(VAL);
+  `MAKE(define)
+  int e = `STUFF;
+  `DEFIF_DEFNOT(GEN_M, UNDEF_M)
+  int f = `GEN_M;
+  int g = `COND_M;
+`ifdef UNDEF_BRANCH
+`define Q `endif
+  int bogus1;
+`else
+  int ok1;
+`endif
+  int h = `CMNT_CONT;
+endmodule
+"#;
+    let tree = SyntaxTree::from_text_with_options(
+        sv_src,
+        "ieee1800_22_5_1.sv",
+        ParseOptions::with_language_version(LanguageVersion::V1800_2023),
+    );
+    assert!(
+        tree.diagnostics().is_empty(),
+        "diags: {}",
+        tree.format_diagnostics()
+    );
+    assert_eq!(tree.to_source_string(), sv_src);
+}

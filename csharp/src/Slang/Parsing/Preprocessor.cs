@@ -139,6 +139,16 @@ public sealed class Preprocessor
     {
         while (true)
         {
+            if (_scratchTokens.Count > 0)
+            {
+                var scratch = _scratchTokens.Pop();
+                if (scratch.Kind == TokenKind.Directive)
+                {
+                    HandleDirective(scratch);
+                    continue;
+                }
+                return scratch;
+            }
             if (NextFromExpansion() is Token expTok)
             {
                 if (expTok.Kind == TokenKind.Directive)
@@ -187,7 +197,19 @@ public sealed class Preprocessor
             var frame = _expansionStack.Peek();
             if (frame.Index < frame.Tokens.Count)
                 return frame.Tokens[frame.Index++];
-            _activeMacros.Remove(_expansionStack.Pop().MacroName);
+            if (!string.IsNullOrEmpty(frame.MacroName))
+                _activeMacros.Remove(frame.MacroName);
+            _expansionStack.Pop();
+        }
+        return null;
+    }
+
+    private Token? PeekExpansionToken()
+    {
+        foreach (var frame in _expansionStack)
+        {
+            if (frame.Index < frame.Tokens.Count)
+                return frame.Tokens[frame.Index];
         }
         return null;
     }
@@ -195,21 +217,45 @@ public sealed class Preprocessor
     private Token NextRawToken()
     {
         if (_scratchTokens.Count > 0) return _scratchTokens.Pop();
+        if (NextFromExpansion() is Token exp) return exp;
         if (_lexerStack.Count == 0) return new Token(TokenKind.EndOfFile, "", SourceLocation.NoLocation, []);
         return _lexerStack.Peek().Lex(CurrentKeywordVersion);
     }
 
-    private bool IsNextRawOnSameLine(bool allowDirectives = false)
+    private bool IsNextRawOnSameLine(bool allowDirectives = false, bool afterContinuation = false)
     {
-        if (_scratchTokens.Count > 0) return _scratchTokens.Peek().IsOnSameLine;
-        return _lexerStack.Count > 0 && _lexerStack.Peek().IsNextTokenOnSameLine(allowDirectives);
+        if (_scratchTokens.Count > 0)
+        {
+            var t = _scratchTokens.Peek();
+            if (!afterContinuation && !t.IsOnSameLine) return false;
+            if (!allowDirectives && t.Kind == TokenKind.Directive)
+                return t.DirectiveKind == SyntaxKind.MacroUsage;
+            return true;
+        }
+        if (PeekExpansionToken() is Token et)
+        {
+            if (!afterContinuation && !et.IsOnSameLine) return false;
+            if (!allowDirectives && et.Kind == TokenKind.Directive)
+                return et.DirectiveKind == SyntaxKind.MacroUsage;
+            return true;
+        }
+        return _lexerStack.Count > 0 && _lexerStack.Peek().IsNextTokenOnSameLine(allowDirectives, afterContinuation);
     }
 
     private Token? NextRawOnSameLine() => IsNextRawOnSameLine() ? NextRawToken() : null;
 
     private bool IsNextCharOpenParen()
     {
-        if (_scratchTokens.Count > 0 || _lexerStack.Count == 0) return false;
+        if (_scratchTokens.Count > 0)
+        {
+            var t = _scratchTokens.Peek();
+            return t.Kind == TokenKind.OpenParenthesis && t.TriviaList.Length == 0;
+        }
+        if (PeekExpansionToken() is Token et)
+        {
+            return et.Kind == TokenKind.OpenParenthesis && et.TriviaList.Length == 0;
+        }
+        if (_lexerStack.Count == 0) return false;
         var lex = _lexerStack.Peek();
         string? src = _sourceManager[lex.BufferId];
         return src is not null && lex.Position < src.Length && src[lex.Position] == '(';
@@ -225,7 +271,49 @@ public sealed class Preprocessor
         }
     }
 
-    private void PushDirectiveTrivia(SyntaxNode node) => _pendingTrivia.Add(Trivia.FromDirective(node));
+    private (string DisabledText, Token NextDirective) SkipDisabledBranch()
+    {
+        int nesting = 0;
+        while (NextFromExpansion() is Token exp)
+        {
+            if (exp.Kind == TokenKind.Directive)
+            {
+                var dk = exp.DirectiveKind;
+                if (dk == SyntaxKind.DefineDirective)
+                {
+                    while (PeekExpansionToken() is Token nextEt)
+                    {
+                        if (!nextEt.IsOnSameLine) break;
+                        _ = NextFromExpansion();
+                    }
+                    continue;
+                }
+                if (dk is SyntaxKind.IfDefDirective or SyntaxKind.IfNDefDirective)
+                {
+                    nesting++;
+                    continue;
+                }
+                if (dk == SyntaxKind.EndIfDirective && nesting > 0)
+                {
+                    nesting--;
+                    continue;
+                }
+                if (nesting == 0 && dk is SyntaxKind.EndIfDirective or SyntaxKind.ElseDirective or SyntaxKind.ElsIfDirective)
+                {
+                    return ("", exp);
+                }
+            }
+        }
+        if (_lexerStack.Count > 0)
+            return _lexerStack.Peek().LexDisabledBranch();
+        return ("", Token.Empty);
+    }
+
+    private void PushDirectiveTrivia(SyntaxNode node)
+    {
+        if (_expansionStack.Count == 0)
+            _pendingTrivia.Add(Trivia.FromDirective(node));
+    }
 
     private void HandleDirective(Token directive)
     {
@@ -403,14 +491,28 @@ public sealed class Preprocessor
         List<Token> body = [];
         List<Token> bodyForDef = [];
         bool cont = false;
+        bool pendingEol = false;
         while (true)
         {
-            if (!cont && !IsNextRawOnSameLine(allowDirectives: true)) break;
+            if (!IsNextRawOnSameLine(allowDirectives: true, afterContinuation: cont)) break;
             var tok = NextRawToken();
             if (tok.Kind == TokenKind.EndOfFile) { _scratchTokens.Push(tok); break; }
-            if (tok.Kind == TokenKind.LineContinuation) { body.Add(tok); cont = true; continue; }
+            if (tok.Kind == TokenKind.LineContinuation) { body.Add(tok); cont = true; pendingEol = true; continue; }
             cont = false;
-            bodyForDef.Add(tok);
+            var defTok = tok;
+            if (pendingEol)
+            {
+                pendingEol = false;
+                if (defTok.IsOnSameLine)
+                {
+                    var orig = defTok.TriviaList;
+                    var tr = new Trivia[orig.Length + 1];
+                    tr[0] = Trivia.FromNewline(isCr: false, hasLf: true);
+                    Array.Copy(orig, 0, tr, 1, orig.Length);
+                    defTok = defTok.WithTrivia(tr);
+                }
+            }
+            bodyForDef.Add(defTok);
             body.Add(tok);
         }
 
@@ -519,7 +621,7 @@ public sealed class Preprocessor
 
         if (!take)
         {
-            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
                 ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
@@ -560,7 +662,7 @@ public sealed class Preprocessor
 
         if (!take)
         {
-            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
                 ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
@@ -597,7 +699,7 @@ public sealed class Preprocessor
 
         if (!take)
         {
-            var (disabled, nextDir) = _lexerStack.Count > 0 ? _lexerStack.Peek().LexDisabledBranch() : ("", Token.Empty);
+            var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
                 ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
@@ -955,6 +1057,25 @@ public sealed class Preprocessor
 
         PushDirectiveTrivia(new MacroUsageSyntax(directive, actualSyntax));
 
+        if (def.FormalArgs is not null)
+        {
+            for (int i = 0; i < actualValues.Count; i++)
+            {
+                var av = actualValues[i];
+                bool hasMacroCall = false;
+                for (int j = 0; j < av.Count; j++)
+                {
+                    if (av[j].Kind == TokenKind.Directive && av[j].DirectiveKind == SyntaxKind.MacroUsage)
+                    {
+                        hasMacroCall = true;
+                        break;
+                    }
+                }
+                if (hasMacroCall)
+                    actualValues[i] = ExpandActualArg(av);
+            }
+        }
+
         Dictionary<string, IReadOnlyList<Token>> argMap = [with(StringComparer.Ordinal)];
         if (def.FormalArgs is not null)
         {
@@ -975,7 +1096,42 @@ public sealed class Preprocessor
         }
     }
 
-    private Token NextTokenForMacroCall() => NextFromExpansion() ?? NextRawToken();
+    private Token NextTokenForMacroCall()
+    {
+        if (_scratchTokens.Count > 0) return _scratchTokens.Pop();
+        return NextFromExpansion() ?? NextRawToken();
+    }
+
+    private List<Token> ExpandActualArg(List<Token> argToks)
+    {
+        int savedDepth = _expansionStack.Count;
+        _expansionStack.Push(new ExpansionFrame("", argToks));
+        List<Token> result = [];
+        while (_expansionStack.Count > savedDepth)
+        {
+            var frame = _expansionStack.Peek();
+            if (frame.Index >= frame.Tokens.Count)
+            {
+                if (!string.IsNullOrEmpty(frame.MacroName))
+                    _activeMacros.Remove(frame.MacroName);
+                _expansionStack.Pop();
+                continue;
+            }
+            var tok = frame.Tokens[frame.Index++];
+            if (tok.Kind == TokenKind.Directive && tok.DirectiveKind == SyntaxKind.MacroUsage)
+            {
+                string rawName = tok.RawText.TrimStart('`');
+                string mname = rawName.StartsWith('\\') ? rawName[1..] : rawName;
+                if (IsMacroDefined(mname))
+                {
+                    HandleMacroUsage(tok);
+                    continue;
+                }
+            }
+            result.Add(tok);
+        }
+        return result;
+    }
 
     private List<Token> ExpandMacroBody(IReadOnlyList<Token> body, Dictionary<string, IReadOnlyList<Token>> argMap, BufferID expBuf)
     {
@@ -1006,6 +1162,23 @@ public sealed class Preprocessor
                 }
                 substituted.Add(Lexer.Stringify(_options.LexerOptions, tok, strBody, endTok));
                 continue;
+            }
+
+            if (tok.Kind == TokenKind.Directive && tok.DirectiveKind == SyntaxKind.MacroUsage)
+            {
+                string dname = tok.RawText.TrimStart('`');
+                if (argMap.TryGetValue(dname, out var drep) && drep.Count > 0)
+                {
+                    string combined = "`" + drep[0].RawText;
+                    var dkind = LexerFacts.GetDirectiveKind(
+                        combined.AsSpan(1), _options.LexerOptions.EnableLegacyProtect);
+                    substituted.Add(new Token(TokenKind.Directive, combined, tok.Location, tok.TriviaList,
+                        isMissing: false, value: new DirectiveTokenValue(dkind)));
+                    for (int j = 1; j < drep.Count; j++)
+                        substituted.Add(drep[j]);
+                    i++;
+                    continue;
+                }
             }
 
             if ((tok.Kind == TokenKind.Identifier || LexerFacts.IsKeyword(tok.Kind))

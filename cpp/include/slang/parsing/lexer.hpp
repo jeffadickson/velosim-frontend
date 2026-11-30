@@ -38,7 +38,7 @@ public:
     Token lex();
     Token lex(KeywordVersion keyword_version);
     Token lex_include_file_name();
-    bool is_next_token_on_same_line(bool allow_directives = false) const noexcept;
+    bool is_next_token_on_same_line(bool allow_directives = false, bool after_continuation = false) const noexcept;
     std::pair<std::string_view, Token> lex_disabled_branch();
 
     static bool concatenate_tokens(util::Arena& arena, LexerOptions options,

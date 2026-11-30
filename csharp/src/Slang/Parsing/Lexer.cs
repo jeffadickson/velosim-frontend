@@ -116,10 +116,16 @@ public sealed class Lexer
         return LexToken(LexerFacts.GetDefaultKeywordVersion(Options.LanguageVersion));
     }
 
-    public bool IsNextTokenOnSameLine(bool allowDirectives = false)
+    public bool IsNextTokenOnSameLine(bool allowDirectives = false, bool afterContinuation = false)
     {
         string src = _source;
         int p = _pos, len = src.Length;
+        if (afterContinuation)
+        {
+            while (p < len && CharInfo.IsHorizontalWhitespace(src[p])) p++;
+            if (p < len && src[p] == '\r') p++;
+            if (p < len && src[p] == '\n') p++;
+        }
         while (p < len)
         {
             char ch = src[p];
@@ -129,6 +135,11 @@ public sealed class Lexer
             {
                 p += 2;
                 while (p < len && !CharInfo.IsNewline(src[p])) p++;
+                if (allowDirectives && p > 0 && src[p - 1] == '\\')
+                {
+                    if (p < len && src[p] == '\r') p++;
+                    if (p < len && src[p] == '\n') p++;
+                }
                 continue;
             }
             if (ch == '/' && p + 1 < len && src[p + 1] == '*')
@@ -197,6 +208,41 @@ public sealed class Lexer
                 var kind = LexerFacts.GetDirectiveKind(src.AsSpan(dirPos + 1, end - dirPos - 1), Options.EnableLegacyProtect);
                 switch (kind)
                 {
+                    case SyntaxKind.DefineDirective:
+                        // Directives inside a `define body do not terminate a skipped `ifdef block (IEEE 1800 §22.5.1)
+                        _pos = end;
+                        while (_pos < len)
+                        {
+                            char dc = src[_pos];
+                            if (dc == '/' && _pos + 1 < len && src[_pos + 1] == '/')
+                            {
+                                _pos += 2;
+                                while (_pos < len && !CharInfo.IsNewline(src[_pos])) _pos++;
+                                if (_pos > 0 && src[_pos - 1] == '\\')
+                                {
+                                    if (_pos < len && src[_pos] == '\r') _pos++;
+                                    if (_pos < len && src[_pos] == '\n') _pos++;
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (dc == '/' && _pos + 1 < len && src[_pos + 1] == '*')
+                            {
+                                _pos += 2;
+                                while (_pos + 1 < len && !(src[_pos] == '*' && src[_pos + 1] == '/')) _pos++;
+                                _pos = _pos + 1 < len ? _pos + 2 : len;
+                                continue;
+                            }
+                            if (dc == '\\')
+                            {
+                                if (_pos + 1 < len && src[_pos + 1] == '\n') { _pos += 2; continue; }
+                                if (_pos + 2 < len && src[_pos + 1] == '\r' && src[_pos + 2] == '\n') { _pos += 3; continue; }
+                                if (_pos + 1 < len && src[_pos + 1] == '\r') { _pos += 2; continue; }
+                            }
+                            if (CharInfo.IsNewline(dc)) { _pos++; break; }
+                            _pos++;
+                        }
+                        continue scan;
                     case SyntaxKind.IfDefDirective or SyntaxKind.IfNDefDirective:
                         nesting++;
                         _pos = end;

@@ -439,6 +439,79 @@ RunTest("pp_intrinsic_file_and_line_macros", () =>
     AssertTrue(toks.Contains("2"));
 });
 
+RunTest("pp_ieee1800_22_5_1_macros_and_directives", () =>
+{
+    // 1. Nested same-macro args, TOP, unused unknown macro arg, token-pasted macro repetition,
+    //    `define/`ifdef inside macro bodies + trailing \ before blank line, `define Q `endif
+    //    inside skipped `ifdef, and // comment \ continuation + lossless roundtrip!
+    const string src = """
+        `define FOO(x) ((x) + 1)
+        `define TOP(a, b) ((a) + (b))
+        `define UNUSED(x) 7
+        `define FUNC(n) n
+        `define REPEAT_1(x) x
+        `define REPEAT_2(x) x, `REPEAT_1(x)
+        `define REPEAT_3(x) x, `REPEAT_2(x)
+        `define REPEAT_4(x) x, `REPEAT_3(x)
+        `define REPEAT(n, x) `REPEAT_``n(x)
+        `define VAL 99
+        `define FROB(asdf) `asdf
+        `define MAKE_MACRO \
+        `define INNER_VAL 123 \
+
+        `define COND_BODY \
+        `ifdef INNER_VAL \
+          int cond_ok = `INNER_VAL; \
+        `else \
+          int cond_bad = 0; \
+        `endif
+        `define LINE_COMMENT_CONT 10 + // comment \
+          20
+        `ifdef NEVER_DEFINED_XYZ
+          `define Q `endif
+          int skipped_bad = 1;
+        `endif
+        module m_pp;
+          int a = `FOO(`FOO(3));
+          int b = `TOP(`TOP(10, 1), `TOP(42, 2));
+          int c = `UNUSED(`BAZ);
+          string arr[4] = '{`REPEAT(`FUNC(4), "hello")};
+          int d = `FROB(VAL);
+          `MAKE_MACRO
+          `COND_BODY
+          int f = `LINE_COMMENT_CONT;
+        endmodule
+
+        """;
+
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int a = ( ( ( ( 3 ) + 1 ) ) + 1 ) ;"), $"nested FOO mismatch: {joined}");
+    AssertTrue(joined.Contains("int b = ( ( ( ( 10 ) + ( 1 ) ) ) + ( ( ( 42 ) + ( 2 ) ) ) ) ;"), $"TOP mismatch: {joined}");
+    AssertTrue(joined.Contains("int c = 7 ;"), $"unused unknown arg mismatch: {joined}");
+    AssertTrue(joined.Contains("\"hello\" , \"hello\" , \"hello\" , \"hello\""), $"REPEAT mismatch: {joined}");
+    AssertTrue(joined.Contains("int d = 99 ;"), $"FROB(VAL) mismatch: {joined}");
+    AssertTrue(joined.Contains("int cond_ok = 123 ;"), $"COND_BODY mismatch: {joined}");
+    AssertTrue(!joined.Contains("cond_bad"), $"unexpected cond_bad: {joined}");
+    AssertTrue(!joined.Contains("skipped_bad"), $"unexpected skipped_bad: {joined}");
+    AssertTrue(joined.Contains("int f = 10 + 20 ;"), $"line comment cont mismatch: {joined}");
+
+    // Verify lossless CST parse and exact ToSourceString() roundtrip
+    var tree = ParseOk(src);
+    AssertEq(tree.ToSourceString(), src);
+
+    // 2. Directive substitution `FROB(define)
+    const string frobDefSrc = """
+        `define FROB(asdf) `asdf
+        `FROB(define) DYN_DEF 55
+        int e = `DYN_DEF;
+        """;
+    var (frobToks, frobDiags) = PreprocessTokens(frobDefSrc);
+    AssertEq(frobDiags.Count, 0);
+    AssertTrue(string.Join(' ', frobToks).Contains("int e = 55 ;"), $"FROB(define) mismatch: {string.Join(' ', frobToks)}");
+});
+
 // ============================================================================
 // 3. Parser Unit Tests
 // ============================================================================

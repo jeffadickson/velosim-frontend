@@ -265,8 +265,20 @@ impl<'a> Lexer<'a> {
         mut p: usize,
         enable_legacy_protect: bool,
         allow_directives: bool,
+        after_continuation: bool,
     ) -> bool {
         let bytes = source.as_bytes();
+        if after_continuation {
+            while p < bytes.len() && is_horizontal_whitespace(bytes[p]) {
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b'\r' {
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b'\n' {
+                p += 1;
+            }
+        }
         while p < bytes.len() {
             match bytes[p] {
                 b'\r' | b'\n' => return false,
@@ -275,6 +287,14 @@ impl<'a> Lexer<'a> {
                     p += 2;
                     while p < bytes.len() && !is_newline(bytes[p]) {
                         p += 1;
+                    }
+                    if allow_directives && p > 0 && bytes[p - 1] == b'\\' {
+                        if p < bytes.len() && bytes[p] == b'\r' {
+                            p += 1;
+                        }
+                        if p < bytes.len() && bytes[p] == b'\n' {
+                            p += 1;
+                        }
                     }
                 }
                 b'/' if p + 1 < bytes.len() && bytes[p + 1] == b'*' => {
@@ -312,12 +332,17 @@ impl<'a> Lexer<'a> {
     }
 
     /// Checks whether the next non-whitespace/non-comment token is on the same line.
-    pub fn is_next_token_on_same_line(&self, allow_directives: bool) -> bool {
+    pub fn is_next_token_on_same_line(
+        &self,
+        allow_directives: bool,
+        after_continuation: bool,
+    ) -> bool {
         Self::is_next_token_on_same_line_in(
             self.source,
             self.pos,
             self.options.enable_legacy_protect,
             allow_directives,
+            after_continuation,
         )
     }
 
@@ -376,6 +401,62 @@ impl<'a> Lexer<'a> {
                     let name = &self.source[dir_pos + 1..end];
                     let kind = LexerFacts::get_directive_kind(name, self.options.enable_legacy_protect);
                     match kind {
+                        SyntaxKind::DefineDirective => {
+                            // Directives inside a `define body do not terminate a skipped `ifdef block (IEEE 1800 §22.5.1)
+                            self.pos = end;
+                            let len = self.bytes.len();
+                            while self.pos < len {
+                                let dc = self.bytes[self.pos];
+                                if dc == b'/' && self.pos + 1 < len && self.bytes[self.pos + 1] == b'/' {
+                                    self.pos += 2;
+                                    while self.pos < len && !is_newline(self.bytes[self.pos]) {
+                                        self.pos += 1;
+                                    }
+                                    if self.pos > 0 && self.bytes[self.pos - 1] == b'\\' {
+                                        if self.pos < len && self.bytes[self.pos] == b'\r' {
+                                            self.pos += 1;
+                                        }
+                                        if self.pos < len && self.bytes[self.pos] == b'\n' {
+                                            self.pos += 1;
+                                        }
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                if dc == b'/' && self.pos + 1 < len && self.bytes[self.pos + 1] == b'*' {
+                                    self.pos += 2;
+                                    while self.pos + 1 < len
+                                        && !(self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/')
+                                    {
+                                        self.pos += 1;
+                                    }
+                                    self.pos = if self.pos + 1 < len { self.pos + 2 } else { len };
+                                    continue;
+                                }
+                                if dc == b'\\' {
+                                    if self.pos + 1 < len && self.bytes[self.pos + 1] == b'\n' {
+                                        self.pos += 2;
+                                        continue;
+                                    }
+                                    if self.pos + 2 < len
+                                        && self.bytes[self.pos + 1] == b'\r'
+                                        && self.bytes[self.pos + 2] == b'\n'
+                                    {
+                                        self.pos += 3;
+                                        continue;
+                                    }
+                                    if self.pos + 1 < len && self.bytes[self.pos + 1] == b'\r' {
+                                        self.pos += 2;
+                                        continue;
+                                    }
+                                }
+                                if is_newline(dc) {
+                                    self.pos += 1;
+                                    break;
+                                }
+                                self.pos += 1;
+                            }
+                        }
                         SyntaxKind::IfDefDirective | SyntaxKind::IfNDefDirective => {
                             nesting += 1;
                             self.pos = end;
