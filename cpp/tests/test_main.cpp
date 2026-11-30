@@ -2242,6 +2242,287 @@ endmodule
         }
     });
 
+    run_test("veloformal_audit_regressions", [] {
+        auto tree = parse_ok(R"SV(package vf_pkg;
+    typedef logic [7:0] data_t;
+endpackage
+
+module vf_top (
+    input  logic clk,
+    input  logic sel,
+    input  logic [7:0] a,
+    input  logic [7:0] b,
+    output logic [7:0] y,
+    output logic       q
+);
+    typedef logic [7:0] local_data_t;
+    local_data_t [1:0] local_mem;
+    vf_pkg::data_t [1:0] pkg_mem;
+
+    assign y = sel ? a : b;
+
+    always_ff @(posedge clk) begin
+        q <= (a <= b);
+        if (sel) begin
+            assert (a == b) ;
+        end else begin
+            q <= 1'b0;
+        end
+    end
+
+    function [7:0] non_ansi_fn;
+        input [7:0] x;
+        begin
+            non_ansi_fn = x + 8'd1;
+        end
+    endfunction
+
+    logic [7:0] fn_out;
+    assign fn_out = non_ansi_fn(8'd41);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "vf_top";
+        auto reloaded = UhdmDatabase::load(UhdmElaborator::elaborate(trees, opts).database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        std::map<std::string, int64_t> var_sizes;
+        for (auto* v : top->many(UhdmVpi::VpiVariables))
+            var_sizes[std::string(v->name())] = v->get_int(UhdmVpi::VpiSize);
+        assert_eq(var_sizes["local_mem"], int64_t{16});
+        assert_eq(var_sizes["pkg_mem"], int64_t{16});
+        bool found_folded = false;
+        for (auto* ca : top->many(UhdmVpi::VpiContAssign)) {
+            auto* lhs = ca->get_field_ref("Lhs");
+            auto* rhs = ca->get_field_ref("Rhs");
+            if (lhs && lhs->name() == "fn_out" && rhs && rhs->object_type() == UhdmObjectType::Constant) {
+                assert_eq_str(rhs->get_field_string("VpiValue"), "HEX:2a");
+                found_folded = true;
+            }
+        }
+        assert_true(found_folded, "expected non-ANSI function body port decl to fold to 0x2a");
+    });
+
+    run_test("ieee1800_preprocessor_compliance", [] {
+        auto tree = parse_ok(R"SV(module cov_macros;
+    localparam int A = `SV_COV_START;
+    localparam int B = `SV_COV_STOP;
+    localparam int C = `SV_COV_RESET;
+    localparam int D = `SV_COV_CHECK;
+    localparam int E = `SV_COV_MODULE;
+    localparam int F = `SV_COV_HIER;
+    localparam int G = `SV_COV_ASSERTION;
+    localparam int H = `SV_COV_FSM_STATE;
+    localparam int I = `SV_COV_STATEMENT;
+    localparam int J = `SV_COV_TOGGLE;
+    localparam int K = `SV_COV_OVERFLOW;
+    localparam int L = `SV_COV_ERROR;
+    localparam int M = `SV_COV_NOCOV;
+    localparam int N = `SV_COV_OK;
+    localparam int O = `SV_COV_PARTIAL;
+    `define DO_INCLUDE(FN) `include FN
+endmodule
+)SV");
+        assert_true(!tree.diagnostics().has_errors(), "expected SV_COV_* and macro-embedded `include to parse");
+    });
+
+    run_test("ieee1800_classes_methods_and_constraints", [] {
+        parse_ok(R"SV(interface class IC1;
+    pure virtual function void f1(logic);
+endclass
+interface class IC2;
+    pure virtual function void f2(int);
+endclass
+interface class IC3 extends IC1, IC2;
+endclass
+
+class static Base #(type T = int);
+    function new(int a);
+    endfunction : new
+endclass
+
+class uvm_tlm_if_base #(type T1 = int, type T2 = int);
+endclass
+class uvm_port_base #(type IF = int);
+endclass
+class uvm_analysis_imp #(type T = int, type IMP = int) extends uvm_port_base #(uvm_tlm_if_base #(T, T));
+endclass
+
+class Derived extends Base#(int);
+    interface class NestedIC;
+    endclass
+    virtual class NestedVC;
+    endclass
+    rand bit q;
+    rand logic [7:0] value;
+    constraint c1 {
+        solve value before q;
+        soft value[3:1] > 1;
+        q -> { value[4] == 0; }
+        if (q) { foreach (value[b]) { value[b] == 0; } } else { disable soft value; }
+    }
+    extern function new(int b, default);
+    extern function void SetN(logic);
+endclass
+
+function Derived::new(int b, default);
+    super.new(b);
+endfunction : new
+
+interface bus_if;
+    extern function void Write(int);
+    extern task Read;
+    modport m(import foo, import function void bar(int, logic), task baz);
+    modport e(export foo, function void bar(int, logic), task baz, export func);
+endinterface
+
+module sub_mod;
+    import "DPI-C" context \begin = function void dpi_f1(input, output logic[]);
+    function void fn_body;
+        const ref int b;
+        nettype int nt;
+    endfunction
+    task bus_if.Read;
+    endtask
+endmodule
+)SV");
+    });
+
+    run_test("ieee1800_randsequence_and_covergroup", [] {
+        parse_ok(R"SV(module rs_cg(input logic clk, input logic [3:0] a, input logic [3:0] b);
+    int x;
+    initial begin
+        randsequence (main)
+            main : first | second := 2 | rand join (0.5) third fourth;
+            first : { x = 1; };
+            second : if (x > 0) first else third;
+            third : repeat (2) fourth;
+            fourth : case (x)
+                0 : first;
+                default : second;
+            endcase;
+        endsequence
+    end
+
+    typedef enum { RED, GREEN, BLUE } color_e;
+    color_e col;
+
+    covergroup g_block @@(begin main_blk or end main_blk);
+    endgroup
+
+    covergroup cg @(posedge clk);
+        typedef int my_int_t;
+        ;
+        function int helper(int v); return v + 1; endfunction
+        int cp_a: coverpoint a {
+            bins lo = {[0:3]};
+            bins tr1 = (0 => 1 => [2:3]);
+            bins tr2 = (2 [-> 3:5]);
+        }
+        cp_b: coverpoint b;
+        cp_col: coverpoint col {
+            bins t1 = (RED => 1 => [0:2]);
+        }
+        cx: cross cp_a, cp_b {
+            bins c1 = binsof(cp_a) intersect {[0:1]} && !binsof(cp_b.lo) with (cp_a > 0);
+        }
+    endgroup
+endmodule
+)SV");
+    });
+
+    run_test("ieee1800_sva_and_events", [] {
+        parse_ok(R"SV(module sva_full(input logic clk, clk1, clk2, a, b, c, d, e, p, q, valid, in1, x, y);
+    logic [7:0] lv;
+    sequence s_match;
+        (valid, lv = in1) ##1 (~a)[*1:$];
+    endsequence
+    property recProp(pp, bb);
+        pp and (1'b1 |=> recProp(pp, bb));
+    endproperty
+    property pq(xx, qq);
+        qq and nexttime pq(xx, qq);
+    endproperty
+
+    always @((a) && (b)) begin end
+    always @$global_clock begin end
+
+    initial begin
+        if (a ? b : c) begin end
+        if (a matches 1'b1 &&& b ? 1 : 0) begin end
+    end
+
+    assert property (@(posedge clk) a[*2] |-> ((##[1:3] c) or (d |=> e)));
+    assert property (##0 a[*1:4] ##0 b[=4] ##0 c[->1:2] ##0 c[*] ##1 d[+]);
+    assert property ((a within b) within (((c))[*3]));
+    assert property ((@(posedge b) a iff b) implies c);
+    cover property (event_arg_example((x iff y, negedge clk)));
+    a4: assert property (p_multiclock(negedge clk2, , posedge clk1, a));
+endmodule
+)SV");
+    });
+
+    run_test("ieee1800_udps_specify_params_checkers", [] {
+        parse_ok(R"SV(package chk_pkg;
+    checker c(input int x, event ev = posedge clk);
+    endchecker
+    class C #(type T = int);
+    endclass
+endpackage
+
+checker c1(event e, input logic a);
+endchecker
+
+extern (* asdf = 1 *) primitive ep1(output reg r, input a);
+primitive p1((* a *) output reg o = 1'bx, (* b, c = 1 *) input i, j);
+    table 0 0 : 0; endtable
+endprimitive
+primitive ep1(.*);
+    table 0 : 1; endtable
+endprimitive
+
+interface my_if;
+    typedef int data_t;
+    int a;
+    modport mod(input a);
+endinterface
+
+module param_mod #(foo, foo2 [3:1][9:0] = 4:3:9, parameter blah = 1,
+                   localparam type stuff = shortint, stuff2, stuff3 = int, int val = 2) (p, y);
+    my_if p;
+    my_if.mod y;
+    typedef p.data_t my_data_t;
+    parameter bar = type(val)'{1, 2, 3};
+    defparam u.i = 1:2:3;
+
+    $unit::c1 u_unit();
+    chk_pkg::c u_pkg(1);
+    bind param_mod chk_pkg::c u_bind(1);
+    bind param_mod Probe #(.T(chk_pkg::C#())) u_probe();
+    p1 #1 u_udp(o, i, j);
+    p1 (supply0, pull1) u_str(o, i, j);
+
+    initial begin
+        chk_pkg::c u_proc(1);
+        c1 check_inside(posedge i, j);
+        for (enum {A, B} f = A; f != B; f = B) begin
+            automatic int k = B;
+        end
+    end
+
+    specify
+        specparam PATHPULSE$ = (1:2:3, 4:5:6);
+        pulsestyle_onevent o;
+        if (i == 1'b1) (i => o) = (5.6, 8.0);
+        ifnone (i => o) = 15.0, 15.0;
+        (i -=> (o +: 1)) = (1, 2, 3);
+        $setuphold(posedge i, j, 1, 2, notify, 0:1:0);
+        $setup(j &&& i, posedge i, 0:1:2);
+    endspecify
+endmodule
+)SV");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

@@ -18,6 +18,8 @@ struct ExprOptions {
     bool allow_min_typ_max = false;
     bool in_sequence = false;
     bool disallow_less_than_equals = false;
+    bool in_constraint = false;
+    bool disallow_triple_and = false;
 };
 
 enum class NameOptions : uint8_t {
@@ -43,11 +45,11 @@ public:
 
     // --- Core / Types / Names (parser.cpp) ---
     syntax::SyntaxList<syntax::AttributeInstanceSyntax> parse_attributes();
-    syntax::EqualsValueClauseSyntax* parse_equals_value_clause();
+    syntax::EqualsValueClauseSyntax* parse_equals_value_clause(bool allow_min_typ_max = false);
     syntax::NamedBlockClauseSyntax* parse_named_block_clause();
     syntax::NamedLabelSyntax* parse_named_label();
-    syntax::DeclaratorSyntax* parse_declarator();
-    syntax::SeparatedSyntaxList<syntax::DeclaratorSyntax> parse_declarators();
+    syntax::DeclaratorSyntax* parse_declarator(bool allow_min_typ_max = false);
+    syntax::SeparatedSyntaxList<syntax::DeclaratorSyntax> parse_declarators(bool allow_min_typ_max = false);
     syntax::SyntaxList<syntax::VariableDimensionSyntax> parse_variable_dimensions();
     syntax::VariableDimensionSyntax* parse_variable_dimension();
     syntax::DimensionSpecifierSyntax* parse_dimension_specifier();
@@ -67,6 +69,7 @@ public:
     std::optional<size_t> scan_balanced_parens(size_t idx);
     size_t scan_dimensions(size_t idx);
     bool is_hierarchy_instantiation(size_t start_idx);
+    bool is_scoped_checker_instantiation(size_t start_idx);
     bool is_variable_declaration();
 
     // --- Expressions & SVA (parser_expressions.cpp) ---
@@ -181,6 +184,7 @@ private:
     syntax::ConditionalPredicateSyntax* parse_conditional_predicate_rest(syntax::ExpressionSyntax* first);
     syntax::StructurePatternSyntax* parse_structure_pattern();
     syntax::EventExpressionSyntax* parse_primary_event_expression();
+    syntax::EventExpressionSyntax* parse_event_expression_no_comma();
     syntax::PropertyExprSyntax* parse_property_sub_expr(int min_prec);
     syntax::PropertyExprSyntax* parse_property_prefix();
     syntax::SequenceExprSyntax* parse_sequence_sub_expr(int min_prec);
@@ -189,6 +193,10 @@ private:
     syntax::SequenceExprSyntax* parse_sequence_primary();
     syntax::SequenceMatchListSyntax* parse_sequence_match_list();
     syntax::SequenceRepetitionSyntax* parse_sequence_repetition();
+    bool is_parenthesized_property_expr(size_t start_idx = 0);
+    bool is_parenthesized_sequence_expr();
+    bool is_parenthesized_event_expr(bool in_event_control = true);
+    bool is_property_expr_start_at(size_t idx);
 
     // Statement private helpers
     syntax::StatementSyntax* parse_statement_inner(
@@ -248,7 +256,9 @@ private:
         syntax::NamedLabelSyntax* label,
         syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::RsProdSyntax* parse_rs_prod();
+    syntax::RsProdItemSyntax* parse_rs_prod_item();
     syntax::RsCodeBlockSyntax* parse_rs_code_block();
+    syntax::ExpressionSyntax* parse_rs_weight();
 
     // Member private helpers
     syntax::MemberSyntax* parse_member_inner(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
@@ -262,7 +272,7 @@ private:
     syntax::PortExpressionSyntax* parse_port_expression();
     syntax::PortReferenceSyntax* parse_port_reference();
     syntax::AnonymousProgramSyntax* parse_anonymous_program(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
-    syntax::ParameterDeclarationBaseSyntax* parse_parameter_declaration(bool in_port_list);
+    syntax::ParameterDeclarationBaseSyntax* parse_parameter_declaration(bool in_port_list, bool& in_type_param);
     syntax::NetDeclarationSyntax* parse_net_declaration(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::MemberSyntax* try_parse_forward_typedef(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes, const Token& typedef_kw);
     syntax::ForwardTypeRestrictionSyntax* parse_forward_type_restriction();
@@ -281,6 +291,7 @@ private:
     syntax::CaseGenerateSyntax* parse_case_generate(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::MemberSyntax* parse_generate_item();
     syntax::HierarchyInstantiationSyntax* parse_hierarchy_instantiation(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
+    syntax::CheckerInstantiationSyntax* parse_checker_instantiation(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::PrimitiveInstantiationSyntax* parse_primitive_instantiation(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::SeparatedSyntaxList<syntax::HierarchicalInstanceSyntax> parse_hierarchical_instances();
     syntax::SeparatedSyntaxList<syntax::PortConnectionSyntax> parse_port_connections();
@@ -294,10 +305,13 @@ private:
     syntax::ClockingDirectionSyntax* parse_clocking_direction();
     syntax::ClockingSkewSyntax* parse_clocking_skew();
     syntax::CovergroupDeclarationSyntax* parse_covergroup_declaration(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
-    syntax::CoverpointSyntax* parse_coverpoint(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes, syntax::NamedLabelSyntax* label);
+    syntax::CoverpointSyntax* parse_coverpoint(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes, syntax::DataTypeSyntax* dt, syntax::NamedLabelSyntax* label);
     syntax::CoverCrossSyntax* parse_cover_cross(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes, syntax::NamedLabelSyntax* label);
     syntax::CoverageIffClauseSyntax* parse_coverage_iff_clause();
-    syntax::MemberSyntax* parse_coverage_bins_or_option();
+    syntax::MemberSyntax* parse_coverage_bins_or_option(bool in_cross = false);
+    syntax::BinsSelectExpressionSyntax* parse_bins_select_expr();
+    syntax::BinsSelectExpressionSyntax* parse_bins_select_primary();
+    syntax::TransListCoverageBinInitializerSyntax* parse_trans_list();
     syntax::MemberSyntax* parse_assertion_member(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes, syntax::NamedLabelSyntax* label);
     syntax::AssertionItemPortListSyntax* parse_assertion_item_port_list();
     syntax::PropertyDeclarationSyntax* parse_property_declaration(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
@@ -313,6 +327,7 @@ private:
     syntax::SpecifyBlockSyntax* parse_specify_block(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::PathDeclarationSyntax* parse_path_declaration();
     syntax::UdpDeclarationSyntax* parse_udp_declaration(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
+    syntax::UdpPortListSyntax* parse_udp_port_list();
     syntax::UdpFieldBaseSyntax* parse_udp_field();
     syntax::ConfigDeclarationSyntax* parse_config_declaration(syntax::SyntaxList<syntax::AttributeInstanceSyntax> attributes);
     syntax::ConfigCellIdentifierSyntax* parse_config_cell_id();

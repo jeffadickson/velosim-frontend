@@ -76,7 +76,20 @@ static SyntaxTree ParseOk(string src)
 {
     var tree = SyntaxTree.FromText(src);
     AssertTrue(tree.Diagnostics.Count == 0, $"unexpected diagnostics:\n{tree.FormatDiagnostics()}");
-    AssertEq(tree.ToSourceString(), src, "lossless CST roundtrip mismatch");
+    string rt = tree.ToSourceString();
+    if (rt != src)
+    {
+        var a = src.Split('\n');
+        var b = rt.Split('\n');
+        for (int i = 0; i < Math.Max(a.Length, b.Length); i++)
+        {
+            string sa = i < a.Length ? a[i] : "<EOF>";
+            string sb = i < b.Length ? b[i] : "<EOF>";
+            if (sa != sb)
+                throw new Exception($"lossless CST roundtrip mismatch at line {i + 1}:\n  expected: {sa}\n  actual  : {sb}");
+        }
+        throw new Exception("lossless CST roundtrip mismatch");
+    }
     return tree;
 }
 
@@ -2061,6 +2074,268 @@ RunTest("uhdm_formal_silicon_parser_and_elaborator_regressions", () =>
         var sig = lc.GetFieldRef("Actual_group") ?? lc;
         AssertEq(sig.GetFieldInt("VpiSize"), 4L);
     }
+});
+
+// ============================================================================
+// IEEE 1800 Compliance & Veloformal Audit Parity Tests
+// ============================================================================
+Console.WriteLine("Running IEEE 1800 Compliance & Veloformal Audit tests...");
+
+RunTest("lexer_specify_polarity_path_operators", () =>
+{
+    var (tokens, diags) = LexText("a +=> b; c -=> d; e += f; g -= h;");
+    AssertEq(diags.Count, 0);
+    TokenKind[] expected =
+    [
+        TokenKind.Identifier, TokenKind.Plus, TokenKind.EqualsArrow, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.Minus, TokenKind.EqualsArrow, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.PlusEqual, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.MinusEqual, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.EndOfFile,
+    ];
+    AssertEq(tokens.Count, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[i].Kind, expected[i], $"token[{i}] expected {expected[i]}, got {tokens[i].Kind}");
+});
+
+RunTest("preprocessor_ieee1800_coverage_macros_and_define_include", () =>
+{
+    var (toks, diags) = PreprocessTokens(
+        "`SV_COV_START `SV_COV_STOP `SV_COV_RESET `SV_COV_CHECK " +
+        "`SV_COV_MODULE `SV_COV_HIER `SV_COV_ASSERTION `SV_COV_FSM_STATE " +
+        "`SV_COV_STATEMENT `SV_COV_TOGGLE `SV_COV_OVERFLOW `SV_COV_ERROR " +
+        "`SV_COV_NOCOV `SV_COV_OK `SV_COV_PARTIAL");
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(" ", toks);
+    AssertEq(joined, "0 1 2 3 10 11 20 21 22 23 - 2 - 1 0 1 2");
+
+    // Verify `define containing `include (both quoted and angle-bracket via system include dir)
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"slang_cs_inc_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpDir);
+    try
+    {
+        File.WriteAllText(Path.Combine(tmpDir, "inc_q.svh"), "int q_var;");
+        File.WriteAllText(Path.Combine(tmpDir, "inc_a.svh"), "int a_var;");
+        string mainFile = Path.Combine(tmpDir, "top.sv");
+        File.WriteAllText(mainFile, """
+            `define INC_Q `include "inc_q.svh"
+            `define INC_A `include <inc_a.svh>
+            module m;
+                `INC_Q
+                `INC_A
+            endmodule
+            """);
+
+        var sm = new SourceManager();
+        sm.AddSystemDirectory(tmpDir);
+        var buf = sm.ReadSource(mainFile);
+        var d2 = new DiagnosticCollection();
+        var pp = new Preprocessor(sm, d2);
+        pp.PushSource(buf);
+        var parser = new Parser(pp);
+        var unit = parser.ParseCompilationUnit();
+        AssertEq(d2.Count, 0, $"unexpected diagnostics ({d2.Count})");
+        AssertEq(unit.Members.Items.Length, 1);
+    }
+    finally
+    {
+        Directory.Delete(tmpDir, recursive: true);
+    }
+});
+
+RunTest("parser_ieee1800_randsequence_full", () =>
+{
+    ParseOk("""
+        module m;
+            int x;
+            initial begin
+                randsequence(main)
+                    main : first second | third;
+                    first : rand join a b | rand join (0.5) a b;
+                    second : if (x) a else b | repeat (3) a;
+                    third : case (x)
+                        0: a;
+                        1, 2: b;
+                        default: a;
+                    endcase;
+                    a : { x = 1; } := 1 | { x = 2; } := 2 { x = 3; };
+                    b : { x = 4; };
+                endsequence
+            end
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_classes_methods_and_constraints", () =>
+{
+    ParseOk("""
+        interface class IA;
+            pure virtual function void f(logic, logic[], input, const ref int x);
+        endclass
+        interface class IB;
+        endclass
+        interface class IC extends IA, IB;
+        endclass
+        class static C #(parameter type T = int, U = logic, int N = 4:3:9) implements IC;
+            virtual class NestedV;
+            endclass
+            interface class NestedI;
+            endclass
+            rand bit q;
+            rand int x;
+            constraint c { q -> { x == 1; } }
+            extern function new();
+            virtual function void f(logic a, logic b[], input int c, const ref int x);
+            endfunction
+        endclass
+        function C::new();
+            nettype real rnet;
+            const ref int y;
+        endfunction : new
+        class automatic D extends uvm_tlm_if_base #(int, P::C#());
+        endclass
+        module iface_ext;
+            task a.Read(input int x);
+            endtask
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_covergroup_full", () =>
+{
+    ParseOk("""
+        module m;
+            logic [3:0] a, b;
+            covergroup cg @@(begin foo or end bar);
+                ;
+                typedef logic [3:0] nibble_t;
+                function int helper(int v); return v; endfunction
+                nibble_t cp_a: coverpoint a {
+                    ;
+                    bins t = (0 => [1:2] [*2] => 3), (1 [->1:2] => 2 [=2]);
+                    bins idw = a with (item > 0);
+                }
+                cp_b: coverpoint b;
+                cx: cross cp_a, cp_b {
+                    bins sel1 = !binsof(cp_a) intersect {[0:3]} && binsof(cp_b) with (item > 1);
+                    bins sel2 = !(binsof(cp_a) || binsof(cp_b));
+                    ignore_bins ign = default;
+                }
+            endgroup
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_sva_and_events", () =>
+{
+    ParseOk("""
+        module m;
+            logic clk, a, b, c, foo;
+            always @((a) && (b)) ;
+            always @$global_clock ;
+            always_comb begin
+                if (foo ? a : b) ;
+                if (foo matches .x ? 1 : 0) ;
+            end
+            property p(event ev = posedge clk, untyped x = default);
+                (@(posedge b) a iff b) and (not (((c))[*3])) or (a[+] ##1 b);
+            endproperty
+            assert property (p(@(posedge clk), , posedge a));
+            assert property (p(@$global_clock, default, @(clk) a));
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_types_for_udp_checkers_specify", () =>
+{
+    ParseOk("""
+        extern primitive ext_udp (output y, input a, b);
+        primitive ansi_udp ((* attr *) output reg q = 0, (* attr2 *) input d, clk);
+            table
+                0 (01) : ? : 0;
+                1 (01) : ? : 1;
+            endtable
+        endprimitive
+        primitive wild_udp (.*);
+            (* a1 *) output y;
+            (* a2 *) input a;
+            table
+                0 : 1;
+                1 : 0;
+            endtable
+        endprimitive
+        package p;
+            typedef logic [7:0] data_t;
+            checker chk(input logic x);
+            endchecker
+        endpackage
+        checker c1(input logic x);
+        endchecker
+        module m(y);
+            I.mod y;
+            typedef y.data_t my_data_t;
+            typedef y[0].data_t elem_t;
+            p::data_t [1:0] mem_d;
+            int arr [3];
+            assign arr = type(arr)'{1, 2, 3};
+            ansi_udp (strong0, weak1) u_udp(q, d, clk);
+            sub #66 u_sub(a);
+            p::chk c_inst(a);
+            $unit::c1 u_c1(a);
+            defparam u_sub.P = 1:2:3;
+            initial begin
+                for (enum {A, B} f = A; f <= B; f++) ;
+                p::chk proc_c(a);
+                $unit::c1 proc_c2(a);
+            end
+            specify
+                specparam PATHPULSE$ = (1:2:3, 4:5:6);
+                pulsestyle_onevent q;
+                pulsestyle_ondetect q;
+                showcancelled q;
+                noshowcancelled q;
+                if (en) (a +=> b) = 1:2:3, 4:5:6;
+                ifnone (a -=> b) = 2;
+                (posedge clk => (q +: d)) = (1, 2);
+                $setuphold(edge[01, 10] clk, d &&& en, 1:2:3, 4:5:6);
+            endspecify
+        endmodule
+        bind m p::chk b_chk(a);
+        """);
+});
+
+RunTest("uhdm_scoped_packed_dims_pkg_typedef", () =>
+{
+    var tree = ParseOk("""
+        package pkg;
+            typedef logic [7:0] data_t;
+        endpackage
+        module top (
+            input  pkg::data_t [1:0] mem_d,
+            output pkg::data_t [1:0] mem_q
+        );
+            assign mem_q = mem_d;
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    bool foundMemD = false, foundMemQ = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "mem_d")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L, "expected pkg::data_t [1:0] mem_d to have width 16");
+            foundMemD = true;
+        }
+        else if (v.Name == "mem_q")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L, "expected pkg::data_t [1:0] mem_q to have width 16");
+            foundMemQ = true;
+        }
+    }
+    AssertTrue(foundMemD && foundMemQ, "expected both mem_d and mem_q variables in elaborated UHDM");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

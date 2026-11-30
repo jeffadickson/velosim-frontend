@@ -3043,41 +3043,54 @@ private:
             }
             case SyntaxKind::NamedType: {
                 const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+                const IdentifierSelectNameSyntax* sel_name = nullptr;
+                const TypeInfo* btd_sel = nullptr;
+                ScopeContext pkg_tmp;
                 if (nt->name && nt->name->kind == SyntaxKind::IdentifierSelectName) {
-                    const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(nt->name);
-                    std::string bname(isn->identifier.value_text());
-                    if (const auto* btd = scope.lookup_typedef(bname)) {
-                        int64_t base_w = std::max<int64_t>(1, btd->width);
-                        std::vector<std::pair<int64_t, int64_t>> all_dims;
-                        for (const auto* sel : isn->selectors) {
-                            if (sel->selector && sel->selector->kind == SyntaxKind::SimpleRangeSelect) {
-                                const auto* rs = static_cast<const RangeSelectSyntax*>(sel->selector);
-                                int64_t l = eval_const(rs->left, scope).value_or(0);
-                                int64_t r = eval_const(rs->right, scope).value_or(0);
-                                all_dims.emplace_back(l, r);
-                            } else if (sel->selector && sel->selector->kind == SyntaxKind::BitSelect) {
-                                const auto* bs = static_cast<const BitSelectSyntax*>(sel->selector);
-                                int64_t sz = eval_const(bs->expr, scope).value_or(1);
-                                all_dims.emplace_back(0, std::max<int64_t>(0, sz - 1));
-                            }
-                        }
-                        if (!btd->packed_dims.empty()) {
-                            all_dims.insert(all_dims.end(), btd->packed_dims.begin(), btd->packed_dims.end());
-                        } else if (base_w > 1) {
-                            all_dims.emplace_back(base_w - 1, 0);
-                        }
-                        int64_t tw = 1;
-                        for (const auto& [l, r] : all_dims) tw *= std::abs(l - r) + 1;
-                        UhdmNode* pts = db_.create(UhdmObjectType::LogicTypespec);
-                        pts->parent = owner;
-                        pts->add_list_ref("Ranges", make_range(tw - 1, 0, pts));
-                        info.typespec = pts;
-                        info.width = tw;
-                        info.is_signed = btd->is_signed;
-                        info.is_two_state = btd->is_two_state;
-                        info.packed_dims = std::move(all_dims);
-                        return info;
+                    sel_name = static_cast<const IdentifierSelectNameSyntax*>(nt->name);
+                    btd_sel = scope.lookup_typedef(std::string(sel_name->identifier.value_text()));
+                } else if (nt->name && nt->name->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName) {
+                        sel_name = static_cast<const IdentifierSelectNameSyntax*>(sc->right);
+                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        std::string tn(sel_name->identifier.value_text());
+                        import_package_into(pn, "*", pkg_tmp);
+                        btd_sel = pkg_tmp.lookup_typedef(tn);
                     }
+                }
+                if (sel_name && btd_sel) {
+                    int64_t base_w = std::max<int64_t>(1, btd_sel->width);
+                    std::vector<std::pair<int64_t, int64_t>> all_dims;
+                    for (const auto* sel : sel_name->selectors) {
+                        if (sel->selector && sel->selector->kind == SyntaxKind::SimpleRangeSelect) {
+                            const auto* rs = static_cast<const RangeSelectSyntax*>(sel->selector);
+                            int64_t l = eval_const(rs->left, scope).value_or(0);
+                            int64_t r = eval_const(rs->right, scope).value_or(0);
+                            all_dims.emplace_back(l, r);
+                        } else if (sel->selector && sel->selector->kind == SyntaxKind::BitSelect) {
+                            const auto* bs = static_cast<const BitSelectSyntax*>(sel->selector);
+                            int64_t sz = eval_const(bs->expr, scope).value_or(1);
+                            all_dims.emplace_back(0, std::max<int64_t>(0, sz - 1));
+                        }
+                    }
+                    if (!btd_sel->packed_dims.empty()) {
+                        all_dims.insert(all_dims.end(), btd_sel->packed_dims.begin(), btd_sel->packed_dims.end());
+                    } else if (base_w > 1) {
+                        all_dims.emplace_back(base_w - 1, 0);
+                    }
+                    int64_t tw = 1;
+                    for (const auto& [l, r] : all_dims) tw *= std::abs(l - r) + 1;
+                    UhdmNode* pts = db_.create(UhdmObjectType::LogicTypespec);
+                    pts->parent = owner;
+                    pts->add_list_ref("Ranges", make_range(tw - 1, 0, pts));
+                    info.typespec = pts;
+                    info.width = tw;
+                    info.is_signed = btd_sel->is_signed;
+                    info.is_two_state = btd_sel->is_two_state;
+                    info.packed_dims = std::move(all_dims);
+                    return info;
                 }
                 std::string tname = extract_name_text(nt->name);
                 if (const auto* td = scope.lookup_typedef(tname)) return *td;

@@ -186,6 +186,20 @@ MemberSyntax* Parser::parse_member_inner(SyntaxList<AttributeInstanceSyntax> att
 
     if (is_hierarchy_instantiation(0))
         return parse_hierarchy_instantiation(attributes);
+    if (is_scoped_checker_instantiation(0))
+        return parse_checker_instantiation(attributes);
+    if (kind == TokenKind::Identifier &&
+        base_.peek_kind_at(1) == TokenKind::OpenParenthesis &&
+        SyntaxFacts::is_drive_strength(base_.peek_kind_at(2)) &&
+        base_.peek_kind_at(3) == TokenKind::Comma) {
+        return parse_primitive_instantiation(attributes);
+    }
+    if (kind == TokenKind::Identifier &&
+        base_.peek_kind_at(1) == TokenKind::Dot &&
+        base_.peek_kind_at(2) == TokenKind::Identifier &&
+        base_.peek_kind_at(3) == TokenKind::Identifier) {
+        return parse_port_declaration(attributes);
+    }
     if (is_variable_declaration())
         return parse_data_declaration(attributes);
     if (kind == TokenKind::Identifier && base_.peek_kind_at(1) == TokenKind::Hash) {
@@ -247,9 +261,10 @@ ParameterPortListSyntax* Parser::parse_parameter_port_list() {
     auto hash = base_.expect(TokenKind::Hash);
     auto op = base_.expect(TokenKind::OpenParenthesis);
     std::vector<SyntaxElement<ParameterDeclarationBaseSyntax>> decls;
+    bool in_type_param = false;
     if (base_.peek_kind() != TokenKind::CloseParenthesis) {
         while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis) {
-            decls.emplace_back(parse_parameter_declaration(true));
+            decls.emplace_back(parse_parameter_declaration(true, in_type_param));
             if (auto comma = base_.consume_if(TokenKind::Comma)) decls.emplace_back(*comma);
             else break;
         }
@@ -348,14 +363,14 @@ MemberSyntax* Parser::parse_ansi_port(SyntaxList<AttributeInstanceSyntax> attrib
     return make<ImplicitAnsiPortSyntax>(attributes, header, decl);
 }
 
-PortHeaderSyntax* Parser::parse_port_header(bool is_ansi) {
+PortHeaderSyntax* Parser::parse_port_header(bool /*is_ansi*/) {
     auto k = base_.peek_kind();
     if (k == TokenKind::InterfaceKeyword) {
         auto kw = base_.consume();
         auto* modport = parse_dot_member_clause();
         return make<InterfacePortHeaderSyntax>(kw, modport);
     }
-    if (is_ansi && k == TokenKind::Identifier &&
+    if (k == TokenKind::Identifier &&
         base_.peek_kind_at(1) == TokenKind::Dot &&
         base_.peek_kind_at(2) == TokenKind::Identifier) {
         auto name = base_.consume();
@@ -462,19 +477,46 @@ AnonymousProgramSyntax* Parser::parse_anonymous_program(SyntaxList<AttributeInst
 // --- Parameters, Data, Nets, Typedefs, Ports, Imports ---
 
 ParameterDeclarationStatementSyntax* Parser::parse_parameter_declaration_statement(SyntaxList<AttributeInstanceSyntax> attributes) {
-    auto* param = parse_parameter_declaration(false);
+    bool in_type_param = false;
+    auto* param = parse_parameter_declaration(false, in_type_param);
     auto semi = base_.expect(TokenKind::Semicolon);
     return make<ParameterDeclarationStatementSyntax>(attributes, param, semi);
 }
 
-ParameterDeclarationBaseSyntax* Parser::parse_parameter_declaration(bool in_port_list) {
+ParameterDeclarationBaseSyntax* Parser::parse_parameter_declaration(bool in_port_list, bool& in_type_param) {
     Token kw = (base_.peek_kind() == TokenKind::ParameterKeyword || base_.peek_kind() == TokenKind::LocalParamKeyword)
         ? base_.consume()
         : Token::empty();
+    if (!kw.is_empty())
+        in_type_param = false;
 
-    if (base_.peek_kind() == TokenKind::TypeKeyword && base_.peek_kind_at(1) != TokenKind::OpenParenthesis) {
-        auto type_kw = base_.consume();
-        auto* restriction = parse_forward_type_restriction();
+    bool explicit_type_kw = (base_.peek_kind() == TokenKind::TypeKeyword && base_.peek_kind_at(1) != TokenKind::OpenParenthesis);
+    bool inherited_type = false;
+    if (!explicit_type_kw && in_port_list && in_type_param) {
+        auto k = base_.peek_kind();
+        // Check if this starts an explicit value-parameter data type (switches out of type mode)
+        bool starts_value_type =
+            SyntaxFacts::get_integer_type(k) != SyntaxKind::Unknown ||
+            SyntaxFacts::get_keyword_type(k) != SyntaxKind::Unknown ||
+            k == TokenKind::SignedKeyword || k == TokenKind::UnsignedKeyword ||
+            k == TokenKind::OpenBracket || k == TokenKind::StructKeyword ||
+            k == TokenKind::UnionKeyword || k == TokenKind::EnumKeyword ||
+            k == TokenKind::VirtualKeyword || k == TokenKind::TypeKeyword;
+        if (!starts_value_type && (k == TokenKind::Identifier || k == TokenKind::UnitSystemName)) {
+            if (auto after = scan_qualified_name(0); after && base_.peek_kind_at(scan_dimensions(*after)) == TokenKind::Identifier)
+                starts_value_type = true;
+        }
+        if (starts_value_type) {
+            in_type_param = false;
+        } else {
+            inherited_type = true;
+        }
+    }
+
+    if (explicit_type_kw || inherited_type) {
+        in_type_param = true;
+        Token type_kw = explicit_type_kw ? base_.consume() : Token::empty();
+        auto* restriction = explicit_type_kw ? parse_forward_type_restriction() : nullptr;
         std::vector<SyntaxElement<TypeAssignmentSyntax>> decls;
         while (true) {
             auto name = base_.expect(TokenKind::Identifier);
@@ -493,8 +535,8 @@ ParameterDeclarationBaseSyntax* Parser::parse_parameter_declaration(bool in_port
 
     auto* dt = parse_port_data_type();
     auto declarators = in_port_list
-        ? make_single_sep_list(parse_declarator())
-        : parse_declarators();
+        ? make_single_sep_list(parse_declarator(true))
+        : parse_declarators(true);
     return make<ParameterDeclarationSyntax>(kw, dt, declarators);
 }
 
@@ -525,7 +567,15 @@ MemberSyntax* Parser::parse_typedef_declaration(SyntaxList<AttributeInstanceSynt
     auto typedef_kw = base_.expect(TokenKind::TypedefKeyword);
     if (auto* fwd = try_parse_forward_typedef(attributes, typedef_kw))
         return fwd;
-    auto* dt = parse_data_type(false);
+    DataTypeSyntax* dt = nullptr;
+    if (base_.peek_kind() == TokenKind::Identifier) {
+        size_t after_dims = scan_dimensions(1);
+        if (base_.peek_kind_at(after_dims) == TokenKind::Dot) {
+            // IEEE 1800 §6.18 interface-based typedef: `typedef iface_port[idx].type_id name;`
+            dt = make<NamedTypeSyntax>(parse_name(NameOptions::None));
+        }
+    }
+    if (!dt) dt = parse_data_type(false);
     auto name = base_.expect(TokenKind::Identifier);
     auto dims = parse_variable_dimensions();
     auto semi = base_.expect(TokenKind::Semicolon);
@@ -782,10 +832,29 @@ MemberSyntax* Parser::parse_generate_item() {
 
 HierarchyInstantiationSyntax* Parser::parse_hierarchy_instantiation(SyntaxList<AttributeInstanceSyntax> attributes) {
     auto type = base_.expect(TokenKind::Identifier);
-    ParameterValueAssignmentSyntax* parameters = base_.peek_kind() == TokenKind::Hash ? parse_parameter_value_assignment() : nullptr;
+    ParameterValueAssignmentSyntax* parameters = nullptr;
+    if (base_.peek_kind() == TokenKind::Hash) {
+        if (base_.peek_kind_at(1) == TokenKind::OpenParenthesis) {
+            parameters = parse_parameter_value_assignment();
+        } else {
+            auto hash = base_.consume();
+            auto* val = parse_delay_value();
+            auto* ord = make<OrderedParamAssignmentSyntax>(val);
+            parameters = make<ParameterValueAssignmentSyntax>(
+                hash, Token::empty(), make_single_sep_list<ParamAssignmentSyntax>(ord), Token::empty());
+        }
+    }
     auto instances = parse_hierarchical_instances();
     auto semi = base_.expect(TokenKind::Semicolon);
     return make<HierarchyInstantiationSyntax>(attributes, type, parameters, instances, semi);
+}
+
+CheckerInstantiationSyntax* Parser::parse_checker_instantiation(SyntaxList<AttributeInstanceSyntax> attributes) {
+    auto* type = parse_name(NameOptions::IsType);
+    ParameterValueAssignmentSyntax* parameters = base_.peek_kind() == TokenKind::Hash ? parse_parameter_value_assignment() : nullptr;
+    auto instances = parse_hierarchical_instances();
+    auto semi = base_.expect(TokenKind::Semicolon);
+    return make<CheckerInstantiationSyntax>(attributes, type, parameters, instances, semi);
 }
 
 PrimitiveInstantiationSyntax* Parser::parse_primitive_instantiation(SyntaxList<AttributeInstanceSyntax> attributes) {
@@ -887,12 +956,15 @@ FunctionDeclarationSyntax* Parser::parse_function_declaration(SyntaxList<Attribu
 
     std::vector<SyntaxNode*> items;
     while (!base_.is_at_end() && base_.peek_kind() != end_kind) {
-        if (SyntaxFacts::is_port_direction(base_.peek_kind())) {
+        if (SyntaxFacts::is_port_direction(base_.peek_kind()) ||
+            (base_.peek_kind() == TokenKind::ConstKeyword && base_.peek_kind_at(1) == TokenKind::RefKeyword)) {
             items.push_back(parse_port_declaration(SyntaxList<AttributeInstanceSyntax>::empty_list()));
         } else {
             auto chunk = parse_block_items(is_end_fn);
             for (auto* node : chunk) items.push_back(node);
-            if (!base_.is_at_end() && base_.peek_kind() != end_kind && !SyntaxFacts::is_port_direction(base_.peek_kind()))
+            if (!base_.is_at_end() && base_.peek_kind() != end_kind &&
+                !SyntaxFacts::is_port_direction(base_.peek_kind()) &&
+                !(base_.peek_kind() == TokenKind::ConstKeyword && base_.peek_kind_at(1) == TokenKind::RefKeyword))
                 base_.skip_token();
         }
     }
@@ -921,7 +993,7 @@ FunctionPrototypeSyntax* Parser::parse_function_prototype() {
 
     NameSyntax* name = base_.peek_kind() == TokenKind::NewKeyword
         ? static_cast<NameSyntax*>(make<KeywordNameSyntax>(SyntaxKind::ConstructorName, base_.consume()))
-        : parse_name(NameOptions::IsType);
+        : parse_name(NameOptions::None);
 
     FunctionPortListSyntax* port_list = base_.peek_kind() == TokenKind::OpenParenthesis ? parse_function_port_list() : nullptr;
     return make<FunctionPrototypeSyntax>(kw, make_list(specifiers), lifetime, return_type, name, port_list);
@@ -931,10 +1003,34 @@ bool Parser::is_function_name_without_return_type() {
     auto k = base_.peek_kind();
     if (k == TokenKind::NewKeyword) return true;
     if (k == TokenKind::Identifier) {
-        if (auto after = scan_qualified_name(0)) {
-            auto next = base_.peek_kind_at(*after);
-            return next == TokenKind::OpenParenthesis || next == TokenKind::Semicolon;
+        // Walk qualified name allowing trailing `::new` or `.method` (interface extern method)
+        size_t idx = 1;
+        while (true) {
+            if (base_.peek_kind_at(idx) == TokenKind::Hash &&
+                base_.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis) {
+                auto after = scan_balanced_parens(idx + 1);
+                if (!after) return false;
+                idx = *after;
+            }
+            if (base_.peek_kind_at(idx) == TokenKind::DoubleColon) {
+                idx++;
+                auto nk = base_.peek_kind_at(idx);
+                if (nk == TokenKind::NewKeyword) {
+                    auto next = base_.peek_kind_at(idx + 1);
+                    return next == TokenKind::OpenParenthesis || next == TokenKind::Semicolon;
+                }
+                if (nk != TokenKind::Identifier) return false;
+                idx++;
+            } else if (base_.peek_kind_at(idx) == TokenKind::Dot &&
+                       base_.peek_kind_at(idx + 1) == TokenKind::Identifier) {
+                idx += 2;
+                break;
+            } else {
+                break;
+            }
         }
+        auto next = base_.peek_kind_at(idx);
+        return next == TokenKind::OpenParenthesis || next == TokenKind::Semicolon;
     }
     return false;
 }
@@ -952,7 +1048,18 @@ FunctionPortListSyntax* Parser::parse_function_port_list() {
             auto static_kw = base_.consume_if_or_empty(TokenKind::StaticKeyword);
             auto var_kw = base_.consume_if_or_empty(TokenKind::VarKeyword);
             auto* dt = parse_port_data_type();
-            auto* decl = parse_declarator();
+            DeclaratorSyntax* decl = nullptr;
+            auto pk = base_.peek_kind();
+            if ((dt->kind != SyntaxKind::ImplicitType || !dir.is_empty() || !var_kw.is_empty() || !const_kw.is_empty()) &&
+                (pk == TokenKind::Comma || pk == TokenKind::CloseParenthesis ||
+                 pk == TokenKind::Equals || pk == TokenKind::OpenBracket)) {
+                // IEEE 1800 §8.20 / §13.5 / §35.5.4: unnamed formal argument in prototype/DPI/modport
+                auto dims = parse_variable_dimensions();
+                EqualsValueClauseSyntax* init = base_.peek_kind() == TokenKind::Equals ? parse_equals_value_clause() : nullptr;
+                decl = make<DeclaratorSyntax>(Token::empty(), dims, init);
+            } else {
+                decl = parse_declarator();
+            }
             ports.emplace_back(make<FunctionPortSyntax>(attrs, const_kw, dir, static_kw, var_kw, dt, decl));
         }
         if (auto comma = base_.consume_if(TokenKind::Comma)) ports.emplace_back(*comma);
@@ -974,6 +1081,9 @@ ClassDeclarationSyntax* Parser::parse_class_declaration(SyntaxList<AttributeInst
         auto colon = base_.consume();
         auto spec = base_.consume();
         final_spec = make<ClassSpecifierSyntax>(colon, spec);
+    } else if (base_.peek_kind() == TokenKind::StaticKeyword || base_.peek_kind() == TokenKind::AutomaticKeyword) {
+        // IEEE 1800-2017 §8.3 optional class lifetime
+        final_spec = make<ClassSpecifierSyntax>(Token::empty(), base_.consume());
     }
     auto name = base_.expect(TokenKind::Identifier);
     meta_.class_names.emplace_back(name.value_text());
@@ -981,7 +1091,18 @@ ClassDeclarationSyntax* Parser::parse_class_declaration(SyntaxList<AttributeInst
     ParameterPortListSyntax* parameters = base_.peek_kind() == TokenKind::Hash ? parse_parameter_port_list() : nullptr;
 
     ExtendsClauseSyntax* extends_clause = nullptr;
-    if (base_.peek_kind() == TokenKind::ExtendsKeyword) {
+    ImplementsClauseSyntax* implements_clause = nullptr;
+    if (virtual_or_interface.kind == TokenKind::InterfaceKeyword && base_.peek_kind() == TokenKind::ExtendsKeyword) {
+        // IEEE 1800 §8.26: interface class may extend multiple interface classes
+        auto ekw = base_.consume();
+        std::vector<SyntaxElement<NameSyntax>> bases;
+        while (true) {
+            bases.emplace_back(parse_name(NameOptions::IsType));
+            if (auto comma = base_.consume_if(TokenKind::Comma)) bases.emplace_back(*comma);
+            else break;
+        }
+        implements_clause = make<ImplementsClauseSyntax>(ekw, make_sep_list(bases));
+    } else if (base_.peek_kind() == TokenKind::ExtendsKeyword) {
         auto ekw = base_.consume();
         auto* base_name = parse_name(NameOptions::IsType);
         ArgumentListSyntax* args = nullptr;
@@ -999,8 +1120,7 @@ ClassDeclarationSyntax* Parser::parse_class_declaration(SyntaxList<AttributeInst
         extends_clause = make<ExtendsClauseSyntax>(ekw, base_name, args, defaulted);
     }
 
-    ImplementsClauseSyntax* implements_clause = nullptr;
-    if (base_.peek_kind() == TokenKind::ImplementsKeyword) {
+    if (!implements_clause && base_.peek_kind() == TokenKind::ImplementsKeyword) {
         auto ikw = base_.consume();
         std::vector<SyntaxElement<NameSyntax>> ifaces;
         while (true) {
@@ -1014,10 +1134,14 @@ ClassDeclarationSyntax* Parser::parse_class_declaration(SyntaxList<AttributeInst
     auto semi = base_.expect(TokenKind::Semicolon);
     std::vector<MemberSyntax*> items;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndClassKeyword) {
+        auto before = base_.peek().location;
         if (auto* item = parse_class_item()) {
             items.push_back(item);
         } else {
             base_.add_diag(DiagCode::ExpectedMember, base_.peek().location);
+            base_.skip_token();
+        }
+        if (base_.peek().location == before) {
             base_.skip_token();
         }
     }
@@ -1034,6 +1158,12 @@ MemberSyntax* Parser::parse_class_item() {
         return nullptr;
     if (base_.peek_kind() == TokenKind::Semicolon)
         return make<EmptyMemberSyntax>(attributes, TokenList::empty_list(), base_.consume());
+
+    // Handle `virtual class` / `interface class` nested class declarations (IEEE 1800-2023 §8.26)
+    if ((base_.peek_kind() == TokenKind::InterfaceKeyword || base_.peek_kind() == TokenKind::VirtualKeyword) &&
+        base_.peek_kind_at(1) == TokenKind::ClassKeyword) {
+        return parse_class_declaration(attributes);
+    }
 
     std::vector<Token> quals;
     while (SyntaxFacts::is_member_qualifier(base_.peek_kind())) {
@@ -1073,6 +1203,11 @@ MemberSyntax* Parser::parse_class_item() {
             return parse_parameter_declaration_statement(attributes);
         case TokenKind::CoverGroupKeyword:
             return parse_covergroup_declaration(attributes);
+        case TokenKind::InterfaceKeyword:
+            if (base_.peek_kind_at(1) == TokenKind::ClassKeyword)
+                return parse_class_declaration(attributes);
+            return make<ClassPropertyDeclarationSyntax>(
+                attributes, qualifiers, parse_data_declaration(SyntaxList<AttributeInstanceSyntax>::empty_list()));
         case TokenKind::ClassKeyword:
             return parse_class_declaration(attributes);
         default:
@@ -1154,7 +1289,9 @@ ConstraintItemSyntax* Parser::parse_constraint_item() {
         }
         default: {
             auto soft = base_.consume_if_or_empty(TokenKind::SoftKeyword);
-            auto* expr = parse_expression();
+            ExprOptions c_opts;
+            c_opts.in_constraint = soft.is_empty();
+            auto* expr = parse_sub_expression(c_opts, 0);
             if (soft.is_empty() && base_.peek_kind() == TokenKind::MinusArrow) {
                 auto arrow = base_.consume();
                 auto* cons = parse_constraint_item();
@@ -1334,15 +1471,69 @@ CovergroupDeclarationSyntax* Parser::parse_covergroup_declaration(SyntaxList<Att
         auto sample = base_.expect(TokenKind::Identifier);
         FunctionPortListSyntax* pl = base_.peek_kind() == TokenKind::OpenParenthesis ? parse_function_port_list() : nullptr;
         ev = make<WithFunctionSampleSyntax>(with, fn, sample, pl);
+    } else if (base_.peek_kind() == TokenKind::DoubleAt) {
+        // IEEE 1800 §19.3: `@@(begin foo or end bar)` block event expression
+        auto da = base_.consume();
+        auto op = base_.expect(TokenKind::OpenParenthesis);
+        auto parse_primary_block_ev = [&]() -> BlockEventExpressionSyntax* {
+            Token bkw = (base_.peek_kind() == TokenKind::BeginKeyword || base_.peek_kind() == TokenKind::EndKeyword)
+                ? base_.consume() : base_.expect(TokenKind::BeginKeyword);
+            return make<PrimaryBlockEventExpressionSyntax>(bkw, parse_name());
+        };
+        BlockEventExpressionSyntax* be = parse_primary_block_ev();
+        while (base_.peek_kind() == TokenKind::OrKeyword) {
+            auto okw = base_.consume();
+            be = make<BinaryBlockEventExpressionSyntax>(be, okw, parse_primary_block_ev());
+        }
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        ev = make<BlockCoverageEventSyntax>(da, op, be, cp);
     }
     auto semi = base_.expect(TokenKind::Semicolon);
     std::vector<MemberSyntax*> members;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndGroupKeyword) {
+        auto before = base_.peek().location;
         auto m_attrs = parse_attributes();
+        if (base_.peek_kind() == TokenKind::Semicolon) {
+            members.push_back(make<EmptyMemberSyntax>(m_attrs, TokenList::empty_list(), base_.consume()));
+            continue;
+        }
+        if (base_.peek_kind() == TokenKind::FunctionKeyword || base_.peek_kind() == TokenKind::TaskKeyword) {
+            members.push_back(parse_function_declaration(m_attrs));
+            continue;
+        }
+        if (base_.peek_kind() == TokenKind::TypedefKeyword) {
+            members.push_back(parse_typedef_declaration(m_attrs));
+            continue;
+        }
+        // Check for typed coverpoint: `<data_type> <label>: coverpoint <expr>`
+        bool has_cp_type = false;
+        if (base_.peek_kind() != TokenKind::CoverPointKeyword && base_.peek_kind() != TokenKind::CrossKeyword &&
+            !(base_.peek_kind() == TokenKind::Identifier && base_.peek_kind_at(1) == TokenKind::Colon)) {
+            if (SyntaxFacts::is_possible_data_type(base_.peek_kind()) &&
+                base_.peek_kind() != TokenKind::Identifier) {
+                has_cp_type = true;
+            } else if (base_.peek_kind() == TokenKind::Identifier && base_.peek_kind_at(1) == TokenKind::Identifier &&
+                       base_.peek_kind_at(2) == TokenKind::Colon) {
+                has_cp_type = true;
+            }
+        }
+        if (has_cp_type) {
+            auto* dt = parse_data_type(false);
+            auto* label = parse_named_label();
+            if (base_.peek_kind() == TokenKind::CoverPointKeyword) {
+                members.push_back(parse_coverpoint(m_attrs, dt, label));
+            } else {
+                auto* expr = parse_expression_or_assignment();
+                auto s = base_.expect(TokenKind::Semicolon);
+                members.push_back(make<CoverageOptionSyntax>(m_attrs, expr, s));
+            }
+            if (base_.peek().location == before) base_.skip_token();
+            continue;
+        }
         auto* label = parse_named_label();
         switch (base_.peek_kind()) {
             case TokenKind::CoverPointKeyword:
-                members.push_back(parse_coverpoint(m_attrs, label));
+                members.push_back(parse_coverpoint(m_attrs, nullptr, label));
                 break;
             case TokenKind::CrossKeyword:
                 members.push_back(parse_cover_cross(m_attrs, label));
@@ -1354,6 +1545,7 @@ CovergroupDeclarationSyntax* Parser::parse_covergroup_declaration(SyntaxList<Att
                 break;
             }
         }
+        if (base_.peek().location == before) base_.skip_token();
     }
     auto endgroup = base_.expect(TokenKind::EndGroupKeyword);
     auto* end_block_name = parse_named_block_clause();
@@ -1362,7 +1554,7 @@ CovergroupDeclarationSyntax* Parser::parse_covergroup_declaration(SyntaxList<Att
         make_list(members), endgroup, end_block_name);
 }
 
-CoverpointSyntax* Parser::parse_coverpoint(SyntaxList<AttributeInstanceSyntax> attributes, NamedLabelSyntax* label) {
+CoverpointSyntax* Parser::parse_coverpoint(SyntaxList<AttributeInstanceSyntax> attributes, DataTypeSyntax* dt, NamedLabelSyntax* label) {
     auto cp = base_.expect(TokenKind::CoverPointKeyword);
     auto* expr = parse_expression();
     auto* iff = parse_coverage_iff_clause();
@@ -1373,14 +1565,17 @@ CoverpointSyntax* Parser::parse_coverpoint(SyntaxList<AttributeInstanceSyntax> a
     if (base_.peek_kind() == TokenKind::OpenBrace) {
         ob = base_.consume();
         std::vector<MemberSyntax*> ms;
-        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace)
-            ms.push_back(parse_coverage_bins_or_option());
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace) {
+            auto before = base_.peek().location;
+            ms.push_back(parse_coverage_bins_or_option(false));
+            if (base_.peek().location == before) base_.skip_token();
+        }
         cb = base_.expect(TokenKind::CloseBrace);
         members = make_list(ms);
     } else {
         empty_semi = base_.expect(TokenKind::Semicolon);
     }
-    auto* dt = make<ImplicitTypeSyntax>(Token::empty(), SyntaxList<VariableDimensionSyntax>::empty_list(), Token::empty());
+    if (!dt) dt = make<ImplicitTypeSyntax>(Token::empty(), SyntaxList<VariableDimensionSyntax>::empty_list(), Token::empty());
     return make<CoverpointSyntax>(attributes, dt, label, cp, expr, iff, ob, members, cb, empty_semi);
 }
 
@@ -1400,8 +1595,11 @@ CoverCrossSyntax* Parser::parse_cover_cross(SyntaxList<AttributeInstanceSyntax> 
     if (base_.peek_kind() == TokenKind::OpenBrace) {
         ob = base_.consume();
         std::vector<MemberSyntax*> ms;
-        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace)
-            ms.push_back(parse_coverage_bins_or_option());
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace) {
+            auto before = base_.peek().location;
+            ms.push_back(parse_coverage_bins_or_option(true));
+            if (base_.peek().location == before) base_.skip_token();
+        }
         cb = base_.expect(TokenKind::CloseBrace);
         members = make_list(ms);
     } else {
@@ -1419,8 +1617,109 @@ CoverageIffClauseSyntax* Parser::parse_coverage_iff_clause() {
     return make<CoverageIffClauseSyntax>(iff, op, expr, cp);
 }
 
-MemberSyntax* Parser::parse_coverage_bins_or_option() {
+TransListCoverageBinInitializerSyntax* Parser::parse_trans_list() {
+    auto is_trans_repeat_start = [&]() {
+        if (base_.peek_kind() != TokenKind::OpenBracket) return false;
+        auto k1 = base_.peek_kind_at(1);
+        return k1 == TokenKind::Star || k1 == TokenKind::MinusArrow || k1 == TokenKind::Equals;
+    };
+    std::vector<SyntaxElement<TransSetSyntax>> sets;
+    while (base_.peek_kind() == TokenKind::OpenParenthesis) {
+        auto op = base_.consume();
+        std::vector<SyntaxElement<TransRangeSyntax>> ranges;
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis) {
+            std::vector<SyntaxElement<ExpressionSyntax>> items;
+            while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis &&
+                   base_.peek_kind() != TokenKind::EqualsArrow && !is_trans_repeat_start()) {
+                items.emplace_back(parse_value_range_element());
+                if (auto comma = base_.consume_if(TokenKind::Comma)) items.emplace_back(*comma);
+                else break;
+            }
+            TransRepeatRangeSyntax* rep = nullptr;
+            if (is_trans_repeat_start()) {
+                auto ob = base_.consume();
+                auto spec = base_.consume(); // *, ->, =
+                SelectorSyntax* sel = base_.peek_kind() == TokenKind::CloseBracket ? nullptr : parse_selector();
+                auto cb = base_.expect(TokenKind::CloseBracket);
+                rep = make<TransRepeatRangeSyntax>(ob, spec, sel, cb);
+            }
+            ranges.emplace_back(make<TransRangeSyntax>(make_sep_list(items), rep));
+            if (auto arr = base_.consume_if(TokenKind::EqualsArrow)) ranges.emplace_back(*arr);
+            else break;
+        }
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        sets.emplace_back(make<TransSetSyntax>(op, make_sep_list(ranges), cp));
+        if (auto comma = base_.consume_if(TokenKind::Comma)) sets.emplace_back(*comma);
+        else break;
+    }
+    return make<TransListCoverageBinInitializerSyntax>(make_sep_list(sets));
+}
+
+BinsSelectExpressionSyntax* Parser::parse_bins_select_expr() {
+    auto* left = parse_bins_select_primary();
+    while (base_.peek_kind() == TokenKind::DoubleAnd || base_.peek_kind() == TokenKind::DoubleOr) {
+        auto op = base_.consume();
+        auto* right = parse_bins_select_primary();
+        left = make<BinaryBinsSelectExprSyntax>(left, op, right);
+    }
+    return left;
+}
+
+BinsSelectExpressionSyntax* Parser::parse_bins_select_primary() {
+    BinsSelectExpressionSyntax* expr = nullptr;
+    if (base_.peek_kind() == TokenKind::Exclamation && base_.peek_kind_at(1) == TokenKind::BinsOfKeyword) {
+        auto bang = base_.consume();
+        auto* cond = static_cast<BinsSelectConditionExprSyntax*>(parse_bins_select_primary());
+        expr = make<UnaryBinsSelectExprSyntax>(bang, cond);
+    } else if (base_.peek_kind() == TokenKind::Exclamation && base_.peek_kind_at(1) == TokenKind::OpenParenthesis) {
+        auto bang = base_.consume();
+        auto op = base_.consume();
+        auto* inner = parse_bins_select_expr();
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        expr = make<ParenthesizedBinsSelectExprSyntax>(op, inner, cp);
+        (void)bang;
+    } else if (base_.peek_kind() == TokenKind::BinsOfKeyword) {
+        auto bo = base_.consume();
+        auto op = base_.expect(TokenKind::OpenParenthesis);
+        auto* nm = parse_name();
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        IntersectClauseSyntax* ic = nullptr;
+        if (base_.peek_kind() == TokenKind::IntersectKeyword) {
+            auto ikw = base_.consume();
+            auto* rl = parse_range_list();
+            ic = make<IntersectClauseSyntax>(ikw, rl);
+        }
+        expr = make<BinsSelectConditionExprSyntax>(bo, op, nm, cp, ic);
+    } else if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+        auto op = base_.consume();
+        auto* inner = parse_bins_select_expr();
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        expr = make<ParenthesizedBinsSelectExprSyntax>(op, inner, cp);
+    } else {
+        auto* e = parse_sub_expression({}, 4);
+        auto* mc = parse_matches_clause();
+        expr = make<SimpleBinsSelectExprSyntax>(e, mc);
+    }
+    if (base_.peek_kind() == TokenKind::WithKeyword) {
+        auto wkw = base_.consume();
+        auto op = base_.expect(TokenKind::OpenParenthesis);
+        auto* filter = parse_expression();
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        auto* mc = parse_matches_clause();
+        expr = make<BinSelectWithFilterExprSyntax>(expr, wkw, op, filter, cp, mc);
+    }
+    return expr;
+}
+
+MemberSyntax* Parser::parse_coverage_bins_or_option(bool in_cross) {
     auto attributes = parse_attributes();
+    if (base_.peek_kind() == TokenKind::Semicolon)
+        return make<EmptyMemberSyntax>(attributes, TokenList::empty_list(), base_.consume());
+    if (base_.peek_kind() == TokenKind::FunctionKeyword || base_.peek_kind() == TokenKind::TaskKeyword)
+        return parse_function_declaration(attributes);
+    if (base_.peek_kind() == TokenKind::TypedefKeyword)
+        return parse_typedef_declaration(attributes);
+
     auto wildcard = base_.consume_if_or_empty(TokenKind::WildcardKeyword);
     auto k = base_.peek_kind();
     if (k == TokenKind::BinsKeyword || k == TokenKind::IllegalBinsKeyword || k == TokenKind::IgnoreBinsKeyword) {
@@ -1434,6 +1733,13 @@ MemberSyntax* Parser::parse_coverage_bins_or_option() {
             size = make<CoverageBinsArraySizeSyntax>(ob, e, cb);
         }
         auto eq = base_.expect(TokenKind::Equals);
+        if (in_cross && wildcard.is_empty() && size == nullptr &&
+            base_.peek_kind() != TokenKind::DefaultKeyword) {
+            auto* sel = parse_bins_select_expr();
+            auto* iff = parse_coverage_iff_clause();
+            auto semi = base_.expect(TokenKind::Semicolon);
+            return make<BinsSelectionSyntax>(attributes, kw, name, eq, sel, iff, semi);
+        }
         CoverageBinInitializerSyntax* init = nullptr;
         if (base_.peek_kind() == TokenKind::DefaultKeyword) {
             auto def_kw = base_.consume();
@@ -1450,6 +1756,15 @@ MemberSyntax* Parser::parse_coverage_bins_or_option() {
                 with_clause = make<WithClauseSyntax>(with_kw, op, expr, cp);
             }
             init = make<RangeCoverageBinInitializerSyntax>(ranges, with_clause);
+        } else if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+            init = parse_trans_list();
+        } else if (base_.peek_kind() == TokenKind::Identifier && base_.peek_kind_at(1) == TokenKind::WithKeyword) {
+            auto id = base_.consume();
+            auto with_kw = base_.consume();
+            auto op = base_.expect(TokenKind::OpenParenthesis);
+            auto* expr = parse_expression();
+            auto cp = base_.expect(TokenKind::CloseParenthesis);
+            init = make<IdWithExprCoverageBinInitializerSyntax>(id, make<WithClauseSyntax>(with_kw, op, expr, cp));
         } else {
             init = make<ExpressionCoverageBinInitializerSyntax>(parse_expression());
         }
@@ -1638,7 +1953,7 @@ DefParamSyntax* Parser::parse_defparam(SyntaxList<AttributeInstanceSyntax> attri
     std::vector<SyntaxElement<DefParamAssignmentSyntax>> assigns;
     while (true) {
         auto* name = parse_name();
-        auto* setter = parse_equals_value_clause();
+        auto* setter = parse_equals_value_clause(true);
         assigns.emplace_back(make<DefParamAssignmentSyntax>(name, setter));
         if (auto comma = base_.consume_if(TokenKind::Comma)) assigns.emplace_back(*comma);
         else break;
@@ -1655,9 +1970,25 @@ SpecparamDeclarationSyntax* Parser::parse_specparam_declaration(SyntaxList<Attri
     while (true) {
         auto name = base_.expect(TokenKind::Identifier);
         auto eq = base_.expect(TokenKind::Equals);
-        auto* val1 = parse_min_typ_max_expression();
+        Token op = Token::empty();
+        ExpressionSyntax* val1 = nullptr;
+        Token comma_val = Token::empty();
+        ExpressionSyntax* val2 = nullptr;
+        Token cp = Token::empty();
+        if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+            // Check for `(reject, error)` PATHPULSE$ tuple vs parenthesized expression
+            op = base_.consume();
+            val1 = parse_min_typ_max_expression();
+            if (auto c = base_.consume_if(TokenKind::Comma)) {
+                comma_val = *c;
+                val2 = parse_min_typ_max_expression();
+            }
+            cp = base_.expect(TokenKind::CloseParenthesis);
+        } else {
+            val1 = parse_min_typ_max_expression();
+        }
         decls.emplace_back(make<SpecparamDeclaratorSyntax>(
-            name, eq, Token::empty(), val1, Token::empty(), nullptr, Token::empty()));
+            name, eq, op, val1, comma_val, val2, cp));
         if (auto comma = base_.consume_if(TokenKind::Comma)) decls.emplace_back(*comma);
         else break;
     }
@@ -1680,18 +2011,52 @@ BindDirectiveSyntax* Parser::parse_bind_directive(SyntaxList<AttributeInstanceSy
         }
         target_instances = make<BindTargetListSyntax>(colon, make_sep_list(targets));
     }
-    auto* inst = parse_hierarchy_instantiation(SyntaxList<AttributeInstanceSyntax>::empty_list());
+    MemberSyntax* inst = is_scoped_checker_instantiation(0)
+        ? static_cast<MemberSyntax*>(parse_checker_instantiation(SyntaxList<AttributeInstanceSyntax>::empty_list()))
+        : static_cast<MemberSyntax*>(parse_hierarchy_instantiation(SyntaxList<AttributeInstanceSyntax>::empty_list()));
     return make<BindDirectiveSyntax>(attributes, bind, target, target_instances, inst);
 }
 
 SpecifyBlockSyntax* Parser::parse_specify_block(SyntaxList<AttributeInstanceSyntax> attributes) {
     auto specify = base_.expect(TokenKind::SpecifyKeyword);
     std::vector<MemberSyntax*> items;
+    auto empty_attrs = SyntaxList<AttributeInstanceSyntax>::empty_list();
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndSpecifyKeyword) {
+        auto before = base_.peek().location;
         switch (base_.peek_kind()) {
             case TokenKind::SpecParamKeyword:
-                items.push_back(parse_specparam_declaration(SyntaxList<AttributeInstanceSyntax>::empty_list()));
+                items.push_back(parse_specparam_declaration(empty_attrs));
                 break;
+            case TokenKind::PulseStyleOnEventKeyword:
+            case TokenKind::PulseStyleOnDetectKeyword:
+            case TokenKind::ShowCancelledKeyword:
+            case TokenKind::NoShowCancelledKeyword: {
+                auto kw = base_.consume();
+                std::vector<SyntaxElement<NameSyntax>> inputs;
+                while (!base_.is_at_end() && base_.peek_kind() != TokenKind::Semicolon) {
+                    inputs.emplace_back(parse_name());
+                    if (auto comma = base_.consume_if(TokenKind::Comma)) inputs.emplace_back(*comma);
+                    else break;
+                }
+                auto semi = base_.expect(TokenKind::Semicolon);
+                items.push_back(make<PulseStyleDeclarationSyntax>(empty_attrs, kw, make_sep_list(inputs), semi));
+                break;
+            }
+            case TokenKind::IfKeyword: {
+                auto if_kw = base_.consume();
+                auto op = base_.expect(TokenKind::OpenParenthesis);
+                auto* pred = parse_expression();
+                auto cp = base_.expect(TokenKind::CloseParenthesis);
+                auto* path = parse_path_declaration();
+                items.push_back(make<ConditionalPathDeclarationSyntax>(empty_attrs, if_kw, op, pred, cp, path));
+                break;
+            }
+            case TokenKind::IfNoneKeyword: {
+                auto kw = base_.consume();
+                auto* path = parse_path_declaration();
+                items.push_back(make<IfNonePathDeclarationSyntax>(empty_attrs, kw, path));
+                break;
+            }
             case TokenKind::SystemIdentifier: {
                 auto name = base_.consume();
                 auto op = base_.expect(TokenKind::OpenParenthesis);
@@ -1705,16 +2070,46 @@ SpecifyBlockSyntax* Parser::parse_specify_block(SyntaxList<AttributeInstanceSynt
                     auto ak = base_.peek_kind();
                     if (ak == TokenKind::PosEdgeKeyword || ak == TokenKind::NegEdgeKeyword || ak == TokenKind::EdgeKeyword) {
                         auto edge = base_.consume();
-                        auto* terminal = parse_expression();
+                        EdgeControlSpecifierSyntax* edge_spec = nullptr;
+                        if (ak == TokenKind::EdgeKeyword && base_.peek_kind() == TokenKind::OpenBracket) {
+                            auto ob = base_.consume();
+                            std::vector<SyntaxElement<EdgeDescriptorSyntax>> descs;
+                            while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBracket) {
+                                auto t1 = base_.consume();
+                                Token t2 = (base_.peek_kind() != TokenKind::Comma &&
+                                            base_.peek_kind() != TokenKind::CloseBracket &&
+                                            !base_.is_at_end())
+                                    ? base_.consume() : Token::empty();
+                                descs.emplace_back(make<EdgeDescriptorSyntax>(t1, t2));
+                                if (auto c = base_.consume_if(TokenKind::Comma)) descs.emplace_back(*c);
+                                else break;
+                            }
+                            auto cb = base_.expect(TokenKind::CloseBracket);
+                            edge_spec = make<EdgeControlSpecifierSyntax>(ob, make_sep_list(descs), cb);
+                        }
+                        ExprOptions tc_opts;
+                        tc_opts.disallow_triple_and = true;
+                        auto* terminal = parse_sub_expression(tc_opts, 0);
                         TimingCheckEventConditionSyntax* cond = nullptr;
                         if (base_.peek_kind() == TokenKind::TripleAnd) {
                             auto op_and = base_.consume();
                             auto* c_expr = parse_expression();
                             cond = make<TimingCheckEventConditionSyntax>(op_and, c_expr);
                         }
-                        args.emplace_back(make<TimingCheckEventArgSyntax>(edge, nullptr, terminal, cond));
+                        args.emplace_back(make<TimingCheckEventArgSyntax>(edge, edge_spec, terminal, cond));
                     } else {
-                        args.emplace_back(make<ExpressionTimingCheckArgSyntax>(parse_expression()));
+                        ExprOptions tc_opts;
+                        tc_opts.allow_min_typ_max = true;
+                        tc_opts.disallow_triple_and = true;
+                        auto* expr = parse_sub_expression(tc_opts, 0);
+                        if (base_.peek_kind() == TokenKind::TripleAnd) {
+                            auto op_and = base_.consume();
+                            auto* c_expr = parse_expression();
+                            auto* cond = make<TimingCheckEventConditionSyntax>(op_and, c_expr);
+                            args.emplace_back(make<TimingCheckEventArgSyntax>(Token::empty(), nullptr, expr, cond));
+                        } else {
+                            args.emplace_back(make<ExpressionTimingCheckArgSyntax>(expr));
+                        }
                     }
                     if (auto comma = base_.consume_if(TokenKind::Comma)) args.emplace_back(*comma);
                     else break;
@@ -1722,7 +2117,7 @@ SpecifyBlockSyntax* Parser::parse_specify_block(SyntaxList<AttributeInstanceSynt
                 auto cp = base_.expect(TokenKind::CloseParenthesis);
                 auto semi = base_.expect(TokenKind::Semicolon);
                 items.push_back(make<SystemTimingCheckSyntax>(
-                    SyntaxList<AttributeInstanceSyntax>::empty_list(), name, op, make_sep_list(args), cp, semi));
+                    empty_attrs, name, op, make_sep_list(args), cp, semi));
                 break;
             }
             case TokenKind::OpenParenthesis:
@@ -1732,6 +2127,8 @@ SpecifyBlockSyntax* Parser::parse_specify_block(SyntaxList<AttributeInstanceSynt
                 base_.skip_token();
                 break;
         }
+        if (base_.peek().location == before)
+            base_.skip_token();
     }
     auto end_spec = base_.expect(TokenKind::EndSpecifyKeyword);
     return make<SpecifyBlockSyntax>(attributes, specify, make_list(items), end_spec);
@@ -1755,14 +2152,42 @@ PathDeclarationSyntax* Parser::parse_path_declaration() {
     Token path_op = (base_.peek_kind() == TokenKind::EqualsArrow || base_.peek_kind() == TokenKind::StarArrow)
         ? base_.consume()
         : base_.expect(TokenKind::EqualsArrow);
-    std::vector<SyntaxElement<NameSyntax>> outputs;
-    while (true) {
-        outputs.emplace_back(parse_name());
-        if (auto comma = base_.consume_if(TokenKind::Comma)) outputs.emplace_back(*comma);
-        else break;
+
+    PathSuffixSyntax* suffix = nullptr;
+    if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+        // IEEE 1800 §30.4.3 edge-sensitive path suffix: `(output_list [+|-] : data_source_expr)`
+        auto sop = base_.consume();
+        std::vector<SyntaxElement<NameSyntax>> outputs;
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis &&
+               base_.peek_kind() != TokenKind::Colon && base_.peek_kind() != TokenKind::PlusColon &&
+               base_.peek_kind() != TokenKind::MinusColon && base_.peek_kind() != TokenKind::Plus &&
+               base_.peek_kind() != TokenKind::Minus) {
+            outputs.emplace_back(parse_name());
+            if (auto comma = base_.consume_if(TokenKind::Comma)) outputs.emplace_back(*comma);
+            else break;
+        }
+        Token s_pol = Token::empty();
+        Token s_col = Token::empty();
+        if (base_.peek_kind() == TokenKind::PlusColon || base_.peek_kind() == TokenKind::MinusColon) {
+            s_col = base_.consume();
+        } else {
+            if (base_.peek_kind() == TokenKind::Plus || base_.peek_kind() == TokenKind::Minus)
+                s_pol = base_.consume();
+            s_col = base_.expect(TokenKind::Colon);
+        }
+        auto* data_expr = parse_expression();
+        auto scp = base_.expect(TokenKind::CloseParenthesis);
+        suffix = make<EdgeSensitivePathSuffixSyntax>(sop, make_sep_list(outputs), s_pol, s_col, data_expr, scp);
+    } else {
+        std::vector<SyntaxElement<NameSyntax>> outputs;
+        while (true) {
+            outputs.emplace_back(parse_name());
+            if (auto comma = base_.consume_if(TokenKind::Comma)) outputs.emplace_back(*comma);
+            else break;
+        }
+        suffix = make<SimplePathSuffixSyntax>(make_sep_list(outputs));
     }
     auto cp = base_.expect(TokenKind::CloseParenthesis);
-    auto* suffix = make<SimplePathSuffixSyntax>(make_sep_list(outputs));
     auto* desc = make<PathDescriptionSyntax>(op, edge_id, make_sep_list(inputs), polarity, path_op, suffix, cp);
 
     auto eq = base_.expect(TokenKind::Equals);
@@ -1778,17 +2203,75 @@ PathDeclarationSyntax* Parser::parse_path_declaration() {
         }
         d_close = base_.expect(TokenKind::CloseParenthesis);
     } else {
-        delays.emplace_back(parse_min_typ_max_expression());
+        while (true) {
+            delays.emplace_back(parse_min_typ_max_expression());
+            if (auto comma = base_.consume_if(TokenKind::Comma)) delays.emplace_back(*comma);
+            else break;
+        }
     }
     auto semi = base_.expect(TokenKind::Semicolon);
     return make<PathDeclarationSyntax>(
         SyntaxList<AttributeInstanceSyntax>::empty_list(), desc, eq, d_open, make_sep_list(delays), d_close, semi);
 }
 
-UdpDeclarationSyntax* Parser::parse_udp_declaration(SyntaxList<AttributeInstanceSyntax> attributes) {
-    auto primitive = base_.expect(TokenKind::PrimitiveKeyword);
-    auto name = base_.expect(TokenKind::Identifier);
+UdpPortListSyntax* Parser::parse_udp_port_list() {
     auto op = base_.expect(TokenKind::OpenParenthesis);
+    if (base_.peek_kind() == TokenKind::Dot &&
+        base_.peek_kind_at(1) == TokenKind::Star &&
+        base_.peek_kind_at(2) == TokenKind::CloseParenthesis) {
+        auto dot = base_.consume();
+        auto star = base_.consume();
+        auto cp = base_.consume();
+        auto semi = base_.expect(TokenKind::Semicolon);
+        return make<WildcardUdpPortListSyntax>(op, dot, star, cp, semi);
+    }
+
+    // Detect ANSI UDP port list: optional `(* ... *)` attributes followed by `output`/`input`/`reg`
+    size_t idx = 0;
+    while (base_.peek_kind_at(idx) == TokenKind::OpenParenthesis && base_.peek_kind_at(idx + 1) == TokenKind::Star) {
+        auto after = scan_balanced_parens(idx);
+        if (!after) break;
+        idx = *after;
+    }
+    auto first_k = base_.peek_kind_at(idx);
+    if (first_k == TokenKind::OutputKeyword || first_k == TokenKind::InputKeyword || first_k == TokenKind::RegKeyword) {
+        std::vector<SyntaxElement<UdpPortDeclSyntax>> ports;
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis) {
+            auto pattrs = parse_attributes();
+            auto pk = base_.peek_kind();
+            if (pk == TokenKind::OutputKeyword || pk == TokenKind::RegKeyword) {
+                auto kw = base_.consume();
+                auto reg = (kw.kind == TokenKind::OutputKeyword) ? base_.consume_if_or_empty(TokenKind::RegKeyword) : Token::empty();
+                auto pname = base_.expect(TokenKind::Identifier);
+                EqualsValueClauseSyntax* init = base_.peek_kind() == TokenKind::Equals ? parse_equals_value_clause() : nullptr;
+                ports.emplace_back(make<UdpOutputPortDeclSyntax>(pattrs, kw, reg, pname, init));
+            } else {
+                auto kw = base_.expect(TokenKind::InputKeyword);
+                std::vector<SyntaxElement<IdentifierNameSyntax>> names;
+                while (true) {
+                    names.emplace_back(make<IdentifierNameSyntax>(base_.expect(TokenKind::Identifier)));
+                    if (base_.peek_kind() == TokenKind::Comma) {
+                        auto nk = base_.peek_kind_at(1);
+                        if (nk == TokenKind::InputKeyword || nk == TokenKind::OutputKeyword ||
+                            nk == TokenKind::RegKeyword ||
+                            (nk == TokenKind::OpenParenthesis && base_.peek_kind_at(2) == TokenKind::Star)) {
+                            break;
+                        }
+                        names.emplace_back(base_.consume());
+                    } else {
+                        break;
+                    }
+                }
+                ports.emplace_back(make<UdpInputPortDeclSyntax>(pattrs, kw, make_sep_list(names)));
+            }
+            if (auto comma = base_.consume_if(TokenKind::Comma)) ports.emplace_back(*comma);
+            else break;
+        }
+        auto cp = base_.expect(TokenKind::CloseParenthesis);
+        auto semi = base_.expect(TokenKind::Semicolon);
+        return make<AnsiUdpPortListSyntax>(op, make_sep_list(ports), cp, semi);
+    }
+
     std::vector<SyntaxElement<IdentifierNameSyntax>> ports;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseParenthesis) {
         ports.emplace_back(make<IdentifierNameSyntax>(base_.expect(TokenKind::Identifier)));
@@ -1797,19 +2280,32 @@ UdpDeclarationSyntax* Parser::parse_udp_declaration(SyntaxList<AttributeInstance
     }
     auto cp = base_.expect(TokenKind::CloseParenthesis);
     auto semi_hdr = base_.expect(TokenKind::Semicolon);
-    auto* port_list = make<NonAnsiUdpPortListSyntax>(op, make_sep_list(ports), cp, semi_hdr);
+    return make<NonAnsiUdpPortListSyntax>(op, make_sep_list(ports), cp, semi_hdr);
+}
+
+UdpDeclarationSyntax* Parser::parse_udp_declaration(SyntaxList<AttributeInstanceSyntax> attributes) {
+    auto primitive = base_.expect(TokenKind::PrimitiveKeyword);
+    auto name = base_.expect(TokenKind::Identifier);
+    auto* port_list = parse_udp_port_list();
 
     std::vector<SyntaxElement<UdpPortDeclSyntax>> port_decls;
-    while (base_.peek_kind() == TokenKind::OutputKeyword ||
-           base_.peek_kind() == TokenKind::InputKeyword ||
-           base_.peek_kind() == TokenKind::RegKeyword) {
+    while (!base_.is_at_end()) {
+        size_t idx = 0;
+        while (base_.peek_kind_at(idx) == TokenKind::OpenParenthesis && base_.peek_kind_at(idx + 1) == TokenKind::Star) {
+            auto after = scan_balanced_parens(idx);
+            if (!after) break;
+            idx = *after;
+        }
+        auto pk = base_.peek_kind_at(idx);
+        if (pk != TokenKind::OutputKeyword && pk != TokenKind::InputKeyword && pk != TokenKind::RegKeyword)
+            break;
+        auto pattrs = parse_attributes();
         auto kw = base_.consume();
         if (kw.kind == TokenKind::OutputKeyword || kw.kind == TokenKind::RegKeyword) {
-            auto reg = base_.consume_if_or_empty(TokenKind::RegKeyword);
+            auto reg = (kw.kind == TokenKind::OutputKeyword) ? base_.consume_if_or_empty(TokenKind::RegKeyword) : Token::empty();
             auto pname = base_.expect(TokenKind::Identifier);
             EqualsValueClauseSyntax* init = base_.peek_kind() == TokenKind::Equals ? parse_equals_value_clause() : nullptr;
-            port_decls.emplace_back(make<UdpOutputPortDeclSyntax>(
-                SyntaxList<AttributeInstanceSyntax>::empty_list(), kw, reg, pname, init));
+            port_decls.emplace_back(make<UdpOutputPortDeclSyntax>(pattrs, kw, reg, pname, init));
             port_decls.emplace_back(base_.expect(TokenKind::Semicolon));
         } else {
             std::vector<SyntaxElement<IdentifierNameSyntax>> names;
@@ -1818,8 +2314,7 @@ UdpDeclarationSyntax* Parser::parse_udp_declaration(SyntaxList<AttributeInstance
                 if (auto comma = base_.consume_if(TokenKind::Comma)) names.emplace_back(*comma);
                 else break;
             }
-            port_decls.emplace_back(make<UdpInputPortDeclSyntax>(
-                SyntaxList<AttributeInstanceSyntax>::empty_list(), kw, make_sep_list(names)));
+            port_decls.emplace_back(make<UdpInputPortDeclSyntax>(pattrs, kw, make_sep_list(names)));
             port_decls.emplace_back(base_.expect(TokenKind::Semicolon));
         }
     }
@@ -1982,6 +2477,12 @@ MemberSyntax* Parser::parse_extern_member(SyntaxList<AttributeInstanceSyntax> at
         case TokenKind::InterfaceKeyword:
         case TokenKind::ProgramKeyword:
             return make<ExternModuleDeclSyntax>(attributes, ext_kw, actual_attrs, parse_module_header());
+        case TokenKind::PrimitiveKeyword: {
+            auto prim = base_.consume();
+            auto name = base_.expect(TokenKind::Identifier);
+            auto* port_list = parse_udp_port_list();
+            return make<ExternUdpDeclSyntax>(attributes, ext_kw, actual_attrs, prim, name, port_list);
+        }
         case TokenKind::ForkJoinKeyword:
         case TokenKind::FunctionKeyword:
         case TokenKind::TaskKeyword: {

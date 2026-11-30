@@ -211,6 +211,15 @@ impl<'a> Parser<'a> {
             TokenKind::RandCaseKeyword => self.parse_randcase_statement(label, attributes),
             TokenKind::RandSequenceKeyword => self.parse_randsequence_statement(label, attributes),
             _ => {
+                if self.is_hierarchy_instantiation(0) || self.is_scoped_checker_instantiation(0) {
+                    let instance = self.parse_checker_instantiation(SyntaxList::empty());
+                    return CheckerInstanceStatementSyntax {
+                        label,
+                        attributes,
+                        instance: Box::new(instance),
+                    }
+                    .into();
+                }
                 let expr = self.parse_expression_or_assignment();
                 let semi = self.base.expect(TokenKind::Semicolon);
                 ExpressionStatementSyntax {
@@ -243,11 +252,17 @@ impl<'a> Parser<'a> {
             TokenKind::TypedefKeyword => {
                 return self.parse_typedef_declaration(SyntaxList::empty());
             }
+            TokenKind::NetTypeKeyword => {
+                return self.parse_nettype_declaration(SyntaxList::empty());
+            }
             TokenKind::ImportKeyword => {
                 return self.parse_package_import_declaration(SyntaxList::empty());
             }
             TokenKind::LetKeyword => {
                 return self.parse_let_declaration(SyntaxList::empty());
+            }
+            TokenKind::ConstKeyword if self.base.peek_kind_at(1) == TokenKind::RefKeyword => {
+                return self.parse_port_declaration(SyntaxList::empty());
             }
             _ => {}
         }
@@ -559,6 +574,10 @@ impl<'a> Parser<'a> {
         let k = self.base.peek_kind();
         if SyntaxFacts::get_integer_type(k) != SyntaxKind::Unknown
             || SyntaxFacts::get_keyword_type(k) != SyntaxKind::Unknown
+            || matches!(
+                k,
+                TokenKind::EnumKeyword | TokenKind::StructKeyword | TokenKind::UnionKeyword
+            )
         {
             return self.base.peek_kind_at(1) != TokenKind::Apostrophe;
         }
@@ -951,6 +970,7 @@ impl<'a> Parser<'a> {
         let close_paren = self.base.expect(TokenKind::CloseParenthesis);
         let mut productions = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndSequenceKeyword {
+            let prod_before = self.base.peek().location();
             let data_type = if self.base.peek_kind() != TokenKind::Identifier
                 || self.base.peek_kind_at(1) == TokenKind::Identifier
             {
@@ -966,23 +986,54 @@ impl<'a> Parser<'a> {
             };
             let colon = self.base.expect(TokenKind::Colon);
             let mut rules = SeparatedSyntaxList::empty();
-            loop {
-                if self.base.is_at_end() || self.base.peek_kind() == TokenKind::Semicolon {
-                    break;
-                }
+            while !self.base.is_at_end()
+                && !matches!(
+                    self.base.peek_kind(),
+                    TokenKind::Semicolon | TokenKind::EndSequenceKeyword
+                )
+            {
+                let rand_join = if self.base.peek_kind() == TokenKind::RandKeyword
+                    && self.base.peek_kind_at(1) == TokenKind::JoinKeyword
+                {
+                    let rand = self.base.consume();
+                    let join = self.base.consume();
+                    let expr = if self.base.peek_kind() == TokenKind::OpenParenthesis {
+                        let open_paren = self.base.consume();
+                        let expression = self.parse_expression();
+                        let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                        Some(Box::new(ParenthesizedExpressionSyntax {
+                            open_paren,
+                            expression: Box::new(expression),
+                            close_paren,
+                        }))
+                    } else {
+                        None
+                    };
+                    Some(Box::new(RandJoinClauseSyntax { rand, join, expr }))
+                } else {
+                    None
+                };
                 let mut prods = Vec::new();
                 while !self.base.is_at_end()
                     && !matches!(
                         self.base.peek_kind(),
-                        TokenKind::Or | TokenKind::Semicolon | TokenKind::ColonEquals
+                        TokenKind::Or
+                            | TokenKind::Semicolon
+                            | TokenKind::ColonEquals
+                            | TokenKind::EndSequenceKeyword
                     )
                 {
+                    let before = self.base.peek().location();
                     let prod = self.parse_rs_prod();
                     prods.push(prod);
+                    if self.base.peek().location() == before {
+                        self.base.skip_token();
+                        break;
+                    }
                 }
                 let weight_clause = if self.base.peek_kind() == TokenKind::ColonEquals {
                     let colon_equal = self.base.consume();
-                    let weight = self.parse_expression();
+                    let weight = self.parse_rs_weight();
                     let code_block = if self.base.peek_kind() == TokenKind::OpenBrace {
                         Some(Box::new(self.parse_rs_code_block()))
                     } else {
@@ -997,7 +1048,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 rules.push_node(RsRuleSyntax {
-                    rand_join: None,
+                    rand_join,
                     prods: SyntaxList::new(prods),
                     weight_clause,
                 });
@@ -1016,6 +1067,9 @@ impl<'a> Parser<'a> {
                 rules,
                 semi,
             });
+            if self.base.peek().location() == prod_before {
+                self.base.skip_token();
+            }
         }
         let endsequence = self.base.expect(TokenKind::EndSequenceKeyword);
         RandSequenceStatementSyntax {
@@ -1031,18 +1085,119 @@ impl<'a> Parser<'a> {
         .into()
     }
 
+    fn parse_rs_prod_item(&mut self) -> RsProdItemSyntax {
+        let name = self.base.expect(TokenKind::Identifier);
+        let arg_list = if self.base.peek_kind() == TokenKind::OpenParenthesis {
+            Some(Box::new(self.parse_argument_list()))
+        } else {
+            None
+        };
+        RsProdItemSyntax { name, arg_list }
+    }
+
+    fn parse_rs_weight(&mut self) -> SyntaxNode {
+        // IEEE 1800 §A.6.12: rs_weight_specification ::= integral_number | ps_identifier | ( expression )
+        // Must NOT consume `|` (bitwise OR), which separates rs_rules!
+        self.parse_sub_expression(ExprOptions::default(), 8)
+    }
+
     fn parse_rs_prod(&mut self) -> SyntaxNode {
         match self.base.peek_kind() {
             TokenKind::OpenBrace => self.parse_rs_code_block(),
-            _ => {
-                let name = self.base.expect(TokenKind::Identifier);
-                let arg_list = if self.base.peek_kind() == TokenKind::OpenParenthesis {
-                    Some(Box::new(self.parse_argument_list()))
+            TokenKind::IfKeyword => {
+                let keyword = self.base.consume();
+                let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+                let condition = self.parse_expression();
+                let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                let if_item = self.parse_rs_prod_item();
+                let else_clause = if self.base.peek_kind() == TokenKind::ElseKeyword {
+                    let ekw = self.base.consume();
+                    let item = self.parse_rs_prod_item();
+                    Some(Box::new(RsElseClauseSyntax {
+                        keyword: ekw,
+                        item: Box::new(item),
+                    }))
                 } else {
                     None
                 };
-                RsProdItemSyntax { name, arg_list }.into()
+                RsIfElseSyntax {
+                    keyword,
+                    open_paren,
+                    condition: Box::new(condition),
+                    close_paren,
+                    if_item: Box::new(if_item),
+                    else_clause,
+                }
+                .into()
             }
+            TokenKind::RepeatKeyword => {
+                let keyword = self.base.consume();
+                let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+                let expr = self.parse_expression();
+                let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                let item = self.parse_rs_prod_item();
+                RsRepeatSyntax {
+                    keyword,
+                    open_paren,
+                    expr: Box::new(expr),
+                    close_paren,
+                    item: Box::new(item),
+                }
+                .into()
+            }
+            TokenKind::CaseKeyword => {
+                let keyword = self.base.consume();
+                let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+                let expr = self.parse_expression();
+                let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                let mut items = Vec::new();
+                while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndCaseKeyword {
+                    let before = self.base.peek().location();
+                    if self.base.peek_kind() == TokenKind::DefaultKeyword {
+                        let default_keyword = self.base.consume();
+                        let colon = self.base.consume_if_or_empty(TokenKind::Colon);
+                        let item = self.parse_rs_prod_item();
+                        let semi = self.base.expect(TokenKind::Semicolon);
+                        items.push(
+                            DefaultRsCaseItemSyntax {
+                                default_keyword,
+                                colon,
+                                item: Box::new(item),
+                                semi,
+                            }
+                            .into(),
+                        );
+                    } else {
+                        let expressions = self.parse_expression_list(TokenKind::Colon);
+                        let colon = self.base.expect(TokenKind::Colon);
+                        let item = self.parse_rs_prod_item();
+                        let semi = self.base.expect(TokenKind::Semicolon);
+                        items.push(
+                            StandardRsCaseItemSyntax {
+                                expressions,
+                                colon,
+                                item: Box::new(item),
+                                semi,
+                            }
+                            .into(),
+                        );
+                    }
+                    if self.base.peek().location() == before {
+                        self.base.skip_token();
+                    }
+                }
+                let endcase = self.base.expect(TokenKind::EndCaseKeyword);
+                RsCaseSyntax {
+                    keyword,
+                    open_paren,
+                    expr: Box::new(expr),
+                    close_paren,
+                    items: SyntaxList::new(items),
+                    endcase,
+                }
+                .into()
+            }
+            _ => self.parse_rs_prod_item().into(),
         }
     }
 

@@ -37,12 +37,14 @@ void Preprocessor::register_intrinsics() {
 }
 
 void Preprocessor::apply_predefines() {
-    for (const auto& def : options_.predefines) {
-        size_t eq = def.find('=');
-        auto name = trim_sv(eq != std::string::npos ? std::string_view(def).substr(0, eq) : std::string_view(def));
-        auto val = eq != std::string::npos ? std::string_view(def).substr(eq + 1) : std::string_view("1");
-        if (name.empty()) continue;
-
+    static constexpr std::pair<std::string_view, std::string_view> kCoverageMacros[] = {
+        {"SV_COV_START", "0"},      {"SV_COV_STOP", "1"},       {"SV_COV_RESET", "2"},
+        {"SV_COV_CHECK", "3"},      {"SV_COV_MODULE", "10"},    {"SV_COV_HIER", "11"},
+        {"SV_COV_ASSERTION", "20"}, {"SV_COV_FSM_STATE", "21"}, {"SV_COV_STATEMENT", "22"},
+        {"SV_COV_TOGGLE", "23"},    {"SV_COV_OVERFLOW", "-2"},  {"SV_COV_ERROR", "-1"},
+        {"SV_COV_NOCOV", "0"},      {"SV_COV_OK", "1"},         {"SV_COV_PARTIAL", "2"},
+    };
+    auto define_one = [this](std::string_view name, std::string_view val) {
         std::string src = "`define ";
         src.append(name);
         src.push_back(' ');
@@ -53,6 +55,16 @@ void Preprocessor::apply_predefines() {
         push_source(buf);
         while (next().kind != TokenKind::EndOfFile) {}
         pending_trivia_.clear();
+    };
+    for (const auto& [name, val] : kCoverageMacros) {
+        define_one(name, val);
+    }
+    for (const auto& def : options_.predefines) {
+        size_t eq = def.find('=');
+        auto name = trim_sv(eq != std::string::npos ? std::string_view(def).substr(0, eq) : std::string_view(def));
+        auto val = eq != std::string::npos ? std::string_view(def).substr(eq + 1) : std::string_view("1");
+        if (name.empty()) continue;
+        define_one(name, val);
     }
     for (const auto& undef : options_.undefines) {
         auto key = std::string(trim_sv(undef));
@@ -144,10 +156,10 @@ Token Preprocessor::next_raw_token() {
     return lexer_stack_.back().lex(current_keyword_version());
 }
 
-bool Preprocessor::is_next_raw_on_same_line() const noexcept {
+bool Preprocessor::is_next_raw_on_same_line(bool allow_directives) const noexcept {
     if (!scratch_tokens_.empty())
         return scratch_tokens_.back().is_on_same_line();
-    return !lexer_stack_.empty() && lexer_stack_.back().is_next_token_on_same_line();
+    return !lexer_stack_.empty() && lexer_stack_.back().is_next_token_on_same_line(allow_directives);
 }
 
 std::optional<Token> Preprocessor::next_raw_on_same_line() {
@@ -350,7 +362,7 @@ void Preprocessor::handle_define(const Token& directive) {
     std::vector<Token> body_for_def;
     bool cont = false;
     while (true) {
-        if (!cont && !is_next_raw_on_same_line()) break;
+        if (!cont && !is_next_raw_on_same_line(true)) break;
         Token tok = next_raw_token();
         if (tok.kind == TokenKind::EndOfFile) {
             scratch_tokens_.push_back(tok);
@@ -577,9 +589,23 @@ void Preprocessor::handle_endif(const Token& directive) {
 
 void Preprocessor::handle_include(const Token& directive) {
     auto dir_loc = directive.location;
-    Token file_tok = !lexer_stack_.empty()
-        ? lexer_stack_.back().lex_include_file_name()
-        : Token::create_missing(TokenKind::IncludeFileName, dir_loc);
+    Token file_tok;
+    std::string angle_buf;
+    if (auto exp = next_from_expansion()) {
+        file_tok = *exp;
+        if (file_tok.kind == TokenKind::LessThan) {
+            angle_buf.push_back('<');
+            while (auto t = next_from_expansion()) {
+                angle_buf.append(t->raw_text);
+                if (t->kind == TokenKind::GreaterThan) break;
+            }
+            file_tok = Token(TokenKind::IncludeFileName, arena_.copy_string(angle_buf), file_tok.location);
+        }
+    } else if (!lexer_stack_.empty()) {
+        file_tok = lexer_stack_.back().lex_include_file_name();
+    } else {
+        file_tok = Token::create_missing(TokenKind::IncludeFileName, dir_loc);
+    }
 
     if (file_tok.kind == TokenKind::Directive && file_tok.directive_kind() == SyntaxKind::MacroUsage) {
         handle_macro_usage(file_tok);
@@ -605,8 +631,14 @@ void Preprocessor::handle_include(const Token& directive) {
     }
 
     if (!path_str.empty()) {
-        if (auto buf = sm_.read_header(path_str, dir_loc, is_system))
+        SourceLocation search_loc = dir_loc;
+        if (!lexer_stack_.empty()) {
+            search_loc = SourceLocation(lexer_stack_.back().buffer_id(), 0);
+        }
+        if (auto buf = sm_.read_header(path_str, search_loc, is_system))
             push_source(*buf);
+        else if (auto buf2 = sm_.read_header(path_str, dir_loc, is_system))
+            push_source(*buf2);
         else
             diagnostics_.add(DiagCode::CouldNotOpenIncludeFile, dir_loc) << path_str;
     }

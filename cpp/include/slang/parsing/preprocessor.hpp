@@ -87,7 +87,7 @@ private:
     Token next_internal();
     std::optional<Token> next_from_expansion();
     Token next_raw_token();
-    bool is_next_raw_on_same_line() const noexcept;
+    bool is_next_raw_on_same_line(bool allow_directives = false) const noexcept;
     std::optional<Token> next_raw_on_same_line();
     bool is_next_char_open_paren() const noexcept;
     Token next_macro_def_token();

@@ -81,19 +81,35 @@ public sealed class Preprocessor
         _macros["__LINE__"] = new MacroDefinition("__LINE__", null, [], SourceLocation.NoLocation, IsIntrinsic: true);
     }
 
+    private static readonly (string Name, string Value)[] s_coverageMacros =
+    [
+        ("SV_COV_START", "0"),      ("SV_COV_STOP", "1"),       ("SV_COV_RESET", "2"),
+        ("SV_COV_CHECK", "3"),      ("SV_COV_MODULE", "10"),    ("SV_COV_HIER", "11"),
+        ("SV_COV_ASSERTION", "20"), ("SV_COV_FSM_STATE", "21"), ("SV_COV_STATEMENT", "22"),
+        ("SV_COV_TOGGLE", "23"),    ("SV_COV_OVERFLOW", "-2"),  ("SV_COV_ERROR", "-1"),
+        ("SV_COV_NOCOV", "0"),      ("SV_COV_OK", "1"),         ("SV_COV_PARTIAL", "2"),
+    ];
+
     private void ApplyPredefines()
     {
+        void DefineOne(string name, string val)
+        {
+            var buf = _sourceManager.AssignTextWithName("<predefine>", $"`define {name} {val}\n");
+            PushSource(buf);
+            while (Next().Kind != TokenKind.EndOfFile) { }
+            _pendingTrivia.Clear();
+        }
+
+        foreach (var (name, val) in s_coverageMacros)
+            DefineOne(name, val);
+
         foreach (string def in _options.Predefines)
         {
             int eq = def.IndexOf('=');
             string name = (eq >= 0 ? def[..eq] : def).Trim();
             string val = eq >= 0 ? def[(eq + 1)..] : "1";
             if (name.Length == 0) continue;
-
-            var buf = _sourceManager.AssignTextWithName("<predefine>", $"`define {name} {val}\n");
-            PushSource(buf);
-            while (Next().Kind != TokenKind.EndOfFile) { }
-            _pendingTrivia.Clear();
+            DefineOne(name, val);
         }
         foreach (string undef in _options.Undefines)
             _macros.Remove(undef.Trim());
@@ -183,10 +199,10 @@ public sealed class Preprocessor
         return _lexerStack.Peek().Lex(CurrentKeywordVersion);
     }
 
-    private bool IsNextRawOnSameLine()
+    private bool IsNextRawOnSameLine(bool allowDirectives = false)
     {
         if (_scratchTokens.Count > 0) return _scratchTokens.Peek().IsOnSameLine;
-        return _lexerStack.Count > 0 && _lexerStack.Peek().IsNextTokenOnSameLine();
+        return _lexerStack.Count > 0 && _lexerStack.Peek().IsNextTokenOnSameLine(allowDirectives);
     }
 
     private Token? NextRawOnSameLine() => IsNextRawOnSameLine() ? NextRawToken() : null;
@@ -389,7 +405,7 @@ public sealed class Preprocessor
         bool cont = false;
         while (true)
         {
-            if (!cont && !IsNextRawOnSameLine()) break;
+            if (!cont && !IsNextRawOnSameLine(allowDirectives: true)) break;
             var tok = NextRawToken();
             if (tok.Kind == TokenKind.EndOfFile) { _scratchTokens.Push(tok); break; }
             if (tok.Kind == TokenKind.LineContinuation) { body.Add(tok); cont = true; continue; }
@@ -605,12 +621,44 @@ public sealed class Preprocessor
     private void HandleInclude(Token directive)
     {
         var dirLoc = directive.Location;
-        var fileTok = _lexerStack.Count > 0 ? _lexerStack.Peek().LexIncludeFileName() : Token.Missing(TokenKind.IncludeFileName, dirLoc);
+        Token fileTok;
+        if (NextFromExpansion() is Token exp)
+        {
+            fileTok = exp;
+            if (fileTok.Kind == TokenKind.LessThan)
+            {
+                var sb = new System.Text.StringBuilder("<");
+                while (NextFromExpansion() is Token t)
+                {
+                    sb.Append(t.RawText);
+                    if (t.Kind == TokenKind.GreaterThan) break;
+                }
+                fileTok = new Token(TokenKind.IncludeFileName, sb.ToString(), fileTok.Location, fileTok.TriviaList);
+            }
+        }
+        else if (_lexerStack.Count > 0)
+        {
+            fileTok = _lexerStack.Peek().LexIncludeFileName();
+        }
+        else
+        {
+            fileTok = Token.Missing(TokenKind.IncludeFileName, dirLoc);
+        }
 
         if (fileTok.Kind == TokenKind.Directive && fileTok.DirectiveKind == SyntaxKind.MacroUsage)
         {
             HandleMacroUsage(fileTok);
             fileTok = NextFromExpansion() ?? Token.Missing(TokenKind.IncludeFileName, dirLoc);
+            if (fileTok.Kind == TokenKind.LessThan)
+            {
+                var sb = new System.Text.StringBuilder("<");
+                while (NextFromExpansion() is Token t)
+                {
+                    sb.Append(t.RawText);
+                    if (t.Kind == TokenKind.GreaterThan) break;
+                }
+                fileTok = new Token(TokenKind.IncludeFileName, sb.ToString(), fileTok.Location, fileTok.TriviaList);
+            }
         }
 
         bool isSystem = fileTok.RawText.StartsWith('<');
@@ -630,15 +678,32 @@ public sealed class Preprocessor
 
         if (pathStr.Length > 0)
         {
+            SourceLocation searchLoc = _lexerStack.Count > 0
+                ? new SourceLocation(_lexerStack.Peek().BufferId, 0)
+                : dirLoc;
+            SourceBuffer? buf = null;
             try
             {
-                var buf = _sourceManager.ReadHeader(pathStr, dirLoc, isSystem);
-                PushSource(buf);
+                buf = _sourceManager.ReadHeader(pathStr, searchLoc, isSystem);
             }
             catch (IOException)
             {
-                _diagnostics.Add(DiagCode.CouldNotOpenIncludeFile, dirLoc).AddArg(pathStr);
+                if (searchLoc != dirLoc)
+                {
+                    try
+                    {
+                        buf = _sourceManager.ReadHeader(pathStr, dirLoc, isSystem);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                }
             }
+
+            if (buf is SourceBuffer b)
+                PushSource(b);
+            else
+                _diagnostics.Add(DiagCode.CouldNotOpenIncludeFile, dirLoc).AddArg(pathStr);
         }
     }
 

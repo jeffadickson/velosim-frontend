@@ -242,3 +242,234 @@ fn test_error_recovery_and_lossless_roundtrip() {
     let json = tree.to_cst_json(CSTJsonMode::Full, true);
     assert!(json.contains("\"kind\": \"ModuleDeclaration\""));
 }
+
+#[test]
+fn test_ieee1800_randsequence_and_classes() {
+    let src = r#"
+interface class base_ic1;
+  pure virtual function void f1(logic, logic[]);
+endclass
+
+interface class base_ic2;
+  pure virtual function void f2(input, input int);
+endclass
+
+interface class derived_ic extends base_ic1, base_ic2;
+endclass
+
+class static my_cls;
+  virtual class inner_vc;
+  endclass
+  interface class inner_ic;
+  endclass
+  rand int x;
+  rand bit q;
+  constraint c_imp {
+    q -> { x == 1; }
+  }
+  extern function new();
+endclass
+
+function my_cls::new();
+endfunction : new
+
+interface if_m;
+  extern task Read(input logic [7:0]);
+  modport mp(import task Read(input logic [7:0]));
+endinterface
+
+module rs_and_body;
+  task automatic if_m.Read(input logic [7:0] d);
+  endtask
+
+  task t_body;
+    const ref int r;
+    nettype logic my_nt;
+  endtask
+
+  initial begin
+    int a, b;
+    randsequence (main)
+      main : rand join (0.5) p1 p2 := 1 | rand join p1 p2 := 2;
+      p1 : if (a) p2 else p3;
+      p2 : repeat (3) p3;
+      p3 : case (b)
+             0: p4;
+             default: p4;
+           endcase;
+      p4 : { a = a + 1; };
+    endsequence
+  end
+endmodule
+"#;
+    parse_ok(src);
+}
+
+#[test]
+fn test_ieee1800_covergroup_full() {
+    let src = r#"
+module cov_full;
+  logic [3:0] a, b;
+  typedef logic [3:0] nibble_t;
+
+  covergroup cg_blk @@(begin foo or end bar);
+    ;
+    typedef int my_int_t;
+    function int helper(int v);
+      return v + 1;
+    endfunction
+    int cp_a: coverpoint a {
+      ;
+      typedef int inner_t;
+      bins low = {[0:3]};
+      bins trans = (0 => 1 => [2:4] => 5[*2] => 6[->1:3] => 7[=2]);
+      bins with_id = b with (item > 0);
+    }
+    nibble_t cp_b: coverpoint b;
+    cx: cross cp_a, cp_b {
+      bins c1 = binsof(cp_a) intersect {[0:3]} && !binsof(cp_b);
+      bins c2 = !(binsof(cp_a) || binsof(cp_b)) with (cp_a + cp_b < 8);
+    }
+  endgroup
+endmodule
+"#;
+    parse_ok(src);
+}
+
+#[test]
+fn test_ieee1800_sva_events_and_expressions() {
+    let src = r#"
+module sva_events(input logic clk, input logic a, input logic b, input logic c);
+  sequence s_plus;
+    a[+] ##1 (((c))[*3]);
+  endsequence
+
+  property p_combo;
+    (a and not b) or (@(posedge b) a iff b);
+  endproperty
+
+  property p_args(event ev, untyped u1, untyped u2, untyped u3);
+    @(ev) a |-> b;
+  endproperty
+
+  assert property (p_args(posedge clk, default, @(posedge clk), @$global_clock));
+  assert property (p_args(negedge clk, , edge a, ));
+
+  logic [1:0] arr [0:2];
+  always @((a) && (b)) begin
+    if (a ? b : c) begin
+      arr = type(arr)'{2'd1, 2'd2, 2'd3};
+    end
+    if (a matches 1'b1 ? 1 : 0) begin
+      for (enum {A, B} f = A; f < B; f = f + 1) begin
+      end
+    end
+  end
+endmodule
+"#;
+    parse_ok(src);
+}
+
+#[test]
+fn test_ieee1800_udp_specify_params_and_checkers() {
+    let src = r#"
+extern primitive ext_udp(output y, input a, b);
+
+primitive ansi_udp((* keep *) output reg q = 1'b0, (* keep *) input d, clk);
+  table
+    0 r : ? : 0;
+    1 r : ? : 1;
+  endtable
+endprimitive
+
+primitive wild_udp(.*);
+  (* keep *) output y;
+  (* keep *) input a;
+  table
+    0 : 1;
+    1 : 0;
+  endtable
+endprimitive
+
+package pkg;
+  typedef logic [7:0] data_t;
+  checker chk(input logic x);
+  endchecker
+  class C #(parameter type T = int);
+  endclass
+endpackage
+
+checker c1;
+endchecker
+
+interface I;
+  typedef logic [3:0] data_t;
+  logic sig;
+  modport mod(input sig);
+endinterface
+
+module sub #(parameter type T = int, U = logic, int N = 4:3:9) ();
+endmodule
+
+module top #(parameter type T = pkg::C#()) (y);
+  I.mod y;
+  typedef y.data_t my_data_t;
+  pkg::data_t [1:0] mem_d;
+  sub #66 u_sub();
+  sub #(pkg::C#(T), T) u_sub2();
+  ansi_udp (strong0, weak1) u_udp(q, d, clk);
+  pkg::chk u_chk1(clk);
+  $unit::c1 u_chk2();
+  defparam u_sub.N = 1:2:3;
+
+  initial begin
+    pkg::chk u_proc_chk(clk);
+  end
+
+  specify
+    specparam PATHPULSE$ = (1:2:3, 4:5:6);
+    pulsestyle_onevent q;
+    showcancelled q;
+    noshowcancelled q;
+    if (en) (d +=> q) = (1, 2);
+    (d -=> q) = 1, 2;
+    ifnone (d => q) = 3;
+    (posedge clk => (q +: d)) = (1:2:3);
+    $setup(d &&& en, edge[01, x1] clk, 1:2:3);
+  endspecify
+endmodule
+
+bind top pkg::chk u_bound_chk(clk);
+"#;
+    parse_ok(src);
+}
+
+#[test]
+fn test_ieee1800_coverage_macros_and_define_include() {
+    let src = r#"
+module cov_macros;
+  localparam int M0 = `SV_COV_START;
+  localparam int M1 = `SV_COV_STOP;
+  localparam int M2 = `SV_COV_RESET;
+  localparam int M3 = `SV_COV_CHECK;
+  localparam int M4 = `SV_COV_MODULE;
+  localparam int M5 = `SV_COV_HIER;
+  localparam int M6 = `SV_COV_ASSERTION;
+  localparam int M7 = `SV_COV_FSM_STATE;
+  localparam int M8 = `SV_COV_STATEMENT;
+  localparam int M9 = `SV_COV_TOGGLE;
+  localparam int M10 = `SV_COV_OVERFLOW;
+  localparam int M11 = `SV_COV_ERROR;
+  localparam int M12 = `SV_COV_NOCOV;
+  localparam int M13 = `SV_COV_OK;
+  localparam int M14 = `SV_COV_PARTIAL;
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected diagnostics:\n{}",
+        tree.format_diagnostics()
+    );
+}
+

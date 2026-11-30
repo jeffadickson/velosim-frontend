@@ -65,10 +65,8 @@ impl<'a> Parser<'a> {
 
             // Conditional operator `cond ? true_expr : false_expr` (precedence 3, right-associative)
             if min_prec <= 3
-                && matches!(
-                    kind,
-                    TokenKind::Question | TokenKind::MatchesKeyword | TokenKind::TripleAnd
-                )
+                && (matches!(kind, TokenKind::Question | TokenKind::MatchesKeyword)
+                    || (kind == TokenKind::TripleAnd && !opts.disallow_triple_and))
             {
                 let cond_pred = self.parse_conditional_predicate_rest(left);
                 if self.base.peek_kind() == TokenKind::Question {
@@ -143,6 +141,9 @@ impl<'a> Parser<'a> {
 
             // Do not treat `*)` (attribute close) as a binary multiply operator
             if kind == TokenKind::Star && self.base.peek_kind_at(1) == TokenKind::CloseParenthesis {
+                break;
+            }
+            if opts.in_constraint && kind == TokenKind::MinusArrow {
                 break;
             }
 
@@ -345,7 +346,18 @@ impl<'a> Parser<'a> {
                 .into()
             }
             TokenKind::NewKeyword => self.parse_new_expression(None),
-            TokenKind::TypeKeyword => self.parse_type_reference(),
+            TokenKind::TypeKeyword => {
+                let tr = self.parse_type_reference();
+                if self.base.peek_kind() == TokenKind::ApostropheOpenBrace {
+                    let pattern = self.parse_assignment_pattern();
+                    return AssignmentPatternExpressionSyntax {
+                        type_: Some(Box::new(tr)),
+                        pattern: Box::new(pattern),
+                    }
+                    .into();
+                }
+                tr
+            }
             TokenKind::DefaultKeyword => {
                 // `default` can appear as a key in structured assignment patterns `'{default: 0}`
                 let literal = self.base.consume();
@@ -421,12 +433,13 @@ impl<'a> Parser<'a> {
         loop {
             match self.base.peek_kind() {
                 TokenKind::OpenBracket => {
-                    // Don't consume sequence repetition `[*...]` `[->...]` `[=...]` inside sequence expr
+                    let k1 = self.base.peek_kind_at(1);
+                    if matches!(k1, TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals) {
+                        break;
+                    }
                     if opts.in_sequence
-                        && matches!(
-                            self.base.peek_kind_at(1),
-                            TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
-                        )
+                        && k1 == TokenKind::Plus
+                        && self.base.peek_kind_at(2) == TokenKind::CloseBracket
                     {
                         break;
                     }
@@ -940,6 +953,78 @@ impl<'a> Parser<'a> {
                         }
                         .into(),
                     );
+                } else if self.base.peek_kind() == TokenKind::DefaultKeyword {
+                    let id: SyntaxNode = KeywordNameSyntax {
+                        kind: SyntaxKind::IdentifierName,
+                        keyword: self.base.consume(),
+                    }
+                    .into();
+                    let seq: SyntaxNode = SimpleSequenceExprSyntax {
+                        expr: Box::new(id),
+                        repetition: None,
+                    }
+                    .into();
+                    let prop: SyntaxNode = SimplePropertyExprSyntax {
+                        expr: Box::new(seq),
+                    }
+                    .into();
+                    parameters.push_node(
+                        OrderedArgumentSyntax {
+                            expr: Box::new(prop),
+                        }
+                        .into(),
+                    );
+                } else if matches!(
+                    self.base.peek_kind(),
+                    TokenKind::PosEdgeKeyword | TokenKind::NegEdgeKeyword | TokenKind::EdgeKeyword
+                ) {
+                    let ev = self.parse_event_expression_no_comma();
+                    let ec: SyntaxNode = EventControlWithExpressionSyntax {
+                        at: Token::empty(),
+                        expr: Box::new(ev),
+                    }
+                    .into();
+                    let prop: SyntaxNode = ClockingPropertyExprSyntax {
+                        event: Box::new(ec),
+                        expr: None,
+                    }
+                    .into();
+                    parameters.push_node(
+                        OrderedArgumentSyntax {
+                            expr: Box::new(prop),
+                        }
+                        .into(),
+                    );
+                } else if self.base.peek_kind() == TokenKind::At
+                    && matches!(
+                        self.base.peek_kind_at(1),
+                        TokenKind::OpenParenthesis
+                            | TokenKind::Identifier
+                            | TokenKind::SystemIdentifier
+                    )
+                {
+                    // Distinguish `@(posedge clk)` standalone event arg (followed by `,` or `)`)
+                    // from `@(posedge clk) prop_expr` clocking property arg.
+                    let clk = self.parse_event_control();
+                    let prop_inner = if matches!(
+                        self.base.peek_kind(),
+                        TokenKind::Comma | TokenKind::CloseParenthesis
+                    ) {
+                        None
+                    } else {
+                        Some(Box::new(self.parse_property_expr()))
+                    };
+                    let prop: SyntaxNode = ClockingPropertyExprSyntax {
+                        event: Box::new(clk),
+                        expr: prop_inner,
+                    }
+                    .into();
+                    parameters.push_node(
+                        OrderedArgumentSyntax {
+                            expr: Box::new(prop),
+                        }
+                        .into(),
+                    );
                 } else {
                     let expr = self.parse_property_expr();
                     parameters.push_node(
@@ -1106,7 +1191,27 @@ impl<'a> Parser<'a> {
 
     pub fn parse_conditional_predicate(&mut self) -> ConditionalPredicateSyntax {
         let first_expr = self.parse_sub_expression(ExprOptions::default(), 4);
-        self.parse_conditional_predicate_rest(first_expr)
+        let pred = self.parse_conditional_predicate_rest(first_expr);
+        if self.base.peek_kind() == TokenKind::Question {
+            let question = self.base.consume();
+            let attributes = self.parse_attributes();
+            let mut true_opts = ExprOptions::default();
+            true_opts.allow_min_typ_max = false;
+            let true_expr = self.parse_sub_expression(true_opts, 0);
+            let colon = self.base.expect(TokenKind::Colon);
+            let false_expr = self.parse_sub_expression(ExprOptions::default(), 3);
+            let cond_expr: SyntaxNode = ConditionalExpressionSyntax {
+                predicate: Box::new(pred),
+                question,
+                attributes,
+                left: Box::new(true_expr),
+                colon,
+                right: Box::new(false_expr),
+            }
+            .into();
+            return self.parse_conditional_predicate_rest(cond_expr);
+        }
+        pred
     }
 
     fn parse_conditional_predicate_rest(&mut self, first_expr: SyntaxNode) -> ConditionalPredicateSyntax {
@@ -1348,6 +1453,14 @@ impl<'a> Parser<'a> {
             }
             .into();
         }
+        if self.base.peek_kind() == TokenKind::SystemIdentifier {
+            let system_identifier = self.base.consume();
+            return EventControlSyntax {
+                at,
+                event_name: Box::new(SystemNameSyntax { system_identifier }.into()),
+            }
+            .into();
+        }
         let event_name = self.parse_name();
         EventControlSyntax {
             at,
@@ -1371,8 +1484,101 @@ impl<'a> Parser<'a> {
         left
     }
 
+    fn parse_event_expression_no_comma(&mut self) -> SyntaxNode {
+        let mut left = self.parse_primary_event_expression();
+        while self.base.peek_kind() == TokenKind::OrKeyword {
+            let operator_token = self.base.consume();
+            let right = self.parse_primary_event_expression();
+            left = BinaryEventExpressionSyntax {
+                left: Box::new(left),
+                operator_token,
+                right: Box::new(right),
+            }
+            .into();
+        }
+        left
+    }
+
+    fn is_parenthesized_event_expr(&mut self, in_event_control: bool) -> bool {
+        if self.base.peek_kind() != TokenKind::OpenParenthesis {
+            return false;
+        }
+        let mut depth: i32 = 0;
+        let mut has_event_op = false;
+        let mut has_disqualifying = false;
+        let mut i = 0usize;
+        loop {
+            let k = self.base.peek_kind_at(i);
+            if k == TokenKind::EndOfFile {
+                return false;
+            }
+            if k == TokenKind::OpenParenthesis {
+                depth += 1;
+            } else if k == TokenKind::CloseParenthesis {
+                depth -= 1;
+                if depth == 0 {
+                    if has_disqualifying {
+                        return false;
+                    }
+                    let after = self.base.peek_kind_at(i + 1);
+                    // If followed by an expression operator (like `&&`, `||`, `+`, `==`, `?`),
+                    // this `(...)` is a parenthesized value expression (e.g. `@((a) && (b))`), not an event!
+                    if SyntaxFacts::get_binary_expression(after) != SyntaxKind::Unknown
+                        || matches!(
+                            after,
+                            TokenKind::Question | TokenKind::Dot | TokenKind::OpenBracket
+                        )
+                    {
+                        return false;
+                    }
+                    if in_event_control {
+                        return has_event_op
+                            || matches!(
+                                after,
+                                TokenKind::OrKeyword
+                                    | TokenKind::Comma
+                                    | TokenKind::CloseParenthesis
+                            );
+                    }
+                    return has_event_op;
+                }
+            } else if depth >= 1 {
+                if matches!(
+                    k,
+                    TokenKind::PosEdgeKeyword
+                        | TokenKind::NegEdgeKeyword
+                        | TokenKind::EdgeKeyword
+                        | TokenKind::IffKeyword
+                ) {
+                    has_event_op = true;
+                } else if in_event_control && matches!(k, TokenKind::OrKeyword | TokenKind::Comma) {
+                    has_event_op = true;
+                } else if !in_event_control
+                    && matches!(
+                        k,
+                        TokenKind::DoubleHash
+                            | TokenKind::AndKeyword
+                            | TokenKind::IntersectKeyword
+                            | TokenKind::WithinKeyword
+                            | TokenKind::ThroughoutKeyword
+                            | TokenKind::FirstMatchKeyword
+                            | TokenKind::OrMinusArrow
+                            | TokenKind::OrEqualsArrow
+                            | TokenKind::HashMinusHash
+                            | TokenKind::HashEqualsHash
+                    )
+                {
+                    has_disqualifying = true;
+                }
+            }
+            i += 1;
+        }
+    }
+
     fn parse_primary_event_expression(&mut self) -> SyntaxNode {
-        if self.base.peek_kind() == TokenKind::OpenParenthesis {
+        if self.base.peek_kind() == TokenKind::OpenParenthesis
+            && self.is_parenthesized_event_expr(true)
+        {
             let open_paren = self.base.consume();
             let expr = self.parse_event_expression();
             let close_paren = self.base.expect(TokenKind::CloseParenthesis);
@@ -1486,8 +1692,199 @@ impl<'a> Parser<'a> {
         left
     }
 
+    fn is_property_expr_start_at(&mut self, idx: usize) -> bool {
+        match self.base.peek_kind_at(idx) {
+            TokenKind::NotKeyword
+            | TokenKind::StrongKeyword
+            | TokenKind::WeakKeyword
+            | TokenKind::NextTimeKeyword
+            | TokenKind::SNextTimeKeyword
+            | TokenKind::AlwaysKeyword
+            | TokenKind::SAlwaysKeyword
+            | TokenKind::EventuallyKeyword
+            | TokenKind::SEventuallyKeyword
+            | TokenKind::AcceptOnKeyword
+            | TokenKind::RejectOnKeyword
+            | TokenKind::SyncAcceptOnKeyword
+            | TokenKind::SyncRejectOnKeyword
+            | TokenKind::IfKeyword
+            | TokenKind::CaseKeyword => true,
+            TokenKind::OpenParenthesis => self.is_parenthesized_property_expr(idx),
+            _ => false,
+        }
+    }
+
+    fn is_parenthesized_property_expr(&mut self, start_idx: usize) -> bool {
+        if self.base.peek_kind_at(start_idx) != TokenKind::OpenParenthesis {
+            return false;
+        }
+        let mut depth: i32 = 0;
+        let mut has_prop_op = false;
+        let mut has_seq_only_op = false;
+        let mut i = start_idx;
+        loop {
+            let k = self.base.peek_kind_at(i);
+            if k == TokenKind::EndOfFile {
+                return false;
+            }
+            if k == TokenKind::OpenParenthesis {
+                depth += 1;
+            } else if k == TokenKind::CloseParenthesis {
+                depth -= 1;
+                if depth == 0 {
+                    let after = self.base.peek_kind_at(i + 1);
+                    if after == TokenKind::OpenBracket {
+                        let ak1 = self.base.peek_kind_at(i + 2);
+                        if matches!(ak1, TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals)
+                            || (ak1 == TokenKind::Plus
+                                && self.base.peek_kind_at(i + 3) == TokenKind::CloseBracket)
+                        {
+                            return false;
+                        }
+                    }
+                    if matches!(
+                        after,
+                        TokenKind::DoubleHash
+                            | TokenKind::IntersectKeyword
+                            | TokenKind::WithinKeyword
+                            | TokenKind::ThroughoutKeyword
+                    ) {
+                        return false;
+                    }
+                    return has_prop_op && !has_seq_only_op;
+                }
+            } else if depth >= 1 {
+                if !matches!(k, TokenKind::AndKeyword | TokenKind::OrKeyword)
+                    && SyntaxFacts::get_binary_property_expr(k) != SyntaxKind::Unknown
+                {
+                    has_prop_op = true;
+                } else {
+                    match k {
+                        TokenKind::NotKeyword
+                        | TokenKind::StrongKeyword
+                        | TokenKind::WeakKeyword
+                        | TokenKind::NextTimeKeyword
+                        | TokenKind::SNextTimeKeyword
+                        | TokenKind::AlwaysKeyword
+                        | TokenKind::SAlwaysKeyword
+                        | TokenKind::EventuallyKeyword
+                        | TokenKind::SEventuallyKeyword
+                        | TokenKind::AcceptOnKeyword
+                        | TokenKind::RejectOnKeyword
+                        | TokenKind::SyncAcceptOnKeyword
+                        | TokenKind::SyncRejectOnKeyword
+                        | TokenKind::IfKeyword
+                        | TokenKind::CaseKeyword => {
+                            has_prop_op = true;
+                        }
+                        TokenKind::PosEdgeKeyword
+                        | TokenKind::NegEdgeKeyword
+                        | TokenKind::EdgeKeyword => {
+                            if depth == 1 {
+                                has_prop_op = false;
+                                has_seq_only_op = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    fn is_parenthesized_sequence_expr(&mut self) -> bool {
+        if self.base.peek_kind() != TokenKind::OpenParenthesis {
+            return false;
+        }
+        let mut depth: i32 = 0;
+        let mut has_seq_op = false;
+        let mut i = 0usize;
+        loop {
+            let k = self.base.peek_kind_at(i);
+            if k == TokenKind::EndOfFile {
+                return false;
+            }
+            if k == TokenKind::OpenParenthesis {
+                depth += 1;
+            } else if k == TokenKind::CloseParenthesis {
+                depth -= 1;
+                if depth == 0 {
+                    let after = self.base.peek_kind_at(i + 1);
+                    if after == TokenKind::OpenBracket {
+                        let ak1 = self.base.peek_kind_at(i + 2);
+                        if matches!(ak1, TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals)
+                            || (ak1 == TokenKind::Plus
+                                && self.base.peek_kind_at(i + 3) == TokenKind::CloseBracket)
+                        {
+                            return true;
+                        }
+                    }
+                    return has_seq_op;
+                }
+            } else if depth >= 1 && k == TokenKind::OpenBracket {
+                let k1 = self.base.peek_kind_at(i + 1);
+                if matches!(k1, TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals)
+                    || (k1 == TokenKind::Plus
+                        && self.base.peek_kind_at(i + 2) == TokenKind::CloseBracket)
+                {
+                    has_seq_op = true;
+                }
+            } else if depth == 1 {
+                if matches!(
+                    k,
+                    TokenKind::DoubleHash
+                        | TokenKind::Comma
+                        | TokenKind::FirstMatchKeyword
+                        | TokenKind::AndKeyword
+                        | TokenKind::OrKeyword
+                        | TokenKind::IntersectKeyword
+                        | TokenKind::WithinKeyword
+                        | TokenKind::ThroughoutKeyword
+                        | TokenKind::At
+                ) {
+                    has_seq_op = true;
+                }
+            } else if depth > 1
+                && matches!(
+                    k,
+                    TokenKind::DoubleHash
+                        | TokenKind::AndKeyword
+                        | TokenKind::OrKeyword
+                        | TokenKind::IntersectKeyword
+                        | TokenKind::WithinKeyword
+                        | TokenKind::ThroughoutKeyword
+                        | TokenKind::FirstMatchKeyword
+                )
+            {
+                has_seq_op = true;
+            }
+            i += 1;
+        }
+    }
+
     fn parse_property_prefix(&mut self) -> SyntaxNode {
         match self.base.peek_kind() {
+            TokenKind::OpenParenthesis => {
+                if self.is_parenthesized_property_expr(0) {
+                    let open_paren = self.base.consume();
+                    let expr = self.parse_property_expr();
+                    let match_list = self.parse_sequence_match_list();
+                    let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                    return ParenthesizedPropertyExprSyntax {
+                        open_paren,
+                        expr: Box::new(expr),
+                        match_list,
+                        close_paren,
+                    }
+                    .into();
+                }
+                let seq = self.parse_sequence_expr();
+                SimplePropertyExprSyntax {
+                    expr: Box::new(seq),
+                }
+                .into()
+            }
             TokenKind::At => {
                 let event = self.parse_event_control();
                 let expr = Some(Box::new(self.parse_property_expr()));
@@ -1603,6 +2000,7 @@ impl<'a> Parser<'a> {
                 let close_paren = self.base.expect(TokenKind::CloseParenthesis);
                 let mut items = Vec::new();
                 while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndCaseKeyword {
+                    let before = self.base.peek().location();
                     if self.base.peek_kind() == TokenKind::DefaultKeyword {
                         let default_keyword = self.base.consume();
                         let colon = self.base.consume_if_or_empty(TokenKind::Colon);
@@ -1631,6 +2029,9 @@ impl<'a> Parser<'a> {
                             }
                             .into(),
                         );
+                    }
+                    if self.base.peek().location() == before {
+                        self.base.skip_token();
                     }
                 }
                 let endcase = self.base.expect(TokenKind::EndCaseKeyword);
@@ -1663,6 +2064,11 @@ impl<'a> Parser<'a> {
 
         loop {
             let kind = self.base.peek_kind();
+            if matches!(kind, TokenKind::AndKeyword | TokenKind::OrKeyword)
+                && self.is_property_expr_start_at(1)
+            {
+                break;
+            }
             let bin_kind = SyntaxFacts::get_binary_sequence_expr(kind);
             if bin_kind == SyntaxKind::Unknown {
                 break;
@@ -1757,6 +2163,53 @@ impl<'a> Parser<'a> {
 
     fn parse_sequence_primary(&mut self) -> SyntaxNode {
         match self.base.peek_kind() {
+            TokenKind::OpenParenthesis => {
+                if self.is_parenthesized_event_expr(false) {
+                    let open_paren = self.base.consume();
+                    let ev = self.parse_event_expression();
+                    let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                    let paren: SyntaxNode = ParenthesizedEventExpressionSyntax {
+                        open_paren,
+                        expr: Box::new(ev),
+                        close_paren,
+                    }
+                    .into();
+                    let ec: SyntaxNode = EventControlWithExpressionSyntax {
+                        at: Token::empty(),
+                        expr: Box::new(paren),
+                    }
+                    .into();
+                    return ClockingPropertyExprSyntax {
+                        event: Box::new(ec),
+                        expr: None,
+                    }
+                    .into();
+                }
+                if self.is_parenthesized_sequence_expr() {
+                    let open_paren = self.base.consume();
+                    let expr = self.parse_sequence_expr();
+                    let match_list = self.parse_sequence_match_list();
+                    let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                    let repetition = self.parse_sequence_repetition();
+                    return ParenthesizedSequenceExprSyntax {
+                        open_paren,
+                        expr: Box::new(expr),
+                        match_list,
+                        close_paren,
+                        repetition,
+                    }
+                    .into();
+                }
+                let mut opts = ExprOptions::default();
+                opts.in_sequence = true;
+                let expr = self.parse_sub_expression(opts, 0);
+                let repetition = self.parse_sequence_repetition();
+                SimpleSequenceExprSyntax {
+                    expr: Box::new(expr),
+                    repetition,
+                }
+                .into()
+            }
             TokenKind::FirstMatchKeyword => {
                 let first_match = self.base.consume();
                 let open_paren = self.base.expect(TokenKind::OpenParenthesis);
@@ -1778,6 +2231,19 @@ impl<'a> Parser<'a> {
                 ClockingSequenceExprSyntax {
                     event: Box::new(event),
                     expr: Box::new(expr),
+                }
+                .into()
+            }
+            TokenKind::PosEdgeKeyword | TokenKind::NegEdgeKeyword | TokenKind::EdgeKeyword => {
+                let ev = self.parse_event_expression_no_comma();
+                let ec: SyntaxNode = EventControlWithExpressionSyntax {
+                    at: Token::empty(),
+                    expr: Box::new(ev),
+                }
+                .into();
+                ClockingPropertyExprSyntax {
+                    event: Box::new(ec),
+                    expr: None,
                 }
                 .into()
             }

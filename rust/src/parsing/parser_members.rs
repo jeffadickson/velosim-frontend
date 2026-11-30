@@ -3,13 +3,13 @@
 //! Ported from upstream slang::parsing::Parser (Parser_members.cpp).
 
 use crate::diagnostics::DiagCode;
-use crate::parsing::parser::{NameOptions, Parser};
+use crate::parsing::parser::{ExprOptions, NameOptions, Parser};
 use crate::parsing::token::Token;
 use crate::parsing::token_kind::TokenKind;
 use crate::syntax::all_syntax::*;
 use crate::syntax::syntax_facts::SyntaxFacts;
 use crate::syntax::syntax_kind::SyntaxKind;
-use crate::syntax::syntax_node::{SeparatedSyntaxList, SyntaxList};
+use crate::syntax::syntax_node::{SeparatedSyntaxList, SyntaxList, SyntaxNodeLike};
 
 impl<'a> Parser<'a> {
     pub fn parse_member(&mut self) -> Option<SyntaxNode> {
@@ -204,6 +204,23 @@ impl<'a> Parser<'a> {
                 if self.is_hierarchy_instantiation(0) {
                     return Some(self.parse_hierarchy_instantiation(attributes));
                 }
+                if self.is_scoped_checker_instantiation(0) {
+                    return Some(self.parse_checker_instantiation(attributes).into());
+                }
+                if kind == TokenKind::Identifier
+                    && self.base.peek_kind_at(1) == TokenKind::OpenParenthesis
+                    && SyntaxFacts::is_drive_strength(self.base.peek_kind_at(2))
+                    && self.base.peek_kind_at(3) == TokenKind::Comma
+                {
+                    return Some(self.parse_primitive_instantiation(attributes));
+                }
+                if kind == TokenKind::Identifier
+                    && self.base.peek_kind_at(1) == TokenKind::Dot
+                    && self.base.peek_kind_at(2) == TokenKind::Identifier
+                    && self.base.peek_kind_at(3) == TokenKind::Identifier
+                {
+                    return Some(self.parse_port_declaration(attributes));
+                }
                 if self.is_variable_declaration() {
                     return Some(self.parse_data_declaration(attributes));
                 }
@@ -321,12 +338,13 @@ impl<'a> Parser<'a> {
         let hash = self.base.expect(TokenKind::Hash);
         let open_paren = self.base.expect(TokenKind::OpenParenthesis);
         let mut declarations = SeparatedSyntaxList::empty();
+        let mut in_type_param = false;
         if self.base.peek_kind() != TokenKind::CloseParenthesis {
             loop {
                 if self.base.is_at_end() || self.base.peek_kind() == TokenKind::CloseParenthesis {
                     break;
                 }
-                let param = self.parse_parameter_declaration(true);
+                let param = self.parse_parameter_declaration(true, &mut in_type_param);
                 declarations.push_node(param);
                 if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
                     declarations.push_token(comma);
@@ -497,7 +515,7 @@ impl<'a> Parser<'a> {
         .into()
     }
 
-    fn parse_port_header(&mut self, is_ansi: bool) -> SyntaxNode {
+    fn parse_port_header(&mut self, _is_ansi: bool) -> SyntaxNode {
         let k = self.base.peek_kind();
 
         // Interface port header: `interface[.modport]` or `my_if.modport` or `my_if` (before ident)
@@ -510,8 +528,7 @@ impl<'a> Parser<'a> {
             }
             .into();
         }
-        if is_ansi
-            && k == TokenKind::Identifier
+        if k == TokenKind::Identifier
             && self.base.peek_kind_at(1) == TokenKind::Dot
             && self.base.peek_kind_at(2) == TokenKind::Identifier
         {
@@ -740,7 +757,8 @@ impl<'a> Parser<'a> {
         &mut self,
         attributes: SyntaxList<AttributeInstanceSyntax>,
     ) -> SyntaxNode {
-        let parameter = self.parse_parameter_declaration(false);
+        let mut in_type_param = false;
+        let parameter = self.parse_parameter_declaration(false, &mut in_type_param);
         let semi = self.base.expect(TokenKind::Semicolon);
         ParameterDeclarationStatementSyntax {
             attributes,
@@ -750,17 +768,62 @@ impl<'a> Parser<'a> {
         .into()
     }
 
-    fn parse_parameter_declaration(&mut self, in_port_list: bool) -> SyntaxNode {
+    fn parse_parameter_declaration(&mut self, in_port_list: bool, in_type_param: &mut bool) -> SyntaxNode {
         let keyword = match self.base.peek_kind() {
             TokenKind::ParameterKeyword | TokenKind::LocalParamKeyword => self.base.consume(),
             _ => Token::empty(),
         };
+        if !keyword.is_empty() {
+            *in_type_param = false;
+        }
 
-        if self.base.peek_kind() == TokenKind::TypeKeyword
-            && self.base.peek_kind_at(1) != TokenKind::OpenParenthesis
-        {
-            let type_keyword = self.base.consume();
-            let type_restriction = self.parse_forward_type_restriction();
+        let explicit_type_kw = self.base.peek_kind() == TokenKind::TypeKeyword
+            && self.base.peek_kind_at(1) != TokenKind::OpenParenthesis;
+        let mut inherited_type = false;
+        if !explicit_type_kw && in_port_list && *in_type_param {
+            let k = self.base.peek_kind();
+            let mut starts_value_type = SyntaxFacts::get_integer_type(k) != SyntaxKind::Unknown
+                || SyntaxFacts::get_keyword_type(k) != SyntaxKind::Unknown
+                || matches!(
+                    k,
+                    TokenKind::SignedKeyword
+                        | TokenKind::UnsignedKeyword
+                        | TokenKind::OpenBracket
+                        | TokenKind::StructKeyword
+                        | TokenKind::UnionKeyword
+                        | TokenKind::EnumKeyword
+                        | TokenKind::VirtualKeyword
+                        | TokenKind::TypeKeyword
+                );
+            if !starts_value_type
+                && matches!(k, TokenKind::Identifier | TokenKind::UnitSystemName)
+            {
+                if let Some(after) = self.scan_qualified_name(0) {
+                    let after_dims = self.scan_dimensions(after);
+                    if self.base.peek_kind_at(after_dims) == TokenKind::Identifier {
+                        starts_value_type = true;
+                    }
+                }
+            }
+            if starts_value_type {
+                *in_type_param = false;
+            } else {
+                inherited_type = true;
+            }
+        }
+
+        if explicit_type_kw || inherited_type {
+            *in_type_param = true;
+            let type_keyword = if explicit_type_kw {
+                self.base.consume()
+            } else {
+                Token::empty()
+            };
+            let type_restriction = if explicit_type_kw {
+                self.parse_forward_type_restriction()
+            } else {
+                None
+            };
             let mut declarators = SeparatedSyntaxList::empty();
             loop {
                 let name = self.base.expect(TokenKind::Identifier);
@@ -793,9 +856,9 @@ impl<'a> Parser<'a> {
         let data_type = self.parse_port_data_type();
         let mut declarators = SeparatedSyntaxList::empty();
         if in_port_list {
-            declarators.push_node(self.parse_declarator());
+            declarators.push_node(self.parse_declarator_ex(true));
         } else {
-            declarators = self.parse_declarators();
+            declarators = self.parse_declarators_ex(true);
         }
         ParameterDeclarationSyntax {
             keyword,
@@ -865,7 +928,21 @@ impl<'a> Parser<'a> {
             return res;
         }
 
-        let data_type = self.parse_data_type(false);
+        let is_iface_typedef = if self.base.peek_kind() == TokenKind::Identifier {
+            let after_dims = self.scan_dimensions(1);
+            self.base.peek_kind_at(after_dims) == TokenKind::Dot
+        } else {
+            false
+        };
+        let data_type = if is_iface_typedef {
+            // IEEE 1800 §6.18 interface-based typedef: `typedef iface_port[idx].type_id name;`
+            NamedTypeSyntax {
+                name: Box::new(self.parse_name_with_options(NameOptions::None)),
+            }
+            .into()
+        } else {
+            self.parse_data_type(false)
+        };
         let name = self.base.expect(TokenKind::Identifier);
         let dimensions = self.parse_variable_dimensions();
         let semi = self.base.expect(TokenKind::Semicolon);
@@ -952,7 +1029,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_nettype_declaration(
+    pub(crate) fn parse_nettype_declaration(
         &mut self,
         attributes: SyntaxList<AttributeInstanceSyntax>,
     ) -> SyntaxNode {
@@ -981,7 +1058,7 @@ impl<'a> Parser<'a> {
         .into()
     }
 
-    fn parse_port_declaration(
+    pub(crate) fn parse_port_declaration(
         &mut self,
         attributes: SyntaxList<AttributeInstanceSyntax>,
     ) -> SyntaxNode {
@@ -1347,7 +1424,25 @@ impl<'a> Parser<'a> {
     ) -> SyntaxNode {
         let type_ = self.base.expect(TokenKind::Identifier);
         let parameters = if self.base.peek_kind() == TokenKind::Hash {
-            Some(Box::new(self.parse_parameter_value_assignment()))
+            if self.base.peek_kind_at(1) == TokenKind::OpenParenthesis {
+                Some(Box::new(self.parse_parameter_value_assignment()))
+            } else {
+                let hash = self.base.consume();
+                let val = self.parse_delay_value();
+                let mut params = SeparatedSyntaxList::empty();
+                params.push_node(
+                    OrderedParamAssignmentSyntax {
+                        expr: Box::new(val),
+                    }
+                    .into(),
+                );
+                Some(Box::new(ParameterValueAssignmentSyntax {
+                    hash,
+                    open_paren: Token::empty(),
+                    parameters: params,
+                    close_paren: Token::empty(),
+                }))
+            }
         } else {
             None
         };
@@ -1361,6 +1456,27 @@ impl<'a> Parser<'a> {
             semi,
         }
         .into()
+    }
+
+    pub fn parse_checker_instantiation(
+        &mut self,
+        attributes: SyntaxList<AttributeInstanceSyntax>,
+    ) -> CheckerInstantiationSyntax {
+        let type_ = self.parse_name_with_options(NameOptions::IsType);
+        let parameters = if self.base.peek_kind() == TokenKind::Hash {
+            Some(Box::new(self.parse_parameter_value_assignment()))
+        } else {
+            None
+        };
+        let instances = self.parse_hierarchical_instances();
+        let semi = self.base.expect(TokenKind::Semicolon);
+        CheckerInstantiationSyntax {
+            attributes,
+            type_: Box::new(type_),
+            parameters,
+            instances,
+            semi,
+        }
     }
 
     fn parse_primitive_instantiation(
@@ -1529,7 +1645,10 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != end_kind {
             // Non-ANSI port declarations inside function/task body
-            if SyntaxFacts::is_port_direction(self.base.peek_kind()) {
+            if SyntaxFacts::is_port_direction(self.base.peek_kind())
+                || (self.base.peek_kind() == TokenKind::ConstKeyword
+                    && self.base.peek_kind_at(1) == TokenKind::RefKeyword)
+            {
                 items.push(self.parse_port_declaration(SyntaxList::empty()));
             } else {
                 let item = self.parse_block_items(|k| {
@@ -1539,6 +1658,8 @@ impl<'a> Parser<'a> {
                 if !self.base.is_at_end()
                     && self.base.peek_kind() != end_kind
                     && !SyntaxFacts::is_port_direction(self.base.peek_kind())
+                    && !(self.base.peek_kind() == TokenKind::ConstKeyword
+                        && self.base.peek_kind_at(1) == TokenKind::RefKeyword)
                 {
                     self.base.skip_token();
                 }
@@ -1606,7 +1727,7 @@ impl<'a> Parser<'a> {
             }
             .into()
         } else {
-            self.parse_name_with_options(NameOptions::IsType)
+            self.parse_name_with_options(NameOptions::None)
         };
 
         let port_list = if self.base.peek_kind() == TokenKind::OpenParenthesis {
@@ -1631,10 +1752,39 @@ impl<'a> Parser<'a> {
             return true;
         }
         if k == TokenKind::Identifier {
-            if let Some(after) = self.scan_qualified_name(0) {
-                let next = self.base.peek_kind_at(after);
-                return matches!(next, TokenKind::OpenParenthesis | TokenKind::Semicolon);
+            // Walk qualified name allowing trailing `::new` or `.method` (interface extern method)
+            let mut idx = 1usize;
+            loop {
+                if self.base.peek_kind_at(idx) == TokenKind::Hash
+                    && self.base.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis
+                {
+                    let Some(after) = self.scan_balanced_parens(idx + 1) else {
+                        return false;
+                    };
+                    idx = after;
+                }
+                if self.base.peek_kind_at(idx) == TokenKind::DoubleColon {
+                    idx += 1;
+                    let nk = self.base.peek_kind_at(idx);
+                    if nk == TokenKind::NewKeyword {
+                        let next = self.base.peek_kind_at(idx + 1);
+                        return matches!(next, TokenKind::OpenParenthesis | TokenKind::Semicolon);
+                    }
+                    if nk != TokenKind::Identifier {
+                        return false;
+                    }
+                    idx += 1;
+                } else if self.base.peek_kind_at(idx) == TokenKind::Dot
+                    && self.base.peek_kind_at(idx + 1) == TokenKind::Identifier
+                {
+                    idx += 2;
+                    break;
+                } else {
+                    break;
+                }
             }
+            let next = self.base.peek_kind_at(idx);
+            return matches!(next, TokenKind::OpenParenthesis | TokenKind::Semicolon);
         }
         false
     }
@@ -1656,8 +1806,35 @@ impl<'a> Parser<'a> {
                 };
                 let static_keyword = self.base.consume_if_or_empty(TokenKind::StaticKeyword);
                 let var_keyword = self.base.consume_if_or_empty(TokenKind::VarKeyword);
-                let data_type = Some(Box::new(self.parse_port_data_type()));
-                let declarator = self.parse_declarator();
+                let dt = self.parse_port_data_type();
+                let pk = self.base.peek_kind();
+                let declarator = if (dt.kind() != SyntaxKind::ImplicitType
+                    || !direction.is_empty()
+                    || !var_keyword.is_empty()
+                    || !const_keyword.is_empty())
+                    && matches!(
+                        pk,
+                        TokenKind::Comma
+                            | TokenKind::CloseParenthesis
+                            | TokenKind::Equals
+                            | TokenKind::OpenBracket
+                    )
+                {
+                    // IEEE 1800 §8.20 / §13.5 / §35.5.4: unnamed formal argument in prototype/DPI/modport
+                    let dimensions = self.parse_variable_dimensions();
+                    let initializer = if self.base.peek_kind() == TokenKind::Equals {
+                        Some(Box::new(self.parse_equals_value_clause()))
+                    } else {
+                        None
+                    };
+                    DeclaratorSyntax {
+                        name: Token::empty(),
+                        dimensions,
+                        initializer,
+                    }
+                } else {
+                    self.parse_declarator()
+                };
                 ports.push_node(
                     FunctionPortSyntax {
                         attributes,
@@ -1665,7 +1842,7 @@ impl<'a> Parser<'a> {
                         direction,
                         static_keyword,
                         var_keyword,
-                        data_type,
+                        data_type: Some(Box::new(dt)),
                         declarator: Box::new(declarator),
                     }
                     .into(),
@@ -1700,6 +1877,15 @@ impl<'a> Parser<'a> {
             let colon = self.base.consume();
             let keyword = self.base.consume();
             Some(Box::new(ClassSpecifierSyntax { colon, keyword }))
+        } else if matches!(
+            self.base.peek_kind(),
+            TokenKind::StaticKeyword | TokenKind::AutomaticKeyword
+        ) {
+            // IEEE 1800-2017 §8.3 optional class lifetime
+            Some(Box::new(ClassSpecifierSyntax {
+                colon: Token::empty(),
+                keyword: self.base.consume(),
+            }))
         } else {
             None
         };
@@ -1712,7 +1898,27 @@ impl<'a> Parser<'a> {
             None
         };
 
-        let extends_clause = if self.base.peek_kind() == TokenKind::ExtendsKeyword {
+        let mut extends_clause = None;
+        let mut implements_clause = None;
+        if virtual_or_interface.kind == TokenKind::InterfaceKeyword
+            && self.base.peek_kind() == TokenKind::ExtendsKeyword
+        {
+            // IEEE 1800 §8.26: interface class may extend multiple interface classes
+            let keyword = self.base.consume();
+            let mut bases = SeparatedSyntaxList::empty();
+            loop {
+                bases.push_node(self.parse_name_with_options(NameOptions::IsType));
+                if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                    bases.push_token(comma);
+                } else {
+                    break;
+                }
+            }
+            implements_clause = Some(Box::new(ImplementsClauseSyntax {
+                keyword,
+                interfaces: bases,
+            }));
+        } else if self.base.peek_kind() == TokenKind::ExtendsKeyword {
             let keyword = self.base.consume();
             let base_name = self.parse_name_with_options(NameOptions::IsType);
             let (arguments, defaulted_arg) = if self.base.peek_kind() == TokenKind::OpenParenthesis
@@ -1737,17 +1943,15 @@ impl<'a> Parser<'a> {
             } else {
                 (None, None)
             };
-            Some(Box::new(ExtendsClauseSyntax {
+            extends_clause = Some(Box::new(ExtendsClauseSyntax {
                 keyword,
                 base_name: Box::new(base_name),
                 arguments,
                 defaulted_arg,
-            }))
-        } else {
-            None
-        };
+            }));
+        }
 
-        let implements_clause = if self.base.peek_kind() == TokenKind::ImplementsKeyword {
+        if implements_clause.is_none() && self.base.peek_kind() == TokenKind::ImplementsKeyword {
             let keyword = self.base.consume();
             let mut interfaces = SeparatedSyntaxList::empty();
             loop {
@@ -1758,22 +1962,24 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            Some(Box::new(ImplementsClauseSyntax {
+            implements_clause = Some(Box::new(ImplementsClauseSyntax {
                 keyword,
                 interfaces,
-            }))
-        } else {
-            None
-        };
+            }));
+        }
 
         let semi = self.base.expect(TokenKind::Semicolon);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndClassKeyword {
+            let before = self.base.peek().location();
             if let Some(item) = self.parse_class_item() {
                 items.push(item);
             } else {
                 let loc = self.base.peek().location();
                 self.base.add_diag(DiagCode::ExpectedMember, loc);
+                self.base.skip_token();
+            }
+            if self.base.peek().location() == before {
                 self.base.skip_token();
             }
         }
@@ -1812,6 +2018,15 @@ impl<'a> Parser<'a> {
                 }
                 .into(),
             );
+        }
+
+        // Handle `virtual class` / `interface class` nested class declarations (IEEE 1800-2023 §8.26)
+        if matches!(
+            self.base.peek_kind(),
+            TokenKind::InterfaceKeyword | TokenKind::VirtualKeyword
+        ) && self.base.peek_kind_at(1) == TokenKind::ClassKeyword
+        {
+            return Some(self.parse_class_declaration(attributes));
         }
 
         let mut qualifiers = Vec::new();
@@ -1877,6 +2092,21 @@ impl<'a> Parser<'a> {
                 Some(self.parse_parameter_declaration_statement(attributes))
             }
             TokenKind::CoverGroupKeyword => Some(self.parse_covergroup_declaration(attributes)),
+            TokenKind::InterfaceKeyword => {
+                if self.base.peek_kind_at(1) == TokenKind::ClassKeyword {
+                    Some(self.parse_class_declaration(attributes))
+                } else {
+                    let decl = self.parse_data_declaration(SyntaxList::empty());
+                    Some(
+                        ClassPropertyDeclarationSyntax {
+                            attributes,
+                            qualifiers,
+                            declaration: Box::new(decl),
+                        }
+                        .into(),
+                    )
+                }
+            }
             TokenKind::ClassKeyword => Some(self.parse_class_declaration(attributes)),
             _ => {
                 let decl = self.parse_data_declaration(SyntaxList::empty());
@@ -2024,7 +2254,9 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let soft = self.base.consume_if_or_empty(TokenKind::SoftKeyword);
-                let expr = self.parse_expression();
+                let mut c_opts = ExprOptions::default();
+                c_opts.in_constraint = soft.is_empty();
+                let expr = self.parse_sub_expression(c_opts, 0);
                 // Implication constraint: `cond -> { ... }` (when `expr` wasn't already parsed with `->`, or if `->` precedes `{`)
                 if soft.is_empty() && self.base.peek_kind() == TokenKind::MinusArrow {
                     let arrow = self.base.consume();
@@ -2364,17 +2596,122 @@ impl<'a> Parser<'a> {
                 }
                 .into(),
             ))
+        } else if self.base.peek_kind() == TokenKind::DoubleAt {
+            // IEEE 1800 §19.3: `@@(begin foo or end bar)` block event expression
+            let atat = self.base.consume();
+            let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+            let parse_primary_block_ev = |p: &mut Self| -> SyntaxNode {
+                let keyword = if matches!(
+                    p.base.peek_kind(),
+                    TokenKind::BeginKeyword | TokenKind::EndKeyword
+                ) {
+                    p.base.consume()
+                } else {
+                    p.base.expect(TokenKind::BeginKeyword)
+                };
+                let name = p.parse_name();
+                PrimaryBlockEventExpressionSyntax {
+                    keyword,
+                    name: Box::new(name),
+                }
+                .into()
+            };
+            let mut be = parse_primary_block_ev(self);
+            while self.base.peek_kind() == TokenKind::OrKeyword {
+                let or_keyword = self.base.consume();
+                let right = parse_primary_block_ev(self);
+                be = BinaryBlockEventExpressionSyntax {
+                    left: Box::new(be),
+                    or_keyword,
+                    right: Box::new(right),
+                }
+                .into();
+            }
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            Some(Box::new(
+                BlockCoverageEventSyntax {
+                    atat,
+                    open_paren,
+                    expr: Box::new(be),
+                    close_paren,
+                }
+                .into(),
+            ))
         } else {
             None
         };
         let semi = self.base.expect(TokenKind::Semicolon);
         let mut members = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndGroupKeyword {
+            let before = self.base.peek().location();
             let m_attrs = self.parse_attributes();
+            if self.base.peek_kind() == TokenKind::Semicolon {
+                members.push(
+                    EmptyMemberSyntax {
+                        attributes: m_attrs,
+                        qualifiers: Vec::new(),
+                        semi: self.base.consume(),
+                    }
+                    .into(),
+                );
+                continue;
+            }
+            if matches!(
+                self.base.peek_kind(),
+                TokenKind::FunctionKeyword | TokenKind::TaskKeyword
+            ) {
+                members.push(self.parse_function_declaration(m_attrs));
+                continue;
+            }
+            if self.base.peek_kind() == TokenKind::TypedefKeyword {
+                members.push(self.parse_typedef_declaration(m_attrs));
+                continue;
+            }
+            // Check for typed coverpoint: `<data_type> <label>: coverpoint <expr>`
+            let mut has_cp_type = false;
+            if !matches!(
+                self.base.peek_kind(),
+                TokenKind::CoverPointKeyword | TokenKind::CrossKeyword
+            ) && !(self.base.peek_kind() == TokenKind::Identifier
+                && self.base.peek_kind_at(1) == TokenKind::Colon)
+            {
+                if SyntaxFacts::is_possible_data_type(self.base.peek_kind())
+                    && self.base.peek_kind() != TokenKind::Identifier
+                {
+                    has_cp_type = true;
+                } else if self.base.peek_kind() == TokenKind::Identifier
+                    && self.base.peek_kind_at(1) == TokenKind::Identifier
+                    && self.base.peek_kind_at(2) == TokenKind::Colon
+                {
+                    has_cp_type = true;
+                }
+            }
+            if has_cp_type {
+                let dt = self.parse_data_type(false);
+                let label = self.parse_named_label();
+                if self.base.peek_kind() == TokenKind::CoverPointKeyword {
+                    members.push(self.parse_coverpoint(m_attrs, Some(dt), label));
+                } else {
+                    let expr = self.parse_expression_or_assignment();
+                    let s = self.base.expect(TokenKind::Semicolon);
+                    members.push(
+                        CoverageOptionSyntax {
+                            attributes: m_attrs,
+                            expr: Box::new(expr),
+                            semi: s,
+                        }
+                        .into(),
+                    );
+                }
+                if self.base.peek().location() == before {
+                    self.base.skip_token();
+                }
+                continue;
+            }
             let label = self.parse_named_label();
             match self.base.peek_kind() {
                 TokenKind::CoverPointKeyword => {
-                    members.push(self.parse_coverpoint(m_attrs, label));
+                    members.push(self.parse_coverpoint(m_attrs, None, label));
                 }
                 TokenKind::CrossKeyword => {
                     members.push(self.parse_cover_cross(m_attrs, label));
@@ -2391,6 +2728,9 @@ impl<'a> Parser<'a> {
                         .into(),
                     );
                 }
+            }
+            if self.base.peek().location() == before {
+                self.base.skip_token();
             }
         }
         let endgroup = self.base.expect(TokenKind::EndGroupKeyword);
@@ -2413,6 +2753,7 @@ impl<'a> Parser<'a> {
     fn parse_coverpoint(
         &mut self,
         attributes: SyntaxList<AttributeInstanceSyntax>,
+        dt: Option<SyntaxNode>,
         label: Option<Box<NamedLabelSyntax>>,
     ) -> SyntaxNode {
         let coverpoint = self.base.expect(TokenKind::CoverPointKeyword);
@@ -2423,7 +2764,11 @@ impl<'a> Parser<'a> {
                 let ob = self.base.consume();
                 let mut ms = Vec::new();
                 while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseBrace {
-                    ms.push(self.parse_coverage_bins_or_option());
+                    let before = self.base.peek().location();
+                    ms.push(self.parse_coverage_bins_or_option(false));
+                    if self.base.peek().location() == before {
+                        self.base.skip_token();
+                    }
                 }
                 let cb = self.base.expect(TokenKind::CloseBrace);
                 (ob, SyntaxList::new(ms), cb, Token::empty())
@@ -2435,16 +2780,17 @@ impl<'a> Parser<'a> {
                     self.base.expect(TokenKind::Semicolon),
                 )
             };
+        let type_node = dt.unwrap_or_else(|| {
+            ImplicitTypeSyntax {
+                signing: Token::empty(),
+                dimensions: SyntaxList::empty(),
+                placeholder: Token::empty(),
+            }
+            .into()
+        });
         CoverpointSyntax {
             attributes,
-            type_: Box::new(
-                ImplicitTypeSyntax {
-                    signing: Token::empty(),
-                    dimensions: SyntaxList::empty(),
-                    placeholder: Token::empty(),
-                }
-                .into(),
-            ),
+            type_: Box::new(type_node),
             label,
             coverpoint,
             expr: Box::new(expr),
@@ -2478,7 +2824,11 @@ impl<'a> Parser<'a> {
                 let ob = self.base.consume();
                 let mut ms = Vec::new();
                 while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseBrace {
-                    ms.push(self.parse_coverage_bins_or_option());
+                    let before = self.base.peek().location();
+                    ms.push(self.parse_coverage_bins_or_option(true));
+                    if self.base.peek().location() == before {
+                        self.base.skip_token();
+                    }
                 }
                 let cb = self.base.expect(TokenKind::CloseBrace);
                 (ob, SyntaxList::new(ms), cb, Token::empty())
@@ -2521,8 +2871,204 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_coverage_bins_or_option(&mut self) -> SyntaxNode {
+    fn parse_trans_list(&mut self) -> SyntaxNode {
+        let is_trans_repeat_start = |p: &mut Self| {
+            p.base.peek_kind() == TokenKind::OpenBracket
+                && matches!(
+                    p.base.peek_kind_at(1),
+                    TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
+                )
+        };
+        let mut sets = SeparatedSyntaxList::empty();
+        while self.base.peek_kind() == TokenKind::OpenParenthesis {
+            let open_paren = self.base.consume();
+            let mut ranges = SeparatedSyntaxList::empty();
+            while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseParenthesis {
+                let mut items = SeparatedSyntaxList::empty();
+                while !self.base.is_at_end()
+                    && !matches!(
+                        self.base.peek_kind(),
+                        TokenKind::CloseParenthesis | TokenKind::EqualsArrow
+                    )
+                    && !is_trans_repeat_start(self)
+                {
+                    items.push_node(self.parse_value_range_element());
+                    if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                        items.push_token(comma);
+                    } else {
+                        break;
+                    }
+                }
+                let repeat = if is_trans_repeat_start(self) {
+                    let open_bracket = self.base.consume();
+                    let specifier = self.base.consume();
+                    let selector = if self.base.peek_kind() == TokenKind::CloseBracket {
+                        None
+                    } else {
+                        Some(Box::new(self.parse_selector()))
+                    };
+                    let close_bracket = self.base.expect(TokenKind::CloseBracket);
+                    Some(Box::new(TransRepeatRangeSyntax {
+                        open_bracket,
+                        specifier,
+                        selector,
+                        close_bracket,
+                    }))
+                } else {
+                    None
+                };
+                ranges.push_node(TransRangeSyntax { items, repeat });
+                if let Some(arr) = self.base.consume_if(TokenKind::EqualsArrow) {
+                    ranges.push_token(arr);
+                } else {
+                    break;
+                }
+            }
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            sets.push_node(TransSetSyntax {
+                open_paren,
+                ranges,
+                close_paren,
+            });
+            if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                sets.push_token(comma);
+            } else {
+                break;
+            }
+        }
+        TransListCoverageBinInitializerSyntax { sets }.into()
+    }
+
+    fn parse_bins_select_expr(&mut self) -> SyntaxNode {
+        let mut left = self.parse_bins_select_primary();
+        while matches!(self.base.peek_kind(), TokenKind::DoubleAnd | TokenKind::DoubleOr) {
+            let op = self.base.consume();
+            let right = self.parse_bins_select_primary();
+            left = BinaryBinsSelectExprSyntax {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            }
+            .into();
+        }
+        left
+    }
+
+    fn parse_bins_select_condition(&mut self) -> BinsSelectConditionExprSyntax {
+        let binsof = self.base.consume();
+        let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+        let name = self.parse_name();
+        let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+        let intersects = if self.base.peek_kind() == TokenKind::IntersectKeyword {
+            let intersect = self.base.consume();
+            let ranges = self.parse_range_list();
+            Some(Box::new(IntersectClauseSyntax {
+                intersect,
+                ranges: Box::new(ranges),
+            }))
+        } else {
+            None
+        };
+        BinsSelectConditionExprSyntax {
+            binsof,
+            open_paren,
+            name: Box::new(name),
+            close_paren,
+            intersects,
+        }
+    }
+
+    fn parse_bins_select_primary(&mut self) -> SyntaxNode {
+        let mut expr: SyntaxNode = if self.base.peek_kind() == TokenKind::Exclamation
+            && self.base.peek_kind_at(1) == TokenKind::BinsOfKeyword
+        {
+            let op = self.base.consume();
+            let cond = self.parse_bins_select_condition();
+            UnaryBinsSelectExprSyntax {
+                op,
+                expr: Box::new(cond),
+            }
+            .into()
+        } else if self.base.peek_kind() == TokenKind::Exclamation
+            && self.base.peek_kind_at(1) == TokenKind::OpenParenthesis
+        {
+            let bang = self.base.consume();
+            let open_paren = self.base.consume();
+            let inner = self.parse_bins_select_expr();
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            let paren: SyntaxNode = ParenthesizedBinsSelectExprSyntax {
+                open_paren,
+                expr: Box::new(inner),
+                close_paren,
+            }
+            .into();
+            PrefixUnaryExpressionSyntax {
+                kind: SyntaxKind::UnaryLogicalNotExpression,
+                operator_token: bang,
+                attributes: SyntaxList::empty(),
+                operand: Box::new(paren),
+            }
+            .into()
+        } else if self.base.peek_kind() == TokenKind::BinsOfKeyword {
+            self.parse_bins_select_condition().into()
+        } else if self.base.peek_kind() == TokenKind::OpenParenthesis {
+            let open_paren = self.base.consume();
+            let inner = self.parse_bins_select_expr();
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            ParenthesizedBinsSelectExprSyntax {
+                open_paren,
+                expr: Box::new(inner),
+                close_paren,
+            }
+            .into()
+        } else {
+            let e = self.parse_sub_expression(ExprOptions::default(), 4);
+            let matches_clause = self.parse_matches_clause();
+            SimpleBinsSelectExprSyntax {
+                expr: Box::new(e),
+                matches_clause,
+            }
+            .into()
+        };
+        if self.base.peek_kind() == TokenKind::WithKeyword {
+            let with = self.base.consume();
+            let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+            let filter = self.parse_expression();
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            let matches_clause = self.parse_matches_clause();
+            expr = BinSelectWithFilterExprSyntax {
+                expr: Box::new(expr),
+                with,
+                open_paren,
+                filter: Box::new(filter),
+                close_paren,
+                matches_clause,
+            }
+            .into();
+        }
+        expr
+    }
+
+    fn parse_coverage_bins_or_option(&mut self, in_cross: bool) -> SyntaxNode {
         let attributes = self.parse_attributes();
+        if self.base.peek_kind() == TokenKind::Semicolon {
+            return EmptyMemberSyntax {
+                attributes,
+                qualifiers: Vec::new(),
+                semi: self.base.consume(),
+            }
+            .into();
+        }
+        if matches!(
+            self.base.peek_kind(),
+            TokenKind::FunctionKeyword | TokenKind::TaskKeyword
+        ) {
+            return self.parse_function_declaration(attributes);
+        }
+        if self.base.peek_kind() == TokenKind::TypedefKeyword {
+            return self.parse_typedef_declaration(attributes);
+        }
+
         let wildcard = self.base.consume_if_or_empty(TokenKind::WildcardKeyword);
         if matches!(
             self.base.peek_kind(),
@@ -2547,6 +3093,25 @@ impl<'a> Parser<'a> {
                 None
             };
             let equals = self.base.expect(TokenKind::Equals);
+            if in_cross
+                && wildcard.is_empty()
+                && size.is_none()
+                && self.base.peek_kind() != TokenKind::DefaultKeyword
+            {
+                let expr = self.parse_bins_select_expr();
+                let iff = self.parse_coverage_iff_clause();
+                let semi = self.base.expect(TokenKind::Semicolon);
+                return BinsSelectionSyntax {
+                    attributes,
+                    keyword,
+                    name,
+                    equals,
+                    expr: Box::new(expr),
+                    iff,
+                    semi,
+                }
+                .into();
+            }
             let initializer: SyntaxNode = if self.base.peek_kind() == TokenKind::DefaultKeyword {
                 let default_keyword = self.base.consume();
                 let sequence_keyword = self.base.consume_if_or_empty(TokenKind::SequenceKeyword);
@@ -2574,6 +3139,26 @@ impl<'a> Parser<'a> {
                 RangeCoverageBinInitializerSyntax {
                     ranges: Box::new(ranges),
                     with_clause,
+                }
+                .into()
+            } else if self.base.peek_kind() == TokenKind::OpenParenthesis {
+                self.parse_trans_list()
+            } else if self.base.peek_kind() == TokenKind::Identifier
+                && self.base.peek_kind_at(1) == TokenKind::WithKeyword
+            {
+                let id = self.base.consume();
+                let with = self.base.consume();
+                let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+                let expr = self.parse_expression();
+                let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                IdWithExprCoverageBinInitializerSyntax {
+                    id,
+                    with_clause: Box::new(WithClauseSyntax {
+                        with,
+                        open_paren,
+                        expr: Box::new(expr),
+                        close_paren,
+                    }),
                 }
                 .into()
             } else {
@@ -2921,7 +3506,7 @@ impl<'a> Parser<'a> {
         let mut assignments = SeparatedSyntaxList::empty();
         loop {
             let name = self.parse_name();
-            let setter = self.parse_equals_value_clause();
+            let setter = self.parse_equals_value_clause_ex(true);
             assignments.push_node(DefParamAssignmentSyntax {
                 name: Box::new(name),
                 setter: Box::new(setter),
@@ -2957,15 +3542,35 @@ impl<'a> Parser<'a> {
         loop {
             let name = self.base.expect(TokenKind::Identifier);
             let equals = self.base.expect(TokenKind::Equals);
-            let value1 = self.parse_min_typ_max_expression();
+            let (open_paren, value1, comma_val, value2, close_paren) =
+                if self.base.peek_kind() == TokenKind::OpenParenthesis {
+                    // `(reject, error)` PATHPULSE$ tuple vs parenthesized expression
+                    let op = self.base.consume();
+                    let v1 = self.parse_min_typ_max_expression();
+                    let (cv, v2) = if let Some(c) = self.base.consume_if(TokenKind::Comma) {
+                        (c, Some(Box::new(self.parse_min_typ_max_expression())))
+                    } else {
+                        (Token::empty(), None)
+                    };
+                    let cp = self.base.expect(TokenKind::CloseParenthesis);
+                    (op, v1, cv, v2, cp)
+                } else {
+                    (
+                        Token::empty(),
+                        self.parse_min_typ_max_expression(),
+                        Token::empty(),
+                        None,
+                        Token::empty(),
+                    )
+                };
             declarators.push_node(SpecparamDeclaratorSyntax {
                 name,
                 equals,
-                open_paren: Token::empty(),
+                open_paren,
                 value1: Box::new(value1),
-                comma: Token::empty(),
-                value2: None,
-                close_paren: Token::empty(),
+                comma: comma_val,
+                value2,
+                close_paren,
             });
             if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
                 declarators.push_token(comma);
@@ -3006,7 +3611,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let instantiation = self.parse_hierarchy_instantiation(SyntaxList::empty());
+        let instantiation = if self.is_scoped_checker_instantiation(0) {
+            self.parse_checker_instantiation(SyntaxList::empty()).into()
+        } else {
+            self.parse_hierarchy_instantiation(SyntaxList::empty())
+        };
         BindDirectiveSyntax {
             attributes,
             bind,
@@ -3024,9 +3633,65 @@ impl<'a> Parser<'a> {
         let specify = self.base.expect(TokenKind::SpecifyKeyword);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndSpecifyKeyword {
+            let before = self.base.peek().location();
             match self.base.peek_kind() {
                 TokenKind::SpecParamKeyword => {
                     items.push(self.parse_specparam_declaration(SyntaxList::empty()));
+                }
+                TokenKind::PulseStyleOnEventKeyword
+                | TokenKind::PulseStyleOnDetectKeyword
+                | TokenKind::ShowCancelledKeyword
+                | TokenKind::NoShowCancelledKeyword => {
+                    let keyword = self.base.consume();
+                    let mut inputs = SeparatedSyntaxList::empty();
+                    while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::Semicolon {
+                        inputs.push_node(self.parse_name());
+                        if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                            inputs.push_token(comma);
+                        } else {
+                            break;
+                        }
+                    }
+                    let semi = self.base.expect(TokenKind::Semicolon);
+                    items.push(
+                        PulseStyleDeclarationSyntax {
+                            attributes: SyntaxList::empty(),
+                            keyword,
+                            inputs,
+                            semi,
+                        }
+                        .into(),
+                    );
+                }
+                TokenKind::IfKeyword => {
+                    let keyword = self.base.consume();
+                    let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+                    let predicate = self.parse_expression();
+                    let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+                    let path = self.parse_path_declaration();
+                    items.push(
+                        ConditionalPathDeclarationSyntax {
+                            attributes: SyntaxList::empty(),
+                            keyword,
+                            open_paren,
+                            predicate: Box::new(predicate),
+                            close_paren,
+                            path: Box::new(path),
+                        }
+                        .into(),
+                    );
+                }
+                TokenKind::IfNoneKeyword => {
+                    let keyword = self.base.consume();
+                    let path = self.parse_path_declaration();
+                    items.push(
+                        IfNonePathDeclarationSyntax {
+                            attributes: SyntaxList::empty(),
+                            keyword,
+                            path: Box::new(path),
+                        }
+                        .into(),
+                    );
                 }
                 TokenKind::SystemIdentifier => {
                     let name = self.base.consume();
@@ -3045,14 +3710,52 @@ impl<'a> Parser<'a> {
                             args.push_token(self.base.consume());
                             continue;
                         }
+                        let ak = self.base.peek_kind();
                         if matches!(
-                            self.base.peek_kind(),
+                            ak,
                             TokenKind::PosEdgeKeyword
                                 | TokenKind::NegEdgeKeyword
                                 | TokenKind::EdgeKeyword
                         ) {
                             let edge = self.base.consume();
-                            let terminal = self.parse_expression();
+                            let control_specifier = if ak == TokenKind::EdgeKeyword
+                                && self.base.peek_kind() == TokenKind::OpenBracket
+                            {
+                                let open_bracket = self.base.consume();
+                                let mut descriptors = SeparatedSyntaxList::empty();
+                                while !self.base.is_at_end()
+                                    && self.base.peek_kind() != TokenKind::CloseBracket
+                                {
+                                    let t1 = self.base.consume();
+                                    let t2 = if !self.base.is_at_end()
+                                        && !matches!(
+                                            self.base.peek_kind(),
+                                            TokenKind::Comma | TokenKind::CloseBracket
+                                        )
+                                    {
+                                        self.base.consume()
+                                    } else {
+                                        Token::empty()
+                                    };
+                                    descriptors.push_node(EdgeDescriptorSyntax { t1, t2 });
+                                    if let Some(c) = self.base.consume_if(TokenKind::Comma) {
+                                        descriptors.push_token(c);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                let close_bracket = self.base.expect(TokenKind::CloseBracket);
+                                Some(Box::new(EdgeControlSpecifierSyntax {
+                                    open_bracket,
+                                    descriptors,
+                                    close_bracket,
+                                }))
+                            } else {
+                                None
+                            };
+                            let mut t_opts = ExprOptions::default();
+                            t_opts.disallow_triple_and = true;
+                            let terminal = self.parse_sub_expression(t_opts, 0);
                             let condition = if self.base.peek_kind() == TokenKind::TripleAnd {
                                 let ta = self.base.consume();
                                 let ce = self.parse_expression();
@@ -3066,20 +3769,41 @@ impl<'a> Parser<'a> {
                             args.push_node(
                                 TimingCheckEventArgSyntax {
                                     edge,
-                                    control_specifier: None,
+                                    control_specifier,
                                     terminal: Box::new(terminal),
                                     condition,
                                 }
                                 .into(),
                             );
                         } else {
-                            let expr = self.parse_expression();
-                            args.push_node(
-                                ExpressionTimingCheckArgSyntax {
-                                    expr: Box::new(expr),
-                                }
-                                .into(),
-                            );
+                            let mut t_opts = ExprOptions::default();
+                            t_opts.allow_min_typ_max = true;
+                            t_opts.disallow_triple_and = true;
+                            let expr = self.parse_sub_expression(t_opts, 0);
+                            if self.base.peek_kind() == TokenKind::TripleAnd {
+                                let ta = self.base.consume();
+                                let ce = self.parse_expression();
+                                let cond = Some(Box::new(TimingCheckEventConditionSyntax {
+                                    triple_and: ta,
+                                    expr: Box::new(ce),
+                                }));
+                                args.push_node(
+                                    TimingCheckEventArgSyntax {
+                                        edge: Token::empty(),
+                                        control_specifier: None,
+                                        terminal: Box::new(expr),
+                                        condition: cond,
+                                    }
+                                    .into(),
+                                );
+                            } else {
+                                args.push_node(
+                                    ExpressionTimingCheckArgSyntax {
+                                        expr: Box::new(expr),
+                                    }
+                                    .into(),
+                                );
+                            }
                         }
                         if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
                             args.push_token(comma);
@@ -3107,6 +3831,9 @@ impl<'a> Parser<'a> {
                 _ => {
                     self.base.skip_token();
                 }
+            }
+            if self.base.peek().location() == before {
+                self.base.skip_token();
             }
         }
         let endspecify = self.base.expect(TokenKind::EndSpecifyKeyword);
@@ -3144,15 +3871,65 @@ impl<'a> Parser<'a> {
             TokenKind::EqualsArrow | TokenKind::StarArrow => self.base.consume(),
             _ => self.base.expect(TokenKind::EqualsArrow),
         };
-        let mut outputs = SeparatedSyntaxList::empty();
-        loop {
-            outputs.push_node(self.parse_name());
-            if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
-                outputs.push_token(comma);
-            } else {
-                break;
+        let suffix: SyntaxNode = if self.base.peek_kind() == TokenKind::OpenParenthesis {
+            // IEEE 1800 §30.4.3 edge-sensitive path suffix: `(output_list [+|-] : data_source_expr)`
+            let sop = self.base.consume();
+            let mut outputs = SeparatedSyntaxList::empty();
+            while !self.base.is_at_end()
+                && !matches!(
+                    self.base.peek_kind(),
+                    TokenKind::CloseParenthesis
+                        | TokenKind::Colon
+                        | TokenKind::PlusColon
+                        | TokenKind::MinusColon
+                        | TokenKind::Plus
+                        | TokenKind::Minus
+                )
+            {
+                outputs.push_node(self.parse_name());
+                if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                    outputs.push_token(comma);
+                } else {
+                    break;
+                }
             }
-        }
+            let (s_pol, s_col) = if matches!(
+                self.base.peek_kind(),
+                TokenKind::PlusColon | TokenKind::MinusColon
+            ) {
+                (Token::empty(), self.base.consume())
+            } else {
+                let pol = if matches!(self.base.peek_kind(), TokenKind::Plus | TokenKind::Minus) {
+                    self.base.consume()
+                } else {
+                    Token::empty()
+                };
+                let col = self.base.expect(TokenKind::Colon);
+                (pol, col)
+            };
+            let data_expr = self.parse_expression();
+            let scp = self.base.expect(TokenKind::CloseParenthesis);
+            EdgeSensitivePathSuffixSyntax {
+                open_paren: sop,
+                outputs,
+                polarity_operator: s_pol,
+                colon: s_col,
+                expr: Box::new(data_expr),
+                close_paren: scp,
+            }
+            .into()
+        } else {
+            let mut outputs = SeparatedSyntaxList::empty();
+            loop {
+                outputs.push_node(self.parse_name());
+                if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                    outputs.push_token(comma);
+                } else {
+                    break;
+                }
+            }
+            SimplePathSuffixSyntax { outputs }.into()
+        };
         let close_paren = self.base.expect(TokenKind::CloseParenthesis);
         let desc = PathDescriptionSyntax {
             open_paren,
@@ -3160,7 +3937,7 @@ impl<'a> Parser<'a> {
             inputs,
             polarity_operator,
             path_operator,
-            suffix: Box::new(SimplePathSuffixSyntax { outputs }.into()),
+            suffix: Box::new(suffix),
             close_paren,
         };
         let equals = self.base.expect(TokenKind::Equals);
@@ -3179,7 +3956,14 @@ impl<'a> Parser<'a> {
             (op, ds, cp)
         } else {
             let mut ds = SeparatedSyntaxList::empty();
-            ds.push_node(self.parse_min_typ_max_expression());
+            loop {
+                ds.push_node(self.parse_min_typ_max_expression());
+                if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                    ds.push_token(comma);
+                } else {
+                    break;
+                }
+            }
             (Token::empty(), ds, Token::empty())
         };
         let semi = self.base.expect(TokenKind::Semicolon);
@@ -3194,13 +3978,117 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_udp_declaration(
-        &mut self,
-        attributes: SyntaxList<AttributeInstanceSyntax>,
-    ) -> SyntaxNode {
-        let primitive = self.base.expect(TokenKind::PrimitiveKeyword);
-        let name = self.base.expect(TokenKind::Identifier);
+    fn parse_udp_port_list(&mut self) -> SyntaxNode {
         let open_paren = self.base.expect(TokenKind::OpenParenthesis);
+        if self.base.peek_kind() == TokenKind::Dot
+            && self.base.peek_kind_at(1) == TokenKind::Star
+            && self.base.peek_kind_at(2) == TokenKind::CloseParenthesis
+        {
+            let dot = self.base.consume();
+            let star = self.base.consume();
+            let close_paren = self.base.consume();
+            let semi = self.base.expect(TokenKind::Semicolon);
+            return WildcardUdpPortListSyntax {
+                open_paren,
+                dot,
+                star,
+                close_paren,
+                semi,
+            }
+            .into();
+        }
+
+        // Detect ANSI UDP port list: optional `(* ... *)` attributes followed by `output`/`input`/`reg`
+        let mut idx = 0usize;
+        while self.base.peek_kind_at(idx) == TokenKind::OpenParenthesis
+            && self.base.peek_kind_at(idx + 1) == TokenKind::Star
+        {
+            let Some(after) = self.scan_balanced_parens(idx) else {
+                break;
+            };
+            idx = after;
+        }
+        let first_k = self.base.peek_kind_at(idx);
+        if matches!(
+            first_k,
+            TokenKind::OutputKeyword | TokenKind::InputKeyword | TokenKind::RegKeyword
+        ) {
+            let mut ports = SeparatedSyntaxList::empty();
+            while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseParenthesis {
+                let pattrs = self.parse_attributes();
+                let pk = self.base.peek_kind();
+                if matches!(pk, TokenKind::OutputKeyword | TokenKind::RegKeyword) {
+                    let keyword = self.base.consume();
+                    let reg = if keyword.kind == TokenKind::OutputKeyword {
+                        self.base.consume_if_or_empty(TokenKind::RegKeyword)
+                    } else {
+                        Token::empty()
+                    };
+                    let pname = self.base.expect(TokenKind::Identifier);
+                    let initializer = if self.base.peek_kind() == TokenKind::Equals {
+                        Some(Box::new(self.parse_equals_value_clause()))
+                    } else {
+                        None
+                    };
+                    ports.push_node(
+                        UdpOutputPortDeclSyntax {
+                            attributes: pattrs,
+                            keyword,
+                            reg,
+                            name: pname,
+                            initializer,
+                        }
+                        .into(),
+                    );
+                } else {
+                    let keyword = self.base.expect(TokenKind::InputKeyword);
+                    let mut names = SeparatedSyntaxList::empty();
+                    loop {
+                        let id = self.base.expect(TokenKind::Identifier);
+                        names.push_node(IdentifierNameSyntax { identifier: id });
+                        if self.base.peek_kind() == TokenKind::Comma {
+                            let nk = self.base.peek_kind_at(1);
+                            if matches!(
+                                nk,
+                                TokenKind::InputKeyword
+                                    | TokenKind::OutputKeyword
+                                    | TokenKind::RegKeyword
+                            ) || (nk == TokenKind::OpenParenthesis
+                                && self.base.peek_kind_at(2) == TokenKind::Star)
+                            {
+                                break;
+                            }
+                            names.push_token(self.base.consume());
+                        } else {
+                            break;
+                        }
+                    }
+                    ports.push_node(
+                        UdpInputPortDeclSyntax {
+                            attributes: pattrs,
+                            keyword,
+                            names,
+                        }
+                        .into(),
+                    );
+                }
+                if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
+                    ports.push_token(comma);
+                } else {
+                    break;
+                }
+            }
+            let close_paren = self.base.expect(TokenKind::CloseParenthesis);
+            let semi = self.base.expect(TokenKind::Semicolon);
+            return AnsiUdpPortListSyntax {
+                open_paren,
+                ports,
+                close_paren,
+                semi,
+            }
+            .into();
+        }
+
         let mut ports = SeparatedSyntaxList::empty();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseParenthesis {
             let id = self.base.expect(TokenKind::Identifier);
@@ -3213,22 +4101,49 @@ impl<'a> Parser<'a> {
         }
         let close_paren = self.base.expect(TokenKind::CloseParenthesis);
         let semi = self.base.expect(TokenKind::Semicolon);
-        let port_list: SyntaxNode = NonAnsiUdpPortListSyntax {
+        NonAnsiUdpPortListSyntax {
             open_paren,
             ports,
             close_paren,
             semi,
         }
-        .into();
+        .into()
+    }
+
+    fn parse_udp_declaration(
+        &mut self,
+        attributes: SyntaxList<AttributeInstanceSyntax>,
+    ) -> SyntaxNode {
+        let primitive = self.base.expect(TokenKind::PrimitiveKeyword);
+        let name = self.base.expect(TokenKind::Identifier);
+        let port_list = self.parse_udp_port_list();
 
         let mut port_decls = SeparatedSyntaxList::empty();
-        while matches!(
-            self.base.peek_kind(),
-            TokenKind::OutputKeyword | TokenKind::InputKeyword | TokenKind::RegKeyword
-        ) {
+        while !self.base.is_at_end() {
+            let mut idx = 0usize;
+            while self.base.peek_kind_at(idx) == TokenKind::OpenParenthesis
+                && self.base.peek_kind_at(idx + 1) == TokenKind::Star
+            {
+                let Some(after) = self.scan_balanced_parens(idx) else {
+                    break;
+                };
+                idx = after;
+            }
+            let pk = self.base.peek_kind_at(idx);
+            if !matches!(
+                pk,
+                TokenKind::OutputKeyword | TokenKind::InputKeyword | TokenKind::RegKeyword
+            ) {
+                break;
+            }
+            let pattrs = self.parse_attributes();
             let kw = self.base.consume();
             if kw.kind == TokenKind::OutputKeyword || kw.kind == TokenKind::RegKeyword {
-                let reg = self.base.consume_if_or_empty(TokenKind::RegKeyword);
+                let reg = if kw.kind == TokenKind::OutputKeyword {
+                    self.base.consume_if_or_empty(TokenKind::RegKeyword)
+                } else {
+                    Token::empty()
+                };
                 let pname = self.base.expect(TokenKind::Identifier);
                 let initializer = if self.base.peek_kind() == TokenKind::Equals {
                     Some(Box::new(self.parse_equals_value_clause()))
@@ -3238,7 +4153,7 @@ impl<'a> Parser<'a> {
                 let s = self.base.expect(TokenKind::Semicolon);
                 port_decls.push_node(
                     UdpOutputPortDeclSyntax {
-                        attributes: SyntaxList::empty(),
+                        attributes: pattrs,
                         keyword: kw,
                         reg,
                         name: pname,
@@ -3261,7 +4176,7 @@ impl<'a> Parser<'a> {
                 let s = self.base.expect(TokenKind::Semicolon);
                 port_decls.push_node(
                     UdpInputPortDeclSyntax {
-                        attributes: SyntaxList::empty(),
+                        attributes: pattrs,
                         keyword: kw,
                         names,
                     }
@@ -3545,6 +4460,20 @@ impl<'a> Parser<'a> {
                     extern_keyword,
                     actual_attributes,
                     header: Box::new(header),
+                }
+                .into()
+            }
+            TokenKind::PrimitiveKeyword => {
+                let primitive = self.base.consume();
+                let name = self.base.expect(TokenKind::Identifier);
+                let port_list = self.parse_udp_port_list();
+                ExternUdpDeclSyntax {
+                    attributes,
+                    extern_keyword,
+                    actual_attributes,
+                    primitive,
+                    name,
+                    port_list: Box::new(port_list),
                 }
                 .into()
             }

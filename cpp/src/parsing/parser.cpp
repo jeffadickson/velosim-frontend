@@ -52,16 +52,18 @@ SyntaxList<AttributeInstanceSyntax> Parser::parse_attributes() {
     return make_list(list);
 }
 
-EqualsValueClauseSyntax* Parser::parse_equals_value_clause() {
+EqualsValueClauseSyntax* Parser::parse_equals_value_clause(bool allow_min_typ_max) {
     Token eq = base_.expect(TokenKind::Equals);
-    auto* expr = parse_expression();
+    auto* expr = allow_min_typ_max ? parse_min_typ_max_expression() : parse_expression();
     return make<EqualsValueClauseSyntax>(eq, expr);
 }
 
 NamedBlockClauseSyntax* Parser::parse_named_block_clause() {
     if (base_.peek_kind() != TokenKind::Colon) return nullptr;
     Token colon = base_.consume();
-    Token name = base_.expect(TokenKind::Identifier);
+    Token name = base_.peek_kind() == TokenKind::NewKeyword
+        ? base_.consume()
+        : base_.expect(TokenKind::Identifier);
     return make<NamedBlockClauseSyntax>(colon, name);
 }
 
@@ -73,15 +75,15 @@ NamedLabelSyntax* Parser::parse_named_label() {
     return make<NamedLabelSyntax>(name, colon);
 }
 
-DeclaratorSyntax* Parser::parse_declarator() {
+DeclaratorSyntax* Parser::parse_declarator(bool allow_min_typ_max) {
     Token name = base_.expect(TokenKind::Identifier);
     auto dims = parse_variable_dimensions();
-    EqualsValueClauseSyntax* init = base_.peek_kind() == TokenKind::Equals ? parse_equals_value_clause() : nullptr;
+    EqualsValueClauseSyntax* init = base_.peek_kind() == TokenKind::Equals ? parse_equals_value_clause(allow_min_typ_max) : nullptr;
     return make<DeclaratorSyntax>(name, dims, init);
 }
 
-SeparatedSyntaxList<DeclaratorSyntax> Parser::parse_declarators() {
-    auto* first = parse_declarator();
+SeparatedSyntaxList<DeclaratorSyntax> Parser::parse_declarators(bool allow_min_typ_max) {
+    auto* first = parse_declarator(allow_min_typ_max);
     if (base_.peek_kind() != TokenKind::Comma)
         return make_single_sep_list(first);
     std::vector<SyntaxElement<DeclaratorSyntax>> list;
@@ -89,7 +91,7 @@ SeparatedSyntaxList<DeclaratorSyntax> Parser::parse_declarators() {
     list.emplace_back(first);
     while (auto comma = base_.consume_if(TokenKind::Comma)) {
         list.emplace_back(*comma);
-        list.emplace_back(parse_declarator());
+        list.emplace_back(parse_declarator(allow_min_typ_max));
     }
     return make_sep_list(list);
 }
@@ -212,6 +214,8 @@ NameSyntax* Parser::parse_name_primary(NameOptions opts) {
             auto k1 = base_.peek_kind_at(1);
             if (k1 == TokenKind::Star || k1 == TokenKind::MinusArrow || k1 == TokenKind::Equals)
                 return false;
+            if (k1 == TokenKind::Plus && base_.peek_kind_at(2) == TokenKind::CloseBracket)
+                return false;
             if (opts == NameOptions::Foreach && is_final_foreach_bracket())
                 return false;
             return true;
@@ -296,6 +300,16 @@ bool Parser::is_explicit_data_type_arg() {
         k == TokenKind::EnumKeyword || k == TokenKind::VirtualKeyword) {
         return base_.peek_kind_at(1) != TokenKind::Apostrophe;
     }
+    if (k == TokenKind::Identifier || k == TokenKind::UnitSystemName || k == TokenKind::LocalKeyword) {
+        if (auto after = scan_qualified_name(0)) {
+            if (*after > 0 && base_.peek_kind_at(*after - 1) == TokenKind::CloseParenthesis) {
+                auto next = base_.peek_kind_at(*after);
+                if (next == TokenKind::Comma || next == TokenKind::CloseParenthesis ||
+                    next == TokenKind::OpenBracket)
+                    return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -339,20 +353,29 @@ DataTypeSyntax* Parser::parse_data_type(bool allow_implicit) {
         case TokenKind::UnitSystemName:
         case TokenKind::LocalKeyword: {
             NameSyntax* name = parse_name(NameOptions::IsType);
-            if (name->kind == SyntaxKind::IdentifierName &&
-                base_.peek_kind() == TokenKind::OpenBracket &&
-                base_.peek_kind_at(1) != TokenKind::Star &&
-                base_.peek_kind_at(1) != TokenKind::MinusArrow &&
-                base_.peek_kind_at(1) != TokenKind::Equals) {
-                std::vector<ElementSelectSyntax*> sels;
-                while (base_.peek_kind() == TokenKind::OpenBracket &&
-                       base_.peek_kind_at(1) != TokenKind::Star &&
-                       base_.peek_kind_at(1) != TokenKind::MinusArrow &&
-                       base_.peek_kind_at(1) != TokenKind::Equals) {
-                    sels.push_back(parse_element_select());
+            auto can_consume_packed_dim = [&]() {
+                if (base_.peek_kind() != TokenKind::OpenBracket) return false;
+                auto k1 = base_.peek_kind_at(1);
+                return k1 != TokenKind::Star && k1 != TokenKind::MinusArrow && k1 != TokenKind::Equals;
+            };
+            if (can_consume_packed_dim()) {
+                if (name->kind == SyntaxKind::IdentifierName) {
+                    std::vector<ElementSelectSyntax*> sels;
+                    while (can_consume_packed_dim())
+                        sels.push_back(parse_element_select());
+                    auto* id = static_cast<IdentifierNameSyntax*>(name);
+                    name = make<IdentifierSelectNameSyntax>(id->identifier, make_list(sels));
+                } else if (name->kind == SyntaxKind::ScopedName) {
+                    auto* sn = static_cast<ScopedNameSyntax*>(name);
+                    if (sn->right && sn->right->kind == SyntaxKind::IdentifierName) {
+                        std::vector<ElementSelectSyntax*> sels;
+                        while (can_consume_packed_dim())
+                            sels.push_back(parse_element_select());
+                        auto* id = static_cast<IdentifierNameSyntax*>(sn->right);
+                        auto* sel_right = make<IdentifierSelectNameSyntax>(id->identifier, make_list(sels));
+                        name = make<ScopedNameSyntax>(sn->left, sn->separator, sel_right);
+                    }
                 }
-                auto* id = static_cast<IdentifierNameSyntax*>(name);
-                name = make<IdentifierSelectNameSyntax>(id->identifier, make_list(sels));
             }
             return make<NamedTypeSyntax>(name);
         }
@@ -575,14 +598,47 @@ bool Parser::is_hierarchy_instantiation(size_t start_idx) {
     if (base_.peek_kind_at(idx) != TokenKind::Identifier) return false;
     idx++;
 
-    if (base_.peek_kind_at(idx) == TokenKind::Hash &&
-        base_.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis) {
-        auto after = scan_balanced_parens(idx + 1);
-        if (!after) return false;
-        idx = *after;
-        if (base_.peek_kind_at(idx) == TokenKind::DoubleColon) return false;
+    if (base_.peek_kind_at(idx) == TokenKind::Hash) {
+        auto after_hash = base_.peek_kind_at(idx + 1);
+        if (after_hash == TokenKind::OpenParenthesis) {
+            auto after = scan_balanced_parens(idx + 1);
+            if (!after) return false;
+            idx = *after;
+            if (base_.peek_kind_at(idx) == TokenKind::DoubleColon) return false;
+        } else if (after_hash == TokenKind::IntegerLiteral || after_hash == TokenKind::RealLiteral ||
+                   after_hash == TokenKind::TimeLiteral || after_hash == TokenKind::Identifier) {
+            idx += 2;
+        } else {
+            return false;
+        }
     }
 
+    if (base_.peek_kind_at(idx) != TokenKind::Identifier) return false;
+    idx = scan_dimensions(idx + 1);
+    return base_.peek_kind_at(idx) == TokenKind::OpenParenthesis;
+}
+
+bool Parser::is_scoped_checker_instantiation(size_t start_idx) {
+    auto k = base_.peek_kind_at(start_idx);
+    if (k != TokenKind::Identifier && k != TokenKind::UnitSystemName) return false;
+    auto after_q = scan_qualified_name(start_idx);
+    if (!after_q) return false;
+    // Must have at least one '::' scope separator
+    bool has_scope = false;
+    for (size_t i = start_idx; i < *after_q; ++i) {
+        if (base_.peek_kind_at(i) == TokenKind::DoubleColon) {
+            has_scope = true;
+            break;
+        }
+    }
+    if (!has_scope) return false;
+    size_t idx = *after_q;
+    if (base_.peek_kind_at(idx) == TokenKind::Hash &&
+        base_.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis) {
+        auto after_p = scan_balanced_parens(idx + 1);
+        if (!after_p) return false;
+        idx = *after_p;
+    }
     if (base_.peek_kind_at(idx) != TokenKind::Identifier) return false;
     idx = scan_dimensions(idx + 1);
     return base_.peek_kind_at(idx) == TokenKind::OpenParenthesis;

@@ -48,7 +48,7 @@ ExpressionSyntax* Parser::parse_sub_expression(ExprOptions opts, int min_prec) {
         }
 
         if (min_prec <= 3 && (kind == TokenKind::Question || kind == TokenKind::MatchesKeyword ||
-                              kind == TokenKind::TripleAnd)) {
+                              (!opts.disallow_triple_and && kind == TokenKind::TripleAnd))) {
             auto* cond_pred = parse_conditional_predicate_rest(left);
             if (base_.peek_kind() == TokenKind::Question) {
                 Token q = base_.consume();
@@ -86,6 +86,8 @@ ExpressionSyntax* Parser::parse_sub_expression(ExprOptions opts, int min_prec) {
 
         // Do not treat `*)` (attribute close) as a binary multiply operator
         if (kind == TokenKind::Star && base_.peek_kind_at(1) == TokenKind::CloseParenthesis)
+            break;
+        if (opts.in_constraint && kind == TokenKind::MinusArrow)
             break;
 
         SyntaxKind op_kind = (kind == TokenKind::LessThanEquals && opts.allow_assignment &&
@@ -197,8 +199,12 @@ ExpressionSyntax* Parser::parse_primary_expression() {
         case TokenKind::NewKeyword:
             return parse_new_expression(nullptr);
 
-        case TokenKind::TypeKeyword:
-            return parse_type_reference();
+        case TokenKind::TypeKeyword: {
+            auto* tr = parse_type_reference();
+            if (base_.peek_kind() == TokenKind::ApostropheOpenBrace)
+                return make<AssignmentPatternExpressionSyntax>(tr, parse_assignment_pattern());
+            return tr;
+        }
 
         case TokenKind::DefaultKeyword:
             return make<LiteralExpressionSyntax>(SyntaxKind::DefaultPatternKeyExpression, base_.consume());
@@ -245,14 +251,15 @@ ExpressionSyntax* Parser::parse_primary_expression() {
 ExpressionSyntax* Parser::parse_postfix_expression(ExpressionSyntax* expr, ExprOptions opts) {
     while (true) {
         switch (base_.peek_kind()) {
-            case TokenKind::OpenBracket:
-                if (opts.in_sequence) {
-                    auto k1 = base_.peek_kind_at(1);
-                    if (k1 == TokenKind::Star || k1 == TokenKind::MinusArrow || k1 == TokenKind::Equals)
-                        return expr;
-                }
+            case TokenKind::OpenBracket: {
+                auto k1 = base_.peek_kind_at(1);
+                if (k1 == TokenKind::Star || k1 == TokenKind::MinusArrow || k1 == TokenKind::Equals)
+                    return expr;
+                if (opts.in_sequence && k1 == TokenKind::Plus && base_.peek_kind_at(2) == TokenKind::CloseBracket)
+                    return expr;
                 expr = make<ElementSelectExpressionSyntax>(expr, parse_element_select());
                 break;
+            }
 
             case TokenKind::Dot: {
                 Token dot = base_.consume();
@@ -512,6 +519,28 @@ ArgumentListSyntax* Parser::parse_argument_list() {
                 PropertyExprSyntax* e = base_.peek_kind() == TokenKind::CloseParenthesis ? nullptr : parse_property_expr();
                 Token acp = base_.expect(TokenKind::CloseParenthesis);
                 args.emplace_back(make<NamedArgumentSyntax>(dot, name, aop, e, acp));
+            } else if (base_.peek_kind() == TokenKind::DefaultKeyword) {
+                auto* id = make<KeywordNameSyntax>(SyntaxKind::IdentifierName, base_.consume());
+                auto* seq = make<SimpleSequenceExprSyntax>(id, nullptr);
+                args.emplace_back(make<OrderedArgumentSyntax>(make<SimplePropertyExprSyntax>(seq)));
+            } else if (base_.peek_kind() == TokenKind::PosEdgeKeyword ||
+                       base_.peek_kind() == TokenKind::NegEdgeKeyword ||
+                       base_.peek_kind() == TokenKind::EdgeKeyword) {
+                auto* ev = parse_event_expression_no_comma();
+                auto* ec = make<EventControlWithExpressionSyntax>(Token::empty(), ev);
+                args.emplace_back(make<OrderedArgumentSyntax>(make<ClockingPropertyExprSyntax>(ec, nullptr)));
+            } else if (base_.peek_kind() == TokenKind::At &&
+                       (base_.peek_kind_at(1) == TokenKind::OpenParenthesis ||
+                        base_.peek_kind_at(1) == TokenKind::Identifier ||
+                        base_.peek_kind_at(1) == TokenKind::SystemIdentifier)) {
+                // Distinguish `@(posedge clk)` standalone event arg (followed by `,` or `)`)
+                // from `@(posedge clk) prop_expr` clocking property arg.
+                auto* clk = parse_event_control();
+                if (base_.peek_kind() == TokenKind::Comma || base_.peek_kind() == TokenKind::CloseParenthesis) {
+                    args.emplace_back(make<OrderedArgumentSyntax>(make<ClockingPropertyExprSyntax>(clk, nullptr)));
+                } else {
+                    args.emplace_back(make<OrderedArgumentSyntax>(make<ClockingPropertyExprSyntax>(clk, parse_property_expr())));
+                }
             } else {
                 args.emplace_back(make<OrderedArgumentSyntax>(parse_property_expr()));
             }
@@ -591,7 +620,20 @@ DistWeightSyntax* Parser::parse_dist_weight() {
 }
 
 ConditionalPredicateSyntax* Parser::parse_conditional_predicate() {
-    return parse_conditional_predicate_rest(parse_sub_expression({}, 4));
+    auto* first = parse_sub_expression({}, 4);
+    auto* pred = parse_conditional_predicate_rest(first);
+    if (base_.peek_kind() == TokenKind::Question) {
+        Token q = base_.consume();
+        auto attrs = parse_attributes();
+        ExprOptions true_opts;
+        true_opts.allow_min_typ_max = false;
+        auto* true_expr = parse_sub_expression(true_opts, 0);
+        Token colon = base_.expect(TokenKind::Colon);
+        auto* false_expr = parse_sub_expression({}, 3);
+        auto* cond_expr = make<ConditionalExpressionSyntax>(pred, q, attrs, true_expr, colon, false_expr);
+        return parse_conditional_predicate_rest(cond_expr);
+    }
+    return pred;
 }
 
 ConditionalPredicateSyntax* Parser::parse_conditional_predicate_rest(ExpressionSyntax* first) {
@@ -717,6 +759,8 @@ TimingControlSyntax* Parser::parse_event_control() {
         Token cp = base_.expect(TokenKind::CloseParenthesis);
         return make<EventControlWithExpressionSyntax>(at, make<ParenthesizedEventExpressionSyntax>(op, inner, cp));
     }
+    if (base_.peek_kind() == TokenKind::SystemIdentifier)
+        return make<EventControlSyntax>(at, make<SystemNameSyntax>(base_.consume()));
     return make<EventControlSyntax>(at, parse_name());
 }
 
@@ -730,8 +774,65 @@ EventExpressionSyntax* Parser::parse_event_expression() {
     return left;
 }
 
+EventExpressionSyntax* Parser::parse_event_expression_no_comma() {
+    auto* left = parse_primary_event_expression();
+    while (base_.peek_kind() == TokenKind::OrKeyword) {
+        Token op = base_.consume();
+        auto* right = parse_primary_event_expression();
+        left = make<BinaryEventExpressionSyntax>(left, op, right);
+    }
+    return left;
+}
+
+bool Parser::is_parenthesized_event_expr(bool in_event_control) {
+    if (base_.peek_kind() != TokenKind::OpenParenthesis) return false;
+    int depth = 0;
+    bool has_event_op = false;
+    bool has_disqualifying = false;
+    size_t i = 0;
+    while (true) {
+        auto k = base_.peek_kind_at(i);
+        if (k == TokenKind::EndOfFile) return false;
+        if (k == TokenKind::OpenParenthesis) {
+            ++depth;
+        } else if (k == TokenKind::CloseParenthesis) {
+            --depth;
+            if (depth == 0) {
+                if (has_disqualifying) return false;
+                auto after = base_.peek_kind_at(i + 1);
+                // If followed by an expression operator (like `&&`, `||`, `+`, `==`, `?`),
+                // this `(...)` is a parenthesized value expression (e.g. `@((a) && (b))`), not an event!
+                if (SyntaxFacts::get_binary_expression(after) != SyntaxKind::Unknown ||
+                    after == TokenKind::Question || after == TokenKind::Dot ||
+                    after == TokenKind::OpenBracket)
+                    return false;
+                if (in_event_control) {
+                    return has_event_op || after == TokenKind::OrKeyword || after == TokenKind::Comma ||
+                           after == TokenKind::CloseParenthesis;
+                }
+                return has_event_op;
+            }
+        } else if (depth >= 1) {
+            if (k == TokenKind::PosEdgeKeyword || k == TokenKind::NegEdgeKeyword ||
+                k == TokenKind::EdgeKeyword || k == TokenKind::IffKeyword) {
+                has_event_op = true;
+            } else if (in_event_control && (k == TokenKind::OrKeyword || k == TokenKind::Comma)) {
+                has_event_op = true;
+            } else if (!in_event_control &&
+                       (k == TokenKind::DoubleHash || k == TokenKind::AndKeyword ||
+                        k == TokenKind::IntersectKeyword || k == TokenKind::WithinKeyword ||
+                        k == TokenKind::ThroughoutKeyword || k == TokenKind::FirstMatchKeyword ||
+                        k == TokenKind::OrMinusArrow || k == TokenKind::OrEqualsArrow ||
+                        k == TokenKind::HashMinusHash || k == TokenKind::HashEqualsHash)) {
+                has_disqualifying = true;
+            }
+        }
+        ++i;
+    }
+}
+
 EventExpressionSyntax* Parser::parse_primary_event_expression() {
-    if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+    if (base_.peek_kind() == TokenKind::OpenParenthesis && is_parenthesized_event_expr(true)) {
         Token op = base_.consume();
         auto* inner = parse_event_expression();
         Token cp = base_.expect(TokenKind::CloseParenthesis);
@@ -786,8 +887,165 @@ PropertyExprSyntax* Parser::parse_property_sub_expr(int min_prec) {
     return left;
 }
 
+bool Parser::is_property_expr_start_at(size_t idx) {
+    auto k = base_.peek_kind_at(idx);
+    switch (k) {
+        case TokenKind::NotKeyword:
+        case TokenKind::StrongKeyword:
+        case TokenKind::WeakKeyword:
+        case TokenKind::NextTimeKeyword:
+        case TokenKind::SNextTimeKeyword:
+        case TokenKind::AlwaysKeyword:
+        case TokenKind::SAlwaysKeyword:
+        case TokenKind::EventuallyKeyword:
+        case TokenKind::SEventuallyKeyword:
+        case TokenKind::AcceptOnKeyword:
+        case TokenKind::RejectOnKeyword:
+        case TokenKind::SyncAcceptOnKeyword:
+        case TokenKind::SyncRejectOnKeyword:
+        case TokenKind::IfKeyword:
+        case TokenKind::CaseKeyword:
+            return true;
+        case TokenKind::OpenParenthesis:
+            return is_parenthesized_property_expr(idx);
+        default:
+            return false;
+    }
+}
+
+bool Parser::is_parenthesized_property_expr(size_t start_idx) {
+    if (base_.peek_kind_at(start_idx) != TokenKind::OpenParenthesis) return false;
+    int depth = 0;
+    bool has_prop_op = false;
+    bool has_seq_only_op = false;
+    size_t i = start_idx;
+    while (true) {
+        auto k = base_.peek_kind_at(i);
+        if (k == TokenKind::EndOfFile) return false;
+        if (k == TokenKind::OpenParenthesis) {
+            ++depth;
+        } else if (k == TokenKind::CloseParenthesis) {
+            --depth;
+            if (depth == 0) {
+                auto after = base_.peek_kind_at(i + 1);
+                if (after == TokenKind::OpenBracket) {
+                    auto ak1 = base_.peek_kind_at(i + 2);
+                    if (ak1 == TokenKind::Star || ak1 == TokenKind::MinusArrow || ak1 == TokenKind::Equals ||
+                        (ak1 == TokenKind::Plus && base_.peek_kind_at(i + 3) == TokenKind::CloseBracket))
+                        return false; // Repetition applies to sequence_expr, not property_expr
+                }
+                if (after == TokenKind::DoubleHash || after == TokenKind::IntersectKeyword ||
+                    after == TokenKind::WithinKeyword || after == TokenKind::ThroughoutKeyword)
+                    return false; // Sequence binary operator follows -> parse as ParenthesizedSequenceExpr
+                return has_prop_op && !has_seq_only_op;
+            }
+        } else if (depth >= 1) {
+            if (k != TokenKind::AndKeyword && k != TokenKind::OrKeyword &&
+                SyntaxFacts::get_binary_property_expr(k) != SyntaxKind::Unknown) {
+                has_prop_op = true;
+            } else {
+                switch (k) {
+                    case TokenKind::NotKeyword:
+                    case TokenKind::StrongKeyword:
+                    case TokenKind::WeakKeyword:
+                    case TokenKind::NextTimeKeyword:
+                    case TokenKind::SNextTimeKeyword:
+                    case TokenKind::AlwaysKeyword:
+                    case TokenKind::SAlwaysKeyword:
+                    case TokenKind::EventuallyKeyword:
+                    case TokenKind::SEventuallyKeyword:
+                    case TokenKind::AcceptOnKeyword:
+                    case TokenKind::RejectOnKeyword:
+                    case TokenKind::SyncAcceptOnKeyword:
+                    case TokenKind::SyncRejectOnKeyword:
+                    case TokenKind::IfKeyword:
+                    case TokenKind::CaseKeyword:
+                        has_prop_op = true;
+                        break;
+                    case TokenKind::PosEdgeKeyword:
+                    case TokenKind::NegEdgeKeyword:
+                    case TokenKind::EdgeKeyword:
+                        if (depth == 1) {
+                            has_prop_op = false;
+                            has_seq_only_op = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        ++i;
+    }
+}
+
+bool Parser::is_parenthesized_sequence_expr() {
+    if (base_.peek_kind() != TokenKind::OpenParenthesis) return false;
+    int depth = 0;
+    bool has_seq_op = false;
+    size_t i = 0;
+    while (true) {
+        auto k = base_.peek_kind_at(i);
+        if (k == TokenKind::EndOfFile) return false;
+        if (k == TokenKind::OpenParenthesis) {
+            ++depth;
+        } else if (k == TokenKind::CloseParenthesis) {
+            --depth;
+            if (depth == 0) {
+                auto after = base_.peek_kind_at(i + 1);
+                if (after == TokenKind::OpenBracket) {
+                    auto ak1 = base_.peek_kind_at(i + 2);
+                    if (ak1 == TokenKind::Star || ak1 == TokenKind::MinusArrow || ak1 == TokenKind::Equals ||
+                        (ak1 == TokenKind::Plus && base_.peek_kind_at(i + 3) == TokenKind::CloseBracket))
+                        return true;
+                }
+                if (has_seq_op) return true;
+                return false;
+            }
+        } else if (depth >= 1 && k == TokenKind::OpenBracket) {
+            auto k1 = base_.peek_kind_at(i + 1);
+            if (k1 == TokenKind::Star || k1 == TokenKind::MinusArrow || k1 == TokenKind::Equals ||
+                (k1 == TokenKind::Plus && base_.peek_kind_at(i + 2) == TokenKind::CloseBracket)) {
+                has_seq_op = true;
+            }
+        } else if (depth == 1) {
+            switch (k) {
+                case TokenKind::DoubleHash:
+                case TokenKind::Comma:
+                case TokenKind::FirstMatchKeyword:
+                case TokenKind::AndKeyword:
+                case TokenKind::OrKeyword:
+                case TokenKind::IntersectKeyword:
+                case TokenKind::WithinKeyword:
+                case TokenKind::ThroughoutKeyword:
+                case TokenKind::At:
+                    has_seq_op = true;
+                    break;
+                default:
+                    break;
+            }
+        } else if (depth > 1) {
+            if (k == TokenKind::DoubleHash || k == TokenKind::AndKeyword || k == TokenKind::OrKeyword ||
+                k == TokenKind::IntersectKeyword || k == TokenKind::WithinKeyword ||
+                k == TokenKind::ThroughoutKeyword || k == TokenKind::FirstMatchKeyword) {
+                has_seq_op = true;
+            }
+        }
+        ++i;
+    }
+}
+
 PropertyExprSyntax* Parser::parse_property_prefix() {
     switch (base_.peek_kind()) {
+        case TokenKind::OpenParenthesis:
+            if (is_parenthesized_property_expr()) {
+                Token op = base_.consume();
+                auto* inner = parse_property_expr();
+                auto* ml = parse_sequence_match_list();
+                Token cp = base_.expect(TokenKind::CloseParenthesis);
+                return make<ParenthesizedPropertyExprSyntax>(op, inner, ml, cp);
+            }
+            return make<SimplePropertyExprSyntax>(parse_sequence_expr());
         case TokenKind::At: {
             auto* clk = parse_event_control();
             return make<ClockingPropertyExprSyntax>(clk, parse_property_expr());
@@ -849,6 +1107,7 @@ PropertyExprSyntax* Parser::parse_property_prefix() {
             Token ccp = base_.expect(TokenKind::CloseParenthesis);
             std::vector<PropertyCaseItemSyntax*> items;
             while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndCaseKeyword) {
+                auto before = base_.peek().location;
                 if (base_.peek_kind() == TokenKind::DefaultKeyword) {
                     Token def = base_.consume();
                     Token col = base_.consume_if_or_empty(TokenKind::Colon);
@@ -862,6 +1121,7 @@ PropertyExprSyntax* Parser::parse_property_prefix() {
                     Token semi = base_.expect(TokenKind::Semicolon);
                     items.push_back(make<StandardPropertyCaseItemSyntax>(exprs, col, pe, semi));
                 }
+                if (base_.peek().location == before) base_.skip_token();
             }
             return make<CasePropertyExprSyntax>(ckw, cop, cexpr, ccp, make_list(items),
                                                 base_.expect(TokenKind::EndCaseKeyword));
@@ -878,7 +1138,10 @@ SequenceExprSyntax* Parser::parse_sequence_expr() {
 SequenceExprSyntax* Parser::parse_sequence_sub_expr(int min_prec) {
     auto* left = parse_sequence_delayed();
     while (true) {
-        auto bin_kind = SyntaxFacts::get_binary_sequence_expr(base_.peek_kind());
+        auto pk = base_.peek_kind();
+        if ((pk == TokenKind::AndKeyword || pk == TokenKind::OrKeyword) && is_property_expr_start_at(1))
+            break;
+        auto bin_kind = SyntaxFacts::get_binary_sequence_expr(pk);
         if (bin_kind == SyntaxKind::Unknown) break;
         int prec = SyntaxFacts::get_precedence(bin_kind);
         if (prec == 0 || prec < min_prec) break;
@@ -925,6 +1188,27 @@ DelayedSequenceElementSyntax* Parser::parse_delayed_sequence_element() {
 
 SequenceExprSyntax* Parser::parse_sequence_primary() {
     switch (base_.peek_kind()) {
+        case TokenKind::OpenParenthesis:
+            if (is_parenthesized_event_expr(false)) {
+                Token op = base_.consume();
+                auto* ev = parse_event_expression();
+                Token cp = base_.expect(TokenKind::CloseParenthesis);
+                auto* ec = make<EventControlWithExpressionSyntax>(Token::empty(), make<ParenthesizedEventExpressionSyntax>(op, ev, cp));
+                return make<ClockingSequenceExprSyntax>(ec, nullptr);
+            }
+            if (is_parenthesized_sequence_expr()) {
+                Token op = base_.consume();
+                auto* seq = parse_sequence_expr();
+                auto* ml = parse_sequence_match_list();
+                Token cp = base_.expect(TokenKind::CloseParenthesis);
+                return make<ParenthesizedSequenceExprSyntax>(op, seq, ml, cp, parse_sequence_repetition());
+            }
+            {
+                ExprOptions opts;
+                opts.in_sequence = true;
+                auto* e = parse_sub_expression(opts, 0);
+                return make<SimpleSequenceExprSyntax>(e, parse_sequence_repetition());
+            }
         case TokenKind::FirstMatchKeyword: {
             Token fm = base_.consume();
             Token op = base_.expect(TokenKind::OpenParenthesis);
@@ -936,6 +1220,13 @@ SequenceExprSyntax* Parser::parse_sequence_primary() {
         case TokenKind::At: {
             auto* clk = parse_event_control();
             return make<ClockingSequenceExprSyntax>(clk, parse_sequence_primary());
+        }
+        case TokenKind::PosEdgeKeyword:
+        case TokenKind::NegEdgeKeyword:
+        case TokenKind::EdgeKeyword: {
+            auto* ev = parse_event_expression_no_comma();
+            auto* ec = make<EventControlWithExpressionSyntax>(Token::empty(), ev);
+            return make<ClockingSequenceExprSyntax>(ec, nullptr);
         }
         default: {
             ExprOptions opts;

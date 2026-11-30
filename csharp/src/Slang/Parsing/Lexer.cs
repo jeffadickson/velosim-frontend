@@ -116,7 +116,7 @@ public sealed class Lexer
         return LexToken(LexerFacts.GetDefaultKeywordVersion(Options.LanguageVersion));
     }
 
-    public bool IsNextTokenOnSameLine()
+    public bool IsNextTokenOnSameLine(bool allowDirectives = false)
     {
         string src = _source;
         int p = _pos, len = src.Length;
@@ -140,6 +140,7 @@ public sealed class Lexer
             }
             if (ch == '`')
             {
+                if (allowDirectives) return true;
                 int start = p + 1;
                 int end = start;
                 if (end < len && src[end] == '\\') return true;
@@ -550,14 +551,14 @@ public sealed class Lexer
                 return Create(TokenKind.Star);
             case '+':
                 if (Consume('+')) return Create(TokenKind.DoublePlus);
-                if (Consume('=')) return Create(TokenKind.PlusEqual);
+                if (Peek(0) == '=' && Peek(1) != '>') { Advance(1); return Create(TokenKind.PlusEqual); }
                 if (Consume(':')) return Create(TokenKind.PlusColon);
                 if (Peek(0) == '/' && Peek(1) == '-') { Advance(2); return Create(TokenKind.PlusDivMinus); }
                 if (Peek(0) == '%' && Peek(1) == '-') { Advance(2); return Create(TokenKind.PlusModMinus); }
                 return Create(TokenKind.Plus);
             case '-':
                 if (Consume('-')) return Create(TokenKind.DoubleMinus);
-                if (Consume('=')) return Create(TokenKind.MinusEqual);
+                if (Peek(0) == '=' && Peek(1) != '>') { Advance(1); return Create(TokenKind.MinusEqual); }
                 if (Consume(':')) return Create(TokenKind.MinusColon);
                 if (Consume('>')) return Consume('>') ? Create(TokenKind.MinusDoubleArrow) : Create(TokenKind.MinusArrow);
                 return Create(TokenKind.Minus);

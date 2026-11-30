@@ -145,6 +145,38 @@ impl<'a> Preprocessor<'a> {
     }
 
     fn apply_predefines(&mut self, predefines: &[String], undefines: &[String]) {
+        const COVERAGE_MACROS: [(&str, &str); 15] = [
+            ("SV_COV_START", "0"),
+            ("SV_COV_STOP", "1"),
+            ("SV_COV_RESET", "2"),
+            ("SV_COV_CHECK", "3"),
+            ("SV_COV_MODULE", "10"),
+            ("SV_COV_HIER", "11"),
+            ("SV_COV_ASSERTION", "20"),
+            ("SV_COV_FSM_STATE", "21"),
+            ("SV_COV_STATEMENT", "22"),
+            ("SV_COV_TOGGLE", "23"),
+            ("SV_COV_OVERFLOW", "-2"),
+            ("SV_COV_ERROR", "-1"),
+            ("SV_COV_NOCOV", "0"),
+            ("SV_COV_OK", "1"),
+            ("SV_COV_PARTIAL", "2"),
+        ];
+        let define_one = |pp: &mut Self, name: &str, val: &str| {
+            let src = format!("`define {name} {val}\n");
+            let buf = pp.source_manager.assign_text_with_name("<predefine>", src);
+            pp.push_source(buf);
+            loop {
+                let tok = pp.next();
+                if tok.kind == TokenKind::EndOfFile {
+                    break;
+                }
+            }
+            pp.pending_trivia.clear();
+        };
+        for &(name, val) in &COVERAGE_MACROS {
+            define_one(self, name, val);
+        }
         for def in predefines {
             let (name, val) = match def.split_once('=') {
                 Some((k, v)) => (k.trim(), v),
@@ -153,16 +185,7 @@ impl<'a> Preprocessor<'a> {
             if name.is_empty() {
                 continue;
             }
-            let src = format!("`define {name} {val}\n");
-            let buf = self.source_manager.assign_text_with_name("<predefine>", src);
-            self.push_source(buf);
-            loop {
-                let tok = self.next();
-                if tok.kind == TokenKind::EndOfFile {
-                    break;
-                }
-            }
-            self.pending_trivia.clear();
+            define_one(self, name, val);
         }
         for undef in undefines {
             self.macros.remove(undef.trim());
@@ -327,7 +350,7 @@ impl<'a> Preprocessor<'a> {
         tok
     }
 
-    fn is_next_raw_on_same_line(&self) -> bool {
+    fn is_next_raw_on_same_line(&self, allow_directives: bool) -> bool {
         if let Some(tok) = self.scratch_tokens.last() {
             return tok.is_on_same_line();
         }
@@ -338,11 +361,12 @@ impl<'a> Preprocessor<'a> {
             &state.buffer.data,
             state.pos,
             self.options.lexer_options.enable_legacy_protect,
+            allow_directives,
         )
     }
 
     fn next_raw_on_same_line(&mut self) -> Option<Token> {
-        if self.is_next_raw_on_same_line() {
+        if self.is_next_raw_on_same_line(false) {
             Some(self.next_raw_token())
         } else {
             None
@@ -675,7 +699,7 @@ impl<'a> Preprocessor<'a> {
         let mut body_for_def = Vec::new();
         let mut continuation_active = false;
         loop {
-            if !continuation_active && !self.is_next_raw_on_same_line() {
+            if !continuation_active && !self.is_next_raw_on_same_line(true) {
                 break;
             }
             let tok = self.next_raw_token();
@@ -758,7 +782,7 @@ impl<'a> Preprocessor<'a> {
 
     fn parse_cond_or(&mut self) -> (SyntaxNode, bool) {
         let (mut left, mut val) = self.parse_cond_and();
-        while self.is_next_raw_on_same_line() {
+        while self.is_next_raw_on_same_line(false) {
             let tok = self.next_raw_token();
             if matches!(
                 tok.kind,
@@ -788,7 +812,7 @@ impl<'a> Preprocessor<'a> {
 
     fn parse_cond_and(&mut self) -> (SyntaxNode, bool) {
         let (mut left, mut val) = self.parse_cond_primary();
-        while self.is_next_raw_on_same_line() {
+        while self.is_next_raw_on_same_line(false) {
             let tok = self.next_raw_token();
             if tok.kind == TokenKind::DoubleAnd {
                 let (right, rval) = self.parse_cond_primary();
@@ -1032,7 +1056,25 @@ impl<'a> Preprocessor<'a> {
 
     fn handle_include(&mut self, directive: Token) {
         let dir_loc = directive.location;
-        let mut file_tok = self.lex_include_token();
+        let mut file_tok = if let Some(exp) = self.next_from_expansion() {
+            if exp.kind == TokenKind::LessThan {
+                let loc = exp.location;
+                let mut angle_buf = String::from("<");
+                while let Some(t) = self.next_from_expansion() {
+                    angle_buf.push_str(&t.raw_text);
+                    if t.kind == TokenKind::GreaterThan {
+                        break;
+                    }
+                }
+                Token::new(TokenKind::IncludeFileName, angle_buf, loc, Vec::new())
+            } else {
+                exp
+            }
+        } else if !self.lexer_stack.is_empty() {
+            self.lex_include_token()
+        } else {
+            Token::new_missing(TokenKind::IncludeFileName, dir_loc)
+        };
 
         // Allow macro expansion for the include filename (e.g., `` `include `MY_HEADER ``)
         if file_tok.kind == TokenKind::Directive && file_tok.directive_kind() == SyntaxKind::MacroUsage {
@@ -1069,9 +1111,18 @@ impl<'a> Preprocessor<'a> {
         }
 
         if !path_str.is_empty() {
-            match self.source_manager.read_header(&path_str, dir_loc, is_system) {
+            let search_loc = self
+                .lexer_stack
+                .last()
+                .map(|s| SourceLocation::new(s.buffer.id, 0))
+                .unwrap_or(dir_loc);
+            let res = self
+                .source_manager
+                .read_header(&path_str, search_loc, is_system)
+                .or_else(|_| self.source_manager.read_header(&path_str, dir_loc, is_system));
+            match res {
                 Ok(buf) => {
-                    self.lexer_stack.push(OwnedLexerState { buffer: buf, pos: 0 });
+                    self.push_source(buf);
                 }
                 Err(_) => {
                     self.diagnostics

@@ -260,7 +260,12 @@ impl<'a> Lexer<'a> {
 
     /// Stateless check whether the next non-whitespace/non-comment token starting at `pos`
     /// in `source` is on the same line.
-    pub fn is_next_token_on_same_line_in(source: &str, mut p: usize, enable_legacy_protect: bool) -> bool {
+    pub fn is_next_token_on_same_line_in(
+        source: &str,
+        mut p: usize,
+        enable_legacy_protect: bool,
+        allow_directives: bool,
+    ) -> bool {
         let bytes = source.as_bytes();
         while p < bytes.len() {
             match bytes[p] {
@@ -284,6 +289,9 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'`' => {
+                    if allow_directives {
+                        return true;
+                    }
                     // Only macro usages count as on the same line; built-in directives do not.
                     let start = p + 1;
                     let mut end = start;
@@ -304,11 +312,12 @@ impl<'a> Lexer<'a> {
     }
 
     /// Checks whether the next non-whitespace/non-comment token is on the same line.
-    pub fn is_next_token_on_same_line(&self) -> bool {
+    pub fn is_next_token_on_same_line(&self, allow_directives: bool) -> bool {
         Self::is_next_token_on_same_line_in(
             self.source,
             self.pos,
             self.options.enable_legacy_protect,
+            allow_directives,
         )
     }
 
@@ -817,7 +826,7 @@ impl<'a> Lexer<'a> {
                     self.advance(1);
                     self.create(TokenKind::DoublePlus)
                 }
-                b'=' => {
+                b'=' if self.peek(1) != b'>' => {
                     self.advance(1);
                     self.create(TokenKind::PlusEqual)
                 }
@@ -841,7 +850,7 @@ impl<'a> Lexer<'a> {
                     self.advance(1);
                     self.create(TokenKind::DoubleMinus)
                 }
-                b'=' => {
+                b'=' if self.peek(1) != b'>' => {
                     self.advance(1);
                     self.create(TokenKind::MinusEqual)
                 }

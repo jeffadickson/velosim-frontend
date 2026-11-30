@@ -2885,43 +2885,53 @@ public sealed class UhdmElaborator
                 }
                 case NamedTypeSyntax nt:
                 {
+                    IdentifierSelectNameSyntax? selName = null;
+                    TypeInfo? btdSel = null;
                     if (nt.Name is IdentifierSelectNameSyntax isn)
                     {
-                        string bname = isn.Identifier.ValueText;
-                        if (scope.LookupTypedef(bname) is TypeInfo btd)
+                        selName = isn;
+                        btdSel = scope.LookupTypedef(isn.Identifier.ValueText);
+                    }
+                    else if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierSelectNameSyntax scIsn })
+                    {
+                        selName = scIsn;
+                        var pkgTmp = new ScopeContext();
+                        ImportPackageInto(pkgId.Identifier.ValueText, "*", pkgTmp);
+                        btdSel = pkgTmp.LookupTypedef(scIsn.Identifier.ValueText);
+                    }
+                    if (selName is not null && btdSel is TypeInfo btd)
+                    {
+                        long baseW = Math.Max(1, btd.Width);
+                        var allDims = new List<(long Left, long Right)>();
+                        foreach (var sel in selName.Selectors.Items)
                         {
-                            long baseW = Math.Max(1, btd.Width);
-                            var allDims = new List<(long Left, long Right)>();
-                            foreach (var sel in isn.Selectors.Items)
+                            if (sel.Selector is RangeSelectSyntax rs)
                             {
-                                if (sel.Selector is RangeSelectSyntax rs)
-                                {
-                                    long l = EvalConst(rs.Left, scope) ?? 0;
-                                    long r = EvalConst(rs.Right, scope) ?? 0;
-                                    allDims.Add((l, r));
-                                }
-                                else if (sel.Selector is BitSelectSyntax bs)
-                                {
-                                    long sz = EvalConst(bs.Expr, scope) ?? 1;
-                                    allDims.Add((0, Math.Max(0, sz - 1)));
-                                }
+                                long l = EvalConst(rs.Left, scope) ?? 0;
+                                long r = EvalConst(rs.Right, scope) ?? 0;
+                                allDims.Add((l, r));
                             }
-                            if (btd.PackedDims is { Length: > 0 })
-                                allDims.AddRange(btd.PackedDims);
-                            else if (baseW > 1)
-                                allDims.Add((baseW - 1, 0));
-                            long tw = 1;
-                            foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
-                            var pts = db.Create(UhdmObjectType.LogicTypespec);
-                            pts.Parent = owner;
-                            pts.AddListRef("Ranges", MakeRange(tw - 1, 0, pts));
-                            info.Typespec = pts;
-                            info.Width = tw;
-                            info.IsSigned = btd.IsSigned;
-                            info.IsTwoState = btd.IsTwoState;
-                            info.PackedDims = [.. allDims];
-                            return info;
+                            else if (sel.Selector is BitSelectSyntax bs)
+                            {
+                                long sz = EvalConst(bs.Expr, scope) ?? 1;
+                                allDims.Add((0, Math.Max(0, sz - 1)));
+                            }
                         }
+                        if (btd.PackedDims is { Length: > 0 })
+                            allDims.AddRange(btd.PackedDims);
+                        else if (baseW > 1)
+                            allDims.Add((baseW - 1, 0));
+                        long tw = 1;
+                        foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
+                        var pts = db.Create(UhdmObjectType.LogicTypespec);
+                        pts.Parent = owner;
+                        pts.AddListRef("Ranges", MakeRange(tw - 1, 0, pts));
+                        info.Typespec = pts;
+                        info.Width = tw;
+                        info.IsSigned = btd.IsSigned;
+                        info.IsTwoState = btd.IsTwoState;
+                        info.PackedDims = [.. allDims];
+                        return info;
                     }
                     string tname = ExtractNameText(nt.Name);
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;

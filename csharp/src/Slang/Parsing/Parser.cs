@@ -13,7 +13,8 @@ public readonly record struct ExprOptions(
     bool AllowAssignment = false,
     bool AllowMinTypMax = false,
     bool InSequence = false,
-    bool DisallowLessThanEquals = false);
+    bool DisallowLessThanEquals = false,
+    bool InConstraint = false);
 
 public enum NameOptions : byte
 {
@@ -92,10 +93,10 @@ public sealed partial class Parser
 
     // --- Common Clauses ---
 
-    public EqualsValueClauseSyntax ParseEqualsValueClause()
+    public EqualsValueClauseSyntax ParseEqualsValueClause(bool allowMinTypMax = false)
     {
         var eq = Base.Expect(TokenKind.Equals);
-        var expr = ParseExpression();
+        var expr = allowMinTypMax ? ParseMinTypMaxExpression() : ParseExpression();
         return new EqualsValueClauseSyntax(eq, expr);
     }
 
@@ -103,7 +104,9 @@ public sealed partial class Parser
     {
         if (Base.PeekKind() != TokenKind.Colon) return null;
         var colon = Base.Consume();
-        var name = Base.Expect(TokenKind.Identifier);
+        var name = Base.PeekKind() == TokenKind.NewKeyword
+            ? Base.Consume()
+            : Base.Expect(TokenKind.Identifier);
         return new NamedBlockClauseSyntax(colon, name);
     }
 
@@ -115,24 +118,24 @@ public sealed partial class Parser
         return new NamedLabelSyntax(name, colon);
     }
 
-    public DeclaratorSyntax ParseDeclarator()
+    public DeclaratorSyntax ParseDeclarator(bool allowMinTypMax = false)
     {
         var name = Base.Expect(TokenKind.Identifier);
         var dims = ParseVariableDimensions();
-        var init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause() : null;
+        var init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause(allowMinTypMax) : null;
         return new DeclaratorSyntax(name, dims, init);
     }
 
-    public SeparatedSyntaxList<DeclaratorSyntax> ParseDeclarators()
+    public SeparatedSyntaxList<DeclaratorSyntax> ParseDeclarators(bool allowMinTypMax = false)
     {
-        var first = ParseDeclarator();
+        var first = ParseDeclarator(allowMinTypMax);
         if (Base.PeekKind() != TokenKind.Comma)
             return new SeparatedSyntaxList<DeclaratorSyntax>([first]);
         List<SyntaxElement<DeclaratorSyntax>> list = [with(capacity: 4), first];
         while (Base.ConsumeIf(TokenKind.Comma) is Token comma)
         {
             list.Add(comma);
-            list.Add(ParseDeclarator());
+            list.Add(ParseDeclarator(allowMinTypMax));
         }
         return new SeparatedSyntaxList<DeclaratorSyntax>(list);
     }
@@ -258,22 +261,25 @@ public sealed partial class Parser
                 return new ClassNameSyntax(id, ParseParameterValueAssignment());
             }
 
-            if (opts != NameOptions.IsType
-                && Base.PeekKind() == TokenKind.OpenBracket
-                && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals)
-                && !(opts == NameOptions.Foreach && IsFinalForeachBracket()))
+            bool CanConsumeSelect()
+            {
+                if (opts == NameOptions.IsType || Base.PeekKind() != TokenKind.OpenBracket) return false;
+                var k1 = Base.PeekKindAt(1);
+                if (k1 is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals) return false;
+                if (k1 == TokenKind.Plus && Base.PeekKindAt(2) == TokenKind.CloseBracket) return false;
+                if (opts == NameOptions.Foreach && IsFinalForeachBracket()) return false;
+                return true;
+            }
+
+            if (CanConsumeSelect())
             {
                 var first = ParseElementSelect();
-                if (Base.PeekKind() != TokenKind.OpenBracket
-                    || Base.PeekKindAt(1) is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals
-                    || (opts == NameOptions.Foreach && IsFinalForeachBracket()))
+                if (!CanConsumeSelect())
                 {
                     return new IdentifierSelectNameSyntax(id, new SyntaxList<ElementSelectSyntax>([first]));
                 }
                 List<ElementSelectSyntax> sels = [with(capacity: 4), first];
-                while (Base.PeekKind() == TokenKind.OpenBracket
-                    && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals)
-                    && !(opts == NameOptions.Foreach && IsFinalForeachBracket()))
+                while (CanConsumeSelect())
                 {
                     sels.Add(ParseElementSelect());
                 }
@@ -353,6 +359,16 @@ public sealed partial class Parser
         {
             return Base.PeekKindAt(1) != TokenKind.Apostrophe;
         }
+        if (k is TokenKind.Identifier or TokenKind.UnitSystemName or TokenKind.LocalKeyword)
+        {
+            if (ScanQualifiedName(0) is int after && after > 0
+                && Base.PeekKindAt(after - 1) == TokenKind.CloseParenthesis)
+            {
+                var next = Base.PeekKindAt(after);
+                if (next is TokenKind.Comma or TokenKind.CloseParenthesis or TokenKind.OpenBracket)
+                    return true;
+            }
+        }
         return false;
     }
 
@@ -405,17 +421,27 @@ public sealed partial class Parser
     private NameSyntax ParseNamedTypeName()
     {
         var name = ParseName(NameOptions.IsType);
-        if (name is IdentifierNameSyntax id
-            && Base.PeekKind() == TokenKind.OpenBracket
-            && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals))
+        bool CanConsumePackedDim() =>
+            Base.PeekKind() == TokenKind.OpenBracket
+            && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals);
+
+        if (CanConsumePackedDim())
         {
-            List<ElementSelectSyntax> selectors = [];
-            while (Base.PeekKind() == TokenKind.OpenBracket
-                && Base.PeekKindAt(1) is not (TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals))
+            if (name is IdentifierNameSyntax id)
             {
-                selectors.Add(ParseElementSelect());
+                List<ElementSelectSyntax> selectors = [];
+                while (CanConsumePackedDim())
+                    selectors.Add(ParseElementSelect());
+                return new IdentifierSelectNameSyntax(id.Identifier, new SyntaxList<ElementSelectSyntax>(selectors));
             }
-            return new IdentifierSelectNameSyntax(id.Identifier, new SyntaxList<ElementSelectSyntax>(selectors));
+            if (name is ScopedNameSyntax { Right: IdentifierNameSyntax rid } sn)
+            {
+                List<ElementSelectSyntax> selectors = [];
+                while (CanConsumePackedDim())
+                    selectors.Add(ParseElementSelect());
+                var selRight = new IdentifierSelectNameSyntax(rid.Identifier, new SyntaxList<ElementSelectSyntax>(selectors));
+                return new ScopedNameSyntax(sn.Left, sn.Separator, selRight);
+            }
         }
         return name;
     }
@@ -635,14 +661,56 @@ public sealed partial class Parser
         if (Base.PeekKindAt(idx) != TokenKind.Identifier) return false;
         idx++;
 
-        if (Base.PeekKindAt(idx) == TokenKind.Hash && Base.PeekKindAt(idx + 1) == TokenKind.OpenParenthesis)
+        if (Base.PeekKindAt(idx) == TokenKind.Hash)
         {
-            int? after = ScanBalancedParens(idx + 1);
-            if (after is null) return false;
-            idx = after.Value;
-            if (Base.PeekKindAt(idx) == TokenKind.DoubleColon) return false;
+            var afterHash = Base.PeekKindAt(idx + 1);
+            if (afterHash == TokenKind.OpenParenthesis)
+            {
+                int? after = ScanBalancedParens(idx + 1);
+                if (after is null) return false;
+                idx = after.Value;
+                if (Base.PeekKindAt(idx) == TokenKind.DoubleColon) return false;
+            }
+            else if (afterHash is TokenKind.IntegerLiteral or TokenKind.RealLiteral
+                or TokenKind.TimeLiteral or TokenKind.Identifier)
+            {
+                idx += 2;
+            }
+            else
+            {
+                return false;
+            }
         }
 
+        if (Base.PeekKindAt(idx) != TokenKind.Identifier) return false;
+        idx = ScanDimensions(idx + 1);
+        return Base.PeekKindAt(idx) == TokenKind.OpenParenthesis;
+    }
+
+    public bool IsScopedCheckerInstantiation(int startIdx)
+    {
+        var k = Base.PeekKindAt(startIdx);
+        if (k is not (TokenKind.Identifier or TokenKind.UnitSystemName)) return false;
+        int? afterQ = ScanQualifiedName(startIdx);
+        if (afterQ is null) return false;
+        // Must have at least one '::' scope separator
+        bool hasScope = false;
+        for (int i = startIdx; i < afterQ.Value; i++)
+        {
+            if (Base.PeekKindAt(i) == TokenKind.DoubleColon)
+            {
+                hasScope = true;
+                break;
+            }
+        }
+        if (!hasScope) return false;
+        int idx = afterQ.Value;
+        if (Base.PeekKindAt(idx) == TokenKind.Hash && Base.PeekKindAt(idx + 1) == TokenKind.OpenParenthesis)
+        {
+            int? afterP = ScanBalancedParens(idx + 1);
+            if (afterP is null) return false;
+            idx = afterP.Value;
+        }
         if (Base.PeekKindAt(idx) != TokenKind.Identifier) return false;
         idx = ScanDimensions(idx + 1);
         return Base.PeekKindAt(idx) == TokenKind.OpenParenthesis;

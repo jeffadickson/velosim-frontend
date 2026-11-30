@@ -183,3 +183,32 @@ fn test_intrinsic_file_and_line_macros() {
     assert!(toks.contains(&"\"<source>\"".to_string()));
     assert!(toks.contains(&"2".to_string()));
 }
+
+#[test]
+fn test_define_with_include_directive_and_coverage_macros() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("slang_rs_def_inc_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let hdr = dir.join("body.svh");
+    fs::write(&hdr, "localparam int INC_VAL = `SV_COV_MODULE;\n").unwrap();
+    let top = dir.join("top.sv");
+    fs::write(
+        &top,
+        "`define INC_BODY `include \"body.svh\"\nmodule m;\n  `INC_BODY\nendmodule\n",
+    )
+    .unwrap();
+
+    let mut sm = SourceManager::new();
+    sm.add_user_directories(&dir);
+    let tree = SyntaxTree::from_file_with_options(&top, sm, ParseOptions::default()).unwrap();
+    assert!(
+        tree.diagnostics().is_empty(),
+        "diags: {}",
+        tree.format_diagnostics()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+

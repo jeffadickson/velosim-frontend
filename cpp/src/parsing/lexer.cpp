@@ -127,7 +127,7 @@ Token Lexer::lex_include_file_name() {
     return lex_token(LexerFacts::get_default_keyword_version(options_.language_version));
 }
 
-bool Lexer::is_next_token_on_same_line() const noexcept {
+bool Lexer::is_next_token_on_same_line(bool allow_directives) const noexcept {
     const char* src = source_.data();
     size_t p = pos_;
     size_t len = source_.size();
@@ -147,6 +147,7 @@ bool Lexer::is_next_token_on_same_line() const noexcept {
             continue;
         }
         if (ch == '`') {
+            if (allow_directives) return true;
             size_t start = p + 1;
             size_t end = start;
             if (end < len && src[end] == '\\') return true;
@@ -486,14 +487,14 @@ Token Lexer::lex_token(KeywordVersion keyword_version) {
             return create(TokenKind::Star);
         case '+':
             if (consume('+')) return create(TokenKind::DoublePlus);
-            if (consume('=')) return create(TokenKind::PlusEqual);
+            if (peek(0) == '=' && peek(1) != '>') { advance(1); return create(TokenKind::PlusEqual); }
             if (consume(':')) return create(TokenKind::PlusColon);
             if (peek(0) == '/' && peek(1) == '-') { advance(2); return create(TokenKind::PlusDivMinus); }
             if (peek(0) == '%' && peek(1) == '-') { advance(2); return create(TokenKind::PlusModMinus); }
             return create(TokenKind::Plus);
         case '-':
             if (consume('-')) return create(TokenKind::DoubleMinus);
-            if (consume('=')) return create(TokenKind::MinusEqual);
+            if (peek(0) == '=' && peek(1) != '>') { advance(1); return create(TokenKind::MinusEqual); }
             if (consume(':')) return create(TokenKind::MinusColon);
             if (consume('>')) return consume('>') ? create(TokenKind::MinusDoubleArrow) : create(TokenKind::MinusArrow);
             return create(TokenKind::Minus);

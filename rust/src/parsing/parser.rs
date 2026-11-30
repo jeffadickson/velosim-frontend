@@ -35,6 +35,8 @@ pub struct ExprOptions {
     pub allow_min_typ_max: bool,
     pub in_sequence: bool,
     pub disallow_less_than_equals: bool,
+    pub in_constraint: bool,
+    pub disallow_triple_and: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,8 +135,16 @@ impl<'a> Parser<'a> {
     // --- Common Clauses ---
 
     pub fn parse_equals_value_clause(&mut self) -> EqualsValueClauseSyntax {
+        self.parse_equals_value_clause_ex(false)
+    }
+
+    pub fn parse_equals_value_clause_ex(&mut self, allow_min_typ_max: bool) -> EqualsValueClauseSyntax {
         let equals = self.base.expect(TokenKind::Equals);
-        let expr = self.parse_expression();
+        let expr = if allow_min_typ_max {
+            self.parse_min_typ_max_expression()
+        } else {
+            self.parse_expression()
+        };
         EqualsValueClauseSyntax {
             equals,
             expr: Box::new(expr),
@@ -144,7 +154,11 @@ impl<'a> Parser<'a> {
     pub fn parse_named_block_clause(&mut self) -> Option<Box<NamedBlockClauseSyntax>> {
         if self.base.peek_kind() == TokenKind::Colon {
             let colon = self.base.consume();
-            let name = self.base.expect(TokenKind::Identifier);
+            let name = if self.base.peek_kind() == TokenKind::NewKeyword {
+                self.base.consume()
+            } else {
+                self.base.expect(TokenKind::Identifier)
+            };
             Some(Box::new(NamedBlockClauseSyntax { colon, name }))
         } else {
             None
@@ -173,10 +187,14 @@ impl<'a> Parser<'a> {
     }
 
     pub fn parse_declarator(&mut self) -> DeclaratorSyntax {
+        self.parse_declarator_ex(false)
+    }
+
+    pub fn parse_declarator_ex(&mut self, allow_min_typ_max: bool) -> DeclaratorSyntax {
         let name = self.base.expect(TokenKind::Identifier);
         let dimensions = self.parse_variable_dimensions();
         let initializer = if self.base.peek_kind() == TokenKind::Equals {
-            Some(Box::new(self.parse_equals_value_clause()))
+            Some(Box::new(self.parse_equals_value_clause_ex(allow_min_typ_max)))
         } else {
             None
         };
@@ -188,9 +206,13 @@ impl<'a> Parser<'a> {
     }
 
     pub fn parse_declarators(&mut self) -> SeparatedSyntaxList<DeclaratorSyntax> {
+        self.parse_declarators_ex(false)
+    }
+
+    pub fn parse_declarators_ex(&mut self, allow_min_typ_max: bool) -> SeparatedSyntaxList<DeclaratorSyntax> {
         let mut list = SeparatedSyntaxList::empty();
         loop {
-            list.push_node(self.parse_declarator());
+            list.push_node(self.parse_declarator_ex(allow_min_typ_max));
             if let Some(comma) = self.base.consume_if(TokenKind::Comma) {
                 list.push_token(comma);
             } else {
@@ -402,6 +424,8 @@ impl<'a> Parser<'a> {
                         self.base.peek_kind_at(1),
                         TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
                     )
+                    && !(self.base.peek_kind_at(1) == TokenKind::Plus
+                        && self.base.peek_kind_at(2) == TokenKind::CloseBracket)
                     && !(opts == NameOptions::Foreach && self.is_final_foreach_bracket())
                 {
                     let mut selectors = Vec::new();
@@ -410,6 +434,8 @@ impl<'a> Parser<'a> {
                             self.base.peek_kind_at(1),
                             TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
                         )
+                        && !(self.base.peek_kind_at(1) == TokenKind::Plus
+                            && self.base.peek_kind_at(2) == TokenKind::CloseBracket)
                         && !(opts == NameOptions::Foreach && self.is_final_foreach_bracket())
                     {
                         selectors.push(self.parse_element_select());
@@ -562,6 +588,22 @@ impl<'a> Parser<'a> {
             // Check it's not a cast like `int'(x)`
             return self.base.peek_kind_at(1) != TokenKind::Apostrophe;
         }
+        if matches!(
+            k,
+            TokenKind::Identifier | TokenKind::UnitSystemName | TokenKind::LocalKeyword
+        ) {
+            if let Some(after) = self.scan_qualified_name(0) {
+                if after > 0 && self.base.peek_kind_at(after - 1) == TokenKind::CloseParenthesis {
+                    let next = self.base.peek_kind_at(after);
+                    if matches!(
+                        next,
+                        TokenKind::Comma | TokenKind::CloseParenthesis | TokenKind::OpenBracket
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -618,30 +660,44 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Identifier | TokenKind::UnitSystemName | TokenKind::LocalKeyword => {
                 let mut name = self.parse_name_with_options(NameOptions::IsType);
-                if let SyntaxNode::IdentifierName(id) = name {
-                    if self.base.peek_kind() == TokenKind::OpenBracket
+                let can_consume_packed_dim = |p: &mut Self| {
+                    p.base.peek_kind() == TokenKind::OpenBracket
                         && !matches!(
-                            self.base.peek_kind_at(1),
+                            p.base.peek_kind_at(1),
                             TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
                         )
-                    {
-                        let mut selectors = Vec::new();
-                        while self.base.peek_kind() == TokenKind::OpenBracket
-                            && !matches!(
-                                self.base.peek_kind_at(1),
-                                TokenKind::Star | TokenKind::MinusArrow | TokenKind::Equals
-                            )
-                        {
-                            selectors.push(self.parse_element_select());
+                };
+                if can_consume_packed_dim(self) {
+                    name = match name {
+                        SyntaxNode::IdentifierName(id) => {
+                            let mut selectors = Vec::new();
+                            while can_consume_packed_dim(self) {
+                                selectors.push(self.parse_element_select());
+                            }
+                            IdentifierSelectNameSyntax {
+                                identifier: id.identifier,
+                                selectors: SyntaxList::new(selectors),
+                            }
+                            .into()
                         }
-                        name = IdentifierSelectNameSyntax {
-                            identifier: id.identifier,
-                            selectors: SyntaxList::new(selectors),
+                        SyntaxNode::ScopedName(mut sn) => {
+                            if let SyntaxNode::IdentifierName(id) = *sn.right {
+                                let mut selectors = Vec::new();
+                                while can_consume_packed_dim(self) {
+                                    selectors.push(self.parse_element_select());
+                                }
+                                sn.right = Box::new(
+                                    IdentifierSelectNameSyntax {
+                                        identifier: id.identifier,
+                                        selectors: SyntaxList::new(selectors),
+                                    }
+                                    .into(),
+                                );
+                            }
+                            SyntaxNode::ScopedName(sn)
                         }
-                        .into();
-                    } else {
-                        name = id.into();
-                    }
+                        other => other,
+                    };
                 }
                 NamedTypeSyntax {
                     name: Box::new(name),
@@ -1042,16 +1098,27 @@ impl<'a> Parser<'a> {
         }
         idx += 1;
 
-        // Optional `#(...)` parameter value assignment
-        if self.base.peek_kind_at(idx) == TokenKind::Hash
-            && self.base.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis
-        {
-            let Some(after_params) = self.scan_balanced_parens(idx + 1) else {
-                return false;
-            };
-            idx = after_params;
-            // If followed by `::`, it's a parameterized class type, NOT a module instantiation!
-            if self.base.peek_kind_at(idx) == TokenKind::DoubleColon {
+        // Optional `#(...)` or `#val` parameter value assignment
+        if self.base.peek_kind_at(idx) == TokenKind::Hash {
+            let after_hash = self.base.peek_kind_at(idx + 1);
+            if after_hash == TokenKind::OpenParenthesis {
+                let Some(after_params) = self.scan_balanced_parens(idx + 1) else {
+                    return false;
+                };
+                idx = after_params;
+                // If followed by `::`, it's a parameterized class type, NOT a module instantiation!
+                if self.base.peek_kind_at(idx) == TokenKind::DoubleColon {
+                    return false;
+                }
+            } else if matches!(
+                after_hash,
+                TokenKind::IntegerLiteral
+                    | TokenKind::RealLiteral
+                    | TokenKind::TimeLiteral
+                    | TokenKind::Identifier
+            ) {
+                idx += 2;
+            } else {
                 return false;
             }
         }
@@ -1062,6 +1129,41 @@ impl<'a> Parser<'a> {
         }
         idx += 1;
         idx = self.scan_dimensions(idx);
+        self.base.peek_kind_at(idx) == TokenKind::OpenParenthesis
+    }
+
+    pub fn is_scoped_checker_instantiation(&mut self, start_idx: usize) -> bool {
+        let k = self.base.peek_kind_at(start_idx);
+        if !matches!(k, TokenKind::Identifier | TokenKind::UnitSystemName) {
+            return false;
+        }
+        let Some(after_q) = self.scan_qualified_name(start_idx) else {
+            return false;
+        };
+        // Must have at least one '::' scope separator
+        let mut has_scope = false;
+        for i in start_idx..after_q {
+            if self.base.peek_kind_at(i) == TokenKind::DoubleColon {
+                has_scope = true;
+                break;
+            }
+        }
+        if !has_scope {
+            return false;
+        }
+        let mut idx = after_q;
+        if self.base.peek_kind_at(idx) == TokenKind::Hash
+            && self.base.peek_kind_at(idx + 1) == TokenKind::OpenParenthesis
+        {
+            let Some(after_p) = self.scan_balanced_parens(idx + 1) else {
+                return false;
+            };
+            idx = after_p;
+        }
+        if self.base.peek_kind_at(idx) != TokenKind::Identifier {
+            return false;
+        }
+        idx = self.scan_dimensions(idx + 1);
         self.base.peek_kind_at(idx) == TokenKind::OpenParenthesis
     }
 

@@ -70,6 +70,8 @@ public sealed partial class Parser
             // Do not treat `*)` (attribute close) as a binary multiply operator
             if (kind == TokenKind.Star && Base.PeekKindAt(1) == TokenKind.CloseParenthesis)
                 break;
+            if (opts.InConstraint && kind == TokenKind.MinusArrow)
+                break;
 
             var opKind = kind == TokenKind.LessThanEquals && opts.AllowAssignment && minPrec <= 1 && !opts.DisallowLessThanEquals
                 ? SyntaxKind.NonblockingAssignmentExpression
@@ -170,7 +172,10 @@ public sealed partial class Parser
                 return ParseNewExpression(null);
 
             case TokenKind.TypeKeyword:
-                return ParseTypeReference();
+                var tr = ParseTypeReference();
+                if (Base.PeekKind() == TokenKind.ApostropheOpenBrace)
+                    return new AssignmentPatternExpressionSyntax(tr, ParseAssignmentPattern());
+                return tr;
 
             case TokenKind.DefaultKeyword:
                 return new LiteralExpressionSyntax(SyntaxKind.DefaultPatternKeyExpression, Base.Consume());
@@ -207,7 +212,10 @@ public sealed partial class Parser
             switch (Base.PeekKind())
             {
                 case TokenKind.OpenBracket:
-                    if (opts.InSequence && Base.PeekKindAt(1) is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals)
+                    var k1 = Base.PeekKindAt(1);
+                    if (k1 is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals)
+                        return expr;
+                    if (opts.InSequence && k1 == TokenKind.Plus && Base.PeekKindAt(2) == TokenKind.CloseBracket)
                         return expr;
                     expr = new ElementSelectExpressionSyntax(expr, ParseElementSelect());
                     break;
@@ -450,6 +458,29 @@ public sealed partial class Parser
                     var acp = Base.Expect(TokenKind.CloseParenthesis);
                     args.Add(new NamedArgumentSyntax(dot, name, aop, e, acp));
                 }
+                else if (Base.PeekKind() == TokenKind.DefaultKeyword)
+                {
+                    var id = new KeywordNameSyntax(SyntaxKind.IdentifierName, Base.Consume());
+                    var seq = new SimpleSequenceExprSyntax(id, null);
+                    args.Add(new OrderedArgumentSyntax(new SimplePropertyExprSyntax(seq)));
+                }
+                else if (Base.PeekKind() is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword)
+                {
+                    var ev = ParseEventExpressionNoComma();
+                    var ec = new EventControlWithExpressionSyntax(Token.Empty, ev);
+                    args.Add(new OrderedArgumentSyntax(new ClockingPropertyExprSyntax(ec, null)));
+                }
+                else if (Base.PeekKind() == TokenKind.At
+                    && Base.PeekKindAt(1) is TokenKind.OpenParenthesis or TokenKind.Identifier or TokenKind.SystemIdentifier)
+                {
+                    // Distinguish `@(posedge clk)` standalone event arg (followed by `,` or `)`)
+                    // from `@(posedge clk) prop_expr` clocking property arg.
+                    var clk = ParseEventControl();
+                    if (Base.PeekKind() is TokenKind.Comma or TokenKind.CloseParenthesis)
+                        args.Add(new OrderedArgumentSyntax(new ClockingPropertyExprSyntax(clk, null)));
+                    else
+                        args.Add(new OrderedArgumentSyntax(new ClockingPropertyExprSyntax(clk, ParsePropertyExpr())));
+                }
                 else
                 {
                     args.Add(new OrderedArgumentSyntax(ParsePropertyExpr()));
@@ -535,8 +566,22 @@ public sealed partial class Parser
 
     // --- Conditional Predicates & Patterns ---
 
-    public ConditionalPredicateSyntax ParseConditionalPredicate() =>
-        ParseConditionalPredicateRest(ParseSubExpression(default, 4));
+    public ConditionalPredicateSyntax ParseConditionalPredicate()
+    {
+        var first = ParseSubExpression(default, 4);
+        var pred = ParseConditionalPredicateRest(first);
+        if (Base.PeekKind() == TokenKind.Question)
+        {
+            var q = Base.Consume();
+            var attrs = ParseAttributes();
+            var trueExpr = ParseSubExpression(new ExprOptions(AllowMinTypMax: false), 0);
+            var colon = Base.Expect(TokenKind.Colon);
+            var falseExpr = ParseSubExpression(default, 3);
+            var condExpr = new ConditionalExpressionSyntax(pred, q, attrs, trueExpr, colon, falseExpr);
+            return ParseConditionalPredicateRest(condExpr);
+        }
+        return pred;
+    }
 
     private ConditionalPredicateSyntax ParseConditionalPredicateRest(ExpressionSyntax first)
     {
@@ -622,6 +667,8 @@ public sealed partial class Parser
             var cp = Base.Expect(TokenKind.CloseParenthesis);
             return new EventControlWithExpressionSyntax(at, new ParenthesizedEventExpressionSyntax(op, inner, cp));
         }
+        if (Base.PeekKind() == TokenKind.SystemIdentifier)
+            return new EventControlSyntax(at, new SystemNameSyntax(Base.Consume()));
         return new EventControlSyntax(at, ParseName());
     }
 
@@ -633,9 +680,75 @@ public sealed partial class Parser
         return left;
     }
 
+    private EventExpressionSyntax ParseEventExpressionNoComma()
+    {
+        var left = ParsePrimaryEventExpression();
+        while (Base.PeekKind() == TokenKind.OrKeyword)
+            left = new BinaryEventExpressionSyntax(left, Base.Consume(), ParsePrimaryEventExpression());
+        return left;
+    }
+
+    private bool IsParenthesizedEventExpr(bool inEventControl = true)
+    {
+        if (Base.PeekKind() != TokenKind.OpenParenthesis) return false;
+        int depth = 0;
+        bool hasEventOp = false;
+        bool hasDisqualifying = false;
+        int i = 0;
+        while (true)
+        {
+            var k = Base.PeekKindAt(i);
+            if (k == TokenKind.EndOfFile) return false;
+            if (k == TokenKind.OpenParenthesis)
+            {
+                depth++;
+            }
+            else if (k == TokenKind.CloseParenthesis)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    if (hasDisqualifying) return false;
+                    var after = Base.PeekKindAt(i + 1);
+                    // If followed by an expression operator (like `&&`, `||`, `+`, `==`, `?`),
+                    // this `(...)` is a parenthesized value expression (e.g. `@((a) && (b))`), not an event!
+                    if (SyntaxFacts.GetBinaryExpression(after) != SyntaxKind.Unknown
+                        || after is TokenKind.Question or TokenKind.Dot or TokenKind.OpenBracket)
+                        return false;
+                    if (inEventControl)
+                    {
+                        return hasEventOp
+                            || after is TokenKind.OrKeyword or TokenKind.Comma or TokenKind.CloseParenthesis;
+                    }
+                    return hasEventOp;
+                }
+            }
+            else if (depth >= 1)
+            {
+                if (k is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword or TokenKind.IffKeyword)
+                {
+                    hasEventOp = true;
+                }
+                else if (inEventControl && k is TokenKind.OrKeyword or TokenKind.Comma)
+                {
+                    hasEventOp = true;
+                }
+                else if (!inEventControl
+                    && k is TokenKind.DoubleHash or TokenKind.AndKeyword or TokenKind.IntersectKeyword
+                        or TokenKind.WithinKeyword or TokenKind.ThroughoutKeyword or TokenKind.FirstMatchKeyword
+                        or TokenKind.OrMinusArrow or TokenKind.OrEqualsArrow
+                        or TokenKind.HashMinusHash or TokenKind.HashEqualsHash)
+                {
+                    hasDisqualifying = true;
+                }
+            }
+            i++;
+        }
+    }
+
     private EventExpressionSyntax ParsePrimaryEventExpression()
     {
-        if (Base.PeekKind() == TokenKind.OpenParenthesis)
+        if (Base.PeekKind() == TokenKind.OpenParenthesis && IsParenthesizedEventExpr(inEventControl: true))
             return new ParenthesizedEventExpressionSyntax(Base.Consume(), ParseEventExpression(), Base.Expect(TokenKind.CloseParenthesis));
 
         var edge = Base.PeekKind() is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword
@@ -681,25 +794,194 @@ public sealed partial class Parser
         return left;
     }
 
+    private bool IsPropertyExprStartAt(int idx)
+    {
+        return Base.PeekKindAt(idx) switch
+        {
+            TokenKind.NotKeyword or TokenKind.StrongKeyword or TokenKind.WeakKeyword
+                or TokenKind.NextTimeKeyword or TokenKind.SNextTimeKeyword
+                or TokenKind.AlwaysKeyword or TokenKind.SAlwaysKeyword
+                or TokenKind.EventuallyKeyword or TokenKind.SEventuallyKeyword
+                or TokenKind.AcceptOnKeyword or TokenKind.RejectOnKeyword
+                or TokenKind.SyncAcceptOnKeyword or TokenKind.SyncRejectOnKeyword
+                or TokenKind.IfKeyword or TokenKind.CaseKeyword => true,
+            TokenKind.OpenParenthesis => IsParenthesizedPropertyExpr(idx),
+            _ => false,
+        };
+    }
+
+    private bool IsParenthesizedPropertyExpr(int startIdx = 0)
+    {
+        if (Base.PeekKindAt(startIdx) != TokenKind.OpenParenthesis) return false;
+        int depth = 0;
+        bool hasPropOp = false;
+        bool hasSeqOnlyOp = false;
+        int i = startIdx;
+        while (true)
+        {
+            var k = Base.PeekKindAt(i);
+            if (k == TokenKind.EndOfFile) return false;
+            if (k == TokenKind.OpenParenthesis)
+            {
+                depth++;
+            }
+            else if (k == TokenKind.CloseParenthesis)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    var after = Base.PeekKindAt(i + 1);
+                    if (after == TokenKind.OpenBracket)
+                    {
+                        var ak1 = Base.PeekKindAt(i + 2);
+                        if (ak1 is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals
+                            || (ak1 == TokenKind.Plus && Base.PeekKindAt(i + 3) == TokenKind.CloseBracket))
+                            return false; // Repetition applies to sequence_expr, not property_expr
+                    }
+                    if (after is TokenKind.DoubleHash or TokenKind.IntersectKeyword
+                        or TokenKind.WithinKeyword or TokenKind.ThroughoutKeyword)
+                        return false; // Sequence binary operator follows -> parse as ParenthesizedSequenceExpr
+                    return hasPropOp && !hasSeqOnlyOp;
+                }
+            }
+            else if (depth >= 1)
+            {
+                if (k is not (TokenKind.AndKeyword or TokenKind.OrKeyword)
+                    && SyntaxFacts.GetBinaryPropertyExpr(k) != SyntaxKind.Unknown)
+                {
+                    hasPropOp = true;
+                }
+                else
+                {
+                    switch (k)
+                    {
+                        case TokenKind.NotKeyword or TokenKind.StrongKeyword or TokenKind.WeakKeyword
+                            or TokenKind.NextTimeKeyword or TokenKind.SNextTimeKeyword
+                            or TokenKind.AlwaysKeyword or TokenKind.SAlwaysKeyword
+                            or TokenKind.EventuallyKeyword or TokenKind.SEventuallyKeyword
+                            or TokenKind.AcceptOnKeyword or TokenKind.RejectOnKeyword
+                            or TokenKind.SyncAcceptOnKeyword or TokenKind.SyncRejectOnKeyword
+                            or TokenKind.IfKeyword or TokenKind.CaseKeyword:
+                            hasPropOp = true;
+                            break;
+                        case TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword:
+                            if (depth == 1)
+                            {
+                                hasPropOp = false;
+                                hasSeqOnlyOp = true;
+                            }
+                            break;
+                    }
+                }
+            }
+            i++;
+        }
+    }
+
+    private bool IsParenthesizedSequenceExpr()
+    {
+        if (Base.PeekKind() != TokenKind.OpenParenthesis) return false;
+        int depth = 0;
+        bool hasSeqOp = false;
+        int i = 0;
+        while (true)
+        {
+            var k = Base.PeekKindAt(i);
+            if (k == TokenKind.EndOfFile) return false;
+            if (k == TokenKind.OpenParenthesis)
+            {
+                depth++;
+            }
+            else if (k == TokenKind.CloseParenthesis)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    var after = Base.PeekKindAt(i + 1);
+                    if (after == TokenKind.OpenBracket)
+                    {
+                        var ak1 = Base.PeekKindAt(i + 2);
+                        if (ak1 is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals
+                            || (ak1 == TokenKind.Plus && Base.PeekKindAt(i + 3) == TokenKind.CloseBracket))
+                            return true;
+                    }
+                    return hasSeqOp;
+                }
+            }
+            else if (depth >= 1 && k == TokenKind.OpenBracket)
+            {
+                var k1 = Base.PeekKindAt(i + 1);
+                if (k1 is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals
+                    || (k1 == TokenKind.Plus && Base.PeekKindAt(i + 2) == TokenKind.CloseBracket))
+                {
+                    hasSeqOp = true;
+                }
+            }
+            else if (depth == 1)
+            {
+                if (k is TokenKind.DoubleHash or TokenKind.Comma or TokenKind.FirstMatchKeyword
+                    or TokenKind.AndKeyword or TokenKind.OrKeyword or TokenKind.IntersectKeyword
+                    or TokenKind.WithinKeyword or TokenKind.ThroughoutKeyword or TokenKind.At)
+                {
+                    hasSeqOp = true;
+                }
+            }
+            else if (depth > 1)
+            {
+                if (k is TokenKind.DoubleHash or TokenKind.AndKeyword or TokenKind.OrKeyword
+                    or TokenKind.IntersectKeyword or TokenKind.WithinKeyword
+                    or TokenKind.ThroughoutKeyword or TokenKind.FirstMatchKeyword)
+                {
+                    hasSeqOp = true;
+                }
+            }
+            i++;
+        }
+    }
+
     private PropertyExprSyntax ParsePropertyPrefix()
     {
         switch (Base.PeekKind())
         {
+            case TokenKind.OpenParenthesis:
+                if (IsParenthesizedPropertyExpr())
+                {
+                    var op = Base.Consume();
+                    var inner = ParsePropertyExpr();
+                    var ml = ParseSequenceMatchList();
+                    var cp = Base.Expect(TokenKind.CloseParenthesis);
+                    return new ParenthesizedPropertyExprSyntax(op, inner, ml, cp);
+                }
+                if (IsParenthesizedEventExpr(inEventControl: false))
+                {
+                    var op = Base.Consume();
+                    var ev = ParseEventExpression();
+                    var cp = Base.Expect(TokenKind.CloseParenthesis);
+                    var ec = new EventControlWithExpressionSyntax(Token.Empty, new ParenthesizedEventExpressionSyntax(op, ev, cp));
+                    return new ClockingPropertyExprSyntax(ec, null);
+                }
+                return new SimplePropertyExprSyntax(ParseSequenceExpr());
             case TokenKind.At:
                 return new ClockingPropertyExprSyntax(ParseEventControl(), ParsePropertyExpr());
+            case TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword:
+            {
+                var ev = ParseEventExpressionNoComma();
+                var ec = new EventControlWithExpressionSyntax(Token.Empty, ev);
+                return new ClockingPropertyExprSyntax(ec, null);
+            }
             case TokenKind.StrongKeyword or TokenKind.WeakKeyword:
                 return new StrongWeakPropertyExprSyntax(Base.Consume(), Base.Expect(TokenKind.OpenParenthesis), ParseSequenceExpr(), Base.Expect(TokenKind.CloseParenthesis));
             case TokenKind.NotKeyword:
                 return new UnaryPropertyExprSyntax(Base.Consume(), ParsePropertyExpr());
             case TokenKind.NextTimeKeyword or TokenKind.SNextTimeKeyword or TokenKind.AlwaysKeyword or TokenKind.SAlwaysKeyword or TokenKind.EventuallyKeyword or TokenKind.SEventuallyKeyword:
-                var op = Base.Consume();
+                var opKw = Base.Consume();
                 if (Base.PeekKind() == TokenKind.OpenBracket)
                 {
                     var ob = Base.Consume();
                     SelectorSyntax? sel = Base.PeekKind() == TokenKind.CloseBracket ? null : ParseSelector();
-                    return new UnarySelectPropertyExprSyntax(op, ob, sel, Base.Expect(TokenKind.CloseBracket), ParsePropertyExpr());
+                    return new UnarySelectPropertyExprSyntax(opKw, ob, sel, Base.Expect(TokenKind.CloseBracket), ParsePropertyExpr());
                 }
-                return new UnaryPropertyExprSyntax(op, ParsePropertyExpr());
+                return new UnaryPropertyExprSyntax(opKw, ParsePropertyExpr());
             case TokenKind.AcceptOnKeyword or TokenKind.RejectOnKeyword or TokenKind.SyncAcceptOnKeyword or TokenKind.SyncRejectOnKeyword:
                 return new AcceptOnPropertyExprSyntax(Base.Consume(), Base.Expect(TokenKind.OpenParenthesis), ParseExpression(), Base.Expect(TokenKind.CloseParenthesis), ParsePropertyExpr());
             case TokenKind.IfKeyword:
@@ -718,10 +1000,12 @@ public sealed partial class Parser
                 List<PropertyCaseItemSyntax> items = [];
                 while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndCaseKeyword)
                 {
+                    var before = Base.Peek().Location;
                     if (Base.PeekKind() == TokenKind.DefaultKeyword)
                         items.Add(new DefaultPropertyCaseItemSyntax(Base.Consume(), Base.ConsumeIfOrEmpty(TokenKind.Colon), ParsePropertyExpr(), Base.ConsumeIfOrEmpty(TokenKind.Semicolon)));
                     else
                         items.Add(new StandardPropertyCaseItemSyntax(ParseExpressionList(TokenKind.Colon), Base.Expect(TokenKind.Colon), ParsePropertyExpr(), Base.Expect(TokenKind.Semicolon)));
+                    if (Base.Peek().Location == before) Base.SkipToken();
                 }
                 return new CasePropertyExprSyntax(cKw, cop, cExpr, ccp, new SyntaxList<PropertyCaseItemSyntax>(items), Base.Expect(TokenKind.EndCaseKeyword));
             default:
@@ -736,7 +1020,10 @@ public sealed partial class Parser
         var left = ParseSequenceDelayed();
         while (true)
         {
-            var binKind = SyntaxFacts.GetBinarySequenceExpr(Base.PeekKind());
+            var pk = Base.PeekKind();
+            if (pk is TokenKind.AndKeyword or TokenKind.OrKeyword && IsPropertyExprStartAt(1))
+                break;
+            var binKind = SyntaxFacts.GetBinarySequenceExpr(pk);
             if (binKind == SyntaxKind.Unknown) break;
             int prec = SyntaxFacts.GetPrecedence(binKind);
             if (prec == 0 || prec < minPrec) break;
@@ -781,17 +1068,47 @@ public sealed partial class Parser
         return new DelayedSequenceElementSyntax(dh, ParseDelayValue(), Token.Empty, Token.Empty, null, Token.Empty, ParseSequencePrimary());
     }
 
-    private SequenceExprSyntax ParseSequencePrimary() => Base.PeekKind() switch
+    private SequenceExprSyntax ParseSequencePrimary()
     {
-        TokenKind.FirstMatchKeyword => new FirstMatchSequenceExprSyntax(
-            Base.Consume(),
-            Base.Expect(TokenKind.OpenParenthesis),
-            ParseSequenceExpr(),
-            ParseSequenceMatchList(),
-            Base.Expect(TokenKind.CloseParenthesis)),
-        TokenKind.At => new ClockingSequenceExprSyntax(ParseEventControl(), ParseSequencePrimary()),
-        _ => new SimpleSequenceExprSyntax(ParseSubExpression(new ExprOptions(InSequence: true), 0), ParseSequenceRepetition()),
-    };
+        switch (Base.PeekKind())
+        {
+            case TokenKind.OpenParenthesis:
+                if (IsParenthesizedEventExpr(inEventControl: false))
+                {
+                    var op = Base.Consume();
+                    var ev = ParseEventExpression();
+                    var cp = Base.Expect(TokenKind.CloseParenthesis);
+                    var ec = new EventControlWithExpressionSyntax(Token.Empty, new ParenthesizedEventExpressionSyntax(op, ev, cp));
+                    return new ClockingSequenceExprSyntax(ec, new SimpleSequenceExprSyntax(new EmptyIdentifierNameSyntax(Token.Empty), null));
+                }
+                if (IsParenthesizedSequenceExpr())
+                {
+                    var op = Base.Consume();
+                    var seq = ParseSequenceExpr();
+                    var ml = ParseSequenceMatchList();
+                    var cp = Base.Expect(TokenKind.CloseParenthesis);
+                    return new ParenthesizedSequenceExprSyntax(op, seq, ml, cp, ParseSequenceRepetition());
+                }
+                return new SimpleSequenceExprSyntax(ParseSubExpression(new ExprOptions(InSequence: true), 0), ParseSequenceRepetition());
+            case TokenKind.FirstMatchKeyword:
+                return new FirstMatchSequenceExprSyntax(
+                    Base.Consume(),
+                    Base.Expect(TokenKind.OpenParenthesis),
+                    ParseSequenceExpr(),
+                    ParseSequenceMatchList(),
+                    Base.Expect(TokenKind.CloseParenthesis));
+            case TokenKind.At:
+                return new ClockingSequenceExprSyntax(ParseEventControl(), ParseSequencePrimary());
+            case TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword:
+            {
+                var ev = ParseEventExpressionNoComma();
+                var ec = new EventControlWithExpressionSyntax(Token.Empty, ev);
+                return new ClockingSequenceExprSyntax(ec, new SimpleSequenceExprSyntax(new EmptyIdentifierNameSyntax(Token.Empty), null));
+            }
+            default:
+                return new SimpleSequenceExprSyntax(ParseSubExpression(new ExprOptions(InSequence: true), 0), ParseSequenceRepetition());
+        }
+    }
 
     private SequenceMatchListSyntax? ParseSequenceMatchList()
     {

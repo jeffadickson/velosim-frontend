@@ -64,6 +64,8 @@ public sealed partial class Parser
                 ParseAssertionStatement(label, attributes),
             TokenKind.RandCaseKeyword => ParseRandCaseStatement(label, attributes),
             TokenKind.RandSequenceKeyword => ParseRandSequenceStatement(label, attributes),
+            _ when IsHierarchyInstantiation(0) || IsScopedCheckerInstantiation(0) =>
+                new CheckerInstanceStatementSyntax(label, attributes, ParseCheckerInstantiation(SyntaxList<AttributeInstanceSyntax>.Empty)),
             _ => new ExpressionStatementSyntax(label, attributes, ParseExpressionOrAssignment(), Base.Expect(TokenKind.Semicolon)),
         };
     }
@@ -120,10 +122,14 @@ public sealed partial class Parser
                 return ParseParameterDeclarationStatement(SyntaxList<AttributeInstanceSyntax>.Empty);
             case TokenKind.TypedefKeyword:
                 return ParseTypedefDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty);
+            case TokenKind.NetTypeKeyword:
+                return ParseNetTypeDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty);
             case TokenKind.ImportKeyword:
                 return ParsePackageImportDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty);
             case TokenKind.LetKeyword:
                 return ParseLetDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty);
+            case TokenKind.ConstKeyword when Base.PeekKindAt(1) == TokenKind.RefKeyword:
+                return ParsePortDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty);
         }
 
         if (IsVariableDeclaration())
@@ -286,7 +292,9 @@ public sealed partial class Parser
     private bool IsForVarDecl()
     {
         var k = Base.PeekKind();
-        if (SyntaxFacts.GetIntegerType(k) != SyntaxKind.Unknown || SyntaxFacts.GetKeywordType(k) != SyntaxKind.Unknown)
+        if (SyntaxFacts.GetIntegerType(k) != SyntaxKind.Unknown
+            || SyntaxFacts.GetKeywordType(k) != SyntaxKind.Unknown
+            || k is TokenKind.EnumKeyword or TokenKind.StructKeyword or TokenKind.UnionKeyword)
             return Base.PeekKindAt(1) != TokenKind.Apostrophe;
         if (k is TokenKind.Identifier or TokenKind.UnitSystemName && ScanQualifiedName(0) is int after)
             return Base.PeekKindAt(after) == TokenKind.Identifier;
@@ -445,6 +453,7 @@ public sealed partial class Parser
         List<ProductionSyntax> productions = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndSequenceKeyword)
         {
+            var prodBefore = Base.Peek().Location;
             DataTypeSyntax? dt = Base.PeekKind() != TokenKind.Identifier || Base.PeekKindAt(1) == TokenKind.Identifier
                 ? ParseDataType(allowImplicit: false)
                 : null;
@@ -452,37 +461,129 @@ public sealed partial class Parser
             FunctionPortListSyntax? portList = Base.PeekKind() == TokenKind.OpenParenthesis ? ParseFunctionPortList() : null;
             var colon = Base.Expect(TokenKind.Colon);
             List<SyntaxElement<RsRuleSyntax>> rules = [];
-            while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.Semicolon)
+            while (!Base.IsAtEnd && Base.PeekKind() is not (TokenKind.Semicolon or TokenKind.EndSequenceKeyword))
             {
+                RandJoinClauseSyntax? randJoin = null;
+                if (Base.PeekKind() == TokenKind.RandKeyword && Base.PeekKindAt(1) == TokenKind.JoinKeyword)
+                {
+                    var rkw = Base.Consume();
+                    var jkw = Base.Consume();
+                    ParenthesizedExpressionSyntax? jexpr = null;
+                    if (Base.PeekKind() == TokenKind.OpenParenthesis)
+                    {
+                        var jop = Base.Consume();
+                        var inner = ParseExpression();
+                        var jcp = Base.Expect(TokenKind.CloseParenthesis);
+                        jexpr = new ParenthesizedExpressionSyntax(jop, inner, jcp);
+                    }
+                    randJoin = new RandJoinClauseSyntax(rkw, jkw, jexpr);
+                }
                 List<RsProdSyntax> prods = [];
-                while (!Base.IsAtEnd && Base.PeekKind() is not (TokenKind.Or or TokenKind.Semicolon or TokenKind.ColonEquals))
+                while (!Base.IsAtEnd && Base.PeekKind() is not (TokenKind.Or or TokenKind.Semicolon or TokenKind.ColonEquals or TokenKind.EndSequenceKeyword))
+                {
+                    var before = Base.Peek().Location;
                     prods.Add(ParseRsProd());
+                    if (Base.Peek().Location == before)
+                    {
+                        Base.SkipToken();
+                        break;
+                    }
+                }
                 RsWeightClauseSyntax? weightClause = null;
                 if (Base.PeekKind() == TokenKind.ColonEquals)
                 {
                     var ce = Base.Consume();
-                    var weight = ParseExpression();
+                    var weight = ParseRsWeight();
                     RsProdSyntax? codeBlock = Base.PeekKind() == TokenKind.OpenBrace ? ParseRsCodeBlock() : null;
                     weightClause = new RsWeightClauseSyntax(ce, weight, codeBlock);
                 }
-                rules.Add(new RsRuleSyntax(null, new SyntaxList<RsProdSyntax>(prods), weightClause));
+                rules.Add(new RsRuleSyntax(randJoin, new SyntaxList<RsProdSyntax>(prods), weightClause));
                 if (Base.ConsumeIf(TokenKind.Or) is Token bar) rules.Add(bar);
                 else break;
             }
             var semi = Base.Expect(TokenKind.Semicolon);
             productions.Add(new ProductionSyntax(dt, name, portList, colon, new SeparatedSyntaxList<RsRuleSyntax>(rules), semi));
+            if (Base.Peek().Location == prodBefore) Base.SkipToken();
         }
         return new RandSequenceStatementSyntax(
             label, attributes, kw, op, firstProd, cp,
             new SyntaxList<ProductionSyntax>(productions), Base.Expect(TokenKind.EndSequenceKeyword));
     }
 
-    private RsProdSyntax ParseRsProd()
+    private RsProdItemSyntax ParseRsProdItem()
     {
-        if (Base.PeekKind() == TokenKind.OpenBrace) return ParseRsCodeBlock();
         var name = Base.Expect(TokenKind.Identifier);
         ArgumentListSyntax? args = Base.PeekKind() == TokenKind.OpenParenthesis ? ParseArgumentList() : null;
         return new RsProdItemSyntax(name, args);
+    }
+
+    private ExpressionSyntax ParseRsWeight()
+    {
+        // IEEE 1800 §A.6.12: rs_weight_specification ::= integral_number | ps_identifier | ( expression )
+        // Must NOT consume `|` (bitwise OR), which separates rs_rules!
+        return ParseSubExpression(default, 8);
+    }
+
+    private RsProdSyntax ParseRsProd()
+    {
+        switch (Base.PeekKind())
+        {
+            case TokenKind.OpenBrace:
+                return ParseRsCodeBlock();
+            case TokenKind.IfKeyword:
+            {
+                var ikw = Base.Consume();
+                var op = Base.Expect(TokenKind.OpenParenthesis);
+                var cond = ParseExpression();
+                var cp = Base.Expect(TokenKind.CloseParenthesis);
+                var ifItem = ParseRsProdItem();
+                RsElseClauseSyntax? els = Base.PeekKind() == TokenKind.ElseKeyword
+                    ? new RsElseClauseSyntax(Base.Consume(), ParseRsProdItem())
+                    : null;
+                return new RsIfElseSyntax(ikw, op, cond, cp, ifItem, els);
+            }
+            case TokenKind.RepeatKeyword:
+            {
+                var rkw = Base.Consume();
+                var op = Base.Expect(TokenKind.OpenParenthesis);
+                var expr = ParseExpression();
+                var cp = Base.Expect(TokenKind.CloseParenthesis);
+                return new RsRepeatSyntax(rkw, op, expr, cp, ParseRsProdItem());
+            }
+            case TokenKind.CaseKeyword:
+            {
+                var ckw = Base.Consume();
+                var op = Base.Expect(TokenKind.OpenParenthesis);
+                var expr = ParseExpression();
+                var cp = Base.Expect(TokenKind.CloseParenthesis);
+                List<RsCaseItemSyntax> items = [];
+                while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndCaseKeyword)
+                {
+                    var before = Base.Peek().Location;
+                    if (Base.PeekKind() == TokenKind.DefaultKeyword)
+                    {
+                        var dkw = Base.Consume();
+                        var col = Base.ConsumeIfOrEmpty(TokenKind.Colon);
+                        var item = ParseRsProdItem();
+                        var semi = Base.Expect(TokenKind.Semicolon);
+                        items.Add(new DefaultRsCaseItemSyntax(dkw, col, item, semi));
+                    }
+                    else
+                    {
+                        var exprs = ParseExpressionList(TokenKind.Colon);
+                        var col = Base.Expect(TokenKind.Colon);
+                        var item = ParseRsProdItem();
+                        var semi = Base.Expect(TokenKind.Semicolon);
+                        items.Add(new StandardRsCaseItemSyntax(exprs, col, item, semi));
+                    }
+                    if (Base.Peek().Location == before) Base.SkipToken();
+                }
+                var endcase = Base.Expect(TokenKind.EndCaseKeyword);
+                return new RsCaseSyntax(ckw, op, expr, cp, new SyntaxList<RsCaseItemSyntax>(items), endcase);
+            }
+            default:
+                return ParseRsProdItem();
+        }
     }
 
     private RsCodeBlockSyntax ParseRsCodeBlock() =>

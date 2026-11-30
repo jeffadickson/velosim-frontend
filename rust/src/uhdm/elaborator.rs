@@ -3917,18 +3917,47 @@ impl<'a> ElaboratorImpl<'a> {
                         }
                     }
                     SyntaxNode::ScopedName(sn) => {
-                        if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(s)) =
-                            (sn.left.as_ref(), sn.right.as_ref())
-                        {
+                        if let SyntaxNode::IdentifierName(p) = sn.left.as_ref() {
                             let pn = p.identifier.value_text();
-                            let sname = s.identifier.value_text();
-                            if !self.pkg_typedefs.contains_key(pn) && self.packages.contains_key(pn)
-                            {
-                                let mut tmp = ScopeContext::default();
-                                self.import_package_into(pn, "*", &mut tmp);
-                            }
-                            if let Some(m) = self.pkg_typedefs.get(pn) {
-                                found = m.get(sname).copied();
+                            let sname = match sn.right.as_ref() {
+                                SyntaxNode::IdentifierName(s) => Some(s.identifier.value_text()),
+                                SyntaxNode::IdentifierSelectName(isn) => {
+                                    for sel in isn.selectors.iter() {
+                                        if let Some(snode) = &sel.selector {
+                                            match snode.as_ref() {
+                                                SyntaxNode::RangeSelect(rs) => {
+                                                    let l = self
+                                                        .eval_const(&rs.left, scope)
+                                                        .unwrap_or(0);
+                                                    let r = self
+                                                        .eval_const(&rs.right, scope)
+                                                        .unwrap_or(0);
+                                                    extra_dims.push((l, r));
+                                                }
+                                                SyntaxNode::BitSelect(bs) => {
+                                                    let sz = self
+                                                        .eval_const(&bs.expr, scope)
+                                                        .unwrap_or(1);
+                                                    extra_dims.push((0, (sz - 1).max(0)));
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    Some(isn.identifier.value_text())
+                                }
+                                _ => None,
+                            };
+                            if let Some(sname) = sname {
+                                if !self.pkg_typedefs.contains_key(pn)
+                                    && self.packages.contains_key(pn)
+                                {
+                                    let mut tmp = ScopeContext::default();
+                                    self.import_package_into(pn, "*", &mut tmp);
+                                }
+                                if let Some(m) = self.pkg_typedefs.get(pn) {
+                                    found = m.get(sname).copied();
+                                }
                             }
                         }
                     }

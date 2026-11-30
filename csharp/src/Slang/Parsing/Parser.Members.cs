@@ -153,6 +153,22 @@ public sealed partial class Parser
             default:
                 if (IsHierarchyInstantiation(0))
                     return ParseHierarchyInstantiation(attributes);
+                if (IsScopedCheckerInstantiation(0))
+                    return ParseCheckerInstantiation(attributes);
+                if (kind == TokenKind.Identifier
+                    && Base.PeekKindAt(1) == TokenKind.OpenParenthesis
+                    && SyntaxFacts.IsDriveStrength(Base.PeekKindAt(2))
+                    && Base.PeekKindAt(3) == TokenKind.Comma)
+                {
+                    return ParsePrimitiveInstantiation(attributes);
+                }
+                if (kind == TokenKind.Identifier
+                    && Base.PeekKindAt(1) == TokenKind.Dot
+                    && Base.PeekKindAt(2) == TokenKind.Identifier
+                    && Base.PeekKindAt(3) == TokenKind.Identifier)
+                {
+                    return ParsePortDeclaration(attributes);
+                }
                 if (IsVariableDeclaration())
                     return ParseDataDeclaration(attributes);
                 if (kind == TokenKind.Identifier && Base.PeekKindAt(1) == TokenKind.Hash)
@@ -221,11 +237,12 @@ public sealed partial class Parser
         var hash = Base.Expect(TokenKind.Hash);
         var op = Base.Expect(TokenKind.OpenParenthesis);
         List<SyntaxElement<ParameterDeclarationBaseSyntax>> decls = [];
+        bool inTypeParam = false;
         if (Base.PeekKind() != TokenKind.CloseParenthesis)
         {
             while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseParenthesis)
             {
-                decls.Add(ParseParameterDeclaration(inPortList: true));
+                decls.Add(ParseParameterDeclaration(inPortList: true, ref inTypeParam));
                 if (Base.ConsumeIf(TokenKind.Comma) is Token comma) decls.Add(comma);
                 else break;
             }
@@ -321,10 +338,11 @@ public sealed partial class Parser
 
     private PortHeaderSyntax ParsePortHeader(bool isAnsi)
     {
+        _ = isAnsi;
         var k = Base.PeekKind();
         if (k == TokenKind.InterfaceKeyword)
             return new InterfacePortHeaderSyntax(Base.Consume(), ParseDotMemberClause());
-        if (isAnsi && k == TokenKind.Identifier && Base.PeekKindAt(1) == TokenKind.Dot && Base.PeekKindAt(2) == TokenKind.Identifier)
+        if (k == TokenKind.Identifier && Base.PeekKindAt(1) == TokenKind.Dot && Base.PeekKindAt(2) == TokenKind.Identifier)
             return new InterfacePortHeaderSyntax(Base.Consume(), ParseDotMemberClause());
 
         var constKw = Base.ConsumeIfOrEmpty(TokenKind.ConstKeyword);
@@ -431,17 +449,47 @@ public sealed partial class Parser
 
     // --- Parameters, Data, Nets, Typedefs, Ports, Imports ---
 
-    public ParameterDeclarationStatementSyntax ParseParameterDeclarationStatement(SyntaxList<AttributeInstanceSyntax> attributes) =>
-        new(attributes, ParseParameterDeclaration(inPortList: false), Base.Expect(TokenKind.Semicolon));
+    public ParameterDeclarationStatementSyntax ParseParameterDeclarationStatement(SyntaxList<AttributeInstanceSyntax> attributes)
+    {
+        bool inTypeParam = false;
+        return new ParameterDeclarationStatementSyntax(attributes, ParseParameterDeclaration(inPortList: false, ref inTypeParam), Base.Expect(TokenKind.Semicolon));
+    }
 
-    private ParameterDeclarationBaseSyntax ParseParameterDeclaration(bool inPortList)
+    private ParameterDeclarationBaseSyntax ParseParameterDeclaration(bool inPortList, ref bool inTypeParam)
     {
         Token kw = Base.PeekKind() is TokenKind.ParameterKeyword or TokenKind.LocalParamKeyword ? Base.Consume() : Token.Empty;
+        if (!kw.IsEmpty)
+            inTypeParam = false;
 
-        if (Base.PeekKind() == TokenKind.TypeKeyword && Base.PeekKindAt(1) != TokenKind.OpenParenthesis)
+        bool explicitTypeKw = Base.PeekKind() == TokenKind.TypeKeyword && Base.PeekKindAt(1) != TokenKind.OpenParenthesis;
+        bool inheritedType = false;
+        if (!explicitTypeKw && inPortList && inTypeParam)
         {
-            var typeKw = Base.Consume();
-            var restriction = ParseForwardTypeRestriction();
+            var k = Base.PeekKind();
+            // Check if this starts an explicit value-parameter data type (switches out of type mode)
+            bool startsValueType =
+                SyntaxFacts.GetIntegerType(k) != SyntaxKind.Unknown
+                || SyntaxFacts.GetKeywordType(k) != SyntaxKind.Unknown
+                || k is TokenKind.SignedKeyword or TokenKind.UnsignedKeyword
+                    or TokenKind.OpenBracket or TokenKind.StructKeyword
+                    or TokenKind.UnionKeyword or TokenKind.EnumKeyword
+                    or TokenKind.VirtualKeyword or TokenKind.TypeKeyword;
+            if (!startsValueType && k is TokenKind.Identifier or TokenKind.UnitSystemName)
+            {
+                if (ScanQualifiedName(0) is int after && Base.PeekKindAt(ScanDimensions(after)) == TokenKind.Identifier)
+                    startsValueType = true;
+            }
+            if (startsValueType)
+                inTypeParam = false;
+            else
+                inheritedType = true;
+        }
+
+        if (explicitTypeKw || inheritedType)
+        {
+            inTypeParam = true;
+            var typeKw = explicitTypeKw ? Base.Consume() : Token.Empty;
+            var restriction = explicitTypeKw ? ParseForwardTypeRestriction() : null;
             List<SyntaxElement<TypeAssignmentSyntax>> decls = [];
             while (true)
             {
@@ -458,8 +506,8 @@ public sealed partial class Parser
 
         var dt = ParsePortDataType();
         var declarators = inPortList
-            ? new SeparatedSyntaxList<DeclaratorSyntax>([ParseDeclarator()])
-            : ParseDeclarators();
+            ? new SeparatedSyntaxList<DeclaratorSyntax>([ParseDeclarator(allowMinTypMax: true)])
+            : ParseDeclarators(allowMinTypMax: true);
         return new ParameterDeclarationSyntax(kw, dt, declarators);
     }
 
@@ -489,7 +537,17 @@ public sealed partial class Parser
         var typedefKw = Base.Expect(TokenKind.TypedefKeyword);
         if (TryParseForwardTypedef(attributes, typedefKw) is MemberSyntax fwd)
             return fwd;
-        var dt = ParseDataType(allowImplicit: false);
+        DataTypeSyntax? dt = null;
+        if (Base.PeekKind() == TokenKind.Identifier)
+        {
+            int afterDims = ScanDimensions(1);
+            if (Base.PeekKindAt(afterDims) == TokenKind.Dot)
+            {
+                // IEEE 1800 §6.18 interface-based typedef: `typedef iface_port[idx].type_id name;`
+                dt = new NamedTypeSyntax(ParseName(NameOptions.None));
+            }
+        }
+        dt ??= ParseDataType(allowImplicit: false);
         var name = Base.Expect(TokenKind.Identifier);
         var dims = ParseVariableDimensions();
         var semi = Base.Expect(TokenKind.Semicolon);
@@ -716,9 +774,32 @@ public sealed partial class Parser
     private HierarchyInstantiationSyntax ParseHierarchyInstantiation(SyntaxList<AttributeInstanceSyntax> attributes)
     {
         var type = Base.Expect(TokenKind.Identifier);
-        ParameterValueAssignmentSyntax? parameters = Base.PeekKind() == TokenKind.Hash ? ParseParameterValueAssignment() : null;
+        ParameterValueAssignmentSyntax? parameters = null;
+        if (Base.PeekKind() == TokenKind.Hash)
+        {
+            if (Base.PeekKindAt(1) == TokenKind.OpenParenthesis)
+            {
+                parameters = ParseParameterValueAssignment();
+            }
+            else
+            {
+                var hash = Base.Consume();
+                var val = ParseDelayValue();
+                var ord = new OrderedParamAssignmentSyntax(val);
+                parameters = new ParameterValueAssignmentSyntax(
+                    hash, Token.Empty, new SeparatedSyntaxList<ParamAssignmentSyntax>([ord]), Token.Empty);
+            }
+        }
         var instances = ParseHierarchicalInstances();
         return new HierarchyInstantiationSyntax(attributes, type, parameters, instances, Base.Expect(TokenKind.Semicolon));
+    }
+
+    private CheckerInstantiationSyntax ParseCheckerInstantiation(SyntaxList<AttributeInstanceSyntax> attributes)
+    {
+        var type = ParseName(NameOptions.IsType);
+        ParameterValueAssignmentSyntax? parameters = Base.PeekKind() == TokenKind.Hash ? ParseParameterValueAssignment() : null;
+        var instances = ParseHierarchicalInstances();
+        return new CheckerInstantiationSyntax(attributes, type, parameters, instances, Base.Expect(TokenKind.Semicolon));
     }
 
     private PrimitiveInstantiationSyntax ParsePrimitiveInstantiation(SyntaxList<AttributeInstanceSyntax> attributes)
@@ -822,13 +903,16 @@ public sealed partial class Parser
         List<SyntaxNode> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != endKind)
         {
-            if (SyntaxFacts.IsPortDirection(Base.PeekKind()))
+            if (SyntaxFacts.IsPortDirection(Base.PeekKind())
+                || (Base.PeekKind() == TokenKind.ConstKeyword && Base.PeekKindAt(1) == TokenKind.RefKeyword))
                 items.Add(ParsePortDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty));
             else
             {
                 var chunk = ParseBlockItems(k => k == endKind || SyntaxFacts.IsPortDirection(k));
                 items.AddRange(chunk.Items);
-                if (!Base.IsAtEnd && Base.PeekKind() != endKind && !SyntaxFacts.IsPortDirection(Base.PeekKind()))
+                if (!Base.IsAtEnd && Base.PeekKind() != endKind
+                    && !SyntaxFacts.IsPortDirection(Base.PeekKind())
+                    && !(Base.PeekKind() == TokenKind.ConstKeyword && Base.PeekKindAt(1) == TokenKind.RefKeyword))
                     Base.SkipToken();
             }
         }
@@ -854,7 +938,7 @@ public sealed partial class Parser
 
         NameSyntax name = Base.PeekKind() == TokenKind.NewKeyword
             ? new KeywordNameSyntax(SyntaxKind.ConstructorName, Base.Consume())
-            : ParseName(NameOptions.IsType);
+            : ParseName(NameOptions.None);
 
         FunctionPortListSyntax? portList = Base.PeekKind() == TokenKind.OpenParenthesis ? ParseFunctionPortList() : null;
         return new FunctionPrototypeSyntax(kw, new SyntaxList<ClassSpecifierSyntax>(specifiers), lifetime, returnType, name, portList);
@@ -864,8 +948,42 @@ public sealed partial class Parser
     {
         var k = Base.PeekKind();
         if (k == TokenKind.NewKeyword) return true;
-        if (k == TokenKind.Identifier && ScanQualifiedName(0) is int after)
-            return Base.PeekKindAt(after) is TokenKind.OpenParenthesis or TokenKind.Semicolon;
+        if (k == TokenKind.Identifier)
+        {
+            // Walk qualified name allowing trailing `::new` or `.method` (interface extern method)
+            int idx = 1;
+            while (true)
+            {
+                if (Base.PeekKindAt(idx) == TokenKind.Hash && Base.PeekKindAt(idx + 1) == TokenKind.OpenParenthesis)
+                {
+                    int? after = ScanBalancedParens(idx + 1);
+                    if (after is null) return false;
+                    idx = after.Value;
+                }
+                if (Base.PeekKindAt(idx) == TokenKind.DoubleColon)
+                {
+                    idx++;
+                    var nk = Base.PeekKindAt(idx);
+                    if (nk == TokenKind.NewKeyword)
+                    {
+                        var nextAfterNew = Base.PeekKindAt(idx + 1);
+                        return nextAfterNew is TokenKind.OpenParenthesis or TokenKind.Semicolon;
+                    }
+                    if (nk != TokenKind.Identifier) return false;
+                    idx++;
+                }
+                else if (Base.PeekKindAt(idx) == TokenKind.Dot && Base.PeekKindAt(idx + 1) == TokenKind.Identifier)
+                {
+                    idx += 2;
+                    break;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return Base.PeekKindAt(idx) is TokenKind.OpenParenthesis or TokenKind.Semicolon;
+        }
         return false;
     }
 
@@ -887,7 +1005,20 @@ public sealed partial class Parser
                 var staticKw = Base.ConsumeIfOrEmpty(TokenKind.StaticKeyword);
                 var varKw = Base.ConsumeIfOrEmpty(TokenKind.VarKeyword);
                 var dt = ParsePortDataType();
-                var decl = ParseDeclarator();
+                DeclaratorSyntax decl;
+                var pk = Base.PeekKind();
+                if ((dt.Kind != SyntaxKind.ImplicitType || !dir.IsEmpty || !varKw.IsEmpty || !constKw.IsEmpty)
+                    && pk is TokenKind.Comma or TokenKind.CloseParenthesis or TokenKind.Equals or TokenKind.OpenBracket)
+                {
+                    // IEEE 1800 §8.20 / §13.5 / §35.5.4: unnamed formal argument in prototype/DPI/modport
+                    var dims = ParseVariableDimensions();
+                    EqualsValueClauseSyntax? init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause() : null;
+                    decl = new DeclaratorSyntax(Token.Empty, dims, init);
+                }
+                else
+                {
+                    decl = ParseDeclarator();
+                }
                 ports.Add(new FunctionPortSyntax(attrs, constKw, dir, staticKw, varKw, dt, decl));
             }
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) ports.Add(comma);
@@ -902,16 +1033,37 @@ public sealed partial class Parser
     {
         Token virtualOrInterface = Base.PeekKind() is TokenKind.VirtualKeyword or TokenKind.InterfaceKeyword ? Base.Consume() : Token.Empty;
         var classKw = Base.Expect(TokenKind.ClassKeyword);
-        ClassSpecifierSyntax? finalSpec = Base.PeekKind() == TokenKind.Colon
-            ? new ClassSpecifierSyntax(Base.Consume(), Base.Consume())
-            : null;
+        ClassSpecifierSyntax? finalSpec = null;
+        if (Base.PeekKind() == TokenKind.Colon)
+        {
+            finalSpec = new ClassSpecifierSyntax(Base.Consume(), Base.Consume());
+        }
+        else if (Base.PeekKind() is TokenKind.StaticKeyword or TokenKind.AutomaticKeyword)
+        {
+            // IEEE 1800-2017 §8.3 optional class lifetime
+            finalSpec = new ClassSpecifierSyntax(Token.Empty, Base.Consume());
+        }
         var name = Base.Expect(TokenKind.Identifier);
         Meta.ClassNames.Add(name.ValueText);
 
         ParameterPortListSyntax? parameters = Base.PeekKind() == TokenKind.Hash ? ParseParameterPortList() : null;
 
         ExtendsClauseSyntax? extendsClause = null;
-        if (Base.PeekKind() == TokenKind.ExtendsKeyword)
+        ImplementsClauseSyntax? implementsClause = null;
+        if (virtualOrInterface.Kind == TokenKind.InterfaceKeyword && Base.PeekKind() == TokenKind.ExtendsKeyword)
+        {
+            // IEEE 1800 §8.26: interface class may extend multiple interface classes
+            var ekw = Base.Consume();
+            List<SyntaxElement<NameSyntax>> bases = [];
+            while (true)
+            {
+                bases.Add(ParseName(NameOptions.IsType));
+                if (Base.ConsumeIf(TokenKind.Comma) is Token comma) bases.Add(comma);
+                else break;
+            }
+            implementsClause = new ImplementsClauseSyntax(ekw, new SeparatedSyntaxList<NameSyntax>(bases));
+        }
+        else if (Base.PeekKind() == TokenKind.ExtendsKeyword)
         {
             var ekw = Base.Consume();
             var baseName = ParseName(NameOptions.IsType);
@@ -927,8 +1079,7 @@ public sealed partial class Parser
             extendsClause = new ExtendsClauseSyntax(ekw, baseName, args, defaulted);
         }
 
-        ImplementsClauseSyntax? implementsClause = null;
-        if (Base.PeekKind() == TokenKind.ImplementsKeyword)
+        if (implementsClause is null && Base.PeekKind() == TokenKind.ImplementsKeyword)
         {
             var ikw = Base.Consume();
             List<SyntaxElement<NameSyntax>> ifaces = [];
@@ -945,6 +1096,7 @@ public sealed partial class Parser
         List<MemberSyntax> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndClassKeyword)
         {
+            var before = Base.Peek().Location;
             if (ParseClassItem() is MemberSyntax item)
                 items.Add(item);
             else
@@ -952,6 +1104,8 @@ public sealed partial class Parser
                 Base.AddDiag(DiagCode.ExpectedMember, Base.Peek().Location);
                 Base.SkipToken();
             }
+            if (Base.Peek().Location == before)
+                Base.SkipToken();
         }
         var endClass = Base.Expect(TokenKind.EndClassKeyword);
         var endBlockName = ParseNamedBlockClause();
@@ -967,6 +1121,13 @@ public sealed partial class Parser
             return null;
         if (Base.PeekKind() == TokenKind.Semicolon)
             return new EmptyMemberSyntax(attributes, TokenList.Empty, Base.Consume());
+
+        // Handle `virtual class` / `interface class` nested class declarations (IEEE 1800-2023 §8.26)
+        if (Base.PeekKind() is TokenKind.InterfaceKeyword or TokenKind.VirtualKeyword
+            && Base.PeekKindAt(1) == TokenKind.ClassKeyword)
+        {
+            return ParseClassDeclaration(attributes);
+        }
 
         List<Token> quals = [];
         while (SyntaxFacts.IsMemberQualifier(Base.PeekKind()))
@@ -993,6 +1154,7 @@ public sealed partial class Parser
             TokenKind.TypedefKeyword => ParseTypedefDeclaration(attributes),
             TokenKind.ParameterKeyword or TokenKind.LocalParamKeyword => ParseParameterDeclarationStatement(attributes),
             TokenKind.CoverGroupKeyword => ParseCovergroupDeclaration(attributes),
+            TokenKind.InterfaceKeyword when Base.PeekKindAt(1) == TokenKind.ClassKeyword => ParseClassDeclaration(attributes),
             TokenKind.ClassKeyword => ParseClassDeclaration(attributes),
             _ => new ClassPropertyDeclarationSyntax(attributes, qualifiers, ParseDataDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty)),
         };
@@ -1051,7 +1213,7 @@ public sealed partial class Parser
                 return new LoopConstraintSyntax(Base.Consume(), ParseForeachLoopList(), ParseConstraintItem());
             default:
                 var soft = Base.ConsumeIfOrEmpty(TokenKind.SoftKeyword);
-                var expr = ParseExpression();
+                var expr = ParseSubExpression(new ExprOptions(InConstraint: soft.IsEmpty), 0);
                 if (soft.IsEmpty && Base.PeekKind() == TokenKind.MinusArrow)
                     return new ImplicationConstraintSyntax(expr, Base.Consume(), ParseConstraintItem());
                 return new ExpressionConstraintSyntax(soft, expr, Base.Expect(TokenKind.Semicolon));
@@ -1220,18 +1382,79 @@ public sealed partial class Parser
             FunctionPortListSyntax? pl = Base.PeekKind() == TokenKind.OpenParenthesis ? ParseFunctionPortList() : null;
             ev = new WithFunctionSampleSyntax(with, fn, sample, pl);
         }
+        else if (Base.PeekKind() == TokenKind.DoubleAt)
+        {
+            // IEEE 1800 §19.3: `@@(begin foo or end bar)` block event expression
+            var da = Base.Consume();
+            var op = Base.Expect(TokenKind.OpenParenthesis);
+            BlockEventExpressionSyntax ParsePrimaryBlockEv()
+            {
+                Token bkw = Base.PeekKind() is TokenKind.BeginKeyword or TokenKind.EndKeyword
+                    ? Base.Consume()
+                    : Base.Expect(TokenKind.BeginKeyword);
+                return new PrimaryBlockEventExpressionSyntax(bkw, ParseName());
+            }
+            BlockEventExpressionSyntax be = ParsePrimaryBlockEv();
+            while (Base.PeekKind() == TokenKind.OrKeyword)
+            {
+                var okw = Base.Consume();
+                be = new BinaryBlockEventExpressionSyntax(be, okw, ParsePrimaryBlockEv());
+            }
+            var cp = Base.Expect(TokenKind.CloseParenthesis);
+            ev = new BlockCoverageEventSyntax(da, op, be, cp);
+        }
         var semi = Base.Expect(TokenKind.Semicolon);
         List<MemberSyntax> members = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndGroupKeyword)
         {
+            var before = Base.Peek().Location;
             var mAttrs = ParseAttributes();
+            if (Base.PeekKind() == TokenKind.Semicolon)
+            {
+                members.Add(new EmptyMemberSyntax(mAttrs, TokenList.Empty, Base.Consume()));
+                continue;
+            }
+            if (Base.PeekKind() is TokenKind.FunctionKeyword or TokenKind.TaskKeyword)
+            {
+                members.Add(ParseFunctionDeclaration(mAttrs));
+                continue;
+            }
+            if (Base.PeekKind() == TokenKind.TypedefKeyword)
+            {
+                members.Add(ParseTypedefDeclaration(mAttrs));
+                continue;
+            }
+            // Check for typed coverpoint: `<data_type> <label>: coverpoint <expr>`
+            bool hasCpType = false;
+            if (Base.PeekKind() is not (TokenKind.CoverPointKeyword or TokenKind.CrossKeyword)
+                && !(Base.PeekKind() == TokenKind.Identifier && Base.PeekKindAt(1) == TokenKind.Colon))
+            {
+                if (SyntaxFacts.IsPossibleDataType(Base.PeekKind()) && Base.PeekKind() != TokenKind.Identifier)
+                    hasCpType = true;
+                else if (Base.PeekKind() == TokenKind.Identifier
+                    && Base.PeekKindAt(1) == TokenKind.Identifier
+                    && Base.PeekKindAt(2) == TokenKind.Colon)
+                    hasCpType = true;
+            }
+            if (hasCpType)
+            {
+                var dt = ParseDataType(allowImplicit: false);
+                var cpLabel = ParseNamedLabel();
+                if (Base.PeekKind() == TokenKind.CoverPointKeyword)
+                    members.Add(ParseCoverpoint(mAttrs, dt, cpLabel));
+                else
+                    members.Add(new CoverageOptionSyntax(mAttrs, ParseExpressionOrAssignment(), Base.Expect(TokenKind.Semicolon)));
+                if (Base.Peek().Location == before) Base.SkipToken();
+                continue;
+            }
             var label = ParseNamedLabel();
             members.Add(Base.PeekKind() switch
             {
-                TokenKind.CoverPointKeyword => ParseCoverpoint(mAttrs, label),
+                TokenKind.CoverPointKeyword => ParseCoverpoint(mAttrs, null, label),
                 TokenKind.CrossKeyword => ParseCoverCross(mAttrs, label),
                 _ => new CoverageOptionSyntax(mAttrs, ParseExpressionOrAssignment(), Base.Expect(TokenKind.Semicolon)),
             });
+            if (Base.Peek().Location == before) Base.SkipToken();
         }
         var endgroup = Base.Expect(TokenKind.EndGroupKeyword);
         var endBlockName = ParseNamedBlockClause();
@@ -1240,7 +1463,7 @@ public sealed partial class Parser
             new SyntaxList<MemberSyntax>(members), endgroup, endBlockName);
     }
 
-    private CoverpointSyntax ParseCoverpoint(SyntaxList<AttributeInstanceSyntax> attributes, NamedLabelSyntax? label)
+    private CoverpointSyntax ParseCoverpoint(SyntaxList<AttributeInstanceSyntax> attributes, DataTypeSyntax? dt, NamedLabelSyntax? label)
     {
         var cp = Base.Expect(TokenKind.CoverPointKeyword);
         var expr = ParseExpression();
@@ -1252,7 +1475,11 @@ public sealed partial class Parser
             ob = Base.Consume();
             List<MemberSyntax> ms = [];
             while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
-                ms.Add(ParseCoverageBinsOrOption());
+            {
+                var before = Base.Peek().Location;
+                ms.Add(ParseCoverageBinsOrOption(inCross: false));
+                if (Base.Peek().Location == before) Base.SkipToken();
+            }
             cb = Base.Expect(TokenKind.CloseBrace);
             members = new SyntaxList<MemberSyntax>(ms);
         }
@@ -1261,10 +1488,9 @@ public sealed partial class Parser
             members = SyntaxList<MemberSyntax>.Empty;
             emptySemi = Base.Expect(TokenKind.Semicolon);
         }
+        dt ??= new ImplicitTypeSyntax(Token.Empty, SyntaxList<VariableDimensionSyntax>.Empty, Token.Empty);
         return new CoverpointSyntax(
-            attributes,
-            new ImplicitTypeSyntax(Token.Empty, SyntaxList<VariableDimensionSyntax>.Empty, Token.Empty),
-            label, cp, expr, iff, ob, members, cb, emptySemi);
+            attributes, dt, label, cp, expr, iff, ob, members, cb, emptySemi);
     }
 
     private CoverCrossSyntax ParseCoverCross(SyntaxList<AttributeInstanceSyntax> attributes, NamedLabelSyntax? label)
@@ -1285,7 +1511,11 @@ public sealed partial class Parser
             ob = Base.Consume();
             List<MemberSyntax> ms = [];
             while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
-                ms.Add(ParseCoverageBinsOrOption());
+            {
+                var before = Base.Peek().Location;
+                ms.Add(ParseCoverageBinsOrOption(inCross: true));
+                if (Base.Peek().Location == before) Base.SkipToken();
+            }
             cb = Base.Expect(TokenKind.CloseBrace);
             members = new SyntaxList<MemberSyntax>(ms);
         }
@@ -1303,9 +1533,138 @@ public sealed partial class Parser
                 Base.Consume(), Base.Expect(TokenKind.OpenParenthesis), ParseExpression(), Base.Expect(TokenKind.CloseParenthesis))
             : null;
 
-    private MemberSyntax ParseCoverageBinsOrOption()
+    private TransListCoverageBinInitializerSyntax ParseTransList()
+    {
+        bool IsTransRepeatStart() =>
+            Base.PeekKind() == TokenKind.OpenBracket
+            && Base.PeekKindAt(1) is TokenKind.Star or TokenKind.MinusArrow or TokenKind.Equals;
+
+        List<SyntaxElement<TransSetSyntax>> sets = [];
+        while (Base.PeekKind() == TokenKind.OpenParenthesis)
+        {
+            var op = Base.Consume();
+            List<SyntaxElement<TransRangeSyntax>> ranges = [];
+            while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseParenthesis)
+            {
+                List<SyntaxElement<ExpressionSyntax>> items = [];
+                while (!Base.IsAtEnd
+                    && Base.PeekKind() is not (TokenKind.CloseParenthesis or TokenKind.EqualsArrow)
+                    && !IsTransRepeatStart())
+                {
+                    items.Add(ParseValueRangeElement());
+                    if (Base.ConsumeIf(TokenKind.Comma) is Token comma) items.Add(comma);
+                    else break;
+                }
+                TransRepeatRangeSyntax? rep = null;
+                if (IsTransRepeatStart())
+                {
+                    var ob = Base.Consume();
+                    var spec = Base.Consume(); // *, ->, =
+                    SelectorSyntax? sel = Base.PeekKind() == TokenKind.CloseBracket ? null : ParseSelector();
+                    var cb = Base.Expect(TokenKind.CloseBracket);
+                    rep = new TransRepeatRangeSyntax(ob, spec, sel, cb);
+                }
+                ranges.Add(new TransRangeSyntax(new SeparatedSyntaxList<ExpressionSyntax>(items), rep));
+                if (Base.ConsumeIf(TokenKind.EqualsArrow) is Token arr) ranges.Add(arr);
+                else break;
+            }
+            var cp = Base.Expect(TokenKind.CloseParenthesis);
+            sets.Add(new TransSetSyntax(op, new SeparatedSyntaxList<TransRangeSyntax>(ranges), cp));
+            if (Base.ConsumeIf(TokenKind.Comma) is Token comma2) sets.Add(comma2);
+            else break;
+        }
+        return new TransListCoverageBinInitializerSyntax(new SeparatedSyntaxList<TransSetSyntax>(sets));
+    }
+
+    private BinsSelectExpressionSyntax ParseBinsSelectExpr()
+    {
+        var left = ParseBinsSelectPrimary();
+        while (Base.PeekKind() is TokenKind.DoubleAnd or TokenKind.DoubleOr)
+        {
+            var op = Base.Consume();
+            var right = ParseBinsSelectPrimary();
+            left = new BinaryBinsSelectExprSyntax(left, op, right);
+        }
+        return left;
+    }
+
+    private BinsSelectConditionExprSyntax ParseBinsSelectCondition()
+    {
+        var bo = Base.Expect(TokenKind.BinsOfKeyword);
+        var op = Base.Expect(TokenKind.OpenParenthesis);
+        var nm = ParseName();
+        var cp = Base.Expect(TokenKind.CloseParenthesis);
+        IntersectClauseSyntax? ic = null;
+        if (Base.PeekKind() == TokenKind.IntersectKeyword)
+        {
+            var ikw = Base.Consume();
+            var rl = ParseRangeList();
+            ic = new IntersectClauseSyntax(ikw, rl);
+        }
+        return new BinsSelectConditionExprSyntax(bo, op, nm, cp, ic);
+    }
+
+    private BinsSelectExpressionSyntax ParseBinsSelectPrimary()
+    {
+        BinsSelectExpressionSyntax expr;
+        if (Base.PeekKind() == TokenKind.Exclamation && Base.PeekKindAt(1) == TokenKind.BinsOfKeyword)
+        {
+            var bang = Base.Consume();
+            var cond = ParseBinsSelectCondition();
+            expr = new UnaryBinsSelectExprSyntax(bang, cond);
+        }
+        else if (Base.PeekKind() == TokenKind.Exclamation && Base.PeekKindAt(1) == TokenKind.OpenParenthesis)
+        {
+            var bang = Base.Consume();
+            var op = Base.Consume();
+            // Attach `!` as skipped trivia on `(` to preserve lossless CST roundtrip
+            var tr = new Trivia[op.TriviaList.Length + 1];
+            tr[0] = Trivia.FromSkippedTokens([bang]);
+            Array.Copy(op.TriviaList, 0, tr, 1, op.TriviaList.Length);
+            op = op.WithTrivia(tr);
+            var inner = ParseBinsSelectExpr();
+            var cp = Base.Expect(TokenKind.CloseParenthesis);
+            expr = new ParenthesizedBinsSelectExprSyntax(op, inner, cp);
+        }
+        else if (Base.PeekKind() == TokenKind.BinsOfKeyword)
+        {
+            expr = ParseBinsSelectCondition();
+        }
+        else if (Base.PeekKind() == TokenKind.OpenParenthesis)
+        {
+            var op = Base.Consume();
+            var inner = ParseBinsSelectExpr();
+            var cp = Base.Expect(TokenKind.CloseParenthesis);
+            expr = new ParenthesizedBinsSelectExprSyntax(op, inner, cp);
+        }
+        else
+        {
+            var e = ParseSubExpression(default, 4);
+            var mc = ParseMatchesClause();
+            expr = new SimpleBinsSelectExprSyntax(e, mc);
+        }
+        if (Base.PeekKind() == TokenKind.WithKeyword)
+        {
+            var wkw = Base.Consume();
+            var op = Base.Expect(TokenKind.OpenParenthesis);
+            var filter = ParseExpression();
+            var cp = Base.Expect(TokenKind.CloseParenthesis);
+            var mc = ParseMatchesClause();
+            expr = new BinSelectWithFilterExprSyntax(expr, wkw, op, filter, cp, mc);
+        }
+        return expr;
+    }
+
+    private MemberSyntax ParseCoverageBinsOrOption(bool inCross = false)
     {
         var attributes = ParseAttributes();
+        if (Base.PeekKind() == TokenKind.Semicolon)
+            return new EmptyMemberSyntax(attributes, TokenList.Empty, Base.Consume());
+        if (Base.PeekKind() is TokenKind.FunctionKeyword or TokenKind.TaskKeyword)
+            return ParseFunctionDeclaration(attributes);
+        if (Base.PeekKind() == TokenKind.TypedefKeyword)
+            return ParseTypedefDeclaration(attributes);
+
         var wildcard = Base.ConsumeIfOrEmpty(TokenKind.WildcardKeyword);
         if (Base.PeekKind() is TokenKind.BinsKeyword or TokenKind.IllegalBinsKeyword or TokenKind.IgnoreBinsKeyword)
         {
@@ -1319,6 +1678,13 @@ public sealed partial class Parser
                 size = new CoverageBinsArraySizeSyntax(ob, e, Base.Expect(TokenKind.CloseBracket));
             }
             var eq = Base.Expect(TokenKind.Equals);
+            if (inCross && wildcard.IsEmpty && size is null && Base.PeekKind() != TokenKind.DefaultKeyword)
+            {
+                var sel = ParseBinsSelectExpr();
+                var iff = ParseCoverageIffClause();
+                var semi = Base.Expect(TokenKind.Semicolon);
+                return new BinsSelectionSyntax(attributes, kw, name, eq, sel, iff, semi);
+            }
             CoverageBinInitializerSyntax init;
             if (Base.PeekKind() == TokenKind.DefaultKeyword)
             {
@@ -1331,6 +1697,19 @@ public sealed partial class Parser
                     ? new WithClauseSyntax(Base.Consume(), Base.Expect(TokenKind.OpenParenthesis), ParseExpression(), Base.Expect(TokenKind.CloseParenthesis))
                     : null;
                 init = new RangeCoverageBinInitializerSyntax(ranges, withClause);
+            }
+            else if (Base.PeekKind() == TokenKind.OpenParenthesis)
+            {
+                init = ParseTransList();
+            }
+            else if (Base.PeekKind() == TokenKind.Identifier && Base.PeekKindAt(1) == TokenKind.WithKeyword)
+            {
+                var id = Base.Consume();
+                var withKw = Base.Consume();
+                var op = Base.Expect(TokenKind.OpenParenthesis);
+                var expr = ParseExpression();
+                var cp = Base.Expect(TokenKind.CloseParenthesis);
+                init = new IdWithExprCoverageBinInitializerSyntax(id, new WithClauseSyntax(withKw, op, expr, cp));
             }
             else
             {
@@ -1499,7 +1878,7 @@ public sealed partial class Parser
         List<SyntaxElement<DefParamAssignmentSyntax>> assigns = [];
         while (true)
         {
-            assigns.Add(new DefParamAssignmentSyntax(ParseName(), ParseEqualsValueClause()));
+            assigns.Add(new DefParamAssignmentSyntax(ParseName(), ParseEqualsValueClause(allowMinTypMax: true)));
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) assigns.Add(comma);
             else break;
         }
@@ -1515,8 +1894,26 @@ public sealed partial class Parser
         {
             var name = Base.Expect(TokenKind.Identifier);
             var eq = Base.Expect(TokenKind.Equals);
-            var val1 = ParseMinTypMaxExpression();
-            decls.Add(new SpecparamDeclaratorSyntax(name, eq, Token.Empty, val1, Token.Empty, null, Token.Empty));
+            Token op = Token.Empty, commaVal = Token.Empty, cp = Token.Empty;
+            ExpressionSyntax val1;
+            ExpressionSyntax? val2 = null;
+            if (Base.PeekKind() == TokenKind.OpenParenthesis)
+            {
+                // Check for `(reject, error)` PATHPULSE$ tuple vs parenthesized expression
+                op = Base.Consume();
+                val1 = ParseMinTypMaxExpression();
+                if (Base.ConsumeIf(TokenKind.Comma) is Token c)
+                {
+                    commaVal = c;
+                    val2 = ParseMinTypMaxExpression();
+                }
+                cp = Base.Expect(TokenKind.CloseParenthesis);
+            }
+            else
+            {
+                val1 = ParseMinTypMaxExpression();
+            }
+            decls.Add(new SpecparamDeclaratorSyntax(name, eq, op, val1, commaVal, val2, cp));
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) decls.Add(comma);
             else break;
         }
@@ -1541,7 +1938,9 @@ public sealed partial class Parser
             }
             targetInstances = new BindTargetListSyntax(colon, new SeparatedSyntaxList<NameSyntax>(targets));
         }
-        var inst = ParseHierarchyInstantiation(SyntaxList<AttributeInstanceSyntax>.Empty);
+        MemberSyntax inst = IsScopedCheckerInstantiation(0)
+            ? ParseCheckerInstantiation(SyntaxList<AttributeInstanceSyntax>.Empty)
+            : ParseHierarchyInstantiation(SyntaxList<AttributeInstanceSyntax>.Empty);
         return new BindDirectiveSyntax(attributes, bind, target, targetInstances, inst);
     }
 
@@ -1549,16 +1948,49 @@ public sealed partial class Parser
     {
         var specify = Base.Expect(TokenKind.SpecifyKeyword);
         List<MemberSyntax> items = [];
+        var emptyAttrs = SyntaxList<AttributeInstanceSyntax>.Empty;
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndSpecifyKeyword)
         {
+            var before = Base.Peek().Location;
             switch (Base.PeekKind())
             {
                 case TokenKind.SpecParamKeyword:
-                    items.Add(ParseSpecparamDeclaration(SyntaxList<AttributeInstanceSyntax>.Empty));
+                    items.Add(ParseSpecparamDeclaration(emptyAttrs));
                     break;
+                case TokenKind.PulseStyleOnEventKeyword or TokenKind.PulseStyleOnDetectKeyword
+                    or TokenKind.ShowCancelledKeyword or TokenKind.NoShowCancelledKeyword:
+                {
+                    var kw = Base.Consume();
+                    List<SyntaxElement<NameSyntax>> inputs = [];
+                    while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.Semicolon)
+                    {
+                        inputs.Add(ParseName());
+                        if (Base.ConsumeIf(TokenKind.Comma) is Token comma) inputs.Add(comma);
+                        else break;
+                    }
+                    items.Add(new PulseStyleDeclarationSyntax(emptyAttrs, kw, new SeparatedSyntaxList<NameSyntax>(inputs), Base.Expect(TokenKind.Semicolon)));
+                    break;
+                }
+                case TokenKind.IfKeyword:
+                {
+                    var ifKw = Base.Consume();
+                    var op = Base.Expect(TokenKind.OpenParenthesis);
+                    var pred = ParseExpression();
+                    var cp = Base.Expect(TokenKind.CloseParenthesis);
+                    var path = ParsePathDeclaration();
+                    items.Add(new ConditionalPathDeclarationSyntax(emptyAttrs, ifKw, op, pred, cp, path));
+                    break;
+                }
+                case TokenKind.IfNoneKeyword:
+                {
+                    var kw = Base.Consume();
+                    var path = ParsePathDeclaration();
+                    items.Add(new IfNonePathDeclarationSyntax(emptyAttrs, kw, path));
+                    break;
+                }
                 case TokenKind.SystemIdentifier:
                     var name = Base.Consume();
-                    var op = Base.Expect(TokenKind.OpenParenthesis);
+                    var opT = Base.Expect(TokenKind.OpenParenthesis);
                     List<SyntaxElement<TimingCheckArgSyntax>> args = [];
                     while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseParenthesis)
                     {
@@ -1568,24 +2000,69 @@ public sealed partial class Parser
                             args.Add(Base.Consume());
                             continue;
                         }
-                        if (Base.PeekKind() is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword)
+                        var ak = Base.PeekKind();
+                        if (ak is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword)
                         {
                             var edge = Base.Consume();
-                            var terminal = ParseExpression();
+                            EdgeControlSpecifierSyntax? edgeSpec = null;
+                            if (ak == TokenKind.EdgeKeyword && Base.PeekKind() == TokenKind.OpenBracket)
+                            {
+                                var ob = Base.Consume();
+                                List<SyntaxElement<EdgeDescriptorSyntax>> descs = [];
+                                while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBracket)
+                                {
+                                    var t1 = Base.Consume();
+                                    Token t2 = Base.PeekKind() is not (TokenKind.Comma or TokenKind.CloseBracket) && !Base.IsAtEnd
+                                        ? Base.Consume()
+                                        : Token.Empty;
+                                    descs.Add(new EdgeDescriptorSyntax(t1, t2));
+                                    if (Base.ConsumeIf(TokenKind.Comma) is Token c) descs.Add(c);
+                                    else break;
+                                }
+                                edgeSpec = new EdgeControlSpecifierSyntax(ob, new SeparatedSyntaxList<EdgeDescriptorSyntax>(descs), Base.Expect(TokenKind.CloseBracket));
+                            }
+                            var terminal = ParseSubExpression(default, 4);
                             TimingCheckEventConditionSyntax? cond = Base.PeekKind() == TokenKind.TripleAnd
                                 ? new TimingCheckEventConditionSyntax(Base.Consume(), ParseExpression())
                                 : null;
-                            args.Add(new TimingCheckEventArgSyntax(edge, null, terminal, cond));
+                            args.Add(new TimingCheckEventArgSyntax(edge, edgeSpec, terminal, cond));
                         }
                         else
                         {
-                            args.Add(new ExpressionTimingCheckArgSyntax(ParseExpression()));
+                            var expr = ParseSubExpression(default, 4);
+                            if (Base.PeekKind() == TokenKind.Colon)
+                            {
+                                var c1 = Base.Consume();
+                                var typ = ParseExpression();
+                                var c2 = Base.Expect(TokenKind.Colon);
+                                var max = ParseExpression();
+                                expr = new MinTypMaxExpressionSyntax(expr, c1, typ, c2, max);
+                            }
+                            else if (Base.PeekKind() == TokenKind.Question)
+                            {
+                                var pred = new ConditionalPredicateSyntax(new SeparatedSyntaxList<ConditionalPatternSyntax>([new ConditionalPatternSyntax(expr, null)]));
+                                var q = Base.Consume();
+                                var attrs = ParseAttributes();
+                                var trueExpr = ParseSubExpression(default, 0);
+                                var colon = Base.Expect(TokenKind.Colon);
+                                var falseExpr = ParseSubExpression(default, 3);
+                                expr = new ConditionalExpressionSyntax(pred, q, attrs, trueExpr, colon, falseExpr);
+                            }
+                            if (Base.PeekKind() == TokenKind.TripleAnd)
+                            {
+                                var cond = new TimingCheckEventConditionSyntax(Base.Consume(), ParseExpression());
+                                args.Add(new TimingCheckEventArgSyntax(Token.Empty, null, expr, cond));
+                            }
+                            else
+                            {
+                                args.Add(new ExpressionTimingCheckArgSyntax(expr));
+                            }
                         }
                         if (Base.ConsumeIf(TokenKind.Comma) is Token comma) args.Add(comma);
                         else break;
                     }
                     items.Add(new SystemTimingCheckSyntax(
-                        SyntaxList<AttributeInstanceSyntax>.Empty, name, op,
+                        emptyAttrs, name, opT,
                         new SeparatedSyntaxList<TimingCheckArgSyntax>(args),
                         Base.Expect(TokenKind.CloseParenthesis), Base.Expect(TokenKind.Semicolon)));
                     break;
@@ -1596,6 +2073,8 @@ public sealed partial class Parser
                     Base.SkipToken();
                     break;
             }
+            if (Base.Peek().Location == before)
+                Base.SkipToken();
         }
         return new SpecifyBlockSyntax(attributes, specify, new SyntaxList<MemberSyntax>(items), Base.Expect(TokenKind.EndSpecifyKeyword));
     }
@@ -1617,17 +2096,51 @@ public sealed partial class Parser
         Token pathOp = Base.PeekKind() is TokenKind.EqualsArrow or TokenKind.StarArrow
             ? Base.Consume()
             : Base.Expect(TokenKind.EqualsArrow);
-        List<SyntaxElement<NameSyntax>> outputs = [];
-        while (true)
+
+        PathSuffixSyntax suffix;
+        if (Base.PeekKind() == TokenKind.OpenParenthesis)
         {
-            outputs.Add(ParseName());
-            if (Base.ConsumeIf(TokenKind.Comma) is Token comma) outputs.Add(comma);
-            else break;
+            // IEEE 1800 §30.4.3 edge-sensitive path suffix: `(output_list [+|-] : data_source_expr)`
+            var sop = Base.Consume();
+            List<SyntaxElement<NameSyntax>> outputs = [];
+            while (!Base.IsAtEnd
+                && Base.PeekKind() is not (TokenKind.CloseParenthesis or TokenKind.Colon
+                    or TokenKind.PlusColon or TokenKind.MinusColon or TokenKind.Plus or TokenKind.Minus))
+            {
+                outputs.Add(ParseName());
+                if (Base.ConsumeIf(TokenKind.Comma) is Token comma) outputs.Add(comma);
+                else break;
+            }
+            Token sPol = Token.Empty, sCol;
+            if (Base.PeekKind() is TokenKind.PlusColon or TokenKind.MinusColon)
+            {
+                sCol = Base.Consume();
+            }
+            else
+            {
+                if (Base.PeekKind() is TokenKind.Plus or TokenKind.Minus)
+                    sPol = Base.Consume();
+                sCol = Base.Expect(TokenKind.Colon);
+            }
+            var dataExpr = ParseExpression();
+            var scp = Base.Expect(TokenKind.CloseParenthesis);
+            suffix = new EdgeSensitivePathSuffixSyntax(sop, new SeparatedSyntaxList<NameSyntax>(outputs), sPol, sCol, dataExpr, scp);
         }
+        else
+        {
+            List<SyntaxElement<NameSyntax>> outputs = [];
+            while (true)
+            {
+                outputs.Add(ParseName());
+                if (Base.ConsumeIf(TokenKind.Comma) is Token comma) outputs.Add(comma);
+                else break;
+            }
+            suffix = new SimplePathSuffixSyntax(new SeparatedSyntaxList<NameSyntax>(outputs));
+        }
+
         var desc = new PathDescriptionSyntax(
             op, edgeId, new SeparatedSyntaxList<NameSyntax>(inputs), polarity, pathOp,
-            new SimplePathSuffixSyntax(new SeparatedSyntaxList<NameSyntax>(outputs)),
-            Base.Expect(TokenKind.CloseParenthesis));
+            suffix, Base.Expect(TokenKind.CloseParenthesis));
 
         var eq = Base.Expect(TokenKind.Equals);
         Token dOpen = Token.Empty, dClose = Token.Empty;
@@ -1645,18 +2158,78 @@ public sealed partial class Parser
         }
         else
         {
-            delays.Add(ParseMinTypMaxExpression());
+            while (true)
+            {
+                delays.Add(ParseMinTypMaxExpression());
+                if (Base.ConsumeIf(TokenKind.Comma) is Token comma) delays.Add(comma);
+                else break;
+            }
         }
         return new PathDeclarationSyntax(
             SyntaxList<AttributeInstanceSyntax>.Empty, desc, eq, dOpen,
             new SeparatedSyntaxList<ExpressionSyntax>(delays), dClose, Base.Expect(TokenKind.Semicolon));
     }
 
-    private UdpDeclarationSyntax ParseUdpDeclaration(SyntaxList<AttributeInstanceSyntax> attributes)
+    private UdpPortListSyntax ParseUdpPortList()
     {
-        var primitive = Base.Expect(TokenKind.PrimitiveKeyword);
-        var name = Base.Expect(TokenKind.Identifier);
         var op = Base.Expect(TokenKind.OpenParenthesis);
+        if (Base.PeekKind() == TokenKind.Dot
+            && Base.PeekKindAt(1) == TokenKind.Star
+            && Base.PeekKindAt(2) == TokenKind.CloseParenthesis)
+        {
+            var dot = Base.Consume();
+            var star = Base.Consume();
+            var cp = Base.Consume();
+            return new WildcardUdpPortListSyntax(op, dot, star, cp, Base.Expect(TokenKind.Semicolon));
+        }
+
+        // Detect ANSI UDP port list: optional `(* ... *)` attributes followed by `output`/`input`/`reg`
+        int idx = 0;
+        while (Base.PeekKindAt(idx) == TokenKind.OpenParenthesis && Base.PeekKindAt(idx + 1) == TokenKind.Star)
+        {
+            if (ScanBalancedParens(idx) is not int after) break;
+            idx = after;
+        }
+        if (Base.PeekKindAt(idx) is TokenKind.OutputKeyword or TokenKind.InputKeyword or TokenKind.RegKeyword)
+        {
+            List<SyntaxElement<UdpPortDeclSyntax>> ansiPorts = [];
+            while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseParenthesis)
+            {
+                var pattrs = ParseAttributes();
+                var pk = Base.PeekKind();
+                if (pk is TokenKind.OutputKeyword or TokenKind.RegKeyword)
+                {
+                    var kw = Base.Consume();
+                    var reg = kw.Kind == TokenKind.OutputKeyword ? Base.ConsumeIfOrEmpty(TokenKind.RegKeyword) : Token.Empty;
+                    var pname = Base.Expect(TokenKind.Identifier);
+                    var init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause() : null;
+                    ansiPorts.Add(new UdpOutputPortDeclSyntax(pattrs, kw, reg, pname, init));
+                }
+                else
+                {
+                    var kw = Base.Expect(TokenKind.InputKeyword);
+                    List<SyntaxElement<IdentifierNameSyntax>> names = [];
+                    while (true)
+                    {
+                        names.Add(new IdentifierNameSyntax(Base.Expect(TokenKind.Identifier)));
+                        if (Base.PeekKind() == TokenKind.Comma)
+                        {
+                            var nk = Base.PeekKindAt(1);
+                            if (nk is TokenKind.InputKeyword or TokenKind.OutputKeyword or TokenKind.RegKeyword
+                                || (nk == TokenKind.OpenParenthesis && Base.PeekKindAt(2) == TokenKind.Star))
+                                break;
+                            names.Add(Base.Consume());
+                        }
+                        else break;
+                    }
+                    ansiPorts.Add(new UdpInputPortDeclSyntax(pattrs, kw, new SeparatedSyntaxList<IdentifierNameSyntax>(names)));
+                }
+                if (Base.ConsumeIf(TokenKind.Comma) is Token comma) ansiPorts.Add(comma);
+                else break;
+            }
+            return new AnsiUdpPortListSyntax(op, new SeparatedSyntaxList<UdpPortDeclSyntax>(ansiPorts), Base.Expect(TokenKind.CloseParenthesis), Base.Expect(TokenKind.Semicolon));
+        }
+
         List<SyntaxElement<IdentifierNameSyntax>> ports = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseParenthesis)
         {
@@ -1664,20 +2237,36 @@ public sealed partial class Parser
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) ports.Add(comma);
             else break;
         }
-        var portList = new NonAnsiUdpPortListSyntax(
+        return new NonAnsiUdpPortListSyntax(
             op, new SeparatedSyntaxList<IdentifierNameSyntax>(ports),
             Base.Expect(TokenKind.CloseParenthesis), Base.Expect(TokenKind.Semicolon));
+    }
+
+    private UdpDeclarationSyntax ParseUdpDeclaration(SyntaxList<AttributeInstanceSyntax> attributes)
+    {
+        var primitive = Base.Expect(TokenKind.PrimitiveKeyword);
+        var name = Base.Expect(TokenKind.Identifier);
+        var portList = ParseUdpPortList();
 
         List<SyntaxElement<UdpPortDeclSyntax>> portDecls = [];
-        while (Base.PeekKind() is TokenKind.OutputKeyword or TokenKind.InputKeyword or TokenKind.RegKeyword)
+        while (!Base.IsAtEnd)
         {
+            int idx = 0;
+            while (Base.PeekKindAt(idx) == TokenKind.OpenParenthesis && Base.PeekKindAt(idx + 1) == TokenKind.Star)
+            {
+                if (ScanBalancedParens(idx) is not int after) break;
+                idx = after;
+            }
+            if (Base.PeekKindAt(idx) is not (TokenKind.OutputKeyword or TokenKind.InputKeyword or TokenKind.RegKeyword))
+                break;
+            var pattrs = ParseAttributes();
             var kw = Base.Consume();
             if (kw.Kind is TokenKind.OutputKeyword or TokenKind.RegKeyword)
             {
-                var reg = Base.ConsumeIfOrEmpty(TokenKind.RegKeyword);
+                var reg = kw.Kind == TokenKind.OutputKeyword ? Base.ConsumeIfOrEmpty(TokenKind.RegKeyword) : Token.Empty;
                 var pname = Base.Expect(TokenKind.Identifier);
                 var init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause() : null;
-                portDecls.Add(new UdpOutputPortDeclSyntax(SyntaxList<AttributeInstanceSyntax>.Empty, kw, reg, pname, init));
+                portDecls.Add(new UdpOutputPortDeclSyntax(pattrs, kw, reg, pname, init));
                 portDecls.Add(Base.Expect(TokenKind.Semicolon));
             }
             else
@@ -1690,7 +2279,7 @@ public sealed partial class Parser
                     else break;
                 }
                 portDecls.Add(new UdpInputPortDeclSyntax(
-                    SyntaxList<AttributeInstanceSyntax>.Empty, kw, new SeparatedSyntaxList<IdentifierNameSyntax>(names)));
+                    pattrs, kw, new SeparatedSyntaxList<IdentifierNameSyntax>(names)));
                 portDecls.Add(Base.Expect(TokenKind.Semicolon));
             }
         }
@@ -1838,6 +2427,8 @@ public sealed partial class Parser
         {
             TokenKind.ModuleKeyword or TokenKind.MacromoduleKeyword or TokenKind.InterfaceKeyword or TokenKind.ProgramKeyword =>
                 new ExternModuleDeclSyntax(attributes, extKw, actualAttrs, ParseModuleHeader()),
+            TokenKind.PrimitiveKeyword =>
+                new ExternUdpDeclSyntax(attributes, extKw, actualAttrs, Base.Consume(), Base.Expect(TokenKind.Identifier), ParseUdpPortList()),
             TokenKind.ForkJoinKeyword or TokenKind.FunctionKeyword or TokenKind.TaskKeyword =>
                 new ExternInterfaceMethodSyntax(
                     attributes, extKw, Base.ConsumeIfOrEmpty(TokenKind.ForkJoinKeyword),

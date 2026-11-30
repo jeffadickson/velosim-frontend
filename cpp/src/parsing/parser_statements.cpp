@@ -108,6 +108,11 @@ StatementSyntax* Parser::parse_statement_inner(
             break;
     }
 
+    if (is_hierarchy_instantiation(0) || is_scoped_checker_instantiation(0)) {
+        auto* ci = parse_checker_instantiation(SyntaxList<AttributeInstanceSyntax>::empty_list());
+        return make<CheckerInstanceStatementSyntax>(label, attributes, ci);
+    }
+
     auto* expr = parse_expression_or_assignment();
     return make<ExpressionStatementSyntax>(label, attributes, expr, base_.expect(TokenKind::Semicolon));
 }
@@ -166,10 +171,16 @@ SyntaxNode* Parser::parse_block_item() {
             return parse_parameter_declaration_statement(empty_attrs);
         case TokenKind::TypedefKeyword:
             return parse_typedef_declaration(empty_attrs);
+        case TokenKind::NetTypeKeyword:
+            return parse_net_type_declaration(empty_attrs);
         case TokenKind::ImportKeyword:
             return parse_package_import_declaration(empty_attrs);
         case TokenKind::LetKeyword:
             return parse_let_declaration(empty_attrs);
+        case TokenKind::ConstKeyword:
+            if (base_.peek_kind_at(1) == TokenKind::RefKeyword)
+                return parse_port_declaration(empty_attrs);
+            break;
         default:
             break;
     }
@@ -324,7 +335,9 @@ ForLoopStatementSyntax* Parser::parse_for_statement(
 bool Parser::is_for_var_decl() {
     auto k = base_.peek_kind();
     if (SyntaxFacts::get_integer_type(k) != SyntaxKind::Unknown ||
-        SyntaxFacts::get_keyword_type(k) != SyntaxKind::Unknown) {
+        SyntaxFacts::get_keyword_type(k) != SyntaxKind::Unknown ||
+        k == TokenKind::EnumKeyword || k == TokenKind::StructKeyword ||
+        k == TokenKind::UnionKeyword) {
         return base_.peek_kind_at(1) != TokenKind::Apostrophe;
     }
     if (k == TokenKind::Identifier || k == TokenKind::UnitSystemName) {
@@ -508,6 +521,7 @@ RandSequenceStatementSyntax* Parser::parse_rand_sequence_statement(
     Token cp = base_.expect(TokenKind::CloseParenthesis);
     std::vector<ProductionSyntax*> productions;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndSequenceKeyword) {
+        auto prod_before = base_.peek().location;
         DataTypeSyntax* dt = (base_.peek_kind() != TokenKind::Identifier ||
                               base_.peek_kind_at(1) == TokenKind::Identifier)
             ? parse_data_type(false) : nullptr;
@@ -516,35 +530,117 @@ RandSequenceStatementSyntax* Parser::parse_rand_sequence_statement(
             ? parse_function_port_list() : nullptr;
         Token colon = base_.expect(TokenKind::Colon);
         std::vector<SyntaxElement<RsRuleSyntax>> rules;
-        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::Semicolon) {
+        while (!base_.is_at_end() && base_.peek_kind() != TokenKind::Semicolon &&
+               base_.peek_kind() != TokenKind::EndSequenceKeyword) {
+            RandJoinClauseSyntax* rand_join = nullptr;
+            if (base_.peek_kind() == TokenKind::RandKeyword && base_.peek_kind_at(1) == TokenKind::JoinKeyword) {
+                Token rkw = base_.consume();
+                Token jkw = base_.consume();
+                ParenthesizedExpressionSyntax* jexpr = nullptr;
+                if (base_.peek_kind() == TokenKind::OpenParenthesis) {
+                    Token jop = base_.consume();
+                    auto* inner = parse_expression();
+                    Token jcp = base_.expect(TokenKind::CloseParenthesis);
+                    jexpr = make<ParenthesizedExpressionSyntax>(jop, inner, jcp);
+                }
+                rand_join = make<RandJoinClauseSyntax>(rkw, jkw, jexpr);
+            }
             std::vector<RsProdSyntax*> prods;
             while (!base_.is_at_end() && base_.peek_kind() != TokenKind::Or &&
-                   base_.peek_kind() != TokenKind::Semicolon && base_.peek_kind() != TokenKind::ColonEquals) {
+                   base_.peek_kind() != TokenKind::Semicolon &&
+                   base_.peek_kind() != TokenKind::ColonEquals &&
+                   base_.peek_kind() != TokenKind::EndSequenceKeyword) {
+                auto before = base_.peek().location;
                 prods.push_back(parse_rs_prod());
+                if (base_.peek().location == before) {
+                    base_.skip_token();
+                    break;
+                }
             }
             RsWeightClauseSyntax* weight_clause = nullptr;
             if (base_.peek_kind() == TokenKind::ColonEquals) {
                 Token ce = base_.consume();
-                auto* weight = parse_expression();
+                auto* weight = parse_rs_weight();
                 RsProdSyntax* code_block = base_.peek_kind() == TokenKind::OpenBrace ? parse_rs_code_block() : nullptr;
                 weight_clause = make<RsWeightClauseSyntax>(ce, weight, code_block);
             }
-            rules.emplace_back(make<RsRuleSyntax>(nullptr, make_list(prods), weight_clause));
+            rules.emplace_back(make<RsRuleSyntax>(rand_join, make_list(prods), weight_clause));
             if (auto bar = base_.consume_if(TokenKind::Or)) rules.emplace_back(*bar);
             else break;
         }
         Token semi = base_.expect(TokenKind::Semicolon);
         productions.push_back(make<ProductionSyntax>(dt, name, port_list, colon, make_sep_list(rules), semi));
+        if (base_.peek().location == prod_before) base_.skip_token();
     }
     return make<RandSequenceStatementSyntax>(label, attributes, kw, op, first_prod, cp,
                                              make_list(productions), base_.expect(TokenKind::EndSequenceKeyword));
 }
 
-RsProdSyntax* Parser::parse_rs_prod() {
-    if (base_.peek_kind() == TokenKind::OpenBrace) return parse_rs_code_block();
+RsProdItemSyntax* Parser::parse_rs_prod_item() {
     Token name = base_.expect(TokenKind::Identifier);
     ArgumentListSyntax* args = base_.peek_kind() == TokenKind::OpenParenthesis ? parse_argument_list() : nullptr;
     return make<RsProdItemSyntax>(name, args);
+}
+
+ExpressionSyntax* Parser::parse_rs_weight() {
+    // IEEE 1800 §A.6.12: rs_weight_specification ::= integral_number | ps_identifier | ( expression )
+    // Must NOT consume `|` (bitwise OR), which separates rs_rules!
+    return parse_sub_expression({}, 8);
+}
+
+RsProdSyntax* Parser::parse_rs_prod() {
+    switch (base_.peek_kind()) {
+        case TokenKind::OpenBrace:
+            return parse_rs_code_block();
+        case TokenKind::IfKeyword: {
+            Token ikw = base_.consume();
+            Token op = base_.expect(TokenKind::OpenParenthesis);
+            auto* cond = parse_expression();
+            Token cp = base_.expect(TokenKind::CloseParenthesis);
+            auto* if_item = parse_rs_prod_item();
+            RsElseClauseSyntax* els = nullptr;
+            if (base_.peek_kind() == TokenKind::ElseKeyword) {
+                Token ekw = base_.consume();
+                els = make<RsElseClauseSyntax>(ekw, parse_rs_prod_item());
+            }
+            return make<RsIfElseSyntax>(ikw, op, cond, cp, if_item, els);
+        }
+        case TokenKind::RepeatKeyword: {
+            Token rkw = base_.consume();
+            Token op = base_.expect(TokenKind::OpenParenthesis);
+            auto* expr = parse_expression();
+            Token cp = base_.expect(TokenKind::CloseParenthesis);
+            return make<RsRepeatSyntax>(rkw, op, expr, cp, parse_rs_prod_item());
+        }
+        case TokenKind::CaseKeyword: {
+            Token ckw = base_.consume();
+            Token op = base_.expect(TokenKind::OpenParenthesis);
+            auto* expr = parse_expression();
+            Token cp = base_.expect(TokenKind::CloseParenthesis);
+            std::vector<RsCaseItemSyntax*> items;
+            while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndCaseKeyword) {
+                auto before = base_.peek().location;
+                if (base_.peek_kind() == TokenKind::DefaultKeyword) {
+                    Token dkw = base_.consume();
+                    Token col = base_.consume_if_or_empty(TokenKind::Colon);
+                    auto* item = parse_rs_prod_item();
+                    Token semi = base_.expect(TokenKind::Semicolon);
+                    items.push_back(make<DefaultRsCaseItemSyntax>(dkw, col, item, semi));
+                } else {
+                    auto exprs = parse_expression_list(TokenKind::Colon);
+                    Token col = base_.expect(TokenKind::Colon);
+                    auto* item = parse_rs_prod_item();
+                    Token semi = base_.expect(TokenKind::Semicolon);
+                    items.push_back(make<StandardRsCaseItemSyntax>(exprs, col, item, semi));
+                }
+                if (base_.peek().location == before) base_.skip_token();
+            }
+            Token endcase = base_.expect(TokenKind::EndCaseKeyword);
+            return make<RsCaseSyntax>(ckw, op, expr, cp, make_list(items), endcase);
+        }
+        default:
+            return parse_rs_prod_item();
+    }
 }
 
 RsCodeBlockSyntax* Parser::parse_rs_code_block() {

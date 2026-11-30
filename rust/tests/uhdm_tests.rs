@@ -1257,3 +1257,57 @@ endmodule
         assert_eq!(db.node(sig).get_int_field("VpiSize"), Some(4), "port {pname} width");
     }
 }
+
+#[test]
+fn uhdm_scoped_packed_typedef_and_compliance_regressions() {
+    let sv = r#"
+package mem_pkg;
+  typedef logic [7:0] data_t;
+endpackage
+
+module scoped_packed_top (
+  input  logic clk,
+  input  logic sel,
+  input  mem_pkg::data_t [1:0] din,
+  output mem_pkg::data_t [1:0] dout,
+  output int cov_mod_id
+);
+  mem_pkg::data_t [1:0] mem_d;
+  always_comb begin
+    if (sel ? 1'b1 : 1'b0) begin
+      mem_d = din;
+    end else begin
+      mem_d = '0;
+    end
+  end
+  assign dout = mem_d;
+  assign cov_mod_id = `SV_COV_MODULE;
+endmodule
+"#;
+    let tree = parse_ok(sv);
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "scoped_packed_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+
+    let mut found_mem_d = false;
+    let mut found_dout = false;
+    for &vid in top.many(VPI_VARIABLES) {
+        let v = reloaded.node(vid);
+        match v.get_string(VPI_NAME) {
+            Some("mem_d") => {
+                assert_eq!(v.get_int(VPI_SIZE), Some(16), "pkg::data_t [1:0] must be 16 bits");
+                found_mem_d = true;
+            }
+            Some("dout") => {
+                assert_eq!(v.get_int(VPI_SIZE), Some(16), "port pkg::data_t [1:0] must be 16 bits");
+                found_dout = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(found_mem_d, "expected elaborated variable mem_d");
+    assert!(found_dout, "expected elaborated port dout");
+}
+
