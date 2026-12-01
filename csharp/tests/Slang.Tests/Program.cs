@@ -2592,5 +2592,157 @@ RunTest("railwayforge_end_to_end_pipeline_and_exhaustive_switch", () =>
     }
 });
 
+RunTest("uhdm_veloformal_dual_frontend_parity_regressions", () =>
+{
+    var tree = ParseOk("""
+        package parity_pkg;
+            localparam logic [3:0][7:0] PACKED_LUT = {8'hD3, 8'hC2, 8'hB1, 8'hA0};
+            localparam logic [7:0] ARR2D [0:1][0:1] = '{'{8'h11, 8'h22}, '{8'h33, 8'h44}};
+            function automatic logic [7:0] xor5a(input logic [7:0] x);
+                return x ^ 8'h5a;
+            endfunction
+        endpackage
+
+        module parity_top (
+            input  logic       clk,
+            input  logic [1:0] sel,
+            input  logic       r,
+            input  logic       c,
+            input  logic [7:0] a,
+            output logic [7:0] packed_const_o,
+            output logic [7:0] packed_dyn_o,
+            output logic [7:0] arr_const_o,
+            output logic [7:0] arr_dyn_o,
+            output logic [7:0] fn_o,
+            output logic [7:0] ones_o
+        );
+            import parity_pkg::*;
+            localparam logic [7:0] ALL_ONES = '1;
+            assign ones_o = ALL_ONES;
+            assign packed_const_o = parity_pkg::PACKED_LUT[2];
+            assign packed_dyn_o = parity_pkg::PACKED_LUT[sel];
+            assign arr_const_o = ARR2D[1][0];
+            assign arr_dyn_o = ARR2D[r][c];
+            assign fn_o = xor5a(a);
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "parity_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    var design = db!.Designs[0];
+    AssertTrue(design.GetFieldList("AllPackages").Count >= 1, "expected parity_pkg in AllPackages");
+    var pkg = design.GetFieldList("AllPackages").First(p => p.Name == "parity_pkg");
+    AssertTrue(pkg.GetFieldList("Task_funcs").Any(f => f.Name == "xor5a"), "expected xor5a in AllPackages");
+
+    var top = design.Many(UhdmVpi.UhdmtopModules)[0];
+    var allOnes = top.GetFieldList("Param_assigns")
+        .First(pa => pa.GetFieldRef("Lhs")?.Name == "ALL_ONES")
+        .GetFieldRef("Rhs");
+    AssertEq(allOnes?.GetFieldString("VpiValue"), "HEX:ff");
+
+    // Unknown module instantiation must record an elaboration error via RailwayForge
+    var badTree = ParseOk("""
+        module bad_top (input logic a, output logic y);
+            missing_sub u0 (.a(a), .y(y));
+        endmodule
+        """);
+    var badRes = UhdmElaborator.ElaborateResult([badTree], new ElaborationOptions { TopModule = "bad_top" });
+    AssertTrue(badRes.TryGetError(out var badErr) && badErr is SlangError.Elaboration,
+        "expected Elaboration error on unknown module instantiation");
+});
+
+RunTest("uhdm_static_audit_fixes_regressions", () =>
+{
+    var tree = ParseOk("""
+        module audit_fixes (
+            input  logic [7:0]        a,
+            input  logic signed [7:0] sa,
+            input  logic [0:3][7:0]   asc_p,
+            output logic [15:0]       w_cast,
+            output logic signed [7:0] s_cast,
+            output logic [7:0]        u_cast,
+            output logic [7:0]        asc_elem0,
+            output logic [7:0]        case_out,
+            output logic [63:0]       ashr0_out,
+            output logic [7:0]        mixed_out,
+            output logic [7:0]        all_ones
+        );
+            localparam logic signed [63:0] NEG64 = 64'sh8000_0000_0000_0005;
+            localparam logic signed [63:0] ASHR0 = NEG64 >>> 0;
+            assign ashr0_out = ASHR0;
+
+            localparam logic [7:0] MIXED = 4'sb1111 + 8'd0;
+            assign mixed_out = MIXED;
+
+            assign w_cast = 16'(a);
+            assign s_cast = signed'(a);
+            assign u_cast = unsigned'(sa);
+            assign asc_elem0 = asc_p[0];
+            assign all_ones = '1;
+
+            always_comb begin
+                case (a) inside
+                    8'b1???_0000: case_out = 8'hAA;
+                    default:      case_out = 8'h55;
+                endcase
+            end
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "audit_fixes" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    var top = db!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    bool foundAshr0 = false, foundMixed = false;
+    foreach (var pa in top.GetFieldList("Param_assigns"))
+    {
+        string? name = pa.GetFieldRef("Lhs")?.Name;
+        string? val = pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        if (name == "ASHR0") { AssertEq(val, "HEX:8000000000000005"); foundAshr0 = true; }
+        if (name == "MIXED") { AssertEq(val, "HEX:f"); foundMixed = true; }
+    }
+    AssertTrue(foundAshr0 && foundMixed, "expected ASHR0 and MIXED params");
+
+    int castOps = 0;
+    bool sawWidthCast = false, sawSignedCast = false, sawUnsignedCast = false;
+    foreach (var n in db.GetFactory(UhdmObjectType.Operation))
+    {
+        if (n.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp)
+        {
+            castOps++;
+            long? sz = n.GetFieldInt("VpiSize");
+            if (sz == 16) sawWidthCast = true;
+            else if (sz == -1 && n.GetFieldRef("Typespec") is { } ts)
+            {
+                if (ts.GetFieldBool("VpiSigned")) sawSignedCast = true;
+                else sawUnsignedCast = true;
+            }
+        }
+    }
+    AssertEq(castOps, 3, "expected 3 VpiCastOp nodes");
+    AssertTrue(sawWidthCast && sawSignedCast && sawUnsignedCast, "expected width, signed, and unsigned casts");
+
+    bool sawAscSlice = false;
+    foreach (var n in db.GetFactory(UhdmObjectType.PartSelect))
+    {
+        if (n.Name == "asc_p")
+        {
+            AssertEq(n.GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
+            AssertEq(n.GetFieldRef("Right_range")?.GetFieldString("VpiValue"), "UINT:24");
+            sawAscSlice = true;
+        }
+    }
+    AssertTrue(sawAscSlice, "expected asc_p[0] PartSelect [31:24]");
+
+    var cases = db.GetFactory(UhdmObjectType.CaseStmt);
+    AssertEq(cases.Count, 1);
+    AssertEq(cases[0].GetFieldInt("VpiCaseType"), (long)UhdmVpi.VpiCaseInside);
+
+    bool sawUnsizedOne = db.GetFactory(UhdmObjectType.Constant).Any(n =>
+        n.GetFieldString("VpiValue") == "SCAL:1" &&
+        n.GetFieldInt("VpiSize") == -1);
+    AssertTrue(sawUnsizedOne, "expected '1 to emit SCAL:1 with VpiSize = -1");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

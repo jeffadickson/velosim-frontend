@@ -1109,6 +1109,56 @@ std::vector<Token> Preprocessor::expand_macro_body(
                 if (!pasted.empty()) {
                     Token left = pasted.back();
                     pasted.pop_back();
+                    if (left.kind == TokenKind::Slash && right.kind == TokenKind::Star) {
+                        std::string text = "/*";
+                        while (k < substituted.size()) {
+                            Token cur = substituted[k++];
+                            if (cur.kind == TokenKind::Star) {
+                                size_t next = k;
+                                while (next < substituted.size() &&
+                                       (substituted[next].kind == TokenKind::MacroPaste ||
+                                        substituted[next].kind == TokenKind::EmptyMacroArgument)) {
+                                    next++;
+                                }
+                                if (next < substituted.size() && substituted[next].kind == TokenKind::Slash) {
+                                    text += "*/";
+                                    k = next + 1;
+                                    break;
+                                }
+                            }
+                            if (cur.kind != TokenKind::MacroPaste && cur.kind != TokenKind::EmptyMacroArgument) {
+                                for (const auto& tr : cur.trivia) text.append(tr.raw_text());
+                                text.append(cur.raw_text);
+                            }
+                        }
+                        auto sv = arena_.copy_string(text);
+                        std::vector<Trivia> triv(left.trivia.begin(), left.trivia.end());
+                        triv.push_back(Trivia::from_text(TriviaKind::BlockComment, sv));
+                        auto triv_span = arena_.copy_span<Trivia>(triv);
+                        pasted.emplace_back(TokenKind::EmptyMacroArgument, std::string_view{}, left.location, triv_span);
+                        continue;
+                    }
+                    if (left.kind == TokenKind::Slash && right.kind == TokenKind::Slash) {
+                        std::string text = "//";
+                        while (k < substituted.size()) {
+                            bool has_eol = false;
+                            for (const auto& tr : substituted[k].trivia) {
+                                if (tr.kind == TriviaKind::EndOfLine) { has_eol = true; break; }
+                            }
+                            if (has_eol) break;
+                            Token cur = substituted[k++];
+                            if (cur.kind != TokenKind::MacroPaste && cur.kind != TokenKind::EmptyMacroArgument) {
+                                for (const auto& tr : cur.trivia) text.append(tr.raw_text());
+                                text.append(cur.raw_text);
+                            }
+                        }
+                        auto sv = arena_.copy_string(text);
+                        std::vector<Trivia> triv(left.trivia.begin(), left.trivia.end());
+                        triv.push_back(Trivia::from_text(TriviaKind::LineComment, sv));
+                        auto triv_span = arena_.copy_span<Trivia>(triv);
+                        pasted.emplace_back(TokenKind::EmptyMacroArgument, std::string_view{}, left.location, triv_span);
+                        continue;
+                    }
                     std::vector<Token> joined;
                     if (Lexer::concatenate_tokens(arena_, options_.lexer_options, kv, left, right, joined)) {
                         pasted.insert(pasted.end(), joined.begin(), joined.end());

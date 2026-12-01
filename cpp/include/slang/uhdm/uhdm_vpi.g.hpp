@@ -392,6 +392,7 @@ struct UhdmVpi {
     static constexpr int32_t VpiCaseExact = 1;
     static constexpr int32_t VpiCaseX = 2;
     static constexpr int32_t VpiCaseZ = 3;
+    static constexpr int32_t VpiCaseInside = 4;
     static constexpr int32_t VpiJoin = 0;
     static constexpr int32_t VpiJoinAny = 2;
     static constexpr int32_t VpiJoinNone = 1;

@@ -10,7 +10,9 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "slang/parsing/token_kind.g.hpp"
 #include "slang/syntax/all_syntax.g.hpp"
@@ -34,12 +36,14 @@ struct TypeInfo {
     int64_t right = 0;
     UhdmObjectType var_kind = UhdmObjectType::LogicVar;
     std::vector<std::pair<int64_t, int64_t>> packed_dims; // populated when >= 2 packed dimensions
+    UhdmNode* elem_struct_ts = nullptr;                   // underlying struct typespec for packed arrays of structs
 };
 
 struct EnumConstInfo {
     std::string name;
     int64_t value = 0;
     int64_t width = 32;
+    bool is_signed = false;
     UhdmNode* node = nullptr;
 };
 
@@ -328,32 +332,40 @@ struct ConstBits {
 
     uint64_t to_u64() const noexcept { return lo; }
 
-    [[gnu::always_inline]] uint64_t to_extended_u64() const noexcept {
+    [[gnu::always_inline]] uint64_t extend_u64(bool sign_extend) const noexcept {
         uint64_t v = lo;
         uint32_t w = width;
-        if (is_signed && w > 0 && w < 64 && ((v >> (w - 1)) & 1u))
+        if (sign_extend && w > 0 && w < 64 && ((v >> (w - 1)) & 1u))
             v |= (~uint64_t{0} << w);
         return v;
+    }
+
+    [[gnu::always_inline]] uint64_t to_extended_u64() const noexcept {
+        return extend_u64(is_signed != 0);
     }
 
     [[gnu::always_inline]] int64_t to_i64() const noexcept { return static_cast<int64_t>(to_extended_u64()); }
 
     [[gnu::always_inline]] ConstBits resize(uint32_t new_w, bool new_signed = false) const {
+        return resize_with_ext(new_w, is_signed != 0, new_signed);
+    }
+
+    [[gnu::always_inline]] ConstBits resize_with_ext(uint32_t new_w, bool sign_extend, bool new_signed) const {
         if (new_w == width && new_signed == (is_signed != 0)) return *this;
         if (new_w <= 64 && wide_idx == 0) [[likely]] {
-            uint64_t v = width == 0 ? 0u : to_extended_u64();
+            uint64_t v = width == 0 ? 0u : extend_u64(sign_extend);
             ConstBits r;
             r.lo = new_w == 0 ? 0u : (v & top_mask(new_w));
             r.width = new_w; r.is_signed = new_signed ? 1u : 0u; r.wide_idx = 0;
             return r;
         }
-        return resize_slow(new_w, new_signed);
+        return resize_slow(new_w, sign_extend, new_signed);
     }
 
-    [[gnu::noinline]] ConstBits resize_slow(uint32_t new_w, bool new_signed) const {
+    [[gnu::noinline]] ConstBits resize_slow(uint32_t new_w, bool sign_extend, bool new_signed) const {
         uint32_t need = num_words(new_w);
         if (need == 0) return zero(0, new_signed);
-        bool neg = sign_bit();
+        bool neg = sign_extend && width > 0 && get_bit(width - 1);
         if (need == 1) {
             uint64_t v = lo;
             if (neg && width > 0 && width < 64) v |= (~uint64_t{0} << width);
@@ -499,12 +511,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() & b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) & b.extend_u64(s), w, s);
         return bit_and_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits bit_and_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         std::vector<uint64_t> dst(nw);
         for (uint32_t i = 0; i < nw; ++i) dst[i] = aa.get_word(i) & bb.get_word(i);
@@ -515,12 +527,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() | b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) | b.extend_u64(s), w, s);
         return bit_or_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits bit_or_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         std::vector<uint64_t> dst(nw);
         for (uint32_t i = 0; i < nw; ++i) dst[i] = aa.get_word(i) | bb.get_word(i);
@@ -531,12 +543,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() ^ b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) ^ b.extend_u64(s), w, s);
         return bit_xor_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits bit_xor_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         std::vector<uint64_t> dst(nw);
         for (uint32_t i = 0; i < nw; ++i) dst[i] = aa.get_word(i) ^ bb.get_word(i);
@@ -544,6 +556,7 @@ struct ConstBits {
     }
 
     [[gnu::always_inline]] ConstBits shl(uint64_t sh) const {
+        if (sh == 0) return *this;
         if (wide_idx == 0) [[likely]] {
             ConstBits r = *this;
             r.lo = sh < width ? ((lo << sh) & top_mask(width)) : 0u;
@@ -553,6 +566,7 @@ struct ConstBits {
     }
 
     [[gnu::noinline]] ConstBits shl_slow(uint64_t sh) const {
+        if (sh == 0) return *this;
         if (sh >= width) return zero(width, is_signed != 0);
         uint32_t nw = num_words(width);
         std::vector<uint64_t> dst(nw, 0);
@@ -567,6 +581,7 @@ struct ConstBits {
     }
 
     [[gnu::always_inline]] ConstBits shr(uint64_t sh, bool arith = false) const {
+        if (sh == 0) return *this;
         bool fill = arith && sign_bit();
         if (wide_idx == 0) [[likely]] {
             if (sh >= width) return fill ? ones(width, is_signed != 0) : zero(width, is_signed != 0);
@@ -580,6 +595,7 @@ struct ConstBits {
     }
 
     [[gnu::noinline]] ConstBits shr_slow(uint64_t sh, bool fill) const {
+        if (sh == 0) return *this;
         if (sh >= width) return fill ? ones(width, is_signed != 0) : zero(width, is_signed != 0);
         uint32_t nw = num_words(width);
         std::vector<uint64_t> dst(nw, fill ? ~uint64_t{0} : uint64_t{0});
@@ -604,12 +620,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() + b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) + b.extend_u64(s), w, s);
         return add_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits add_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         std::vector<uint64_t> dst(nw);
         uint64_t carry = 0;
@@ -629,12 +645,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() - b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) - b.extend_u64(s), w, s);
         return sub_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits sub_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         std::vector<uint64_t> dst(nw);
         uint64_t borrow = 0;
@@ -659,12 +675,12 @@ struct ConstBits {
         uint32_t w = std::max(a.width, b.width);
         bool s = a.is_signed && b.is_signed;
         if (w <= 64 && (a.wide_idx | b.wide_idx) == 0) [[likely]]
-            return from_u64(a.to_extended_u64() * b.to_extended_u64(), w, s);
+            return from_u64(a.extend_u64(s) * b.extend_u64(s), w, s);
         return mul_slow(a, b, w, s);
     }
 
     [[gnu::noinline]] static ConstBits mul_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         uint32_t nw = num_words(w);
         if (nw <= 1) return from_u64(aa.lo * bb.lo, w, s);
         size_t nw32 = static_cast<size_t>(nw) * 2;
@@ -709,8 +725,8 @@ struct ConstBits {
             uint32_t w = std::max(a.width, b.width);
             bool s = a.is_signed && b.is_signed;
             uint64_t mask = top_mask(w);
-            uint64_t ua = a.to_extended_u64() & mask;
-            uint64_t ub = b.to_extended_u64() & mask;
+            uint64_t ua = a.extend_u64(s) & mask;
+            uint64_t ub = b.extend_u64(s) & mask;
             if (s && w > 0) {
                 uint64_t sbit = uint64_t{1} << (w - 1);
                 bool sa = (ua & sbit) != 0, sb = (ub & sbit) != 0;
@@ -724,7 +740,7 @@ struct ConstBits {
     }
 
     [[gnu::noinline]] static int cmp_slow(const ConstBits& a, const ConstBits& b, uint32_t w, bool s) {
-        ConstBits aa = a.resize(w, s), bb = b.resize(w, s);
+        ConstBits aa = a.resize_with_ext(w, s, s), bb = b.resize_with_ext(w, s, s);
         if (s && w > 0) {
             bool sa = aa.get_bit(w - 1), sb = bb.get_bit(w - 1);
             if (sa != sb) return sa ? -1 : 1;
@@ -778,12 +794,35 @@ struct ConstBits {
         }
         return out;
     }
+
+    static ConstBits from_string_bytes(std::string_view sv) {
+        uint32_t w = static_cast<uint32_t>(std::max<size_t>(1, sv.size() * 8));
+        if (w <= 64) {
+            uint64_t acc = 0;
+            for (unsigned char b : sv) acc = (acc << 8) | static_cast<uint64_t>(b);
+            return from_u64(acc, w, false);
+        }
+        std::vector<uint64_t> words(num_words(w), 0);
+        size_t n = sv.size();
+        for (size_t i = 0; i < n; ++i) {
+            size_t byte_pos = (n - 1) - i;
+            uint32_t bit_pos = static_cast<uint32_t>(byte_pos * 8);
+            uint32_t wi = bit_pos >> 6;
+            uint32_t sh = bit_pos & 63u;
+            if (wi < words.size()) {
+                words[wi] |= static_cast<uint64_t>(static_cast<unsigned char>(sv[i])) << sh;
+            }
+        }
+        return from_words(std::move(words), w, false);
+    }
 };
 static_assert(sizeof(ConstBits) == 16 && std::is_trivially_copyable_v<ConstBits>);
 
 struct LocalConstArray {
     uint32_t elem_width = 32;
     bool is_signed = false;
+    int64_t dim0_left = 0;
+    int64_t dim0_right = -1;
     int64_t dim0_lo = 0;
     int64_t dim0_hi = -1;
     std::vector<ArrayDimInfo::Dim> dims;
@@ -791,25 +830,31 @@ struct LocalConstArray {
 
     void init_dim0_bounds() noexcept {
         if (dims.size() == 1) {
+            dim0_left = dims[0].left;
+            dim0_right = dims[0].right;
             dim0_lo = std::min(dims[0].left, dims[0].right);
             dim0_hi = std::max(dims[0].left, dims[0].right);
         }
     }
 
+    [[gnu::always_inline]] std::optional<size_t> linear_index_1d(int64_t idx) const noexcept {
+        if (idx < dim0_lo || idx > dim0_hi) return std::nullopt;
+        size_t off = static_cast<size_t>(dim0_left <= dim0_right ? (idx - dim0_left) : (dim0_left - idx));
+        return off < elems.size() ? std::optional<size_t>(off) : std::nullopt;
+    }
+
     std::optional<size_t> linear_index(std::span<const int64_t> idxs) const noexcept {
         if (idxs.size() != dims.size()) return std::nullopt;
-        if (dims.size() == 1) {
-            int64_t idx = idxs[0];
-            if (idx < dim0_lo || idx > dim0_hi) return std::nullopt;
-            size_t flat1 = static_cast<size_t>(idx - dim0_lo);
-            return flat1 < elems.size() ? std::optional<size_t>(flat1) : std::nullopt;
-        }
+        if (dims.size() == 1) return linear_index_1d(idxs[0]);
         int64_t flat = 0;
         for (size_t i = 0; i < dims.size(); ++i) {
-            int64_t d_lo = std::min(dims[i].left, dims[i].right);
-            int64_t d_hi = std::max(dims[i].left, dims[i].right);
+            int64_t l = dims[i].left;
+            int64_t r = dims[i].right;
+            int64_t d_lo = std::min(l, r);
+            int64_t d_hi = std::max(l, r);
             if (idxs[i] < d_lo || idxs[i] > d_hi) return std::nullopt;
-            flat += (idxs[i] - d_lo) * dims[i].stride;
+            int64_t off = (l <= r) ? (idxs[i] - l) : (l - idxs[i]);
+            flat += off * dims[i].stride;
         }
         if (flat < 0 || static_cast<size_t>(flat) >= elems.size()) return std::nullopt;
         return static_cast<size_t>(flat);
@@ -823,6 +868,8 @@ struct ScopeContext {
     std::unordered_map<std::string, int64_t, SvHash, std::equal_to<>> params;
     std::unordered_map<std::string, ConstBits, SvHash, std::equal_to<>> wide_params;
     std::unordered_map<std::string, std::string, SvHash, std::equal_to<>> string_params;
+    std::unordered_map<std::string, LocalConstArray, SvHash, std::equal_to<>> const_arrays;
+    std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>, SvHash, std::equal_to<>> param_packed_dims;
     std::unordered_map<std::string, UhdmNode*> decls;      // signal/var/net/param/func decls
     std::unordered_map<std::string, TypeInfo> decl_types;  // resolved TypeInfo per decl name
     std::unordered_map<std::string, TypeInfo> typedefs;    // typedef name -> TypeInfo
@@ -831,6 +878,20 @@ struct ScopeContext {
     std::unordered_map<std::string, const FunctionDeclarationSyntax*> func_decls; // for IEEE 1800 §13.4 const func eval
     std::unordered_map<std::string, UhdmNode*> struct_members; // "struct_ptr_key::member" -> typespec_member
     std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
+
+    const LocalConstArray* lookup_const_array(std::string_view name) const noexcept {
+        if (!const_arrays.empty()) {
+            if (auto it = const_arrays.find(name); it != const_arrays.end()) return &it->second;
+        }
+        return parent ? parent->lookup_const_array(name) : nullptr;
+    }
+
+    const std::vector<std::pair<int64_t, int64_t>>* lookup_param_packed_dims(std::string_view name) const noexcept {
+        if (!param_packed_dims.empty()) {
+            if (auto it = param_packed_dims.find(name); it != param_packed_dims.end()) return &it->second;
+        }
+        return parent ? parent->lookup_param_packed_dims(name) : nullptr;
+    }
 
     std::optional<int64_t> lookup_param(std::string_view name) const {
         if (auto it = params.find(name); it != params.end()) return it->second;
@@ -846,7 +907,10 @@ struct ScopeContext {
             if (auto it = params.find(name); it != params.end()) { out = ConstBits::from_i64(it->second, 32, true); return true; }
         }
         if (!enums.empty()) {
-            if (auto it = enums.find(name); it != enums.end()) { out = ConstBits::from_i64(it->second.value, 32, true); return true; }
+            if (auto it = enums.find(name); it != enums.end()) {
+                out = ConstBits::from_i64(it->second.value, static_cast<uint32_t>(std::max<int64_t>(1, it->second.width)), it->second.is_signed);
+                return true;
+            }
         }
         return parent ? parent->try_lookup_wide_param(name, out) : false;
     }
@@ -898,6 +962,18 @@ struct ScopeContext {
     }
 };
 
+struct LogicalPort {
+    bool is_interface = false;
+    UhdmNode* scalar_port = nullptr;
+    std::string iface_port_name;
+};
+
+struct ExplicitParamType {
+    uint32_t width = 32;
+    bool is_signed = false;
+    std::vector<std::pair<int64_t, int64_t>> packed_dims;
+};
+
 struct ModuleDef {
     const ModuleDeclarationSyntax* syntax = nullptr;
     const text::SourceManager* sm = nullptr;
@@ -920,7 +996,7 @@ public:
         : trees_(trees), options_(options) {}
 
     ElaborationResult run() {
-        // 1. Collect all module/package definitions and top-level bind directives.
+        // 1. Collect all module/package/interface definitions and top-level bind directives.
         for (const auto* tree : trees_) {
             if (!tree) continue;
             const auto& root = tree->root();
@@ -941,6 +1017,27 @@ public:
                     std::string name(pkg->header->name.value_text());
                     if (!name.empty())
                         packages_[name] = PackageDef{pkg, sm};
+                } else if (member->kind == SyntaxKind::InterfaceDeclaration) {
+                    const auto* iface = static_cast<const ModuleDeclarationSyntax*>(member);
+                    std::string name(iface->header->name.value_text());
+                    if (!name.empty())
+                        interfaces_[name] = ModuleDef{iface, sm};
+                } else if (member->kind == SyntaxKind::ProgramDeclaration) {
+                    const auto* prog = static_cast<const ModuleDeclarationSyntax*>(member);
+                    std::string name(prog->header->name.value_text());
+                    if (!name.empty()) known_non_modules_.insert(std::move(name));
+                } else if (member->kind == SyntaxKind::UdpDeclaration) {
+                    const auto* udp = static_cast<const UdpDeclarationSyntax*>(member);
+                    std::string name(udp->name.value_text());
+                    if (!name.empty()) known_non_modules_.insert(std::move(name));
+                } else if (member->kind == SyntaxKind::CheckerDeclaration) {
+                    const auto* chk = static_cast<const CheckerDeclarationSyntax*>(member);
+                    std::string name(chk->name.value_text());
+                    if (!name.empty()) known_non_modules_.insert(std::move(name));
+                } else if (member->kind == SyntaxKind::LetDeclaration) {
+                    const auto* ld = static_cast<const LetDeclarationSyntax*>(member);
+                    std::string name(ld->identifier.value_text());
+                    if (!name.empty()) top_let_decls_[std::move(name)] = ld;
                 } else if (member->kind == SyntaxKind::BindDirective) {
                     collect_bind_directive(static_cast<const BindDirectiveSyntax*>(member), sm);
                 }
@@ -949,6 +1046,7 @@ public:
 
         // 2. Create root UHDM design object.
         UhdmNode* design = db_.create(UhdmObjectType::Design);
+        design_ = design;
         design->set_string("VpiName", "design");
         design->set_bool("VpiElaborated", true);
 
@@ -980,11 +1078,47 @@ public:
                     const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(member);
                     if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
                         const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                        auto explicit_info = resolve_explicit_param_type(pd->type, root_scope_);
+                        std::optional<std::pair<uint32_t, bool>> explicit_ws;
+                        if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
                         for (const auto* decl : pd->declarators) {
+                            std::string pname(decl->name.value_text());
+                            if (explicit_info && explicit_info->packed_dims.size() >= 2)
+                                root_scope_.param_packed_dims[pname] = explicit_info->packed_dims;
+                            if (!decl->dimensions.empty()) {
+                                if (auto carr = eval_const_array_param(pd, decl, root_scope_)) {
+                                    root_scope_.const_arrays[pname] = std::move(*carr);
+                                    continue;
+                                }
+                            }
+                            if (decl->initializer && decl->initializer->expr) {
+                                if (auto sv = eval_const_string(decl->initializer->expr, root_scope_)) {
+                                    root_scope_.string_params[pname] = *sv;
+                                    continue;
+                                }
+                                if (auto st = eval_const_struct_param(pd->type, decl->initializer->expr, root_scope_)) {
+                                    root_scope_.params[pname] = st->first.to_i64();
+                                    root_scope_.wide_params[pname] = st->first;
+                                    for (const auto& [fname, fb] : st->second) {
+                                        std::string fk = pname + "." + fname;
+                                        root_scope_.params[fk] = fb.to_i64();
+                                        root_scope_.wide_params[fk] = fb;
+                                    }
+                                    continue;
+                                }
+                                if (auto bv = eval_const_bits(decl->initializer->expr, root_scope_, nullptr, 0)) {
+                                    ConstBits cb = coerce_param_bits(decl->initializer->expr, *bv, explicit_ws);
+                                    root_scope_.params[pname] = cb.to_i64();
+                                    root_scope_.wide_params[pname] = cb;
+                                    continue;
+                                }
+                            }
                             int64_t val = 0;
                             if (decl->initializer && decl->initializer->expr)
                                 if (auto v = eval_const(decl->initializer->expr, root_scope_)) val = *v;
-                            root_scope_.params[std::string(decl->name.value_text())] = val;
+                            root_scope_.params[pname] = val;
+                            if (explicit_ws)
+                                root_scope_.wide_params[pname] = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                         }
                     }
                 }
@@ -1006,7 +1140,7 @@ public:
 
         if (!options_.top_module.empty()) {
             if (modules_.find(options_.top_module) == modules_.end()) {
-                errors_.push_back("top module '" + options_.top_module + "' not found");
+                add_error("top module '" + options_.top_module + "' not found");
                 return ElaborationResult{std::move(db_), std::move(errors_)};
             }
             tops.push_back(options_.top_module);
@@ -1296,10 +1430,31 @@ private:
             }
             case SyntaxKind::IdentifierName: {
                 const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
-                return scope.lookup_param(std::string(id->identifier.value_text()));
+                std::string_view nm = id->identifier.value_text();
+                if (auto subst = lookup_let_arg_pop(nm)) {
+                    ++let_depth_;
+                    auto out = eval_const(static_cast<const ExpressionSyntax*>(subst->first), scope);
+                    --let_depth_;
+                    restore_let_arg_frames(std::move(subst->second));
+                    return out;
+                }
+                return scope.lookup_param(nm);
+            }
+            case SyntaxKind::ElementSelectExpression:
+            case SyntaxKind::IdentifierSelectName:
+            case SyntaxKind::MemberAccessExpression: {
+                if (auto bv = eval_const_bits(expr, scope, nullptr, 0))
+                    return bv->to_i64();
+                return std::nullopt;
             }
             case SyntaxKind::ScopedName: {
                 const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
+                if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                    sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName) {
+                    if (auto bv = eval_const_bits(expr, scope, nullptr, 0))
+                        return bv->to_i64();
+                    return std::nullopt;
+                }
                 if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
                     sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
                     std::string pkg_name(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
@@ -1360,6 +1515,8 @@ private:
                 if (!r) return std::nullopt;
                 return *r != 0 ? int64_t{1} : int64_t{0};
             }
+            case SyntaxKind::LogicalImplicationExpression:
+            case SyntaxKind::LogicalEquivalenceExpression:
             case SyntaxKind::AddExpression:
             case SyntaxKind::SubtractExpression:
             case SyntaxKind::MultiplyExpression:
@@ -1383,6 +1540,8 @@ private:
                 auto r = eval_const(bin->right, scope);
                 if (!l || !r) return std::nullopt;
                 switch (expr->kind) {
+                    case SyntaxKind::LogicalImplicationExpression: return (*l == 0 || *r != 0) ? 1 : 0;
+                    case SyntaxKind::LogicalEquivalenceExpression: return ((*l != 0) == (*r != 0)) ? 1 : 0;
                     case SyntaxKind::AddExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) + static_cast<uint64_t>(*r));
                     case SyntaxKind::SubtractExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) - static_cast<uint64_t>(*r));
                     case SyntaxKind::MultiplyExpression: return static_cast<int64_t>(static_cast<uint64_t>(*l) * static_cast<uint64_t>(*r));
@@ -1466,29 +1625,96 @@ private:
                 } else if (fn == "$bits" && inner0) {
                     if (auto bw = eval_bits_of_expr(inner0, scope))
                         return bw;
-                } else if ((fn == "$left" || fn == "$right" || fn == "$high" || fn == "$low" || fn == "$size" || fn == "$increment") && inner0) {
+                } else if ((fn == "$left" || fn == "$right" || fn == "$high" || fn == "$low" ||
+                            fn == "$size" || fn == "$increment" || fn == "$dimensions" ||
+                            fn == "$unpacked_dimensions") && inner0) {
                     if (inner0->kind == SyntaxKind::IdentifierName) {
                         std::string nm(static_cast<const IdentifierNameSyntax*>(inner0)->identifier.value_text());
-                        int64_t l = 0, r = 0;
-                        bool found = false;
-                        if (auto* ad = scope.lookup_array_dims(nm); ad && !ad->dims.empty()) {
-                            l = ad->dims[0].left; r = ad->dims[0].right; found = true;
-                        } else if (auto* dt = scope.lookup_decl_type(nm)) {
-                            if (dt->has_explicit_range) { l = dt->left; r = dt->right; }
-                            else { l = dt->width - 1; r = 0; }
-                            found = true;
-                        } else if (auto* td = scope.lookup_typedef(nm)) {
-                            if (td->has_explicit_range) { l = td->left; r = td->right; }
-                            else { l = td->width - 1; r = 0; }
-                            found = true;
+                        int64_t dim_idx = 1;
+                        if (inv->arguments) {
+                            int arg_i = 0;
+                            for (const auto* a : inv->arguments->parameters) {
+                                if (arg_i++ == 1 && a && a->kind == SyntaxKind::OrderedArgument) {
+                                    if (auto dv = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
+                                        dv && *dv >= 1)
+                                        dim_idx = *dv;
+                                    break;
+                                }
+                            }
                         }
-                        if (found) {
+                        if (const auto* adi = scope.lookup_array_dims(nm)) {
+                            if (fn == "$unpacked_dimensions") return static_cast<int64_t>(adi->dims.size());
+                            if (fn == "$dimensions") {
+                                int64_t pcnt = 0;
+                                if (auto* dt = scope.lookup_decl_type(nm))
+                                    pcnt = dt->packed_dims.size() >= 2 ? static_cast<int64_t>(dt->packed_dims.size()) : (dt->width > 1 || dt->has_explicit_range ? 1 : 0);
+                                return static_cast<int64_t>(adi->dims.size()) + pcnt;
+                            }
+                            if (dim_idx >= 1 && static_cast<size_t>(dim_idx) <= adi->dims.size()) {
+                                const auto& d = adi->dims[static_cast<size_t>(dim_idx - 1)];
+                                if (fn == "$left") return d.left;
+                                if (fn == "$right") return d.right;
+                                if (fn == "$high") return std::max(d.left, d.right);
+                                if (fn == "$low") return std::min(d.left, d.right);
+                                if (fn == "$size") return d.length;
+                                if (fn == "$increment") return d.left >= d.right ? 1 : -1;
+                            }
+                        }
+                        if (const auto* carr = scope.lookup_const_array(nm)) {
+                            if (fn == "$unpacked_dimensions") return static_cast<int64_t>(carr->dims.size());
+                            if (fn == "$dimensions") return static_cast<int64_t>(carr->dims.size()) + (carr->elem_width > 1 ? 1 : 0);
+                            if (dim_idx >= 1 && static_cast<size_t>(dim_idx) <= carr->dims.size()) {
+                                const auto& d = carr->dims[static_cast<size_t>(dim_idx - 1)];
+                                if (fn == "$left") return d.left;
+                                if (fn == "$right") return d.right;
+                                if (fn == "$high") return std::max(d.left, d.right);
+                                if (fn == "$low") return std::min(d.left, d.right);
+                                if (fn == "$size") return d.length;
+                                if (fn == "$increment") return d.left >= d.right ? 1 : -1;
+                            }
+                        }
+                        if (const auto* pdims = scope.lookup_param_packed_dims(nm); pdims && !pdims->empty()) {
+                            if (fn == "$unpacked_dimensions") return 0;
+                            if (fn == "$dimensions") return static_cast<int64_t>(pdims->size());
+                            if (dim_idx >= 1 && static_cast<size_t>(dim_idx) <= pdims->size()) {
+                                auto [l, r] = (*pdims)[static_cast<size_t>(dim_idx - 1)];
+                                if (fn == "$left") return l;
+                                if (fn == "$right") return r;
+                                if (fn == "$high") return std::max(l, r);
+                                if (fn == "$low") return std::min(l, r);
+                                if (fn == "$size") return std::abs(l - r) + 1;
+                                if (fn == "$increment") return l >= r ? 1 : -1;
+                            }
+                        }
+                        const TypeInfo* ti = scope.lookup_decl_type(nm);
+                        if (!ti) ti = scope.lookup_typedef(nm);
+                        if (ti) {
+                            if (fn == "$unpacked_dimensions") return 0;
+                            if (fn == "$dimensions") {
+                                if (ti->packed_dims.size() >= 2) return static_cast<int64_t>(ti->packed_dims.size());
+                                return (ti->width > 1 || ti->has_explicit_range) ? 1 : 0;
+                            }
+                            int64_t l = ti->has_explicit_range ? ti->left : std::max<int64_t>(0, ti->width - 1);
+                            int64_t r = ti->has_explicit_range ? ti->right : 0;
+                            if (ti->packed_dims.size() >= 2 && dim_idx >= 1 && static_cast<size_t>(dim_idx) <= ti->packed_dims.size()) {
+                                l = ti->packed_dims[static_cast<size_t>(dim_idx - 1)].first;
+                                r = ti->packed_dims[static_cast<size_t>(dim_idx - 1)].second;
+                            }
                             if (fn == "$left") return l;
                             if (fn == "$right") return r;
                             if (fn == "$high") return std::max(l, r);
                             if (fn == "$low") return std::min(l, r);
                             if (fn == "$size") return std::abs(l - r) + 1;
                             if (fn == "$increment") return l >= r ? 1 : -1;
+                        }
+                        if (auto wb = scope.lookup_wide_param(nm)) {
+                            int64_t w = std::max<int64_t>(1, wb->width);
+                            if (fn == "$unpacked_dimensions") return 0;
+                            if (fn == "$dimensions") return w > 1 ? 1 : 0;
+                            if (fn == "$left" || fn == "$high") return w - 1;
+                            if (fn == "$right" || fn == "$low") return 0;
+                            if (fn == "$size") return w;
+                            if (fn == "$increment") return 1;
                         }
                     }
                 } else if ((fn == "$signed" || fn == "$unsigned") && inner0) {
@@ -1515,51 +1741,6 @@ private:
                             }
                         }
                         return eval_const_func(fdecl, args, scope, 0);
-                    }
-                } else if ((fn == "$high" || fn == "$low" || fn == "$left" || fn == "$right" ||
-                            fn == "$size" || fn == "$dimensions" || fn == "$unpacked_dimensions") &&
-                           arg0 && arg0->kind == SyntaxKind::OrderedArgument) {
-                    auto* oa = static_cast<const OrderedArgumentSyntax*>(arg0);
-                    if (const auto* inner = unwrap_prop_expr(oa->expr); inner && inner->kind == SyntaxKind::IdentifierName) {
-                        std::string nm(static_cast<const IdentifierNameSyntax*>(inner)->identifier.value_text());
-                        int64_t dim_idx = 1;
-                        if (inv->arguments) {
-                            int arg_i = 0;
-                            for (const auto* a : inv->arguments->parameters) {
-                                if (arg_i++ == 1 && a && a->kind == SyntaxKind::OrderedArgument) {
-                                    if (auto dv = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
-                                        dv && *dv >= 1)
-                                        dim_idx = *dv;
-                                    break;
-                                }
-                            }
-                        }
-                        if (const auto* adi = scope.lookup_array_dims(nm)) {
-                            if (fn == "$unpacked_dimensions") return static_cast<int64_t>(adi->dims.size());
-                            if (fn == "$dimensions") {
-                                bool has_packed = false;
-                                if (auto* dt = scope.lookup_decl_type(nm)) has_packed = dt->width > 1;
-                                return static_cast<int64_t>(adi->dims.size()) + (has_packed ? 1 : 0);
-                            }
-                            if (dim_idx >= 1 && static_cast<size_t>(dim_idx) <= adi->dims.size()) {
-                                const auto& d = adi->dims[static_cast<size_t>(dim_idx - 1)];
-                                if (fn == "$left") return d.left;
-                                if (fn == "$right") return d.right;
-                                if (fn == "$high") return std::max(d.left, d.right);
-                                if (fn == "$low") return d.low;
-                                if (fn == "$size") return d.length;
-                            }
-                        }
-                        const TypeInfo* ti = scope.lookup_decl_type(nm);
-                        if (!ti) ti = scope.lookup_typedef(nm);
-                        if (ti) {
-                            int64_t w = ti->width;
-                            if (fn == "$left" || fn == "$high") return std::max<int64_t>(0, w - 1);
-                            if (fn == "$right" || fn == "$low") return 0;
-                            if (fn == "$size") return w;
-                            if (fn == "$unpacked_dimensions") return 0;
-                            if (fn == "$dimensions") return w > 1 ? 1 : 0;
-                        }
                     }
                 }
                 return std::nullopt;
@@ -1600,8 +1781,12 @@ private:
                 if (auto* dt = scope.lookup_decl_type(nm)) elem_w = dt->width;
                 return elem_w * ad->total_depth;
             }
+            if (auto* carr = scope.lookup_const_array(nm)) {
+                return static_cast<int64_t>(carr->elem_width) * static_cast<int64_t>(carr->elems.size());
+            }
             if (auto* dt = scope.lookup_decl_type(nm)) return dt->width;
             if (auto* td = scope.lookup_typedef(nm)) return td->width;
+            if (auto wb = scope.lookup_wide_param(nm)) return static_cast<int64_t>(wb->width);
             return std::nullopt;
         }
         if (expr->kind == SyntaxKind::ScopedName) {
@@ -1777,6 +1962,13 @@ private:
         switch (expr->kind) {
             case SyntaxKind::IdentifierName: {
                 std::string_view nm = static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text();
+                if (auto subst = lookup_let_arg_pop(nm)) {
+                    ++let_depth_;
+                    bool ok = try_eval_const_bits(static_cast<const ExpressionSyntax*>(subst->first), scope, frame, depth + 1, out);
+                    --let_depth_;
+                    restore_let_arg_frames(std::move(subst->second));
+                    return ok;
+                }
                 if (frame) {
                     if (const ConstBits* v = frame->vars.find(nm)) { out = *v; return true; }
                     if (const ConstBits* p = frame->param_cache.find(nm)) { out = *p; return true; }
@@ -1784,9 +1976,18 @@ private:
                         frame->param_cache[nm] = out;
                         return true;
                     }
+                    if (auto sv = scope.lookup_string_param(nm)) {
+                        out = ConstBits::from_string_bytes(*sv);
+                        return true;
+                    }
                     return false;
                 }
-                return scope.try_lookup_wide_param(nm, out);
+                if (scope.try_lookup_wide_param(nm, out)) return true;
+                if (auto sv = scope.lookup_string_param(nm)) {
+                    out = ConstBits::from_string_bytes(*sv);
+                    return true;
+                }
+                return false;
             }
             case SyntaxKind::IntegerLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
@@ -1809,10 +2010,8 @@ private:
                         ConstBits iv;
                         if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(ese0->select->selector)->expr, scope, frame, depth + 1, iv))
                             return false;
-                        int64_t idx = iv.to_i64();
-                        out = (idx >= arr->dim0_lo && idx <= arr->dim0_hi)
-                            ? arr->elems[static_cast<size_t>(idx - arr->dim0_lo)]
-                            : ConstBits::zero(arr->elem_width, arr->is_signed);
+                        auto lin = arr->linear_index_1d(iv.to_i64());
+                        out = lin ? arr->elems[*lin] : ConstBits::zero(arr->elem_width, arr->is_signed);
                         return true;
                     }
                 }
@@ -1827,10 +2026,8 @@ private:
                         ConstBits iv;
                         if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(isn0->selectors[0]->selector)->expr, scope, frame, depth + 1, iv))
                             return false;
-                        int64_t idx = iv.to_i64();
-                        out = (idx >= arr->dim0_lo && idx <= arr->dim0_hi)
-                            ? arr->elems[static_cast<size_t>(idx - arr->dim0_lo)]
-                            : ConstBits::zero(arr->elem_width, arr->is_signed);
+                        auto lin = arr->linear_index_1d(iv.to_i64());
+                        out = lin ? arr->elems[*lin] : ConstBits::zero(arr->elem_width, arr->is_signed);
                         return true;
                     }
                 }
@@ -1920,74 +2117,94 @@ private:
         }
     }
 
-    [[gnu::noinline]] bool try_eval_select_bits(const ExpressionSyntax* expr,
-                                                const ScopeContext& scope,
-                                                const ConstEvalFrame* frame,
-                                                int depth,
-                                                ConstBits& out) {
-        const ElementSelectSyntax* sel_stk[8];
-        std::vector<const ElementSelectSyntax*> sel_vec;
-        const ElementSelectSyntax** sels = sel_stk;
-        size_t sel_count = 0;
-        auto push_sel = [&](const ElementSelectSyntax* s) {
-            if (sel_vec.empty()) {
-                if (sel_count < 8) { sel_stk[sel_count++] = s; return; }
-                sel_vec.assign(sel_stk, sel_stk + sel_count);
-            }
-            sel_vec.push_back(s);
-            sels = sel_vec.data();
-            sel_count = sel_vec.size();
-        };
-
-        std::string_view bname;
-        const ExpressionSyntax* cur = expr;
-        if (expr->kind == SyntaxKind::IdentifierSelectName) {
-            const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(expr);
-            bname = isn->identifier.value_text();
-            for (const auto* s : isn->selectors) push_sel(s);
-            cur = nullptr;
-        } else {
-            while (cur && cur->kind == SyntaxKind::ElementSelectExpression) {
-                const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(cur);
-                push_sel(ese->select);
-                cur = ese->left;
-            }
-            std::reverse(sels, sels + sel_count);
-            if (cur && cur->kind == SyntaxKind::IdentifierName)
-                bname = static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text();
-        }
+    [[gnu::noinline]] bool eval_select_chain_bits(std::string_view bname,
+                                                  const ExpressionSyntax* cur,
+                                                  std::span<const ElementSelectSyntax* const> sels,
+                                                  const ScopeContext& scope,
+                                                  const ConstEvalFrame* frame,
+                                                  int depth,
+                                                  ConstBits& out) {
+        size_t sel_count = sels.size();
         ConstBits val;
         size_t sel_idx = 0;
-        if (!bname.empty() && frame) {
-            if (const LocalConstArray* arr = frame->arrays.find(bname)) {
-                size_t nd = arr->dims.size();
-                if (sel_count < nd) return false;
-                int64_t idx_stk[8];
-                std::vector<int64_t> idx_vec;
-                int64_t* idxs = idx_stk;
-                if (nd > 8) { idx_vec.resize(nd); idxs = idx_vec.data(); }
-                for (size_t i = 0; i < nd; ++i) {
-                    if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect)
-                        return false;
-                    ConstBits iv;
-                    if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(sels[i]->selector)->expr, scope, frame, depth + 1, iv))
-                        return false;
-                    idxs[i] = iv.to_i64();
-                }
-                auto lin = arr->linear_index(std::span<const int64_t>(idxs, nd));
-                if (!lin) { out = ConstBits::zero(arr->elem_width, arr->is_signed); return true; }
-                val = arr->elems[*lin];
-                sel_idx = nd;
-            } else if (const ConstBits* v = frame->vars.find(bname)) {
-                val = *v;
-            } else if (!scope.try_lookup_wide_param(bname, val)) {
+        std::optional<std::vector<std::pair<int64_t, int64_t>>> packed_dims_for_base;
+
+        auto eval_arr_lookup = [&](const LocalConstArray& arr) -> bool {
+            size_t nd = arr.dims.size();
+            if (sel_count < nd) return false;
+            int64_t idx_stk[8];
+            std::vector<int64_t> idx_vec;
+            int64_t* idxs = idx_stk;
+            if (nd > 8) { idx_vec.resize(nd); idxs = idx_vec.data(); }
+            for (size_t i = 0; i < nd; ++i) {
+                if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect)
+                    return false;
+                ConstBits iv;
+                if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(sels[i]->selector)->expr, scope, frame, depth + 1, iv))
+                    return false;
+                idxs[i] = iv.to_i64();
+            }
+            auto lin = arr.linear_index(std::span<const int64_t>(idxs, nd));
+            val = lin ? arr.elems[*lin] : ConstBits::zero(arr.elem_width, arr.is_signed);
+            sel_idx = nd;
+            return true;
+        };
+
+        if (!bname.empty()) {
+            if (frame && frame->arrays.find(bname)) {
+                if (!eval_arr_lookup(*frame->arrays.find(bname))) return false;
+            } else if (const LocalConstArray* carr = scope.lookup_const_array(bname)) {
+                if (!eval_arr_lookup(*carr)) return false;
+            } else if (frame && frame->vars.find(bname)) {
+                val = *frame->vars.find(bname);
+            } else if (scope.try_lookup_wide_param(bname, val)) {
+                if (const auto* pd = scope.lookup_param_packed_dims(bname); pd && pd->size() >= 2)
+                    packed_dims_for_base = *pd;
+            } else {
                 return false;
             }
-        } else if (!bname.empty()) {
-            if (!scope.try_lookup_wide_param(bname, val)) return false;
         } else {
+            if (cur && cur->kind == SyntaxKind::ScopedName) {
+                const auto* sn = static_cast<const ScopedNameSyntax*>(cur);
+                if (sn->left && sn->left->kind == SyntaxKind::IdentifierName &&
+                    sn->right && sn->right->kind == SyntaxKind::IdentifierName) {
+                    std::string pn(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
+                    std::string snm(static_cast<const IdentifierNameSyntax*>(sn->right)->identifier.value_text());
+                    ensure_package_elaborated(pn);
+                    if (auto pit = pkg_param_packed_dims_.find(pn); pit != pkg_param_packed_dims_.end()) {
+                        if (auto sit = pit->second.find(snm); sit != pit->second.end() && sit->second.size() >= 2)
+                            packed_dims_for_base = sit->second;
+                    }
+                }
+            }
             if (!try_eval_const_bits(cur, scope, frame, depth + 1, val)) return false;
         }
+
+        // Slice multi-dimensional packed parameters (e.g. `localparam logic [1:0][7:0] P; P[k]`)
+        if (packed_dims_for_base) {
+            const auto& pdims = *packed_dims_for_base;
+            size_t dim_i = 0;
+            while (dim_i + 1 < pdims.size() && sel_idx < sel_count) {
+                if (!sels[sel_idx] || !sels[sel_idx]->selector || sels[sel_idx]->selector->kind != SyntaxKind::BitSelect)
+                    break;
+                ConstBits iv;
+                if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(sels[sel_idx]->selector)->expr, scope, frame, depth + 1, iv))
+                    return false;
+                int64_t idx = iv.to_i64();
+                int64_t elem_w = 1;
+                for (size_t d = dim_i + 1; d < pdims.size(); ++d)
+                    elem_w *= std::abs(pdims[d].first - pdims[d].second) + 1;
+                auto [dl, dr] = pdims[dim_i];
+                int64_t off = (dl >= dr) ? (idx - dr) : (dr - idx);
+                int64_t lo = off * elem_w;
+                int64_t hi = lo + elem_w - 1;
+                if (lo < 0) return false;
+                val = val.slice(static_cast<uint32_t>(hi), static_cast<uint32_t>(lo));
+                ++sel_idx;
+                ++dim_i;
+            }
+        }
+
         for (; sel_idx < sel_count; ++sel_idx) {
             const auto* s = sels[sel_idx] ? sels[sel_idx]->selector : nullptr;
             if (!s) return false;
@@ -2025,6 +2242,45 @@ private:
         return true;
     }
 
+    [[gnu::noinline]] bool try_eval_select_bits(const ExpressionSyntax* expr,
+                                                const ScopeContext& scope,
+                                                const ConstEvalFrame* frame,
+                                                int depth,
+                                                ConstBits& out) {
+        const ElementSelectSyntax* sel_stk[8];
+        std::vector<const ElementSelectSyntax*> sel_vec;
+        const ElementSelectSyntax** sels = sel_stk;
+        size_t sel_count = 0;
+        auto push_sel = [&](const ElementSelectSyntax* s) {
+            if (sel_vec.empty()) {
+                if (sel_count < 8) { sel_stk[sel_count++] = s; return; }
+                sel_vec.assign(sel_stk, sel_stk + sel_count);
+            }
+            sel_vec.push_back(s);
+            sels = sel_vec.data();
+            sel_count = sel_vec.size();
+        };
+
+        std::string_view bname;
+        const ExpressionSyntax* cur = expr;
+        if (expr->kind == SyntaxKind::IdentifierSelectName) {
+            const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(expr);
+            bname = isn->identifier.value_text();
+            for (const auto* s : isn->selectors) push_sel(s);
+            cur = nullptr;
+        } else {
+            while (cur && cur->kind == SyntaxKind::ElementSelectExpression) {
+                const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(cur);
+                push_sel(ese->select);
+                cur = ese->left;
+            }
+            std::reverse(sels, sels + sel_count);
+            if (cur && cur->kind == SyntaxKind::IdentifierName)
+                bname = static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text();
+        }
+        return eval_select_chain_bits(bname, cur, std::span<const ElementSelectSyntax* const>(sels, sel_count), scope, frame, depth, out);
+    }
+
     [[gnu::noinline]] bool try_eval_const_bits_slow(const ExpressionSyntax* expr,
                                                     const ScopeContext& scope,
                                                     const ConstEvalFrame* frame,
@@ -2040,9 +2296,70 @@ private:
                 if (lit->literal.raw_text == "'1") { out = ConstBits::ones(1, false); return true; }
                 return false;
             }
-            case SyntaxKind::ScopedName:
+            case SyntaxKind::StringLiteralExpression: {
+                const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+                out = ConstBits::from_string_bytes(lit->literal.value_text());
+                return true;
+            }
+            case SyntaxKind::MemberAccessExpression: {
+                std::vector<std::string> parts;
+                if (collect_dotted_parts(expr, parts) && parts.size() >= 2) {
+                    std::string dotted = join_dotted(parts);
+                    if (scope.try_lookup_wide_param(dotted, out)) return true;
+                }
+                return false;
+            }
+            case SyntaxKind::ScopedName: {
+                const auto* sn = static_cast<const ScopedNameSyntax*>(expr);
+                if (sn->left && sn->left->kind == SyntaxKind::IdentifierName &&
+                    sn->right && sn->right->kind == SyntaxKind::IdentifierSelectName) {
+                    std::string pn(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
+                    const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(sn->right);
+                    std::string sname(isn->identifier.value_text());
+                    ensure_package_elaborated(pn);
+                    ScopeContext tmp;
+                    tmp.parent = const_cast<ScopeContext*>(&scope);
+                    if (auto it = pkg_wide_params_.find(pn); it != pkg_wide_params_.end()) {
+                        if (auto wit = it->second.find(sname); wit != it->second.end())
+                            tmp.wide_params[sname] = wit->second;
+                    }
+                    if (auto it = pkg_params_.find(pn); it != pkg_params_.end()) {
+                        if (auto pit = it->second.find(sname); pit != it->second.end())
+                            tmp.params[sname] = pit->second;
+                    }
+                    if (auto it = pkg_param_packed_dims_.find(pn); it != pkg_param_packed_dims_.end()) {
+                        if (auto dit = it->second.find(sname); dit != it->second.end())
+                            tmp.param_packed_dims[sname] = dit->second;
+                    }
+                    if (auto it = pkg_const_arrays_.find(pn); it != pkg_const_arrays_.end()) {
+                        if (auto ait = it->second.find(sname); ait != it->second.end())
+                            tmp.const_arrays[sname] = ait->second;
+                    }
+                    std::vector<const ElementSelectSyntax*> sels;
+                    for (const auto* s : isn->selectors) sels.push_back(s);
+                    return eval_select_chain_bits(sname, nullptr, sels, tmp, frame, depth + 1, out);
+                }
+                if (sn->left && sn->left->kind == SyntaxKind::IdentifierName &&
+                    sn->right && sn->right->kind == SyntaxKind::IdentifierName) {
+                    std::string pn(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
+                    std::string sname(static_cast<const IdentifierNameSyntax*>(sn->right)->identifier.value_text());
+                    ensure_package_elaborated(pn);
+                    if (auto it = pkg_wide_params_.find(pn); it != pkg_wide_params_.end()) {
+                        if (auto wit = it->second.find(sname); wit != it->second.end()) {
+                            out = wit->second;
+                            return true;
+                        }
+                    }
+                    if (auto it = pkg_params_.find(pn); it != pkg_params_.end()) {
+                        if (auto pit = it->second.find(sname); pit != it->second.end()) {
+                            out = ConstBits::from_i64(pit->second, 32, true);
+                            return true;
+                        }
+                    }
+                }
                 if (auto v = eval_const(expr, scope)) { out = ConstBits::from_i64(*v, 32, true); return true; }
                 return false;
+            }
             case SyntaxKind::ConcatenationExpression: {
                 const auto* ce = static_cast<const ConcatenationExpressionSyntax*>(expr);
                 std::vector<ConstBits> parts;
@@ -2147,6 +2464,18 @@ private:
                 out = ConstBits::from_u64(r.is_nonzero() ? 1u : 0u, 1, false);
                 return true;
             }
+            case SyntaxKind::LogicalImplicationExpression:
+            case SyntaxKind::LogicalEquivalenceExpression: {
+                const auto* bin = static_cast<const BinaryExpressionSyntax*>(expr);
+                ConstBits l, r;
+                if (!try_eval_const_bits(bin->left, scope, frame, depth + 1, l) ||
+                    !try_eval_const_bits(bin->right, scope, frame, depth + 1, r)) return false;
+                bool res = (expr->kind == SyntaxKind::LogicalImplicationExpression)
+                    ? (!l.is_nonzero() || r.is_nonzero())
+                    : (l.is_nonzero() == r.is_nonzero());
+                out = ConstBits::from_u64(res ? 1u : 0u, 1, false);
+                return true;
+            }
             case SyntaxKind::ConditionalExpression: {
                 const auto* cond = static_cast<const ConditionalExpressionSyntax*>(expr);
                 auto* c0 = cond->predicate ? cond->predicate->conditions.first_node() : nullptr;
@@ -2171,6 +2500,27 @@ private:
                         auto [w, s] = resolve_type_width_const(static_cast<const DataTypeSyntax*>(ce->left), scope);
                         out = inner.resize(w, s);
                         return true;
+                    }
+                    if (ce->left->kind == SyntaxKind::IdentifierName) {
+                        std::string nm(static_cast<const IdentifierNameSyntax*>(ce->left)->identifier.value_text());
+                        if (const auto* td = scope.lookup_typedef(nm)) {
+                            out = inner.resize(static_cast<uint32_t>(std::max<int64_t>(1, td->width)), td->is_signed);
+                            return true;
+                        }
+                    } else if (ce->left->kind == SyntaxKind::ScopedName) {
+                        const auto* sc = static_cast<const ScopedNameSyntax*>(ce->left);
+                        if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                            sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                            std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                            std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                            ensure_package_elaborated(pn);
+                            if (auto pit = pkg_typedefs_.find(pn); pit != pkg_typedefs_.end()) {
+                                if (auto tit = pit->second.find(tn); tit != pit->second.end()) {
+                                    out = inner.resize(static_cast<uint32_t>(std::max<int64_t>(1, tit->second.width)), tit->second.is_signed);
+                                    return true;
+                                }
+                            }
+                        }
                     }
                 }
                 out = inner;
@@ -2368,9 +2718,8 @@ private:
                             ConstBits iv;
                             if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(ese0->select->selector)->expr, active_scope(), &frame, depth + 1, iv))
                                 return false;
-                            int64_t idx = iv.to_i64();
-                            if (idx >= arr->dim0_lo && idx <= arr->dim0_hi)
-                                arr->elems[static_cast<size_t>(idx - arr->dim0_lo)] = rv.resize(arr->elem_width, arr->is_signed);
+                            if (auto lin = arr->linear_index_1d(iv.to_i64()))
+                                arr->elems[*lin] = rv.resize(arr->elem_width, arr->is_signed);
                             return true;
                         }
                     }
@@ -2383,9 +2732,8 @@ private:
                             ConstBits iv;
                             if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(isn0->selectors[0]->selector)->expr, active_scope(), &frame, depth + 1, iv))
                                 return false;
-                            int64_t idx = iv.to_i64();
-                            if (idx >= arr->dim0_lo && idx <= arr->dim0_hi)
-                                arr->elems[static_cast<size_t>(idx - arr->dim0_lo)] = rv.resize(arr->elem_width, arr->is_signed);
+                            if (auto lin = arr->linear_index_1d(iv.to_i64()))
+                                arr->elems[*lin] = rv.resize(arr->elem_width, arr->is_signed);
                             return true;
                         }
                     }
@@ -2776,9 +3124,35 @@ private:
         return std::nullopt;
     }
 
+    void add_error(std::string msg) {
+        db_.add_elaboration_error(msg);
+        errors_.push_back(std::move(msg));
+    }
+
+    UhdmNode* get_signed_const_ts() {
+        if (signed_const_ts_) return signed_const_ts_;
+        UhdmNode* ts = db_.create(UhdmObjectType::LogicTypespec);
+        ts->parent = design_;
+        ts->set_bool("VpiSigned", true);
+        signed_const_ts_ = ts;
+        return ts;
+    }
+
+    UhdmNode* get_unsigned_const_ts() {
+        if (unsigned_const_ts_) return unsigned_const_ts_;
+        UhdmNode* ts = db_.create(UhdmObjectType::LogicTypespec);
+        ts->parent = design_;
+        ts->set_bool("VpiSigned", false);
+        unsigned_const_ts_ = ts;
+        return ts;
+    }
+
     UhdmNode* make_bits_const(const ConstBits& bv) {
         UhdmNode* c = db_.create(UhdmObjectType::Constant);
         c->set_int("VpiSize", static_cast<int64_t>(bv.width));
+        if (bv.is_signed) {
+            c->set_ref("Typespec", get_signed_const_ts());
+        }
         if (bv.width <= 32 && bv.is_signed) {
             int64_t v = bv.to_i64();
             c->set_int("VpiConstType", UhdmVpi::VpiIntConst);
@@ -2791,6 +3165,786 @@ private:
             c->set_string("VpiDecompile", std::to_string(bv.width) + "'h" + hx);
         }
         return c;
+    }
+
+    static UhdmNode* unwrap_ref_typespec(UhdmNode* ts) noexcept {
+        for (int i = 0; i < 8 && ts; ++i) {
+            if (ts->object_type() == UhdmObjectType::RefTypespec) {
+                ts = ts->get_field_ref("Actual_typespec");
+            } else {
+                break;
+            }
+        }
+        return ts;
+    }
+
+    static std::optional<int64_t> parse_const_node_i64(const UhdmNode* c) {
+        if (!c) return std::nullopt;
+        std::string v = c->get_field_string("VpiValue");
+        auto colon = v.find(':');
+        if (colon == std::string::npos) return std::nullopt;
+        std::string_view prefix(v.data(), colon);
+        std::string_view rest(v.data() + colon + 1, v.size() - colon - 1);
+        if (prefix == "INT" || prefix == "UINT" || prefix == "DEC") {
+            bool neg = !rest.empty() && rest[0] == '-';
+            if (neg) rest.remove_prefix(1);
+            if (auto u = parse_int_text(rest)) return neg ? -(*u) : *u;
+        } else if (prefix == "HEX") {
+            uint64_t acc = 0;
+            for (char ch : rest) {
+                if (ch == '_') continue;
+                char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (lc >= '0' && lc <= '9') acc = (acc << 4) | static_cast<uint64_t>(lc - '0');
+                else if (lc >= 'a' && lc <= 'f') acc = (acc << 4) | static_cast<uint64_t>(lc - 'a' + 10);
+                else return std::nullopt;
+            }
+            return static_cast<int64_t>(acc);
+        }
+        return std::nullopt;
+    }
+
+    static int64_t typespec_width(UhdmNode* ts, int depth = 0) {
+        ts = unwrap_ref_typespec(ts);
+        if (!ts || depth > 12) return 1;
+        switch (ts->object_type()) {
+            case UhdmObjectType::ByteTypespec: return 8;
+            case UhdmObjectType::ShortIntTypespec: return 16;
+            case UhdmObjectType::IntTypespec:
+            case UhdmObjectType::IntegerTypespec: return 32;
+            case UhdmObjectType::LongIntTypespec:
+            case UhdmObjectType::TimeTypespec: return 64;
+            case UhdmObjectType::EnumTypespec: {
+                if (UhdmNode* bts = ts->get_field_ref("Base_typespec"))
+                    return typespec_width(bts, depth + 1);
+                return 32;
+            }
+            case UhdmObjectType::StructTypespec: {
+                int64_t total = 0;
+                for (UhdmNode* m : ts->get_field_list("Members")) {
+                    total += typespec_width(m->get_field_ref("Typespec"), depth + 1);
+                }
+                return std::max<int64_t>(1, total);
+            }
+            case UhdmObjectType::UnionTypespec: {
+                int64_t best = 1;
+                for (UhdmNode* m : ts->get_field_list("Members")) {
+                    best = std::max(best, typespec_width(m->get_field_ref("Typespec"), depth + 1));
+                }
+                return best;
+            }
+            case UhdmObjectType::ArrayTypespec: {
+                int64_t ew = typespec_width(ts->get_field_ref("Elem_typespec"), depth + 1);
+                for (UhdmNode* r : ts->get_field_list("Ranges")) {
+                    auto lv = parse_const_node_i64(r->get_field_ref("Left_expr"));
+                    auto rv = parse_const_node_i64(r->get_field_ref("Right_expr"));
+                    if (lv && rv) ew *= (std::abs(*lv - *rv) + 1);
+                }
+                return std::max<int64_t>(1, ew);
+            }
+            default: {
+                auto ranges = ts->get_field_list("Ranges");
+                if (ranges.empty()) return 1;
+                int64_t total = 1;
+                for (UhdmNode* r : ranges) {
+                    auto lv = parse_const_node_i64(r->get_field_ref("Left_expr"));
+                    auto rv = parse_const_node_i64(r->get_field_ref("Right_expr"));
+                    if (lv && rv) total *= (std::abs(*lv - *rv) + 1);
+                }
+                return std::max<int64_t>(1, total);
+            }
+        }
+    }
+
+    static bool typespec_is_signed(UhdmNode* ts, int depth = 0) {
+        ts = unwrap_ref_typespec(ts);
+        if (!ts || depth > 8) return false;
+        if (ts->object_type() == UhdmObjectType::EnumTypespec) {
+            if (UhdmNode* bts = ts->get_field_ref("Base_typespec"))
+                return typespec_is_signed(bts, depth + 1);
+        }
+        return ts->get_field_bool("VpiSigned");
+    }
+
+    static bool collect_dotted_parts(const ExpressionSyntax* expr, std::vector<std::string>& out) {
+        if (!expr) return false;
+        if (expr->kind == SyntaxKind::IdentifierName) {
+            out.emplace_back(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+            return true;
+        }
+        if (expr->kind == SyntaxKind::MemberAccessExpression) {
+            const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+            if (!collect_dotted_parts(ma->left, out)) return false;
+            out.emplace_back(ma->name.value_text());
+            return true;
+        }
+        if (expr->kind == SyntaxKind::ScopedName) {
+            const auto* sn = static_cast<const ScopedNameSyntax*>(expr);
+            if (sn->separator.kind != TokenKind::Dot) return false;
+            if (!collect_dotted_parts(sn->left, out)) return false;
+            return collect_dotted_parts(sn->right, out);
+        }
+        return false;
+    }
+
+    static std::string join_dotted(const std::vector<std::string>& parts) {
+        std::string full;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i > 0) full.push_back('.');
+            full.append(parts[i]);
+        }
+        return full;
+    }
+
+    bool fill_const_array_pattern(
+        const ExpressionSyntax* expr,
+        uint32_t elem_w,
+        bool elem_s,
+        const std::vector<ArrayDimInfo::Dim>& dims,
+        size_t dim_idx,
+        size_t base_off,
+        std::vector<ConstBits>& elems,
+        const ScopeContext& scope) {
+        if (!expr) return false;
+        while (expr->kind == SyntaxKind::ParenthesizedExpression) {
+            expr = static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression;
+            if (!expr) return false;
+        }
+        if (dim_idx >= dims.size()) {
+            if (auto bv = eval_const_bits(expr, scope, nullptr, 0)) {
+                if (base_off < elems.size())
+                    elems[base_off] = bv->resize(elem_w, elem_s);
+                return true;
+            }
+            return false;
+        }
+        size_t dim_len = static_cast<size_t>(std::max<int64_t>(1, dims[dim_idx].length));
+        size_t stride = static_cast<size_t>(std::max<int64_t>(1, dims[dim_idx].stride));
+        if (expr->kind != SyntaxKind::AssignmentPatternExpression) return false;
+        const auto* ap = static_cast<const AssignmentPatternExpressionSyntax*>(expr);
+        if (!ap->pattern) return false;
+        if (ap->pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
+            const auto* sap = static_cast<const SimpleAssignmentPatternSyntax*>(ap->pattern);
+            bool ok = true;
+            size_t i = 0;
+            for (const auto* item : sap->items) {
+                if (i >= dim_len) break;
+                if (!fill_const_array_pattern(item, elem_w, elem_s, dims, dim_idx + 1, base_off + i * stride, elems, scope))
+                    ok = false;
+                ++i;
+            }
+            return ok;
+        }
+        if (ap->pattern->kind == SyntaxKind::ReplicatedAssignmentPattern) {
+            const auto* rap = static_cast<const ReplicatedAssignmentPatternSyntax*>(ap->pattern);
+            int64_t cnt = std::max<int64_t>(0, eval_const(rap->countExpr, scope).value_or(0));
+            std::vector<const ExpressionSyntax*> items;
+            for (const auto* item : rap->items) items.push_back(item);
+            if (items.empty()) return false;
+            size_t idx = 0;
+            bool ok = true;
+            for (int64_t r = 0; r < cnt && idx < dim_len; ++r) {
+                for (const auto* item : items) {
+                    if (idx >= dim_len) break;
+                    if (!fill_const_array_pattern(item, elem_w, elem_s, dims, dim_idx + 1, base_off + idx * stride, elems, scope))
+                        ok = false;
+                    ++idx;
+                }
+            }
+            return ok;
+        }
+        return false;
+    }
+
+    std::optional<LocalConstArray> eval_const_array_param(
+        const ParameterDeclarationSyntax* pd,
+        const DeclaratorSyntax* decl,
+        const ScopeContext& scope) {
+        if (!pd || !decl || decl->dimensions.empty() || !decl->initializer || !decl->initializer->expr)
+            return std::nullopt;
+        auto [ew, es] = resolve_type_width_const(pd->type, scope);
+        std::vector<std::pair<int64_t, int64_t>> raw_dims;
+        for (const auto* dim : decl->dimensions) {
+            if (auto rng = eval_dim_range(dim, scope))
+                raw_dims.push_back(*rng);
+            else
+                raw_dims.emplace_back(0, 0);
+        }
+        LocalConstArray arr;
+        arr.elem_width = ew;
+        arr.is_signed = es;
+        arr.dims.resize(raw_dims.size());
+        int64_t stride = 1;
+        for (size_t i = raw_dims.size(); i-- > 0;) {
+            int64_t l = raw_dims[i].first;
+            int64_t r = raw_dims[i].second;
+            int64_t len = std::max<int64_t>(1, std::abs(l - r) + 1);
+            arr.dims[i] = ArrayDimInfo::Dim{l, r, std::min(l, r), len, stride};
+            stride = std::min<int64_t>(131072, stride * len);
+        }
+        arr.init_dim0_bounds();
+        arr.elems.assign(static_cast<size_t>(stride), ConstBits::zero(ew, es));
+        if (fill_const_array_pattern(decl->initializer->expr, ew, es, arr.dims, 0, 0, arr.elems, scope))
+            return arr;
+        return std::nullopt;
+    }
+
+    std::optional<ExplicitParamType> resolve_explicit_param_type(const DataTypeSyntax* dt, const ScopeContext& scope) {
+        if (!dt) return std::nullopt;
+        if (dt->kind == SyntaxKind::ImplicitType) {
+            const auto* imp = static_cast<const ImplicitTypeSyntax*>(dt);
+            if (imp->dimensions.empty()) return std::nullopt;
+            auto [w, sg] = resolve_type_width_const(dt, scope);
+            ExplicitParamType res{w, sg, {}};
+            for (const auto* d : imp->dimensions) {
+                if (auto rng = eval_dim_range(d, scope)) res.packed_dims.push_back(*rng);
+            }
+            return res;
+        }
+        switch (dt->kind) {
+            case SyntaxKind::LogicType:
+            case SyntaxKind::RegType:
+            case SyntaxKind::BitType:
+            case SyntaxKind::ByteType:
+            case SyntaxKind::ShortIntType:
+            case SyntaxKind::IntType:
+            case SyntaxKind::LongIntType:
+            case SyntaxKind::IntegerType:
+            case SyntaxKind::TimeType: {
+                const auto* it = static_cast<const IntegerTypeSyntax*>(dt);
+                auto [w, sg] = resolve_type_width_const(dt, scope);
+                ExplicitParamType res{w, sg, {}};
+                for (const auto* d : it->dimensions) {
+                    if (auto rng = eval_dim_range(d, scope)) res.packed_dims.push_back(*rng);
+                }
+                return res;
+            }
+            case SyntaxKind::NamedType: {
+                const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+                const TypeInfo* td = nullptr;
+                std::string nm = extract_name_text(nt->name);
+                td = scope.lookup_typedef(nm);
+                if (!td && nt->name && nt->name->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                        ensure_package_elaborated(pn);
+                        if (auto pit = pkg_typedefs_.find(pn); pit != pkg_typedefs_.end()) {
+                            if (auto tit = pit->second.find(tn); tit != pit->second.end())
+                                td = &tit->second;
+                        }
+                    }
+                }
+                if (!td) return std::nullopt;
+                ExplicitParamType res;
+                res.width = static_cast<uint32_t>(std::clamp<int64_t>(td->width, 1, 65536));
+                res.is_signed = td->is_signed;
+                res.packed_dims = td->packed_dims;
+                return res;
+            }
+            default:
+                return std::nullopt;
+        }
+    }
+
+    UhdmNode* resolve_struct_typespec_id(const DataTypeSyntax* dt, const ScopeContext& scope) {
+        if (!dt || dt->kind != SyntaxKind::NamedType) return nullptr;
+        const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+        if (!nt->name) return nullptr;
+        UhdmNode* ts = nullptr;
+        if (nt->name->kind == SyntaxKind::IdentifierName) {
+            std::string nm(static_cast<const IdentifierNameSyntax*>(nt->name)->identifier.value_text());
+            if (const auto* td = scope.lookup_typedef(nm)) ts = td->typespec;
+        } else if (nt->name->kind == SyntaxKind::ScopedName) {
+            const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
+            if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                std::string snm(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                ensure_package_elaborated(pn);
+                if (auto pit = pkg_typedefs_.find(pn); pit != pkg_typedefs_.end()) {
+                    if (auto tit = pit->second.find(snm); tit != pit->second.end())
+                        ts = tit->second.typespec;
+                }
+            }
+        }
+        return unwrap_to_struct_typespec(ts);
+    }
+
+    static ConstBits coerce_param_bits(const ExpressionSyntax* expr,
+                                       ConstBits bv,
+                                       std::optional<std::pair<uint32_t, bool>> explicit_ws) {
+        if (!explicit_ws) return bv;
+        auto [tw, ts] = *explicit_ws;
+        if (expr && expr->kind == SyntaxKind::UnbasedUnsizedLiteralExpression) {
+            const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+            if (lit->literal.raw_text == "'1") {
+                return ConstBits::ones(tw, ts);
+            }
+        }
+        return bv.resize(tw, ts);
+    }
+
+    std::optional<std::pair<ConstBits, std::vector<std::pair<std::string, ConstBits>>>>
+    eval_const_struct_by_ts(UhdmNode* ts_node,
+                            const ExpressionSyntax* init_expr,
+                            const ScopeContext& scope,
+                            int depth) {
+        if (!ts_node || !init_expr || depth > 8) return std::nullopt;
+        const ExpressionSyntax* cur_expr = init_expr;
+        while (cur_expr && cur_expr->kind == SyntaxKind::ParenthesizedExpression)
+            cur_expr = static_cast<const ParenthesizedExpressionSyntax*>(cur_expr)->expression;
+        if (!cur_expr) return std::nullopt;
+
+        auto members = ts_node->get_field_list("Members");
+        if (members.empty()) return std::nullopt;
+
+        struct MemInfo { std::string name; uint32_t width; bool is_signed; UhdmNode* ts; };
+        std::vector<MemInfo> mem_info;
+        uint32_t total_w = 0;
+        for (UhdmNode* mid : members) {
+            std::string mname = mid->get_field_string("VpiName");
+            UhdmNode* mts = unwrap_ref_typespec(mid->get_field_ref("Typespec"));
+            uint32_t mw = mts ? static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(mts), 1, 65536)) : 1u;
+            bool msg = mts ? typespec_is_signed(mts) : false;
+            total_w += mw;
+            mem_info.push_back({std::move(mname), mw, msg, mts});
+        }
+        if (total_w == 0 || total_w > 4096) return std::nullopt;
+
+        std::vector<std::pair<std::string, ConstBits>> fields;
+        if (cur_expr->kind == SyntaxKind::AssignmentPatternExpression) {
+            const auto* ap = static_cast<const AssignmentPatternExpressionSyntax*>(cur_expr);
+            if (!ap->pattern) return std::nullopt;
+            std::unordered_map<std::string, const ExpressionSyntax*> named_map;
+            std::vector<const ExpressionSyntax*> pos_list;
+            const ExpressionSyntax* default_expr = nullptr;
+            if (ap->pattern->kind == SyntaxKind::StructuredAssignmentPattern) {
+                const auto* sap = static_cast<const StructuredAssignmentPatternSyntax*>(ap->pattern);
+                for (const auto* item : sap->items) {
+                    if (!item || !item->expr) continue;
+                    if (item->key && item->key->kind == SyntaxKind::IdentifierName) {
+                        named_map[std::string(static_cast<const IdentifierNameSyntax*>(item->key)->identifier.value_text())] = item->expr;
+                    } else {
+                        default_expr = item->expr;
+                    }
+                }
+            } else if (ap->pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
+                const auto* sap = static_cast<const SimpleAssignmentPatternSyntax*>(ap->pattern);
+                for (const auto* item : sap->items) pos_list.push_back(item);
+            } else {
+                return std::nullopt;
+            }
+            ConstBits full = ConstBits::zero(total_w, false);
+            uint32_t hi = total_w;
+            for (size_t idx = 0; idx < mem_info.size(); ++idx) {
+                const auto& mi = mem_info[idx];
+                uint32_t lo = hi - mi.width;
+                const ExpressionSyntax* expr_opt = nullptr;
+                if (auto it = named_map.find(mi.name); it != named_map.end()) expr_opt = it->second;
+                else if (idx < pos_list.size()) expr_opt = pos_list[idx];
+                else expr_opt = default_expr;
+
+                UhdmNode* sub_ts = unwrap_to_struct_typespec(mi.ts);
+                ConstBits mbits = ConstBits::zero(mi.width, mi.is_signed);
+                if (sub_ts && expr_opt) {
+                    if (auto sub = eval_const_struct_by_ts(sub_ts, expr_opt, scope, depth + 1)) {
+                        for (const auto& [sf, sfb] : sub->second) {
+                            if (!mi.name.empty()) fields.emplace_back(mi.name + "." + sf, sfb);
+                        }
+                        mbits = sub->first.resize(mi.width, mi.is_signed);
+                    } else {
+                        auto bv = eval_const_bits(expr_opt, scope, nullptr, 0).value_or(ConstBits::zero(mi.width, mi.is_signed));
+                        mbits = coerce_param_bits(expr_opt, bv, std::make_pair(mi.width, mi.is_signed));
+                    }
+                } else if (expr_opt) {
+                    auto bv = eval_const_bits(expr_opt, scope, nullptr, 0).value_or(ConstBits::zero(mi.width, mi.is_signed));
+                    mbits = coerce_param_bits(expr_opt, bv, std::make_pair(mi.width, mi.is_signed));
+                }
+                for (uint32_t b = 0; b < mi.width; ++b) {
+                    if (mbits.get_bit(b)) full.set_bit(lo + b, true);
+                }
+                if (!mi.name.empty()) fields.emplace_back(mi.name, mbits);
+                hi = lo;
+            }
+            return std::make_pair(full, std::move(fields));
+        }
+
+        // Scalar / concat initializer for a packed struct parameter: slice out fields
+        auto raw = eval_const_bits(cur_expr, scope, nullptr, 0);
+        if (!raw) return std::nullopt;
+        ConstBits full = coerce_param_bits(cur_expr, *raw, std::make_pair(total_w, false));
+        uint32_t hi = total_w;
+        for (const auto& mi : mem_info) {
+            uint32_t lo = hi - mi.width;
+            ConstBits mbits = ConstBits::zero(mi.width, mi.is_signed);
+            for (uint32_t b = 0; b < mi.width; ++b) {
+                if (full.get_bit(lo + b)) mbits.set_bit(b, true);
+            }
+            if (!mi.name.empty()) fields.emplace_back(mi.name, mbits);
+            hi = lo;
+        }
+        return std::make_pair(full, std::move(fields));
+    }
+
+    std::optional<std::pair<ConstBits, std::vector<std::pair<std::string, ConstBits>>>>
+    eval_const_struct_param(const DataTypeSyntax* dt, const ExpressionSyntax* init_expr, const ScopeContext& scope) {
+        UhdmNode* ts = resolve_struct_typespec_id(dt, scope);
+        if (!ts) return std::nullopt;
+        return eval_const_struct_by_ts(ts, init_expr, scope, 0);
+    }
+
+    static UhdmNode* unwrap_to_struct_typespec(UhdmNode* ts) {
+        for (int i = 0; i < 8 && ts; ++i) {
+            ts = unwrap_ref_typespec(ts);
+            if (!ts) return nullptr;
+            if (ts->object_type() == UhdmObjectType::StructTypespec) return ts;
+            if (ts->object_type() == UhdmObjectType::ArrayTypespec) {
+                ts = ts->get_field_ref("Elem_typespec");
+                continue;
+            }
+            ts = ts->get_field_ref("Base_typespec");
+        }
+        return nullptr;
+    }
+
+    static std::optional<std::tuple<uint32_t, uint32_t, UhdmNode*>>
+    find_struct_member_range(UhdmNode* ts, std::string_view field) {
+        if (!ts) return std::nullopt;
+        auto members = ts->get_field_list("Members");
+        struct Info { std::string name; uint32_t w; UhdmNode* mts; };
+        std::vector<Info> infos;
+        uint32_t total = 0;
+        for (UhdmNode* mid : members) {
+            std::string mname = mid->get_field_string("VpiName");
+            UhdmNode* mts = unwrap_ref_typespec(mid->get_field_ref("Typespec"));
+            uint32_t mw = mts ? static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(mts), 1, 65536)) : 1u;
+            total += mw;
+            infos.push_back({std::move(mname), mw, mts});
+        }
+        uint32_t hi = total;
+        for (const auto& mi : infos) {
+            uint32_t lo = hi - mi.w;
+            if (mi.name == field) return std::make_tuple(hi - 1, lo, mi.mts);
+            hi = lo;
+        }
+        return std::nullopt;
+    }
+
+    UhdmNode* resolve_expr_struct_typespec(const ExpressionSyntax* expr, const ScopeContext& scope) {
+        if (!expr) return nullptr;
+        switch (expr->kind) {
+            case SyntaxKind::ParenthesizedExpression:
+                return resolve_expr_struct_typespec(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope);
+            case SyntaxKind::IdentifierName: {
+                std::string nm(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+                if (const auto* dt = scope.lookup_decl_type(nm)) {
+                    if (UhdmNode* sts = unwrap_to_struct_typespec(dt->typespec)) return sts;
+                    return unwrap_to_struct_typespec(dt->elem_struct_ts);
+                }
+                return nullptr;
+            }
+            case SyntaxKind::IdentifierSelectName: {
+                std::string nm(static_cast<const IdentifierSelectNameSyntax*>(expr)->identifier.value_text());
+                if (const auto* dt = scope.lookup_decl_type(nm)) {
+                    if (UhdmNode* sts = unwrap_to_struct_typespec(dt->typespec)) return sts;
+                    return unwrap_to_struct_typespec(dt->elem_struct_ts);
+                }
+                return nullptr;
+            }
+            case SyntaxKind::ElementSelectExpression:
+                return resolve_expr_struct_typespec(static_cast<const ElementSelectExpressionSyntax*>(expr)->left, scope);
+            case SyntaxKind::MemberAccessExpression: {
+                const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+                UhdmNode* parent_ts = resolve_expr_struct_typespec(ma->left, scope);
+                if (!parent_ts) return nullptr;
+                auto rng = find_struct_member_range(parent_ts, ma->name.value_text());
+                if (!rng) return nullptr;
+                return unwrap_to_struct_typespec(std::get<2>(*rng));
+            }
+            default:
+                return nullptr;
+        }
+    }
+
+    const LetDeclarationSyntax* lookup_let_decl(const std::string& name) const {
+        if (current_module_) {
+            if (auto mit = mod_let_decls_.find(current_module_); mit != mod_let_decls_.end()) {
+                if (auto it = mit->second.find(name); it != mit->second.end()) return it->second;
+            }
+        }
+        if (auto it = top_let_decls_.find(name); it != top_let_decls_.end()) return it->second;
+        return nullptr;
+    }
+
+    const PropertyDeclarationSyntax* lookup_prop_decl(const std::optional<std::string>& pkg_name, const std::string& name) {
+        if (pkg_name) {
+            ensure_package_elaborated(*pkg_name);
+            if (auto pit = pkg_prop_decls_.find(*pkg_name); pit != pkg_prop_decls_.end()) {
+                if (auto it = pit->second.find(name); it != pit->second.end()) return it->second;
+            }
+            return nullptr;
+        }
+        if (current_module_) {
+            if (auto mit = mod_prop_decls_.find(current_module_); mit != mod_prop_decls_.end()) {
+                if (auto it = mit->second.find(name); it != mit->second.end()) return it->second;
+            }
+        }
+        return nullptr;
+    }
+
+    const SequenceDeclarationSyntax* lookup_seq_decl(const std::optional<std::string>& pkg_name, const std::string& name) {
+        if (pkg_name) {
+            ensure_package_elaborated(*pkg_name);
+            if (auto pit = pkg_seq_decls_.find(*pkg_name); pit != pkg_seq_decls_.end()) {
+                if (auto it = pit->second.find(name); it != pit->second.end()) return it->second;
+            }
+            return nullptr;
+        }
+        if (current_module_) {
+            if (auto mit = mod_seq_decls_.find(current_module_); mit != mod_seq_decls_.end()) {
+                if (auto it = mit->second.find(name); it != mit->second.end()) return it->second;
+            }
+        }
+        return nullptr;
+    }
+
+    void push_assertion_args(const AssertionItemPortListSyntax* port_list, const ArgumentListSyntax* args) {
+        std::unordered_map<std::string, const SyntaxNode*> frame;
+        if (port_list) {
+            std::vector<const SyntaxNode*> positional;
+            std::unordered_map<std::string, const SyntaxNode*> named;
+            if (args) {
+                for (const auto* arg : args->parameters) {
+                    if (arg->kind == SyntaxKind::OrderedArgument) {
+                        const auto* oa = static_cast<const OrderedArgumentSyntax*>(arg);
+                        if (const auto* inner = unwrap_prop_expr(oa->expr))
+                            positional.push_back(inner);
+                        else if (oa->expr)
+                            positional.push_back(oa->expr);
+                    } else if (arg->kind == SyntaxKind::NamedArgument) {
+                        const auto* na = static_cast<const NamedArgumentSyntax*>(arg);
+                        if (na->expr) {
+                            if (const auto* inner = unwrap_prop_expr(na->expr))
+                                named[std::string(na->name.value_text())] = inner;
+                            else
+                                named[std::string(na->name.value_text())] = na->expr;
+                        }
+                    }
+                }
+            }
+            size_t idx = 0;
+            for (const auto* fp : port_list->ports) {
+                std::string fname(fp->name.value_text());
+                const SyntaxNode* val = nullptr;
+                if (auto nit = named.find(fname); nit != named.end()) {
+                    val = nit->second;
+                    named.erase(nit);
+                } else if (idx < positional.size()) {
+                    val = positional[idx];
+                } else if (fp->defaultValue && fp->defaultValue->expr) {
+                    if (const auto* inner = unwrap_prop_expr(fp->defaultValue->expr))
+                        val = inner;
+                    else
+                        val = fp->defaultValue->expr;
+                }
+                if (val) frame[fname] = val;
+                ++idx;
+            }
+        }
+        let_arg_frames_.push_back(std::move(frame));
+    }
+
+    void pop_assertion_args() {
+        if (!let_arg_frames_.empty()) let_arg_frames_.pop_back();
+    }
+
+    std::optional<std::pair<const SyntaxNode*, std::vector<std::unordered_map<std::string, const SyntaxNode*>>>>
+    lookup_let_arg_pop(std::string_view name) {
+        if (let_depth_ >= 16 || let_arg_frames_.empty()) return std::nullopt;
+        std::string key(name);
+        for (size_t idx = let_arg_frames_.size(); idx-- > 0;) {
+            if (auto it = let_arg_frames_[idx].find(key); it != let_arg_frames_[idx].end()) {
+                const SyntaxNode* val = it->second;
+                std::vector<std::unordered_map<std::string, const SyntaxNode*>> tail;
+                tail.reserve(let_arg_frames_.size() - idx);
+                for (size_t j = idx; j < let_arg_frames_.size(); ++j)
+                    tail.push_back(std::move(let_arg_frames_[j]));
+                let_arg_frames_.resize(idx);
+                return std::make_pair(val, std::move(tail));
+            }
+        }
+        return std::nullopt;
+    }
+
+    void restore_let_arg_frames(std::vector<std::unordered_map<std::string, const SyntaxNode*>> tail) {
+        for (auto& f : tail) let_arg_frames_.push_back(std::move(f));
+    }
+
+    static bool interface_has_modport(const ModuleDef& idef, std::string_view mp_name) {
+        if (!idef.syntax) return false;
+        for (const auto* mem : idef.syntax->members) {
+            if (mem && mem->kind == SyntaxKind::ModportDeclaration) {
+                const auto* mpd = static_cast<const ModportDeclarationSyntax*>(mem);
+                for (const auto* item : mpd->items) {
+                    if (item && item->name.value_text() == mp_name) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static std::unordered_map<std::string, TokenKind>
+    extract_modport_dirs(const ModuleDef& idef, const std::optional<std::string>& modport_name) {
+        std::unordered_map<std::string, TokenKind> dirs;
+        if (!idef.syntax || !modport_name) return dirs;
+        for (const auto* mem : idef.syntax->members) {
+            if (mem && mem->kind == SyntaxKind::ModportDeclaration) {
+                const auto* mpd = static_cast<const ModportDeclarationSyntax*>(mem);
+                for (const auto* item : mpd->items) {
+                    if (!item || item->name.value_text() != *modport_name || !item->ports) continue;
+                    for (const auto* p : item->ports->ports) {
+                        if (p && p->kind == SyntaxKind::ModportSimplePortList) {
+                            const auto* spl = static_cast<const ModportSimplePortListSyntax*>(p);
+                            TokenKind dir = spl->direction.kind;
+                            for (const auto* mp : spl->ports) {
+                                if (!mp) continue;
+                                if (mp->kind == SyntaxKind::ModportNamedPort) {
+                                    dirs[std::string(static_cast<const ModportNamedPortSyntax*>(mp)->name.value_text())] = dir;
+                                } else if (mp->kind == SyntaxKind::ModportExplicitPort) {
+                                    dirs[std::string(static_cast<const ModportExplicitPortSyntax*>(mp)->name.value_text())] = dir;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return dirs;
+    }
+
+    std::vector<std::pair<std::string, UhdmNode*>> elaborate_interface_ansi_port(
+        const ModuleDef& iface_def,
+        const std::optional<std::string>& modport_name,
+        const std::string& pname,
+        const SyntaxNode* loc_syn,
+        ScopeContext& scope,
+        UhdmNode* mod_id,
+        int64_t& port_idx,
+        const text::SourceManager* sm) {
+        ScopeContext iface_scope;
+        iface_scope.scope_node = mod_id;
+        iface_scope.parent = &root_scope_;
+        if (iface_def.syntax->header && iface_def.syntax->header->parameters) {
+            for (const auto* pnode : iface_def.syntax->header->parameters->declarations) {
+                if (pnode && pnode->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pnode);
+                    for (const auto* decl : pd->declarators) {
+                        if (decl->initializer && decl->initializer->expr) {
+                            if (auto v = eval_const(decl->initializer->expr, iface_scope))
+                                iface_scope.params[std::string(decl->name.value_text())] = *v;
+                        }
+                    }
+                }
+            }
+        }
+        for (const auto* mem : iface_def.syntax->members) {
+            if (mem && mem->kind == SyntaxKind::ParameterDeclarationStatement) {
+                const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(mem);
+                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                    for (const auto* decl : pd->declarators) {
+                        if (decl->initializer && decl->initializer->expr) {
+                            if (auto v = eval_const(decl->initializer->expr, iface_scope))
+                                iface_scope.params[std::string(decl->name.value_text())] = *v;
+                        }
+                    }
+                }
+            }
+        }
+        auto mp_dirs = extract_modport_dirs(iface_def, modport_name);
+        bool filter_by_mp = modport_name.has_value() && !mp_dirs.empty();
+        std::vector<std::pair<std::string, UhdmNode*>> expanded;
+        auto add_member_port = [&](const std::string& mname, const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl) {
+            if (filter_by_mp && mp_dirs.find(mname) == mp_dirs.end()) return;
+            TokenKind dir_tok = TokenKind::InOutKeyword;
+            if (auto it = mp_dirs.find(mname); it != mp_dirs.end()) dir_tok = it->second;
+            std::string flat_name = pname + "." + mname;
+            UhdmNode* sig = emit_signal_decl(scope, mod_id, flat_name, ti, is_net, decl, /*is_port=*/true, sm);
+            UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
+            expanded.emplace_back(mname, port);
+        };
+        for (const auto* mem : iface_def.syntax->members) {
+            if (!mem) continue;
+            if (mem->kind == SyntaxKind::DataDeclaration) {
+                const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
+                TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
+                for (const auto* decl : dd->declarators)
+                    add_member_port(std::string(decl->name.value_text()), ti, false, decl);
+            } else if (mem->kind == SyntaxKind::NetDeclaration) {
+                const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
+                TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
+                for (const auto* decl : nd->declarators)
+                    add_member_port(std::string(decl->name.value_text()), ti, true, decl);
+            }
+        }
+        return expanded;
+    }
+
+    void wire_interface_port_conn(
+        const std::vector<std::pair<std::string, UhdmNode*>>& member_ports,
+        const std::string& iface_name,
+        const PropertyExprSyntax* actual_prop,
+        const std::string& fallback_name,
+        const ScopeContext& scope,
+        const text::SourceManager* sm) {
+        std::vector<std::string> base_parts;
+        const ExpressionSyntax* actual_expr = unwrap_prop_expr(actual_prop);
+        if (actual_expr) {
+            if (!collect_dotted_parts(actual_expr, base_parts)) {
+                std::string s = SyntaxPrinter{}.print(*actual_expr).str();
+                size_t pos = 0;
+                while (pos < s.size()) {
+                    size_t dot = s.find('.', pos);
+                    std::string part = (dot == std::string::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
+                    size_t b = part.find_first_not_of(" \t\r\n");
+                    size_t e = part.find_last_not_of(" \t\r\n");
+                    if (b != std::string::npos) base_parts.push_back(part.substr(b, e - b + 1));
+                    if (dot == std::string::npos) break;
+                    pos = dot + 1;
+                }
+            }
+        } else if (!fallback_name.empty()) {
+            base_parts.push_back(fallback_name);
+        }
+        if (base_parts.empty()) return;
+        // Strip trailing modport qualifier (e.g. `u_tl.dev` -> `u_tl`) when it matches a modport on the interface
+        if (base_parts.size() >= 2) {
+            if (auto it = interfaces_.find(iface_name); it != interfaces_.end()) {
+                if (interface_has_modport(it->second, base_parts.back()))
+                    base_parts.pop_back();
+            }
+        }
+        for (const auto& [mname, pid] : member_ports) {
+            std::vector<std::string> full_parts = base_parts;
+            full_parts.push_back(mname);
+            UhdmNode* hp = db_.create(UhdmObjectType::HierPath);
+            hp->parent = pid;
+            if (actual_expr) set_loc(hp, actual_expr, sm);
+            hp->set_string("VpiFullName", join_dotted(full_parts));
+            for (size_t i = 0; i < full_parts.size(); ++i) {
+                UhdmNode* ro = db_.create(UhdmObjectType::RefObj);
+                ro->parent = hp;
+                ro->set_string("VpiName", full_parts[i]);
+                if (i == 0) {
+                    if (UhdmNode* decl_id = scope.lookup_decl(full_parts[i]))
+                        ro->set_ref("Actual_group", decl_id);
+                }
+                hp->add_list_ref("Path_elems", ro);
+            }
+            pid->set_ref("High_conn", hp);
+        }
     }
 
     static std::optional<int64_t> parse_int_text(std::string_view sv) {
@@ -3010,7 +4164,8 @@ private:
                     ec->set_string("VpiValue", "UINT:" + std::to_string(next_val));
                     ec->set_string("VpiDecompile", std::to_string(next_val));
                     ts->add_list_ref("Enum_consts", ec);
-                    scope.enums[ename] = EnumConstInfo{ename, next_val, base_ti.width, ec};
+                    scope.enums[ename] = EnumConstInfo{ename, next_val, base_ti.width, base_ti.is_signed, ec};
+                    scope.wide_params[ename] = ConstBits::from_i64(next_val, static_cast<uint32_t>(std::max<int64_t>(1, base_ti.width)), base_ti.is_signed);
                     ++next_val;
                 };
                 for (const auto* decl : en->members) {
@@ -3090,6 +4245,8 @@ private:
                     info.is_signed = btd_sel->is_signed;
                     info.is_two_state = btd_sel->is_two_state;
                     info.packed_dims = std::move(all_dims);
+                    info.elem_struct_ts = unwrap_to_struct_typespec(btd_sel->typespec);
+                    if (!info.elem_struct_ts) info.elem_struct_ts = btd_sel->elem_struct_ts;
                     return info;
                 }
                 std::string tname = extract_name_text(nt->name);
@@ -3191,53 +4348,206 @@ private:
     // Package Import
     // ------------------------------------------------------------------------
 
-    void import_package_into(const std::string& pkg_name, const std::string& item_name, ScopeContext& target) {
+    void ensure_package_elaborated(const std::string& pkg_name) {
+        if (pkg_elaborated_.find(pkg_name) != pkg_elaborated_.end()) return;
         auto it = packages_.find(pkg_name);
         if (it == packages_.end()) return;
+        pkg_elaborated_.insert(pkg_name);
         const auto& def = it->second;
-        bool all = item_name.empty() || item_name == "*";
+
+        UhdmNode* pnode = db_.create(UhdmObjectType::Package);
+        pnode->parent = design_;
+        set_loc(pnode, def.syntax, def.sm);
+        pnode->set_string("VpiName", pkg_name);
+        pnode->set_string("VpiFullName", pkg_name);
+
         ScopeContext pkg_scope;
-        pkg_scope.scope_node = target.scope_node;
+        pkg_scope.scope_node = pnode;
         pkg_scope.parent = &root_scope_;
+        pkg_scope.hier_path = pkg_name;
+
+        std::unordered_map<std::string, const PropertyDeclarationSyntax*> pprops;
+        std::unordered_map<std::string, const SequenceDeclarationSyntax*> pseqs;
+        std::unordered_map<std::string, const LetDeclarationSyntax*> plets;
+
         for (const auto* m : def.syntax->members) {
-            if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::PackageImportDeclaration) {
+                const auto* imp = static_cast<const PackageImportDeclarationSyntax*>(m);
+                for (const auto* item : imp->items)
+                    import_package_into(std::string(item->package.value_text()),
+                                        std::string(item->item.value_text()), pkg_scope);
+            } else if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
                 const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
                 if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
                     const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                    auto explicit_info = resolve_explicit_param_type(pd->type, pkg_scope);
+                    std::optional<std::pair<uint32_t, bool>> explicit_ws;
+                    if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
                     for (const auto* d : pd->declarators) {
-                        if (d->initializer && d->initializer->expr) {
-                            if (auto v = eval_const(d->initializer->expr, pkg_scope)) {
-                                std::string pname(d->name.value_text());
-                                pkg_scope.params[pname] = *v;
-                                pkg_params_[pkg_name][pname] = *v;
-                                if (all || item_name == pname)
-                                    target.params[pname] = *v;
+                        std::string pname(d->name.value_text());
+                        if (explicit_info && explicit_info->packed_dims.size() >= 2)
+                            pkg_scope.param_packed_dims[pname] = explicit_info->packed_dims;
+                        if (!d->dimensions.empty()) {
+                            if (auto carr = eval_const_array_param(pd, d, pkg_scope)) {
+                                pkg_scope.const_arrays[pname] = std::move(*carr);
+                                continue;
                             }
                         }
+                        if (d->initializer && d->initializer->expr) {
+                            if (auto sv = eval_const_string(d->initializer->expr, pkg_scope)) {
+                                pkg_scope.string_params[pname] = *sv;
+                                continue;
+                            }
+                            if (auto st = eval_const_struct_param(pd->type, d->initializer->expr, pkg_scope)) {
+                                pkg_scope.params[pname] = st->first.to_i64();
+                                pkg_scope.wide_params[pname] = st->first;
+                                for (const auto& [fname, fb] : st->second) {
+                                    std::string fk = pname + "." + fname;
+                                    pkg_scope.params[fk] = fb.to_i64();
+                                    pkg_scope.wide_params[fk] = fb;
+                                }
+                                continue;
+                            }
+                            if (auto bv = eval_const_bits(d->initializer->expr, pkg_scope, nullptr, 0)) {
+                                ConstBits cb = coerce_param_bits(d->initializer->expr, *bv, explicit_ws);
+                                pkg_scope.params[pname] = cb.to_i64();
+                                pkg_scope.wide_params[pname] = cb;
+                                continue;
+                            }
+                        }
+                        int64_t val = 0;
+                        if (d->initializer && d->initializer->expr)
+                            if (auto v = eval_const(d->initializer->expr, pkg_scope)) val = *v;
+                        pkg_scope.params[pname] = val;
+                        if (explicit_ws)
+                            pkg_scope.wide_params[pname] = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                     }
                 }
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
-                TypeInfo ti = resolve_data_type(td->type, pkg_scope, target.scope_node, def.sm);
-                if (ti.typespec) ti.typespec->set_string("VpiName", tname);
+                TypeInfo ti = resolve_data_type(td->type, pkg_scope, pnode, def.sm);
+                if (ti.typespec) {
+                    ti.typespec->set_string("VpiName", tname);
+                    pnode->add_list_ref("Typespecs", ti.typespec);
+                }
                 pkg_scope.typedefs[tname] = ti;
-                if (all || item_name == tname)
-                    target.typedefs[tname] = ti;
-            } else if (m->kind == SyntaxKind::FunctionDeclaration) {
+            } else if (m->kind == SyntaxKind::FunctionDeclaration || m->kind == SyntaxKind::TaskDeclaration) {
                 const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
                 std::string fname = extract_name_text(fd->prototype->name);
                 if (!fname.empty()) {
-                    pkg_scope.func_decls[fname] = fd;
-                    if (all || item_name == fname)
-                        target.func_decls[fname] = fd;
+                    bool is_task = (m->kind == SyntaxKind::TaskDeclaration);
+                    UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                    tf->parent = pnode;
+                    set_loc(tf, fd, def.sm);
+                    tf->set_string("VpiName", fname);
+                    tf->set_string("VpiFullName", pkg_name + "::" + fname);
+                    pnode->add_list_ref("Task_funcs", tf);
+                    pkg_scope.functions[fname] = tf;
+                    if (!is_task) pkg_scope.func_decls[fname] = fd;
+                    elaborate_function_body(fd, pkg_scope, def.sm);
                 }
+            } else if (m->kind == SyntaxKind::PropertyDeclaration) {
+                const auto* pd = static_cast<const PropertyDeclarationSyntax*>(m);
+                std::string pname(pd->name.value_text());
+                if (!pname.empty()) pprops[pname] = pd;
+            } else if (m->kind == SyntaxKind::SequenceDeclaration) {
+                const auto* sd = static_cast<const SequenceDeclarationSyntax*>(m);
+                std::string sname(sd->name.value_text());
+                if (!sname.empty()) pseqs[sname] = sd;
+            } else if (m->kind == SyntaxKind::LetDeclaration) {
+                const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
+                std::string lname(ld->identifier.value_text());
+                if (!lname.empty()) plets[lname] = ld;
             }
         }
+
         for (const auto& [ename, einfo] : pkg_scope.enums) {
-            pkg_params_[pkg_name][ename] = einfo.value;
-            if (all || item_name == ename)
-                target.enums[ename] = einfo;
+            pkg_scope.params[ename] = einfo.value;
+            pkg_scope.wide_params[ename] = ConstBits::from_i64(
+                einfo.value, static_cast<uint32_t>(std::max<int64_t>(1, einfo.width)), einfo.is_signed);
+        }
+
+        pkg_params_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.params) pkg_params_[pkg_name][k] = v;
+        pkg_wide_params_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.wide_params) pkg_wide_params_[pkg_name][k] = v;
+        pkg_string_params_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.string_params) pkg_string_params_[pkg_name][k] = v;
+        pkg_param_packed_dims_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.param_packed_dims) pkg_param_packed_dims_[pkg_name][k] = v;
+        pkg_const_arrays_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.const_arrays) pkg_const_arrays_[pkg_name][k] = v;
+        pkg_typedefs_[pkg_name] = std::move(pkg_scope.typedefs);
+        pkg_enums_[pkg_name].clear();
+        for (const auto& [k, v] : pkg_scope.enums) pkg_enums_[pkg_name][k] = v;
+        pkg_func_decls_[pkg_name] = std::move(pkg_scope.func_decls);
+        pkg_functions_[pkg_name] = std::move(pkg_scope.functions);
+        pkg_prop_decls_[pkg_name] = std::move(pprops);
+        pkg_seq_decls_[pkg_name] = std::move(pseqs);
+        pkg_let_decls_[pkg_name] = std::move(plets);
+
+        if (design_) design_->add_list_ref("AllPackages", pnode);
+    }
+
+    void import_package_into(const std::string& pkg_name, const std::string& item_name, ScopeContext& target) {
+        ensure_package_elaborated(pkg_name);
+        if (pkg_elaborated_.find(pkg_name) == pkg_elaborated_.end()) return;
+        bool all = item_name.empty() || item_name == "*";
+
+        if (auto it = pkg_params_.find(pkg_name); it != pkg_params_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.params[k] = v;
+        }
+        if (auto it = pkg_wide_params_.find(pkg_name); it != pkg_wide_params_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.wide_params[k] = v;
+        }
+        if (auto it = pkg_string_params_.find(pkg_name); it != pkg_string_params_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.string_params[k] = v;
+        }
+        if (auto it = pkg_param_packed_dims_.find(pkg_name); it != pkg_param_packed_dims_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.param_packed_dims[k] = v;
+        }
+        if (auto it = pkg_const_arrays_.find(pkg_name); it != pkg_const_arrays_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.const_arrays[k] = v;
+        }
+        if (auto it = pkg_typedefs_.find(pkg_name); it != pkg_typedefs_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.typedefs[k] = v;
+        }
+        if (auto it = pkg_enums_.find(pkg_name); it != pkg_enums_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.enums[k] = v;
+        }
+        if (auto it = pkg_func_decls_.find(pkg_name); it != pkg_func_decls_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.func_decls[k] = v;
+        }
+        if (auto it = pkg_functions_.find(pkg_name); it != pkg_functions_.end()) {
+            for (const auto& [k, v] : it->second)
+                if (all || item_name == k) target.functions[k] = v;
+        }
+        if (current_module_) {
+            if (auto it = pkg_prop_decls_.find(pkg_name); it != pkg_prop_decls_.end()) {
+                auto& dst = mod_prop_decls_[current_module_];
+                for (const auto& [k, v] : it->second)
+                    if (all || item_name == k) dst[k] = v;
+            }
+            if (auto it = pkg_seq_decls_.find(pkg_name); it != pkg_seq_decls_.end()) {
+                auto& dst = mod_seq_decls_[current_module_];
+                for (const auto& [k, v] : it->second)
+                    if (all || item_name == k) dst[k] = v;
+            }
+            if (auto it = pkg_let_decls_.find(pkg_name); it != pkg_let_decls_.end()) {
+                auto& dst = mod_let_decls_[current_module_];
+                for (const auto& [k, v] : it->second)
+                    if (all || item_name == k) dst[k] = v;
+            }
         }
     }
 
@@ -3276,7 +4586,7 @@ private:
         const std::vector<std::optional<ConstBits>>& ordered_bits_overrides = {})
     {
         if (depth > options_.max_depth) {
-            errors_.push_back("module instantiation depth exceeded at " + hier_path);
+            add_error("module instantiation depth exceeded at " + hier_path);
             return nullptr;
         }
 
@@ -3291,6 +4601,9 @@ private:
         inst->set_string("VpiName", inst_name);
         inst->set_string("VpiFullName", hier_path);
         inst->set_bool("VpiTopModule", is_top);
+
+        UhdmNode* prev_mod = current_module_;
+        current_module_ = inst;
 
         ScopeContext scope;
         scope.scope_node = inst;
@@ -3311,44 +4624,77 @@ private:
                 if (pbase->kind == SyntaxKind::ParameterDeclaration) {
                     const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pbase);
                     bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
+                    auto explicit_info = resolve_explicit_param_type(pd->type, scope);
+                    std::optional<std::pair<uint32_t, bool>> explicit_ws;
+                    if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
                     for (const auto* decl : pd->declarators) {
                         std::string pname(decl->name.value_text());
+                        if (explicit_info && explicit_info->packed_dims.size() >= 2)
+                            scope.param_packed_dims[pname] = explicit_info->packed_dims;
                         int64_t val = 0;
                         std::optional<ConstBits> wide_val;
                         bool overridden = false;
+                        bool skip_emit = false;
                         if (!is_local) {
                             if (auto sit = named_str_overrides.find(pname); sit != named_str_overrides.end()) {
                                 scope.string_params[pname] = sit->second;
                                 overridden = true;
+                                skip_emit = true;
                             } else if (auto bit = named_bits_overrides.find(pname); bit != named_bits_overrides.end()) {
-                                wide_val = bit->second;
-                                val = bit->second.to_i64();
+                                ConstBits cb = coerce_param_bits(nullptr, bit->second, explicit_ws);
+                                wide_val = cb;
+                                val = cb.to_i64();
                                 overridden = true;
                             } else if (auto it = named_overrides.find(pname); it != named_overrides.end()) {
                                 val = it->second;
+                                if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                                 overridden = true;
                             } else if (param_pos < ordered_str_overrides.size() && ordered_str_overrides[param_pos]) {
                                 scope.string_params[pname] = *ordered_str_overrides[param_pos];
                                 overridden = true;
+                                skip_emit = true;
                             } else if (param_pos < ordered_bits_overrides.size() && ordered_bits_overrides[param_pos]) {
-                                wide_val = *ordered_bits_overrides[param_pos];
-                                val = wide_val->to_i64();
+                                ConstBits cb = coerce_param_bits(nullptr, *ordered_bits_overrides[param_pos], explicit_ws);
+                                wide_val = cb;
+                                val = cb.to_i64();
                                 overridden = true;
                             } else if (param_pos < ordered_overrides.size()) {
                                 val = ordered_overrides[param_pos];
+                                if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                                 overridden = true;
                             }
                             ++param_pos;
                         }
+                        if (skip_emit) continue;
+                        if (!overridden && !decl->dimensions.empty()) {
+                            if (auto carr = eval_const_array_param(pd, decl, scope)) {
+                                scope.const_arrays[pname] = std::move(*carr);
+                                continue;
+                            }
+                        }
                         if (!overridden && decl->initializer && decl->initializer->expr) {
                             if (auto sv = eval_const_string(decl->initializer->expr, scope)) {
                                 scope.string_params[pname] = *sv;
+                                continue;
+                            } else if (auto st = eval_const_struct_param(pd->type, decl->initializer->expr, scope)) {
+                                emit_parameter(scope, inst, pd->type, decl, pname, st->first.to_i64(),
+                                               is_local, overridden, sm, &st->first);
+                                for (const auto& [fname, fb] : st->second) {
+                                    std::string fk = pname + "." + fname;
+                                    scope.params[fk] = fb.to_i64();
+                                    scope.wide_params[fk] = fb;
+                                }
+                                continue;
                             } else if (auto bv = eval_const_bits(decl->initializer->expr, scope, nullptr, 0)) {
-                                wide_val = *bv;
-                                val = bv->to_i64();
+                                ConstBits cb = coerce_param_bits(decl->initializer->expr, *bv, explicit_ws);
+                                wide_val = cb;
+                                val = cb.to_i64();
                             } else if (auto ev = eval_const(decl->initializer->expr, scope)) {
                                 val = *ev;
+                                if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                             }
+                        } else if (!overridden && explicit_ws) {
+                            wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                         }
                         emit_parameter(scope, inst, pd->type, decl, pname, val, is_local, overridden, sm,
                                        wide_val ? &*wide_val : nullptr);
@@ -3379,7 +4725,7 @@ private:
             }
         }
 
-        // 3a. Pre-register body imports, typedefs, and function ASTs (for constant function evaluation)
+        // 3a. Pre-register body imports, typedefs, function ASTs, and let declarations
         for (const auto* m : mod->members) {
             if (m->kind == SyntaxKind::PackageImportDeclaration) {
                 const auto* imp = static_cast<const PackageImportDeclarationSyntax*>(m);
@@ -3399,12 +4745,17 @@ private:
                 const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
                 std::string fname = extract_name_text(fd->prototype->name);
                 if (!fname.empty()) scope.func_decls[fname] = fd;
+            } else if (m->kind == SyntaxKind::LetDeclaration) {
+                const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
+                std::string lname(ld->identifier.value_text());
+                if (!lname.empty()) mod_let_decls_[inst][lname] = ld;
             }
         }
 
         // 3b. Header Ports (ANSI ports elaborated BEFORE body localparams so $bits/$left/$size(port) work)
         std::vector<UhdmNode*> ordered_ports;
         std::unordered_map<std::string, UhdmNode*> port_map;
+        std::vector<LogicalPort> mod_logical_ports;
         if (mod->header->ports) {
             if (mod->header->ports->kind == SyntaxKind::AnsiPortList) {
                 const auto* apl = static_cast<const AnsiPortListSyntax*>(mod->header->ports);
@@ -3415,6 +4766,20 @@ private:
                 for (const auto* pm : apl->ports) {
                     if (pm->kind != SyntaxKind::ImplicitAnsiPort) continue;
                     const auto* iap = static_cast<const ImplicitAnsiPortSyntax*>(pm);
+                    if (iap->header && iap->header->kind == SyntaxKind::InterfacePortHeader) {
+                        const auto* iph = static_cast<const InterfacePortHeaderSyntax*>(iap->header);
+                        std::string iface_name(iph->nameOrKeyword.value_text());
+                        std::optional<std::string> modport_name;
+                        if (iph->modport) modport_name = std::string(iph->modport->member.value_text());
+                        std::string pname(iap->declarator->name.value_text());
+                        if (auto iit = interfaces_.find(iface_name); iit != interfaces_.end()) {
+                            auto expanded = elaborate_interface_ansi_port(
+                                iit->second, modport_name, pname, iap, scope, inst, port_idx, sm);
+                            iface_ports_[inst][pname] = {iface_name, std::move(expanded)};
+                            mod_logical_ports.push_back(LogicalPort{true, nullptr, pname});
+                            continue;
+                        }
+                    }
                     const DataTypeSyntax* dt = nullptr;
                     if (iap->header) {
                         if (iap->header->kind == SyntaxKind::VariablePortHeader) {
@@ -3447,7 +4812,10 @@ private:
                     }
                     ordered_ports.push_back(port);
                     port_map[pname] = port;
+                    mod_logical_ports.push_back(LogicalPort{false, port, {}});
                 }
+                if (!mod_logical_ports.empty())
+                    logical_ports_[inst] = std::move(mod_logical_ports);
             } else if (mod->header->ports->kind == SyntaxKind::NonAnsiPortList) {
                 const auto* napl = static_cast<const NonAnsiPortListSyntax*>(mod->header->ports);
                 int64_t port_idx = 0;
@@ -3479,44 +4847,77 @@ private:
                     if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
                         const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
                         bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
+                        auto explicit_info = resolve_explicit_param_type(pd->type, scope);
+                        std::optional<std::pair<uint32_t, bool>> explicit_ws;
+                        if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
                         for (const auto* decl : pd->declarators) {
                             std::string pname(decl->name.value_text());
+                            if (explicit_info && explicit_info->packed_dims.size() >= 2)
+                                scope.param_packed_dims[pname] = explicit_info->packed_dims;
                             int64_t val = 0;
                             std::optional<ConstBits> wide_val;
                             bool overridden = false;
+                            bool skip_emit = false;
                             if (!is_local) {
                                 if (auto sit = named_str_overrides.find(pname); sit != named_str_overrides.end()) {
                                     scope.string_params[pname] = sit->second;
                                     overridden = true;
+                                    skip_emit = true;
                                 } else if (auto bit = named_bits_overrides.find(pname); bit != named_bits_overrides.end()) {
-                                    wide_val = bit->second;
-                                    val = bit->second.to_i64();
+                                    ConstBits cb = coerce_param_bits(nullptr, bit->second, explicit_ws);
+                                    wide_val = cb;
+                                    val = cb.to_i64();
                                     overridden = true;
                                 } else if (auto it = named_overrides.find(pname); it != named_overrides.end()) {
                                     val = it->second;
+                                    if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                                     overridden = true;
                                 } else if (param_pos < ordered_str_overrides.size() && ordered_str_overrides[param_pos]) {
                                     scope.string_params[pname] = *ordered_str_overrides[param_pos];
                                     overridden = true;
+                                    skip_emit = true;
                                 } else if (param_pos < ordered_bits_overrides.size() && ordered_bits_overrides[param_pos]) {
-                                    wide_val = *ordered_bits_overrides[param_pos];
-                                    val = wide_val->to_i64();
+                                    ConstBits cb = coerce_param_bits(nullptr, *ordered_bits_overrides[param_pos], explicit_ws);
+                                    wide_val = cb;
+                                    val = cb.to_i64();
                                     overridden = true;
                                 } else if (param_pos < ordered_overrides.size()) {
                                     val = ordered_overrides[param_pos];
+                                    if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                                     overridden = true;
                                 }
                                 ++param_pos;
                             }
+                            if (skip_emit) continue;
+                            if (!overridden && !decl->dimensions.empty()) {
+                                if (auto carr = eval_const_array_param(pd, decl, scope)) {
+                                    scope.const_arrays[pname] = std::move(*carr);
+                                    continue;
+                                }
+                            }
                             if (!overridden && decl->initializer && decl->initializer->expr) {
                                 if (auto sv = eval_const_string(decl->initializer->expr, scope)) {
                                     scope.string_params[pname] = *sv;
+                                    continue;
+                                } else if (auto st = eval_const_struct_param(pd->type, decl->initializer->expr, scope)) {
+                                    emit_parameter(scope, inst, pd->type, decl, pname, st->first.to_i64(),
+                                                   is_local, overridden, sm, &st->first);
+                                    for (const auto& [fname, fb] : st->second) {
+                                        std::string fk = pname + "." + fname;
+                                        scope.params[fk] = fb.to_i64();
+                                        scope.wide_params[fk] = fb;
+                                    }
+                                    continue;
                                 } else if (auto bv = eval_const_bits(decl->initializer->expr, scope, nullptr, 0)) {
-                                    wide_val = *bv;
-                                    val = bv->to_i64();
+                                    ConstBits cb = coerce_param_bits(decl->initializer->expr, *bv, explicit_ws);
+                                    wide_val = cb;
+                                    val = cb.to_i64();
                                 } else if (auto ev = eval_const(decl->initializer->expr, scope)) {
                                     val = *ev;
+                                    if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                                 }
+                            } else if (!overridden && explicit_ws) {
+                                wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
                             }
                             emit_parameter(scope, inst, pd->type, decl, pname, val, is_local, overridden, sm,
                                            wide_val ? &*wide_val : nullptr);
@@ -3656,16 +5057,25 @@ private:
         }
         attach_attributes(inst, mod->attributes, scope, sm);
 
+        current_module_ = prev_mod;
         return inst;
     }
 
     void elaborate_scope_behavior(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                   UhdmNode* scope_node, const text::SourceManager* sm, int32_t depth) {
         for (const auto* m : members) {
+            if (!m || m->kind != SyntaxKind::LetDeclaration) continue;
+            const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
+            std::string name(ld->identifier.value_text());
+            if (!name.empty() && current_module_) mod_let_decls_[current_module_][name] = ld;
+        }
+        for (const auto* m : members) {
             if (!m || m->kind != SyntaxKind::SequenceDeclaration) continue;
             const auto* sd = static_cast<const SequenceDeclarationSyntax*>(m);
             std::string name(sd->name.value_text());
             if (name.empty()) continue;
+            if (current_module_) mod_seq_decls_[current_module_][name] = sd;
+            if (sd->portList != nullptr) continue;
             UhdmNode* sdecl = db_.create(UhdmObjectType::SequenceDecl);
             sdecl->parent = scope_node;
             set_loc(sdecl, sd, sm);
@@ -3682,6 +5092,8 @@ private:
             const auto* pd = static_cast<const PropertyDeclarationSyntax*>(m);
             std::string name(pd->name.value_text());
             if (name.empty()) continue;
+            if (current_module_) mod_prop_decls_[current_module_][name] = pd;
+            if (pd->portList != nullptr) continue;
             UhdmNode* pdecl = db_.create(UhdmObjectType::PropertyDecl);
             pdecl->parent = scope_node;
             set_loc(pdecl, pd, sm);
@@ -3886,59 +5298,111 @@ private:
     void elaborate_generate_member(const MemberSyntax* mem, ScopeContext& scope, UhdmNode* gs,
                                    const text::SourceManager* sm, int32_t depth) {
         if (!mem) return;
+        auto handle_gen_decl = [&](const MemberSyntax* m) -> bool {
+            if (m->kind == SyntaxKind::TypedefDeclaration) {
+                const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
+                std::string tname(td->name.value_text());
+                TypeInfo ti = resolve_data_type(td->type, scope, gs, sm);
+                if (ti.typespec) {
+                    ti.typespec->set_string("VpiName", tname);
+                    gs->add_list_ref("Typespecs", ti.typespec);
+                }
+                scope.typedefs[tname] = ti;
+                return true;
+            }
+            if (m->kind == SyntaxKind::LetDeclaration) {
+                const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
+                std::string lname(ld->identifier.value_text());
+                if (!lname.empty() && current_module_) mod_let_decls_[current_module_][lname] = ld;
+                return true;
+            }
+            if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
+                const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
+                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                    bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
+                    auto explicit_info = resolve_explicit_param_type(pd->type, scope);
+                    std::optional<std::pair<uint32_t, bool>> explicit_ws;
+                    if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
+                    for (const auto* d : pd->declarators) {
+                        std::string pname(d->name.value_text());
+                        if (explicit_info && explicit_info->packed_dims.size() >= 2)
+                            scope.param_packed_dims[pname] = explicit_info->packed_dims;
+                        if (!d->dimensions.empty()) {
+                            if (auto carr = eval_const_array_param(pd, d, scope)) {
+                                scope.const_arrays[pname] = std::move(*carr);
+                                continue;
+                            }
+                        }
+                        if (d->initializer && d->initializer->expr) {
+                            if (auto sv = eval_const_string(d->initializer->expr, scope)) {
+                                scope.string_params[pname] = *sv;
+                                continue;
+                            }
+                            if (auto st = eval_const_struct_param(pd->type, d->initializer->expr, scope)) {
+                                emit_parameter(scope, gs, pd->type, d, pname, st->first.to_i64(),
+                                               is_local, false, sm, &st->first);
+                                for (const auto& [fname, fb] : st->second) {
+                                    std::string fk = pname + "." + fname;
+                                    scope.params[fk] = fb.to_i64();
+                                    scope.wide_params[fk] = fb;
+                                }
+                                continue;
+                            }
+                            if (auto bv = eval_const_bits(d->initializer->expr, scope, nullptr, 0)) {
+                                ConstBits cb = coerce_param_bits(d->initializer->expr, *bv, explicit_ws);
+                                emit_parameter(scope, gs, pd->type, d, pname, cb.to_i64(), is_local, false, sm, &cb);
+                                continue;
+                            }
+                        }
+                        int64_t val = (d->initializer && d->initializer->expr)
+                            ? eval_const(d->initializer->expr, scope).value_or(0) : 0;
+                        std::optional<ConstBits> wide_val;
+                        if (explicit_ws) wide_val = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
+                        emit_parameter(scope, gs, pd->type, d, pname, val, is_local, false, sm,
+                                       wide_val ? &*wide_val : nullptr);
+                    }
+                }
+                return true;
+            }
+            if (m->kind == SyntaxKind::NetDeclaration) {
+                const auto* nd = static_cast<const NetDeclarationSyntax*>(m);
+                TypeInfo ti = resolve_data_type(nd->type, scope, gs, sm);
+                for (const auto* d : nd->declarators) {
+                    std::string n(d->name.value_text());
+                    UhdmNode* net = emit_signal_decl(scope, gs, n, ti, true, d, false, sm);
+                    if (d->initializer && d->initializer->expr) {
+                        UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
+                        ca->parent = gs;
+                        ca->set_bool("VpiNetDeclAssign", true);
+                        ca->set_ref("Lhs", make_ref_obj(n, net, ca));
+                        ca->set_ref("Rhs", lower_expr(d->initializer->expr, scope, ca, sm));
+                        gs->add_list_ref("Cont_assigns", ca);
+                    }
+                }
+                return true;
+            }
+            if (m->kind == SyntaxKind::DataDeclaration) {
+                const auto* dd = static_cast<const DataDeclarationSyntax*>(m);
+                TypeInfo ti = resolve_data_type(dd->type, scope, gs, sm);
+                for (const auto* d : dd->declarators)
+                    emit_signal_decl(scope, gs, std::string(d->name.value_text()), ti, false, d, false, sm);
+                return true;
+            }
+            return false;
+        };
+
         if (mem->kind == SyntaxKind::GenerateBlock) {
             const auto* gb = static_cast<const GenerateBlockSyntax*>(mem);
             // Pass 1: decls in generate block
             for (const auto* m : gb->members) {
-                if (m->kind == SyntaxKind::ParameterDeclarationStatement) {
-                    const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
-                    if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
-                        const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
-                        bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
-                        for (const auto* d : pd->declarators) {
-                            int64_t val = (d->initializer && d->initializer->expr)
-                                ? eval_const(d->initializer->expr, scope).value_or(0) : 0;
-                            emit_parameter(scope, gs, pd->type, d, std::string(d->name.value_text()), val, is_local, false, sm);
-                        }
-                    }
-                } else if (m->kind == SyntaxKind::NetDeclaration) {
-                    const auto* nd = static_cast<const NetDeclarationSyntax*>(m);
-                    TypeInfo ti = resolve_data_type(nd->type, scope, gs, sm);
-                    for (const auto* d : nd->declarators) {
-                        std::string n(d->name.value_text());
-                        UhdmNode* net = emit_signal_decl(scope, gs, n, ti, true, d, false, sm);
-                        if (d->initializer && d->initializer->expr) {
-                            UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
-                            ca->parent = gs;
-                            ca->set_bool("VpiNetDeclAssign", true);
-                            ca->set_ref("Lhs", make_ref_obj(n, net, ca));
-                            ca->set_ref("Rhs", lower_expr(d->initializer->expr, scope, ca, sm));
-                            gs->add_list_ref("Cont_assigns", ca);
-                        }
-                    }
-                } else if (m->kind == SyntaxKind::DataDeclaration) {
-                    const auto* dd = static_cast<const DataDeclarationSyntax*>(m);
-                    TypeInfo ti = resolve_data_type(dd->type, scope, gs, sm);
-                    for (const auto* d : dd->declarators)
-                        emit_signal_decl(scope, gs, std::string(d->name.value_text()), ti, false, d, false, sm);
-                }
+                if (m) handle_gen_decl(m);
             }
             elaborate_scope_behavior(gb->members, scope, gs, sm, depth);
         } else {
-            MemberSyntax* arr[1] = {const_cast<MemberSyntax*>(mem)};
-            SyntaxList<MemberSyntax> single(arr);
-            // Handle single decl or behavior
-            if (mem->kind == SyntaxKind::NetDeclaration) {
-                const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
-                TypeInfo ti = resolve_data_type(nd->type, scope, gs, sm);
-                for (const auto* d : nd->declarators)
-                    emit_signal_decl(scope, gs, std::string(d->name.value_text()), ti, true, d, false, sm);
-            } else if (mem->kind == SyntaxKind::DataDeclaration) {
-                const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
-                TypeInfo ti = resolve_data_type(dd->type, scope, gs, sm);
-                for (const auto* d : dd->declarators)
-                    emit_signal_decl(scope, gs, std::string(d->name.value_text()), ti, false, d, false, sm);
-            } else {
+            if (!handle_gen_decl(mem)) {
+                MemberSyntax* arr[1] = {const_cast<MemberSyntax*>(mem)};
+                SyntaxList<MemberSyntax> single(arr);
                 elaborate_scope_behavior(single, scope, gs, sm, depth);
             }
         }
@@ -4153,8 +5617,17 @@ private:
     void elaborate_instantiation(const HierarchyInstantiationSyntax* hi, ScopeContext& parent,
                                  UhdmNode* parent_node, const text::SourceManager* sm, int32_t depth) {
         std::string mod_type(hi->type.value_text());
-        auto it = modules_.find(mod_type);
-        if (it == modules_.end()) return;
+        const ModuleDef* target_def = nullptr;
+        if (auto it = modules_.find(mod_type); it != modules_.end()) {
+            target_def = &it->second;
+        } else if (auto iit = interfaces_.find(mod_type); iit != interfaces_.end()) {
+            target_def = &iit->second;
+        } else {
+            if (known_non_modules_.find(mod_type) == known_non_modules_.end()) {
+                add_error("unknown module '" + mod_type + "'");
+            }
+            return;
+        }
 
         std::unordered_map<std::string, int64_t> named_overrides;
         std::vector<int64_t> ordered_overrides;
@@ -4208,7 +5681,7 @@ private:
         for (const auto* inst_syn : hi->instances) {
             std::string inst_name = inst_syn->decl ? std::string(inst_syn->decl->name.value_text()) : mod_type;
             std::string child_path = parent.hier_path + "." + inst_name;
-            UhdmNode* child = elaborate_module(it->second, inst_name, child_path, /*is_top=*/false,
+            UhdmNode* child = elaborate_module(*target_def, inst_name, child_path, /*is_top=*/false,
                                                parent_node, named_overrides, ordered_overrides, depth + 1,
                                                named_type_overrides, ordered_type_overrides,
                                                named_str_overrides, ordered_str_overrides,
@@ -4221,11 +5694,21 @@ private:
             std::unordered_map<std::string, UhdmNode*> child_port_map;
             for (auto* p : child_ports) child_port_map[p->name()] = p;
 
+            auto iface_it = iface_ports_.find(child);
+            auto lports_it = logical_ports_.find(child);
+
             size_t ord_idx = 0;
             for (const auto* conn : inst_syn->connections) {
                 if (conn->kind == SyntaxKind::NamedPortConnection) {
                     const auto* npc = static_cast<const NamedPortConnectionSyntax*>(conn);
                     std::string pname(npc->name.value_text());
+                    if (iface_it != iface_ports_.end()) {
+                        if (auto iport = iface_it->second.find(pname); iport != iface_it->second.end()) {
+                            wire_interface_port_conn(iport->second.second, iport->second.first,
+                                                     npc->expr, pname, parent, sm);
+                            continue;
+                        }
+                    }
                     auto pit = child_port_map.find(pname);
                     if (pit == child_port_map.end()) continue;
                     UhdmNode* port = pit->second;
@@ -4240,7 +5723,24 @@ private:
                     }
                 } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
                     const auto* opc = static_cast<const OrderedPortConnectionSyntax*>(conn);
-                    if (ord_idx < child_ports.size()) {
+                    if (lports_it != logical_ports_.end()) {
+                        if (ord_idx < lports_it->second.size()) {
+                            const auto& lp = lports_it->second[ord_idx];
+                            if (lp.is_interface) {
+                                if (iface_it != iface_ports_.end()) {
+                                    if (auto iport = iface_it->second.find(lp.iface_port_name); iport != iface_it->second.end()) {
+                                        wire_interface_port_conn(iport->second.second, iport->second.first,
+                                                                 opc->expr, lp.iface_port_name, parent, sm);
+                                    }
+                                }
+                            } else if (lp.scalar_port) {
+                                if (const auto* e = unwrap_prop_expr(opc->expr)) {
+                                    UhdmNode* hc = lower_expr(e, parent, lp.scalar_port, sm);
+                                    lp.scalar_port->set_ref("High_conn", hc);
+                                }
+                            }
+                        }
+                    } else if (ord_idx < child_ports.size()) {
                         if (const auto* e = unwrap_prop_expr(opc->expr)) {
                             UhdmNode* port = child_ports[ord_idx];
                             UhdmNode* hc = lower_expr(e, parent, port, sm);
@@ -4249,6 +5749,20 @@ private:
                     }
                     ++ord_idx;
                 } else if (conn->kind == SyntaxKind::WildcardPortConnection) {
+                    if (iface_it != iface_ports_.end()) {
+                        for (const auto& [pname, info] : iface_it->second) {
+                            bool all_unconnected = true;
+                            for (const auto& [_, pid] : info.second) {
+                                if (pid->one(UhdmVpi::VpiHighConn) != nullptr) {
+                                    all_unconnected = false;
+                                    break;
+                                }
+                            }
+                            if (all_unconnected) {
+                                wire_interface_port_conn(info.second, info.first, nullptr, pname, parent, sm);
+                            }
+                        }
+                    }
                     for (auto* port : child_ports) {
                         if (port->one(UhdmVpi::VpiHighConn) == nullptr) {
                             std::string pname = port->name();
@@ -4294,15 +5808,19 @@ private:
         scope.params[pname] = val;
         TypeInfo ti = dt ? resolve_data_type(dt, scope, owner, sm) : TypeInfo{};
         if (!dt || dt->kind == SyntaxKind::ImplicitType) {
-            if (!ti.has_explicit_range) ti.width = wide_val ? static_cast<int64_t>(wide_val->width) : 32;
+            if (!ti.has_explicit_range) {
+                ti.width = wide_val ? static_cast<int64_t>(wide_val->width) : 32;
+                ti.is_signed = wide_val ? (wide_val->is_signed != 0) : true;
+            }
         }
-        if (wide_val) {
-            scope.wide_params[pname] = wide_val->resize(
-                static_cast<uint32_t>(std::max<int64_t>(1, ti.width)),
-                ti.is_signed || wide_val->is_signed);
-        } else {
-            scope.wide_params[pname] = ConstBits::from_i64(val, 32, true);
-        }
+        ConstBits cb = wide_val
+            ? *wide_val
+            : ConstBits::from_i64(val, static_cast<uint32_t>(std::max<int64_t>(1, ti.width)), ti.is_signed);
+        scope.wide_params[pname] = cb;
+        int64_t psize = static_cast<int64_t>(cb.width);
+        bool is_signed = (cb.is_signed != 0);
+        ti.width = psize;
+        ti.is_signed = is_signed;
 
         UhdmNode* p = db_.create(UhdmObjectType::Parameter);
         p->parent = owner;
@@ -4310,13 +5828,16 @@ private:
         p->set_string("VpiName", pname);
         p->set_string("VpiFullName", scope.hier_path + "." + pname);
         p->set_bool("VpiLocalParam", is_local);
-        p->set_bool("VpiSigned", ti.is_signed);
-        p->set_int("VpiSize", ti.width);
+        p->set_bool("VpiSigned", is_signed);
+        p->set_int("VpiSize", psize);
         if (ti.typespec) p->set_ref("Typespec", wrap_ref_typespec(ti.typespec, p));
 
-        UhdmNode* rhs = (wide_val && wide_val->width > 32)
-            ? make_bits_const(scope.wide_params[pname])
-            : make_uint_const(val, ti.width, ti.is_signed);
+        UhdmNode* rhs = (cb.width != 32 || !is_signed)
+            ? make_bits_const(cb)
+            : make_uint_const(val, 32, true);
+        if (auto rhs_val = rhs->get_field_string("VpiValue"); !rhs_val.empty()) {
+            p->set_string("VpiValue", rhs_val);
+        }
         rhs->parent = p;
         p->set_ref("Expr", rhs);
 
@@ -4565,7 +6086,8 @@ private:
                 node->parent = parent;
                 set_loc(node, cs, sm);
                 int64_t ctype = UhdmVpi::VpiCaseExact;
-                if (cs->caseKeyword.kind == TokenKind::CaseZKeyword) ctype = UhdmVpi::VpiCaseZ;
+                if (cs->matchesOrInside.kind == TokenKind::InsideKeyword) ctype = UhdmVpi::VpiCaseInside;
+                else if (cs->caseKeyword.kind == TokenKind::CaseZKeyword) ctype = UhdmVpi::VpiCaseZ;
                 else if (cs->caseKeyword.kind == TokenKind::CaseXKeyword) ctype = UhdmVpi::VpiCaseX;
                 node->set_int("VpiCaseType", ctype);
                 bool saw_full_case = false;
@@ -5172,9 +6694,52 @@ private:
                 }
                 return cur ? cur : make_sva_int_const(1, 1, parent);
             }
+            case SyntaxKind::InvocationExpression: {
+                const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                std::optional<std::string> pkg_opt;
+                std::string callee;
+                if (inv->left && inv->left->kind == SyntaxKind::IdentifierName) {
+                    callee = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
+                } else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
+                    const auto* sn = static_cast<const ScopedNameSyntax*>(inv->left);
+                    if (sn->left && sn->left->kind == SyntaxKind::IdentifierName &&
+                        sn->right && sn->right->kind == SyntaxKind::IdentifierName) {
+                        pkg_opt = std::string(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
+                        callee = std::string(static_cast<const IdentifierNameSyntax*>(sn->right)->identifier.value_text());
+                    }
+                }
+                if (!callee.empty() && let_depth_ < 16) {
+                    if (const auto* pd = lookup_prop_decl(pkg_opt, callee)) {
+                        push_assertion_args(pd->portList, inv->arguments);
+                        ++let_depth_;
+                        UhdmNode* out = pd->propertySpec
+                            ? lower_property_spec(pd->propertySpec, scope, parent, sm)
+                            : make_sva_int_const(1, 1, parent);
+                        --let_depth_;
+                        pop_assertion_args();
+                        return out;
+                    }
+                    if (const auto* sd = lookup_seq_decl(pkg_opt, callee)) {
+                        push_assertion_args(sd->portList, inv->arguments);
+                        ++let_depth_;
+                        UhdmNode* out = lower_property_expr(sd->seqExpr, scope, parent, sm);
+                        --let_depth_;
+                        pop_assertion_args();
+                        return out;
+                    }
+                }
+                return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
+            }
             case SyntaxKind::IdentifierName: {
                 const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
                 std::string nm(id->identifier.value_text());
+                if (auto subst = lookup_let_arg_pop(nm)) {
+                    ++let_depth_;
+                    UhdmNode* out = lower_property_expr(subst->first, scope, parent, sm);
+                    --let_depth_;
+                    restore_let_arg_frames(std::move(subst->second));
+                    return out;
+                }
                 if (UhdmNode* decl = scope.lookup_decl(nm)) {
                     if (decl->object_type() == UhdmObjectType::PropertyDecl) {
                         UhdmNode* pinst = db_.create(UhdmObjectType::PropertyInst);
@@ -5191,6 +6756,22 @@ private:
                         sinst->set_string("VpiName", nm);
                         sinst->set_ref("Sequence_decl", decl);
                         return sinst;
+                    }
+                }
+                if (let_depth_ < 16) {
+                    if (const auto* pd = lookup_prop_decl(std::nullopt, nm)) {
+                        ++let_depth_;
+                        UhdmNode* out = pd->propertySpec
+                            ? lower_property_spec(pd->propertySpec, scope, parent, sm)
+                            : make_sva_int_const(1, 1, parent);
+                        --let_depth_;
+                        return out;
+                    }
+                    if (const auto* sd = lookup_seq_decl(std::nullopt, nm)) {
+                        ++let_depth_;
+                        UhdmNode* out = lower_property_expr(sd->seqExpr, scope, parent, sm);
+                        --let_depth_;
+                        return out;
                     }
                 }
                 return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
@@ -5406,7 +6987,8 @@ private:
                 } else if (auto pv = parse_int_text(lit->literal.raw_text)) {
                     v = *pv;
                 }
-                UhdmNode* c = make_uint_const(v, 32, false);
+                UhdmNode* c = make_uint_const(v, 32, true);
+                c->set_ref("Typespec", get_signed_const_ts());
                 c->parent = parent;
                 set_loc(c, lit, sm);
                 return c;
@@ -5416,7 +6998,7 @@ private:
                 UhdmNode* c = db_.create(UhdmObjectType::Constant);
                 c->parent = parent;
                 set_loc(c, lit, sm);
-                c->set_int("VpiSize", 1);
+                c->set_int("VpiSize", -1);
                 c->set_int("VpiConstType", UhdmVpi::VpiBinaryConst);
                 char bit = lit->literal.raw_text.size() >= 2 ? static_cast<char>(std::tolower(static_cast<unsigned char>(lit->literal.raw_text[1]))) : '0';
                 c->set_string("VpiValue", std::string("SCAL:") + bit);
@@ -5440,22 +7022,60 @@ private:
             case SyntaxKind::IdentifierName: {
                 const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
                 std::string name(id->identifier.value_text());
+                if (auto pop = lookup_let_arg_pop(name)) {
+                    ++let_depth_;
+                    UhdmNode* out = lower_expr(static_cast<const ExpressionSyntax*>(pop->first), scope, parent, sm);
+                    --let_depth_;
+                    restore_let_arg_frames(std::move(pop->second));
+                    return out;
+                }
+                UhdmNode* actual = scope.lookup_decl(name);
+                if (actual && actual->object_type() != UhdmObjectType::Parameter) {
+                    UhdmNode* r = make_ref_obj(name, actual, parent);
+                    set_loc(r, id, sm);
+                    return r;
+                }
+                if (const auto* ld = lookup_let_decl(name); ld && let_depth_ < 16) {
+                    ++let_depth_;
+                    UhdmNode* out = lower_expr(ld->expr, scope, parent, sm);
+                    --let_depth_;
+                    return out;
+                }
                 if (const auto* ec = scope.lookup_enum(name)) {
-                    UhdmNode* c = make_uint_const(ec->value, ec->width, false);
+                    int64_t ew = ec->width > 0 ? ec->width : 32;
+                    UhdmNode* c = (ew != 32 || !ec->is_signed)
+                        ? make_bits_const(ConstBits::from_i64(ec->value, static_cast<uint32_t>(ew), ec->is_signed))
+                        : make_uint_const(ec->value, 32, true);
+                    if (ew == 32 && ec->is_signed) c->set_ref("Typespec", get_signed_const_ts());
                     c->parent = parent;
                     set_loc(c, id, sm);
                     return c;
                 }
-                UhdmNode* actual = scope.lookup_decl(name);
-                // If this is a parameter with known constant value, emit a RefObj pointing to the parameter
-                // (or if not declared as a node, emit constant).
-                if (!actual) {
-                    if (auto pv = scope.lookup_param(name)) {
-                        UhdmNode* c = make_uint_const(*pv, 32, *pv < 0);
-                        c->parent = parent;
-                        set_loc(c, id, sm);
-                        return c;
-                    }
+                if (auto wb = scope.lookup_wide_param(name)) {
+                    UhdmNode* c = (wb->width != 32 || !wb->is_signed)
+                        ? make_bits_const(*wb)
+                        : make_uint_const(wb->to_i64(), 32, true);
+                    if (wb->width == 32 && wb->is_signed) c->set_ref("Typespec", get_signed_const_ts());
+                    c->parent = parent;
+                    set_loc(c, id, sm);
+                    return c;
+                }
+                if (auto pv = scope.lookup_param(name)) {
+                    UhdmNode* c = make_uint_const(*pv, 32, true);
+                    c->set_ref("Typespec", get_signed_const_ts());
+                    c->parent = parent;
+                    set_loc(c, id, sm);
+                    return c;
+                }
+                if (auto sv = scope.lookup_string_param(name)) {
+                    UhdmNode* c = db_.create(UhdmObjectType::Constant);
+                    c->parent = parent;
+                    set_loc(c, id, sm);
+                    c->set_int("VpiConstType", UhdmVpi::VpiStringConst);
+                    c->set_string("VpiValue", "STRING:" + *sv);
+                    c->set_string("VpiDecompile", *sv);
+                    c->set_int("VpiSize", static_cast<int64_t>(sv->size() * 8));
+                    return c;
                 }
                 UhdmNode* r = make_ref_obj(name, actual, parent);
                 set_loc(r, id, sm);
@@ -5469,8 +7089,45 @@ private:
                 const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
                 if (sc->separator.kind == TokenKind::Dot)
                     return lower_dot_scoped_name(sc, scope, parent, sm);
+                if (auto wb = eval_const_bits(expr, scope, nullptr, 0)) {
+                    UhdmNode* c = (wb->width != 32 || !wb->is_signed)
+                        ? make_bits_const(*wb)
+                        : make_uint_const(wb->to_i64(), 32, true);
+                    if (wb->width == 32 && wb->is_signed) c->set_ref("Typespec", get_signed_const_ts());
+                    c->parent = parent;
+                    set_loc(c, expr, sm);
+                    return c;
+                }
+                if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                    sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName) {
+                    std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                    const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(sc->right);
+                    std::string snm(isn->identifier.value_text());
+                    ensure_package_elaborated(pn);
+                    std::vector<const ElementSelectSyntax*> sels;
+                    for (const auto* sel : isn->selectors) sels.push_back(sel);
+                    if (auto wit = pkg_wide_params_.find(pn); wit != pkg_wide_params_.end()) {
+                        if (auto wv = wit->second.find(snm); wv != wit->second.end()) {
+                            if (auto pit = pkg_param_packed_dims_.find(pn); pit != pkg_param_packed_dims_.end()) {
+                                if (auto pd = pit->second.find(snm); pd != pit->second.end()) {
+                                    auto dims_copy = pd->second;
+                                    if (UhdmNode* mux = build_packed_param_mux(wv->second, dims_copy, sels, expr, scope, parent, sm))
+                                        return mux;
+                                }
+                            }
+                        }
+                    }
+                    if (auto cit = pkg_const_arrays_.find(pn); cit != pkg_const_arrays_.end()) {
+                        if (auto ca = cit->second.find(snm); ca != cit->second.end()) {
+                            auto carr_copy = ca->second;
+                            if (UhdmNode* lut = lower_const_array_select(carr_copy, sels, expr, scope, parent, sm))
+                                return lut;
+                        }
+                    }
+                }
                 if (auto v = eval_const(expr, scope)) {
-                    UhdmNode* c = make_uint_const(*v, 32, *v < 0);
+                    UhdmNode* c = make_uint_const(*v, 32, true);
+                    c->set_ref("Typespec", get_signed_const_ts());
                     c->parent = parent;
                     set_loc(c, expr, sm);
                     return c;
@@ -5542,9 +7199,21 @@ private:
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (inv->left && inv->left->kind == SyntaxKind::IdentifierName) {
+                    std::string lname(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
+                    if (const auto* ld = lookup_let_decl(lname); ld && let_depth_ < 16) {
+                        push_assertion_args(ld->portList, inv->arguments);
+                        ++let_depth_;
+                        UhdmNode* out = lower_expr(ld->expr, scope, parent, sm);
+                        --let_depth_;
+                        pop_assertion_args();
+                        return out;
+                    }
+                }
                 if (auto bv = try_fold_const_call(inv, scope, nullptr, 0)) {
                     UhdmNode* c = make_bits_const(*bv);
                     c->parent = parent;
+                    set_loc(c, inv, sm);
                     return c;
                 }
                 if (auto cv = eval_const(expr, scope)) {
@@ -5554,17 +7223,33 @@ private:
                     return c;
                 }
                 std::string fn;
+                UhdmNode* pkg_target_fn = nullptr;
                 if (inv->left && inv->left->kind == SyntaxKind::SystemName)
                     fn = std::string(static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text());
                 else if (inv->left && inv->left->kind == SyntaxKind::IdentifierName)
                     fn = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
+                else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(inv->left);
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        fn = std::string(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                        ensure_package_elaborated(pn);
+                        if (auto pit = pkg_functions_.find(pn); pit != pkg_functions_.end()) {
+                            if (auto fit = pit->second.find(fn); fit != pit->second.end())
+                                pkg_target_fn = fit->second;
+                        }
+                    }
+                }
                 bool is_sys = !fn.empty() && fn[0] == '$';
                 UhdmNode* call = db_.create(is_sys ? UhdmObjectType::SysFuncCall : UhdmObjectType::FuncCall);
                 call->parent = parent;
                 set_loc(call, inv, sm);
                 call->set_string("VpiName", fn);
                 if (!is_sys) {
-                    if (auto* target_fn = scope.lookup_function(fn))
+                    if (pkg_target_fn)
+                        call->set_ref("Function", pkg_target_fn);
+                    else if (auto* target_fn = scope.lookup_function(fn))
                         call->set_ref("Function", target_fn);
                 }
                 if (inv->arguments) {
@@ -5584,11 +7269,43 @@ private:
             }
             case SyntaxKind::CastExpression: {
                 const auto* ce = static_cast<const CastExpressionSyntax*>(expr);
-                return lower_expr(ce->right ? ce->right->expression : nullptr, scope, parent, sm);
+                if (auto wb = eval_const_bits(expr, scope, nullptr, 0)) {
+                    UhdmNode* c = make_bits_const(*wb);
+                    c->parent = parent;
+                    set_loc(c, expr, sm);
+                    return c;
+                }
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiCastOp);
+                op->add_list_ref("Operands", lower_expr(ce->right ? ce->right->expression : nullptr, scope, op, sm));
+                if (auto w = eval_const(ce->left, scope); w && *w > 0) {
+                    op->set_int("VpiSize", *w);
+                } else if (auto ti = try_resolve_type_expr(ce->left, scope, op, sm)) {
+                    if (ti->width > 0) op->set_int("VpiSize", ti->width);
+                    if (ti->typespec) op->set_ref("Typespec", ti->typespec);
+                }
+                return op;
             }
             case SyntaxKind::SignedCastExpression: {
                 const auto* sce = static_cast<const SignedCastExpressionSyntax*>(expr);
-                return lower_expr(sce->inner ? sce->inner->expression : nullptr, scope, parent, sm);
+                if (auto wb = eval_const_bits(expr, scope, nullptr, 0)) {
+                    UhdmNode* c = make_bits_const(*wb);
+                    c->parent = parent;
+                    set_loc(c, expr, sm);
+                    return c;
+                }
+                bool is_signed = (sce->signing.kind == TokenKind::SignedKeyword);
+                UhdmNode* ts = is_signed ? get_signed_const_ts() : get_unsigned_const_ts();
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiCastOp);
+                op->set_int("VpiSize", -1);
+                op->set_ref("Typespec", ts);
+                op->add_list_ref("Operands", lower_expr(sce->inner ? sce->inner->expression : nullptr, scope, op, sm));
+                return op;
             }
             case SyntaxKind::InsideExpression: {
                 const auto* ie = static_cast<const InsideExpressionSyntax*>(expr);
@@ -6005,10 +7722,261 @@ private:
         return acc;
     }
 
+    UhdmNode* build_packed_param_mux(const ConstBits& wb,
+                                     const std::vector<std::pair<int64_t, int64_t>>& pdims,
+                                     std::span<const ElementSelectSyntax* const> sels,
+                                     const SyntaxNode* loc_syn, ScopeContext& scope,
+                                     UhdmNode* parent, const text::SourceManager* sm) {
+        if (pdims.size() < 2 || sels.empty() || !sels[0] || !sels[0]->selector ||
+            sels[0]->selector->kind != SyntaxKind::BitSelect)
+            return nullptr;
+        const auto* bs0 = static_cast<const BitSelectSyntax*>(sels[0]->selector);
+        auto [dl, dr] = pdims[0];
+        int64_t count = std::abs(dl - dr) + 1;
+        if (count <= 0 || count > 256) return nullptr;
+        int64_t elem_w = 1;
+        for (size_t d = 1; d < pdims.size(); ++d)
+            elem_w *= (std::abs(pdims[d].first - pdims[d].second) + 1);
+        int64_t lo_idx = std::min(dl, dr);
+        int64_t hi_idx = std::max(dl, dr);
+        UhdmNode* idx_node = lower_expr(bs0->expr, scope, parent, sm);
+        UhdmNode* cur_expr = nullptr;
+        for (int64_t idx = hi_idx; idx >= lo_idx; --idx) {
+            int64_t off = (dl >= dr) ? (idx - dr) : (dr - idx);
+            int64_t lo = off * elem_w;
+            int64_t hi = lo + elem_w - 1;
+            ConstBits elem_bits = wb.slice(static_cast<uint32_t>(hi), static_cast<uint32_t>(lo));
+            UhdmNode* elem_c = make_bits_const(elem_bits);
+            if (cur_expr) {
+                UhdmNode* cond_op = db_.create(UhdmObjectType::Operation);
+                cond_op->set_int("VpiOpType", UhdmVpi::VpiConditionOp);
+                UhdmNode* eq_op = db_.create(UhdmObjectType::Operation);
+                eq_op->parent = cond_op;
+                eq_op->set_int("VpiOpType", UhdmVpi::VpiEqOp);
+                UhdmNode* idx_c = make_uint_const(idx, 32, true);
+                idx_c->parent = eq_op;
+                UhdmNode* idx_dup = (idx == lo_idx) ? idx_node : lower_expr(bs0->expr, scope, eq_op, sm);
+                idx_dup->parent = eq_op;
+                eq_op->add_list_ref("Operands", idx_dup);
+                eq_op->add_list_ref("Operands", idx_c);
+                elem_c->parent = cond_op;
+                cur_expr->parent = cond_op;
+                cond_op->add_list_ref("Operands", eq_op);
+                cond_op->add_list_ref("Operands", elem_c);
+                cond_op->add_list_ref("Operands", cur_expr);
+                cur_expr = cond_op;
+            } else {
+                cur_expr = elem_c;
+            }
+        }
+        if (!cur_expr) return nullptr;
+        cur_expr->parent = parent;
+        set_loc(cur_expr, loc_syn, sm);
+        if (sels.size() == 1) return cur_expr;
+        return lower_selectors_on_decl({}, cur_expr, sels.subspan(1), loc_syn, scope, parent, sm);
+    }
+
+    UhdmNode* lower_const_array_select(const LocalConstArray& carr,
+                                       std::span<const ElementSelectSyntax* const> sels,
+                                       const SyntaxNode* loc_syn, ScopeContext& scope,
+                                       UhdmNode* parent, const text::SourceManager* sm) {
+        size_t nd = carr.dims.size();
+        if (nd == 0 || sels.size() < nd) return nullptr;
+        for (size_t i = 0; i < nd; ++i) {
+            if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect)
+                return nullptr;
+        }
+        std::vector<int64_t> const_indices;
+        const_indices.reserve(nd);
+        bool all_const = true;
+        for (size_t i = 0; i < nd; ++i) {
+            const auto* bs = static_cast<const BitSelectSyntax*>(sels[i]->selector);
+            if (auto iv = eval_const(bs->expr, scope)) {
+                const_indices.push_back(*iv);
+            } else {
+                all_const = false;
+                break;
+            }
+        }
+        if (all_const) {
+            auto fi = carr.linear_index(const_indices);
+            ConstBits val = (fi && *fi < carr.elems.size())
+                ? carr.elems[*fi]
+                : ConstBits::from_u64(0, carr.elem_width, carr.is_signed);
+            size_t consumed = nd;
+            while (consumed < sels.size()) {
+                const auto* sel = sels[consumed] ? sels[consumed]->selector : nullptr;
+                if (!sel) break;
+                if (sel->kind == SyntaxKind::BitSelect) {
+                    const auto* bs = static_cast<const BitSelectSyntax*>(sel);
+                    if (auto iv = eval_const(bs->expr, scope)) {
+                        bool bit = (*iv >= 0 && static_cast<uint32_t>(*iv) < val.width)
+                            ? val.get_bit(static_cast<uint32_t>(*iv))
+                            : false;
+                        val = ConstBits::from_u64(bit ? 1u : 0u, 1, false);
+                        ++consumed;
+                    } else {
+                        break;
+                    }
+                } else if (sel->kind == SyntaxKind::SimpleRangeSelect ||
+                           sel->kind == SyntaxKind::AscendingRangeSelect ||
+                           sel->kind == SyntaxKind::DescendingRangeSelect) {
+                    const auto* rs = static_cast<const RangeSelectSyntax*>(sel);
+                    auto lv = eval_const(rs->left, scope);
+                    auto rv = eval_const(rs->right, scope);
+                    if (lv && rv) {
+                        int64_t hi = 0, lo = 0;
+                        if (sel->kind == SyntaxKind::SimpleRangeSelect) {
+                            hi = std::max(*lv, *rv);
+                            lo = std::min(*lv, *rv);
+                        } else if (sel->kind == SyntaxKind::AscendingRangeSelect) {
+                            hi = *lv + *rv - 1;
+                            lo = *lv;
+                        } else {
+                            hi = *lv;
+                            lo = *lv - *rv + 1;
+                        }
+                        if (hi >= lo && lo >= 0) {
+                            val = val.slice(static_cast<uint32_t>(hi), static_cast<uint32_t>(lo));
+                            ++consumed;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            UhdmNode* c = make_bits_const(val);
+            c->parent = parent;
+            set_loc(c, loc_syn, sm);
+            if (consumed == sels.size()) return c;
+            return lower_selectors_on_decl({}, c, sels.subspan(consumed), loc_syn, scope, parent, sm);
+        }
+        if (!carr.elems.empty() && carr.elems.size() <= 1024) {
+            std::vector<UhdmNode*> idx_exprs;
+            idx_exprs.reserve(nd);
+            for (size_t i = 0; i < nd; ++i) {
+                const auto* bs = static_cast<const BitSelectSyntax*>(sels[i]->selector);
+                idx_exprs.push_back(lower_expr(bs->expr, scope, parent, sm));
+            }
+            UhdmNode* cur_node = make_bits_const(carr.elems.back());
+            cur_node->parent = parent;
+            for (size_t flat = carr.elems.size() - 1; flat > 0; --flat) {
+                size_t fi = flat - 1;
+                size_t rem = fi;
+                UhdmNode* cond_node = nullptr;
+                for (size_t d = 0; d < nd; ++d) {
+                    size_t stride = static_cast<size_t>(std::max<int64_t>(1, carr.dims[d].stride));
+                    size_t off = rem / stride;
+                    rem %= stride;
+                    int64_t d_left = carr.dims[d].left;
+                    int64_t d_right = carr.dims[d].right;
+                    int64_t raw_idx = (d_left <= d_right)
+                        ? (d_left + static_cast<int64_t>(off))
+                        : (d_left - static_cast<int64_t>(off));
+                    UhdmNode* eq_op = db_.create(UhdmObjectType::Operation);
+                    eq_op->set_int("VpiOpType", UhdmVpi::VpiEqOp);
+                    UhdmNode* idx_c = make_uint_const(raw_idx, 32, true);
+                    idx_c->parent = eq_op;
+                    eq_op->add_list_ref("Operands", idx_exprs[d]);
+                    eq_op->add_list_ref("Operands", idx_c);
+                    if (!cond_node) {
+                        cond_node = eq_op;
+                    } else {
+                        UhdmNode* and_op = db_.create(UhdmObjectType::Operation);
+                        and_op->set_int("VpiOpType", UhdmVpi::VpiLogAndOp);
+                        cond_node->parent = and_op;
+                        eq_op->parent = and_op;
+                        and_op->add_list_ref("Operands", cond_node);
+                        and_op->add_list_ref("Operands", eq_op);
+                        cond_node = and_op;
+                    }
+                }
+                UhdmNode* elem_c = make_bits_const(carr.elems[fi]);
+                UhdmNode* mux = db_.create(UhdmObjectType::Operation);
+                mux->parent = parent;
+                mux->set_int("VpiOpType", UhdmVpi::VpiConditionOp);
+                cond_node->parent = mux;
+                elem_c->parent = mux;
+                cur_node->parent = mux;
+                mux->add_list_ref("Operands", cond_node);
+                mux->add_list_ref("Operands", elem_c);
+                mux->add_list_ref("Operands", cur_node);
+                cur_node = mux;
+            }
+            set_loc(cur_node, loc_syn, sm);
+            if (sels.size() == nd) return cur_node;
+            return lower_selectors_on_decl({}, cur_node, sels.subspan(nd), loc_syn, scope, parent, sm);
+        }
+        return nullptr;
+    }
+
+    UhdmNode* try_lower_scoped_packed_param_mux(const ExpressionSyntax* base,
+                                                std::span<const ElementSelectSyntax* const> sels,
+                                                const SyntaxNode* loc_syn, ScopeContext& scope,
+                                                UhdmNode* parent, const text::SourceManager* sm) {
+        if (!base || base->kind != SyntaxKind::ScopedName) return nullptr;
+        const auto* sn = static_cast<const ScopedNameSyntax*>(base);
+        if (!sn->left || sn->left->kind != SyntaxKind::IdentifierName ||
+            !sn->right || sn->right->kind != SyntaxKind::IdentifierName)
+            return nullptr;
+        std::string pn(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
+        std::string snm(static_cast<const IdentifierNameSyntax*>(sn->right)->identifier.value_text());
+        ensure_package_elaborated(pn);
+        if (auto wit = pkg_wide_params_.find(pn); wit != pkg_wide_params_.end()) {
+            if (auto wv = wit->second.find(snm); wv != wit->second.end()) {
+                if (auto pit = pkg_param_packed_dims_.find(pn); pit != pkg_param_packed_dims_.end()) {
+                    if (auto pd = pit->second.find(snm); pd != pit->second.end()) {
+                        auto dims_copy = pd->second;
+                        if (UhdmNode* mux = build_packed_param_mux(wv->second, dims_copy, sels, loc_syn, scope, parent, sm))
+                            return mux;
+                    }
+                }
+            }
+        }
+        if (auto cit = pkg_const_arrays_.find(pn); cit != pkg_const_arrays_.end()) {
+            if (auto ca = cit->second.find(snm); ca != cit->second.end()) {
+                auto carr_copy = ca->second;
+                if (UhdmNode* lut = lower_const_array_select(carr_copy, sels, loc_syn, scope, parent, sm))
+                    return lut;
+            }
+        }
+        return nullptr;
+    }
+
     UhdmNode* lower_selectors_on_decl(const std::string& base_name, UhdmNode* base_actual,
                                       std::span<const ElementSelectSyntax* const> sels,
                                       const SyntaxNode* loc_syn, ScopeContext& scope,
                                       UhdmNode* parent, const text::SourceManager* sm) {
+        if (!base_name.empty() && !sels.empty()) {
+            // Multi-dimensional packed parameter constant selects (static fold or dynamic mux)
+            if (const auto* pdims = scope.lookup_param_packed_dims(base_name); pdims && pdims->size() >= 2) {
+                auto pdims_copy = *pdims;
+                ConstBits val;
+                if (eval_select_chain_bits(base_name, nullptr, sels, scope, nullptr, 0, val)) {
+                    UhdmNode* c = make_bits_const(val);
+                    c->parent = parent;
+                    set_loc(c, loc_syn, sm);
+                    return c;
+                }
+                if (auto wb = scope.lookup_wide_param(base_name)) {
+                    if (UhdmNode* mux = build_packed_param_mux(*wb, pdims_copy, sels, loc_syn, scope, parent, sm))
+                        return mux;
+                }
+            }
+            // Constant unpacked localparam/parameter array lookups (1D/2D/ND static or dynamic LUTs)
+            if (const LocalConstArray* carr = scope.lookup_const_array(base_name)) {
+                LocalConstArray carr_copy = *carr;
+                if (UhdmNode* lut = lower_const_array_select(carr_copy, sels, loc_syn, scope, parent, sm))
+                    return lut;
+            }
+        }
+        if (!base_actual && !base_name.empty()) {
+            base_actual = make_ref_obj(base_name, nullptr, parent);
+        }
         size_t idx = 0;
         UhdmNode* res = base_actual;
         if (!base_name.empty()) {
@@ -6037,17 +8005,18 @@ private:
                     }
                 }
             }
-            // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16])
+            // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16]; logic [0:3][7:0] a; a[0] -> a[31:24])
             if (idx == 0 && !sels.empty() && sels[0] && sels[0]->selector &&
                 sels[0]->selector->kind == SyntaxKind::BitSelect) {
                 if (const TypeInfo* dt = scope.lookup_decl_type(base_name); dt && dt->packed_dims.size() >= 2) {
                     int64_t elem_w = 1;
                     for (size_t d = 1; d < dt->packed_dims.size(); ++d)
                         elem_w *= (std::abs(dt->packed_dims[d].first - dt->packed_dims[d].second) + 1);
-                    int64_t low0 = std::min(dt->packed_dims[0].first, dt->packed_dims[0].second);
+                    auto [l0, r0] = dt->packed_dims[0];
                     const auto* bs0 = static_cast<const BitSelectSyntax*>(sels[0]->selector);
                     if (auto iv = eval_const(bs0->expr, scope)) {
-                        int64_t lo = (*iv - low0) * elem_w;
+                        int64_t idx_from_lsb = (l0 >= r0) ? (*iv - r0) : (r0 - *iv);
+                        int64_t lo = idx_from_lsb * elem_w;
                         int64_t hi = lo + elem_w - 1;
                         UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
                         ps->parent = parent;
@@ -6071,26 +8040,39 @@ private:
                         ips->set_ref("Actual_group", base_actual);
                         ips->set_int("VpiIndexedPartSelectType", UhdmVpi::VpiPosIndexed);
                         UhdmNode* idx_expr = lower_expr(bs0->expr, scope, ips, sm);
-                        if (low0 != 0) {
+                        if (l0 < r0) {
+                            UhdmNode* sub = db_.create(UhdmObjectType::Operation);
+                            sub->parent = ips;
+                            sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                            idx_expr->parent = sub;
+                            UhdmNode* r0c = make_uint_const(r0);
+                            r0c->parent = sub;
+                            sub->add_list_ref("Operands", r0c);
+                            sub->add_list_ref("Operands", idx_expr);
+                            idx_expr = sub;
+                        } else if (r0 != 0) {
                             UhdmNode* sub = db_.create(UhdmObjectType::Operation);
                             sub->parent = ips;
                             sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
                             idx_expr->parent = sub;
                             sub->add_list_ref("Operands", idx_expr);
-                            UhdmNode* lc = make_uint_const(low0);
-                            lc->parent = sub;
-                            sub->add_list_ref("Operands", lc);
+                            UhdmNode* r0c = make_uint_const(r0);
+                            r0c->parent = sub;
+                            sub->add_list_ref("Operands", r0c);
                             idx_expr = sub;
                         }
-                        UhdmNode* mul = db_.create(UhdmObjectType::Operation);
-                        mul->parent = ips;
-                        mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
-                        idx_expr->parent = mul;
-                        mul->add_list_ref("Operands", idx_expr);
-                        UhdmNode* ew = make_uint_const(elem_w);
-                        ew->parent = mul;
-                        mul->add_list_ref("Operands", ew);
-                        ips->set_ref("Base_expr", mul);
+                        if (elem_w != 1) {
+                            UhdmNode* mul = db_.create(UhdmObjectType::Operation);
+                            mul->parent = ips;
+                            mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
+                            idx_expr->parent = mul;
+                            mul->add_list_ref("Operands", idx_expr);
+                            UhdmNode* ew = make_uint_const(elem_w);
+                            ew->parent = mul;
+                            mul->add_list_ref("Operands", ew);
+                            idx_expr = mul;
+                        }
+                        ips->set_ref("Base_expr", idx_expr);
                         UhdmNode* wc = make_uint_const(elem_w);
                         wc->parent = ips;
                         ips->set_ref("Width_expr", wc);
@@ -6109,16 +8091,41 @@ private:
     UhdmNode* lower_ident_select_name(const IdentifierSelectNameSyntax* isn, ScopeContext& scope,
                                       UhdmNode* parent, const text::SourceManager* sm) {
         std::string base_name(isn->identifier.value_text());
-        UhdmNode* cur = scope.lookup_decl(base_name);
-        if (!cur) cur = make_ref_obj(base_name, nullptr, parent);
         std::vector<const ElementSelectSyntax*> sels;
         for (const auto* sel : isn->selectors) sels.push_back(sel);
+        if (auto pop = lookup_let_arg_pop(base_name)) {
+            ++let_depth_;
+            UhdmNode* base = lower_expr(static_cast<const ExpressionSyntax*>(pop->first), scope, parent, sm);
+            --let_depth_;
+            restore_let_arg_frames(std::move(pop->second));
+            std::string bname;
+            UhdmNode* bactual = base;
+            if (base && base->object_type() == UhdmObjectType::RefObj) {
+                bname = base->get_field_string("VpiName");
+                if (UhdmNode* ag = base->get_field_ref("Actual_group")) bactual = ag;
+            }
+            return lower_selectors_on_decl(bname, bactual, sels, isn, scope, parent, sm);
+        }
+        UhdmNode* cur = scope.lookup_decl(base_name);
         return lower_selectors_on_decl(base_name, cur, sels, isn, scope, parent, sm);
     }
 
     UhdmNode* lower_dot_scoped_name(const ScopedNameSyntax* sc, ScopeContext& scope,
                                     UhdmNode* parent, const text::SourceManager* sm) {
         std::vector<std::string> parts;
+        if (collect_dotted_parts(sc, parts) && parts.size() >= 2) {
+            std::string dotted = join_dotted(parts);
+            if (auto wb = scope.lookup_wide_param(dotted)) {
+                UhdmNode* c = (wb->width != 32 || !wb->is_signed)
+                    ? make_bits_const(*wb)
+                    : make_uint_const(wb->to_i64(), 32, true);
+                if (wb->width == 32 && wb->is_signed) c->set_ref("Typespec", get_signed_const_ts());
+                c->parent = parent;
+                set_loc(c, sc, sm);
+                return c;
+            }
+            return build_hier_path(parts, sc, scope, parent, sm);
+        }
         const NameSyntax* cur = sc;
         while (cur && cur->kind == SyntaxKind::ScopedName) {
             const auto* s = static_cast<const ScopedNameSyntax*>(cur);
@@ -6169,6 +8176,16 @@ private:
     }
 
     UhdmNode* lower_vector_literal(const IntegerVectorExpressionSyntax* vec, UhdmNode* parent, const text::SourceManager* sm) {
+        std::string_view base = vec->base.raw_text;
+        char fmt = 'd';
+        bool is_signed = false;
+        for (char ch : base) {
+            char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (lc == 's') is_signed = true;
+            if (lc == 'b' || lc == 'o' || lc == 'd' || lc == 'h') fmt = lc;
+        }
+        UhdmNode* signed_ts = is_signed ? get_signed_const_ts() : nullptr;
+
         UhdmNode* c = db_.create(UhdmObjectType::Constant);
         c->parent = parent;
         set_loc(c, vec, sm);
@@ -6178,13 +8195,6 @@ private:
             if (auto sv = parse_int_text(vec->size.raw_text)) width = *sv;
         }
         c->set_int("VpiSize", width);
-
-        std::string_view base = vec->base.raw_text;
-        char fmt = 'd';
-        for (char ch : base) {
-            char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            if (lc == 'b' || lc == 'o' || lc == 'd' || lc == 'h') fmt = lc;
-        }
 
         std::string clean_digits;
         for (char ch : vec->value.raw_text) {
@@ -6200,11 +8210,15 @@ private:
         } else if (fmt == 'o') {
             c->set_int("VpiConstType", UhdmVpi::VpiOctConst);
             c->set_string("VpiValue", "OCT:" + clean_digits);
+        } else if (is_signed) {
+            c->set_int("VpiConstType", UhdmVpi::VpiIntConst);
+            c->set_string("VpiValue", "INT:" + clean_digits);
         } else {
             c->set_int("VpiConstType", UhdmVpi::VpiDecConst);
             c->set_string("VpiValue", "DEC:" + clean_digits);
         }
         c->set_string("VpiDecompile", std::string(vec->size.raw_text) + std::string(vec->base.raw_text) + std::string(vec->value.raw_text));
+        if (signed_ts) c->set_ref("Typespec", signed_ts);
         return c;
     }
 
@@ -6221,26 +8235,83 @@ private:
         std::string base_name;
         UhdmNode* base_actual = nullptr;
         if (cur && cur->kind == SyntaxKind::IdentifierName) {
-            base_name = std::string(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
-            base_actual = scope.lookup_decl(base_name);
+            std::string nm(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
+            if (auto pop = lookup_let_arg_pop(nm)) {
+                ++let_depth_;
+                UhdmNode* base = lower_expr(static_cast<const ExpressionSyntax*>(pop->first), scope, parent, sm);
+                --let_depth_;
+                restore_let_arg_frames(std::move(pop->second));
+                if (base && base->object_type() == UhdmObjectType::RefObj) {
+                    base_name = base->get_field_string("VpiName");
+                    base_actual = base->get_field_ref("Actual_group");
+                    if (!base_actual) base_actual = base;
+                } else {
+                    base_actual = base;
+                }
+            } else {
+                base_name = std::move(nm);
+                base_actual = scope.lookup_decl(base_name);
+                if (!base_actual && !scope.lookup_const_array(base_name) &&
+                    !scope.lookup_param_packed_dims(base_name)) {
+                    base_actual = lower_expr(cur, scope, parent, sm);
+                }
+            }
+        } else if (cur && cur->kind == SyntaxKind::ScopedName) {
+            ConstBits val;
+            if (eval_select_chain_bits("", cur, sels, scope, nullptr, 0, val)) {
+                UhdmNode* c = make_bits_const(val);
+                c->parent = parent;
+                set_loc(c, ese, sm);
+                return c;
+            }
+            if (UhdmNode* mux = try_lower_scoped_packed_param_mux(cur, sels, ese, scope, parent, sm))
+                return mux;
+            base_actual = lower_expr(cur, scope, parent, sm);
+        } else {
+            base_actual = lower_expr(cur, scope, parent, sm);
         }
-        if (!base_actual) base_actual = lower_expr(cur, scope, parent, sm);
         return lower_selectors_on_decl(base_name, base_actual, sels, ese, scope, parent, sm);
     }
 
     UhdmNode* lower_member_access(const MemberAccessExpressionSyntax* mae, ScopeContext& scope,
                                   UhdmNode* parent, const text::SourceManager* sm) {
         std::vector<std::string> parts;
-        const ExpressionSyntax* cur = mae;
-        while (cur && cur->kind == SyntaxKind::MemberAccessExpression) {
-            const auto* m = static_cast<const MemberAccessExpressionSyntax*>(cur);
-            parts.emplace_back(m->name.value_text());
-            cur = m->left;
+        if (collect_dotted_parts(mae, parts) && parts.size() >= 2) {
+            std::string dotted = join_dotted(parts);
+            if (auto wb = scope.lookup_wide_param(dotted)) {
+                UhdmNode* c = (wb->width != 32 || !wb->is_signed)
+                    ? make_bits_const(*wb)
+                    : make_uint_const(wb->to_i64(), 32, true);
+                if (wb->width == 32 && wb->is_signed) c->set_ref("Typespec", get_signed_const_ts());
+                c->parent = parent;
+                set_loc(c, mae, sm);
+                return c;
+            }
+            return build_hier_path(parts, mae, scope, parent, sm);
         }
-        if (cur && cur->kind == SyntaxKind::IdentifierName)
-            parts.emplace_back(static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text());
-        std::reverse(parts.begin(), parts.end());
-        return build_hier_path(parts, mae, scope, parent, sm);
+        std::string field_name(mae->name.value_text());
+        if (UhdmNode* ts = resolve_expr_struct_typespec(mae->left, scope)) {
+            if (auto rng = find_struct_member_range(ts, field_name)) {
+                auto [hi, lo, mts] = *rng;
+                (void)mts;
+                UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
+                ps->parent = parent;
+                set_loc(ps, mae, sm);
+                UhdmNode* base_node = lower_expr(mae->left, scope, ps, sm);
+                UhdmNode* lr = make_uint_const(static_cast<int64_t>(hi), 32, true);
+                UhdmNode* rr = make_uint_const(static_cast<int64_t>(lo), 32, true);
+                lr->parent = ps;
+                rr->parent = ps;
+                ps->set_ref("Actual_group", base_node);
+                ps->set_ref("Left_range", lr);
+                ps->set_ref("Right_range", rr);
+                ps->set_int("VpiSize", static_cast<int64_t>(hi - lo + 1));
+                return ps;
+            }
+        }
+        UhdmNode* r = make_ref_obj(field_name, nullptr, parent);
+        set_loc(r, mae, sm);
+        return r;
     }
 
     static int64_t unary_vpi_op(SyntaxKind k) {
@@ -6273,6 +8344,8 @@ private:
             case SyntaxKind::BinaryXnorExpression:          return UhdmVpi::VpiBitXNorOp;
             case SyntaxKind::LogicalAndExpression:          return UhdmVpi::VpiLogAndOp;
             case SyntaxKind::LogicalOrExpression:           return UhdmVpi::VpiLogOrOp;
+            case SyntaxKind::LogicalImplicationExpression:  return UhdmVpi::VpiImplyOp;
+            case SyntaxKind::LogicalEquivalenceExpression:  return UhdmVpi::VpiIffOp;
             case SyntaxKind::EqualityExpression:            return UhdmVpi::VpiEqOp;
             case SyntaxKind::InequalityExpression:          return UhdmVpi::VpiNeqOp;
             case SyntaxKind::CaseEqualityExpression:        return UhdmVpi::VpiCaseEqOp;
@@ -6302,11 +8375,37 @@ private:
     std::span<const SyntaxTree* const> trees_;
     ElaborationOptions options_;
     UhdmDatabase db_;
+    UhdmNode* design_ = nullptr;
+    UhdmNode* current_module_ = nullptr;
+    UhdmNode* signed_const_ts_ = nullptr;
+    UhdmNode* unsigned_const_ts_ = nullptr;
     std::vector<std::string> errors_;
     std::vector<std::string> module_order_;
     std::unordered_map<std::string, ModuleDef> modules_;
+    std::unordered_map<std::string, ModuleDef> interfaces_;
+    std::unordered_set<std::string> known_non_modules_;
     std::unordered_map<std::string, PackageDef> packages_;
+    std::unordered_set<std::string> pkg_elaborated_;
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> pkg_params_;
+    std::unordered_map<std::string, std::unordered_map<std::string, ConstBits>> pkg_wide_params_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> pkg_string_params_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>>> pkg_param_packed_dims_;
+    std::unordered_map<std::string, std::unordered_map<std::string, LocalConstArray>> pkg_const_arrays_;
+    std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>> pkg_typedefs_;
+    std::unordered_map<std::string, std::unordered_map<std::string, EnumConstInfo>> pkg_enums_;
+    std::unordered_map<std::string, std::unordered_map<std::string, const FunctionDeclarationSyntax*>> pkg_func_decls_;
+    std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_functions_;
+    std::unordered_map<std::string, std::unordered_map<std::string, const PropertyDeclarationSyntax*>> pkg_prop_decls_;
+    std::unordered_map<std::string, std::unordered_map<std::string, const SequenceDeclarationSyntax*>> pkg_seq_decls_;
+    std::unordered_map<std::string, std::unordered_map<std::string, const LetDeclarationSyntax*>> pkg_let_decls_;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, const PropertyDeclarationSyntax*>> mod_prop_decls_;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, const SequenceDeclarationSyntax*>> mod_seq_decls_;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, const LetDeclarationSyntax*>> mod_let_decls_;
+    std::unordered_map<std::string, const LetDeclarationSyntax*> top_let_decls_;
+    std::vector<std::unordered_map<std::string, const SyntaxNode*>> let_arg_frames_;
+    size_t let_depth_ = 0;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, std::pair<std::string, std::vector<std::pair<std::string, UhdmNode*>>>>> iface_ports_;
+    std::unordered_map<UhdmNode*, std::vector<LogicalPort>> logical_ports_;
     std::vector<PendingNetInit> pending_net_inits_;
     std::vector<BindEntry> bind_entries_;
     std::unordered_map<UhdmNode*, std::pair<const ExpressionSyntax*, const text::SourceManager*>> port_defaults_;

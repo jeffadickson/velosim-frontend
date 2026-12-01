@@ -389,6 +389,7 @@ public static class UhdmVpi
     public const int VpiCaseExact = 1;
     public const int VpiCaseX = 2;
     public const int VpiCaseZ = 3;
+    public const int VpiCaseInside = 4;
     public const int VpiJoin = 0;
     public const int VpiJoinAny = 2;
     public const int VpiJoinNone = 1;

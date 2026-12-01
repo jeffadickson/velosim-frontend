@@ -1826,6 +1826,81 @@ impl<'a> Preprocessor<'a> {
                         pasted.pop();
                     }
                     if let Some(left) = pasted.pop() {
+                        if left.kind == TokenKind::Slash && right.kind == TokenKind::Star {
+                            let mut text = String::from("/*");
+                            while k < substituted.len() {
+                                let cur = &substituted[k];
+                                k += 1;
+                                if cur.kind == TokenKind::Star {
+                                    let mut next = k;
+                                    while next < substituted.len()
+                                        && matches!(
+                                            substituted[next].kind,
+                                            TokenKind::MacroPaste | TokenKind::EmptyMacroArgument
+                                        )
+                                    {
+                                        next += 1;
+                                    }
+                                    if next < substituted.len()
+                                        && substituted[next].kind == TokenKind::Slash
+                                    {
+                                        text.push_str("*/");
+                                        k = next + 1;
+                                        break;
+                                    }
+                                }
+                                if !matches!(
+                                    cur.kind,
+                                    TokenKind::MacroPaste | TokenKind::EmptyMacroArgument
+                                ) {
+                                    for tr in cur.trivia() {
+                                        text.push_str(tr.raw_text());
+                                    }
+                                    text.push_str(&cur.raw_text);
+                                }
+                            }
+                            let mut triv = left.trivia().to_vec();
+                            triv.push(Trivia::new_text(TriviaKind::BlockComment, text));
+                            pasted.push(Token::new(
+                                TokenKind::EmptyMacroArgument,
+                                "",
+                                left.location,
+                                triv,
+                            ));
+                            continue;
+                        }
+                        if left.kind == TokenKind::Slash && right.kind == TokenKind::Slash {
+                            let mut text = String::from("//");
+                            while k < substituted.len() {
+                                if substituted[k]
+                                    .trivia()
+                                    .iter()
+                                    .any(|t| t.kind == TriviaKind::EndOfLine)
+                                {
+                                    break;
+                                }
+                                let cur = &substituted[k];
+                                k += 1;
+                                if !matches!(
+                                    cur.kind,
+                                    TokenKind::MacroPaste | TokenKind::EmptyMacroArgument
+                                ) {
+                                    for tr in cur.trivia() {
+                                        text.push_str(tr.raw_text());
+                                    }
+                                    text.push_str(&cur.raw_text);
+                                }
+                            }
+                            let mut triv = left.trivia().to_vec();
+                            triv.push(Trivia::new_text(TriviaKind::LineComment, text));
+                            pasted.push(Token::new(
+                                TokenKind::EmptyMacroArgument,
+                                "",
+                                left.location,
+                                triv,
+                            ));
+                            continue;
+                        }
                         let mut joined = Vec::new();
                         if Lexer::concatenate_tokens(
                             &self.options.lexer_options,

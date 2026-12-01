@@ -335,9 +335,14 @@ public sealed class UhdmDatabase
 {
     private const string BadSymbol = "@@BAD_SYMBOL@@";
     private readonly Dictionary<uint, List<UhdmNode>> factories = [];
+    private readonly List<string> elaborationErrors = [];
     private ulong nextObjectId;
 
     public uint Version { get; private set; } = UhdmVpi.FormatVersion;
+
+    public IReadOnlyList<string> Errors => elaborationErrors;
+
+    public void AddElaborationError(string message) => elaborationErrors.Add(message);
 
     public IReadOnlyList<UhdmNode> Designs =>
         factories.TryGetValue((uint)UhdmObjectType.Design, out var list) ? list : [];

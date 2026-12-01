@@ -111,6 +111,9 @@ public:
     /// Emits a human-readable hierarchical summary of the elaborated UHDM design(s).
     std::string dump_summary() const;
 
+    void add_elaboration_error(std::string msg) { elaboration_errors_.push_back(std::move(msg)); }
+    const std::vector<std::string>& elaboration_errors() const noexcept { return elaboration_errors_; }
+
 private:
     static void populate_chain(UhdmDatabase& db, const std::vector<std::string>& symbols,
                                UhdmNode* node, const CapnpStruct& top_struct);
@@ -122,6 +125,7 @@ private:
     uint64_t next_object_id_ = 0;
     std::deque<UhdmNode> owned_nodes_;
     std::unordered_map<uint32_t, std::vector<UhdmNode*>> factories_;
+    std::vector<std::string> elaboration_errors_;
 };
 
 } // namespace slang::uhdm

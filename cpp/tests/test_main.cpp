@@ -2657,6 +2657,350 @@ endmodule
         assert_true(has_initstate, "expected bare $initstate SysFuncCall");
     });
 
+    run_test("uhdm_veloformal_dual_frontend_parity_regressions", [] {
+        const char* sv = R"(
+package parity_pkg;
+    typedef enum logic [6:0] {
+        OP_LOAD = 7'h03,
+        OP_ADD  = 7'h33
+    } op_e;
+
+    typedef struct packed {
+        logic [3:0] tag;
+        logic [7:0] val;
+    } entry_t;
+
+    localparam logic [1:0][7:0] PKG_PACK2D = {8'hDE, 8'hAD};
+
+    function automatic logic [7:0] add_one(input logic [7:0] x);
+        return x + 8'd1;
+    endfunction
+
+    property p_imp(a, b);
+        a |-> b;
+    endproperty
+endpackage
+
+interface bus_if;
+    logic       req;
+    logic       ack;
+    logic [7:0] data;
+
+    modport dev (
+        input  req, data,
+        output ack
+    );
+endinterface
+
+module bus_dev (
+    input  logic clk,
+    bus_if.dev   bus
+);
+    assign bus.ack = bus.req;
+endmodule
+
+module parity_top #(
+    parameter logic [7:0] FillOnes = '1
+) (
+    input  logic       clk,
+    input  logic       a,
+    input  logic       b,
+    input  logic [1:0] idx,
+    input  logic [7:0] din,
+    input  parity_pkg::entry_t [1:0] entries,
+    output logic [7:0] y_lut,
+    output logic [7:0] y_mat,
+    output logic [7:0] y_fn,
+    output logic [7:0] y_fill,
+    output logic [7:0] y_pack,
+    output logic [7:0] y_pkg_pack,
+    output logic [14:0] y_concat,
+    output logic       y_imp,
+    output logic       y_iff,
+    output logic       y_let,
+    output logic       y_ack,
+    output logic [3:0] y_cfg_tag,
+    output logic [3:0] y_arr_tag,
+    output logic [15:0] y_str_bits
+);
+    import parity_pkg::*;
+
+    localparam logic [7:0] LUT [0:3] = '{8'h11, 8'h22, 8'h33, 8'h44};
+    localparam logic [7:0] MAT [0:1][0:1] = '{'{8'h01, 8'h02}, '{8'h03, 8'h04}};
+    localparam logic [1:0][7:0] PACKED2D = {8'hAA, 8'h55};
+    localparam logic [6:0] LOCAL_OP = 7'h17;
+    localparam entry_t CFG = '{tag: 4'hA, val: 8'h5C};
+
+    assign y_lut      = LUT[idx];
+    assign y_mat      = MAT[1][0];
+    assign y_fn       = add_one(din);
+    assign y_fill     = FillOnes;
+    assign y_pack     = PACKED2D[1];
+    assign y_pkg_pack = parity_pkg::PKG_PACK2D[idx[0]][7:0];
+    assign y_concat   = {1'b1, OP_ADD, LOCAL_OP};
+    assign y_imp      = a -> b;
+    assign y_iff      = a <-> b;
+    assign y_cfg_tag  = CFG.tag;
+    assign y_arr_tag  = entries[idx[0]].tag;
+    assign y_str_bits = 16'("AB");
+
+    let nz = (din != 8'd0);
+    let eq_val(x, v) = (x == v);
+    assign y_let = nz && eq_val(din, 8'h42);
+
+    if (1) begin : g_blk
+        typedef logic [3:0] nib_t;
+        let g_ok(v) = (v != 4'd0);
+        nib_t g_sig;
+        assign g_sig = CFG.tag;
+        assert property (@(posedge clk) parity_pkg::p_imp(g_ok(g_sig), b));
+    end
+
+    bus_if u_bus();
+    assign u_bus.req  = a;
+    assign u_bus.data = din;
+    assign y_ack      = u_bus.ack;
+    bus_dev u_dev (
+        .clk (clk),
+        .bus (u_bus.dev)
+    );
+endmodule
+)";
+        auto tree = SyntaxTree::from_text(sv, "parity_top.sv");
+        assert_true(tree.diagnostics().empty(), "expected clean parse for parity_top");
+        ElaborationOptions opts;
+        opts.top_module = "parity_top";
+        auto res = UhdmElaborator::elaborate(tree, opts);
+        assert_true(res.ok() && res.database.elaboration_errors().empty(), "expected clean elaboration for parity_top");
+
+        auto verify_db = [](const UhdmDatabase& db) {
+            assert_eq(db.designs().size(), size_t{1});
+            auto* design = db.designs()[0];
+            auto pkgs = design->get_field_list("AllPackages");
+            assert_eq(pkgs.size(), size_t{1});
+            bool found_add_one = false;
+            for (auto* f : pkgs[0]->get_field_list("Task_funcs")) {
+                if (f->get_field_string("VpiName") == "add_one") found_add_one = true;
+            }
+            assert_true(found_add_one, "expected package function add_one in Design::AllPackages");
+
+            auto* top = design->get_field_list("TopModules")[0];
+            std::unordered_map<std::string, std::pair<int64_t, std::string>> param_sizes;
+            for (auto* pn : top->get_field_list("Parameters")) {
+                std::string name = pn->get_field_string("VpiName");
+                auto* expr = pn->get_field_ref("Expr");
+                param_sizes[name] = {pn->get_field_int("VpiSize"), expr ? expr->get_field_string("VpiValue") : ""};
+            }
+            assert_eq(param_sizes["FillOnes"].first, int64_t{8});
+            assert_eq_str(param_sizes["FillOnes"].second, "HEX:ff");
+            assert_eq(param_sizes["LOCAL_OP"].first, int64_t{7});
+            assert_eq_str(param_sizes["LOCAL_OP"].second, "HEX:17");
+
+            std::unordered_map<std::string, UhdmNode*> cont_rhs;
+            for (auto* ca : top->get_field_list("Cont_assigns")) {
+                auto* lhs = ca->get_field_ref("Lhs");
+                auto* rhs = ca->get_field_ref("Rhs");
+                if (lhs && rhs) cont_rhs[lhs->get_field_string("VpiName")] = rhs;
+            }
+            assert_eq_str(cont_rhs["y_mat"]->get_field_string("VpiValue"), "HEX:3");
+            assert_eq_str(cont_rhs["y_pack"]->get_field_string("VpiValue"), "HEX:aa");
+            assert_eq_str(cont_rhs["y_cfg_tag"]->get_field_string("VpiValue"), "HEX:a");
+            assert_eq_str(cont_rhs["y_str_bits"]->get_field_string("VpiValue"), "HEX:4142");
+            assert_eq(cont_rhs["y_imp"]->get_field_int("VpiOpType"), int64_t{UhdmVpi::VpiImplyOp});
+            assert_eq(cont_rhs["y_iff"]->get_field_int("VpiOpType"), int64_t{UhdmVpi::VpiIffOp});
+            assert_eq(cont_rhs["y_lut"]->get_field_int("VpiOpType"), int64_t{UhdmVpi::VpiConditionOp});
+            assert_eq(cont_rhs["y_let"]->get_field_int("VpiOpType"), int64_t{UhdmVpi::VpiLogAndOp});
+            // y_pkg_pack slices a dynamic mux over PKG_PACK2D
+            assert_true(cont_rhs["y_pkg_pack"] != nullptr, "expected y_pkg_pack rhs");
+            // y_arr_tag should be a PartSelect [11:8] on entries[idx[0]]
+            assert_true(cont_rhs["y_arr_tag"]->object_type() == UhdmObjectType::PartSelect,
+                        "expected PartSelect for indexed struct-array member");
+            assert_eq(cont_rhs["y_arr_tag"]->get_field_int("VpiSize"), int64_t{4});
+
+            // y_concat operand 1 (OP_ADD) and operand 2 (LOCAL_OP) must have VpiSize == 7
+            auto concat_ops = cont_rhs["y_concat"]->get_field_list("Operands");
+            assert_eq(concat_ops.size(), size_t{3});
+            assert_eq(concat_ops[1]->get_field_int("VpiSize"), int64_t{7});
+            assert_eq(concat_ops[2]->get_field_int("VpiSize"), int64_t{7});
+
+            // Interface instance u_bus and modport-expanded u_dev child module
+            UhdmNode* u_dev = nullptr;
+            bool saw_u_bus = false;
+            for (auto* child : top->get_field_list("Modules")) {
+                auto cname = child->get_field_string("VpiName");
+                if (cname == "u_bus") saw_u_bus = true;
+                if (cname == "u_dev") u_dev = child;
+            }
+            assert_true(saw_u_bus, "expected u_bus interface child");
+            assert_true(u_dev != nullptr, "expected u_dev child");
+            bool saw_req = false;
+            bool saw_ack = false;
+            for (auto* p : u_dev->get_field_list("Ports")) {
+                auto pname = p->get_field_string("VpiName");
+                auto dir = p->get_field_int("VpiDirection");
+                auto* hc = p->get_field_ref("High_conn");
+                auto hfull = hc ? hc->get_field_string("VpiFullName") : std::string{};
+                if (pname == "bus.req" && dir == UhdmVpi::VpiInput && hfull == "u_bus.req") saw_req = true;
+                if (pname == "bus.ack" && dir == UhdmVpi::VpiOutput && hfull == "u_bus.ack") saw_ack = true;
+            }
+            assert_true(saw_req, "expected bus.req input wired to u_bus.req");
+            assert_true(saw_ack, "expected bus.ack output wired to u_bus.ack");
+
+            // Package parameterized property p_imp expanded into Assert with VpiOverlapImplyOp
+            bool saw_overlap_imply = false;
+            for (auto* op : db.get_factory(UhdmObjectType::Operation)) {
+                if (op->get_field_int("VpiOpType") == UhdmVpi::VpiOverlapImplyOp) saw_overlap_imply = true;
+            }
+            assert_true(saw_overlap_imply, "expected package property p_imp expanded with VpiOverlapImplyOp");
+        };
+
+        verify_db(res.database);
+        auto bytes = res.database.to_packed_bytes();
+        auto reloaded = UhdmDatabase::load(bytes);
+        verify_db(reloaded);
+
+        // Unknown module diagnostic reporting
+        auto bad_tree = SyntaxTree::from_text("module bad_top; missing_sub u0(); endmodule", "bad.sv");
+        auto bad_res = UhdmElaborator::elaborate(bad_tree);
+        assert_true(!bad_res.ok(), "expected elaboration error on unknown module");
+        bool saw_missing = false;
+        for (const auto& e : bad_res.database.elaboration_errors()) {
+            if (e.find("missing_sub") != std::string::npos) saw_missing = true;
+        }
+        assert_true(saw_missing, "expected unknown module error mentioning missing_sub");
+    });
+
+    run_test("uhdm_static_audit_fixes_regressions", [] {
+        const char* sv = R"(
+module audit_fixes (
+    input  logic [7:0]        a,
+    input  logic signed [7:0] sa,
+    input  logic [0:3][7:0]   asc_p,
+    output logic [15:0]       w_cast,
+    output logic signed [7:0] s_cast,
+    output logic [7:0]        u_cast,
+    output logic [7:0]        asc_elem0,
+    output logic [7:0]        case_out,
+    output logic [63:0]       ashr0_out,
+    output logic [7:0]        mixed_out,
+    output logic signed [7:0] slit_out
+);
+    // 1. ConstBits::ashr on 64-bit negative value with shift == 0 (was shift-by-64 UB / -1 corruption)
+    localparam logic signed [63:0] NEG64 = 64'sh8000_0000_0000_0005;
+    localparam logic signed [63:0] ASHR0 = NEG64 >>> 0;
+    assign ashr0_out = ASHR0;
+
+    // 2. IEEE 1800 §11.8.2 mixed signed/unsigned widening (4'sb1111 + 8'd0 == 8'h0F, NOT 8'hFF)
+    localparam logic [7:0] MIXED = 4'sb1111 + 8'd0;
+    assign mixed_out = MIXED;
+
+    // 3. Signed vector literal carries signed Typespec
+    assign slit_out = 8'sd5;
+
+    // 4. Non-constant CastExpression and SignedCastExpression emit VpiCastOp
+    assign w_cast = 16'(a);
+    assign s_cast = signed'(a);
+    assign u_cast = unsigned'(sa);
+
+    // 5. Ascending multi-dim packed array: asc_p[0] is MSB [31:24], NOT [7:0]
+    assign asc_elem0 = asc_p[0];
+
+    // 6. case (...) inside preserves VpiCaseInside
+    always_comb begin
+        case (a) inside
+            8'b1???_0000: case_out = 8'hAA;
+            default:      case_out = 8'h55;
+        endcase
+    end
+endmodule
+)";
+        auto tree = SyntaxTree::from_text(sv, "audit_fixes.sv");
+        assert_true(tree.diagnostics().empty(), "expected clean parse for audit_fixes");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok() && res.database.elaboration_errors().empty(), "expected clean elaboration for audit_fixes");
+
+        auto verify_db = [](const UhdmDatabase& db) {
+            auto* top = db.designs()[0]->get_field_list("TopModules")[0];
+
+            bool found_ashr0 = false;
+            bool found_mixed = false;
+            bool ashr0_signed_ts = false;
+            for (auto* pa : top->get_field_list("Param_assigns")) {
+                auto* lhs = pa->get_field_ref("Lhs");
+                auto* rhs = pa->get_field_ref("Rhs");
+                if (!lhs || !rhs) continue;
+                auto pname = lhs->get_field_string("VpiName");
+                if (pname == "ASHR0") {
+                    assert_eq_str(rhs->get_field_string("VpiValue"), "HEX:8000000000000005");
+                    if (auto* ts = rhs->get_field_ref("Typespec"); ts && ts->get_field_bool("VpiSigned"))
+                        ashr0_signed_ts = true;
+                    found_ashr0 = true;
+                } else if (pname == "MIXED") {
+                    assert_eq_str(rhs->get_field_string("VpiValue"), "HEX:f");
+                    found_mixed = true;
+                }
+            }
+            assert_true(found_ashr0 && found_mixed, "expected ASHR0 and MIXED param assigns");
+            assert_true(ashr0_signed_ts, "expected signed Typespec on signed Constant ASHR0");
+
+            // Verify signed vector literal 8'sd5 carries signed Typespec
+            bool saw_slit_signed = false;
+            for (auto* ca : top->get_field_list("Cont_assigns")) {
+                auto* lhs = ca->get_field_ref("Lhs");
+                auto* rhs = ca->get_field_ref("Rhs");
+                if (lhs && rhs && lhs->get_field_string("VpiName") == "slit_out") {
+                    if (auto* ts = rhs->get_field_ref("Typespec"); ts && ts->get_field_bool("VpiSigned"))
+                        saw_slit_signed = true;
+                }
+            }
+            assert_true(saw_slit_signed, "expected signed Typespec on 8'sd5 vector literal");
+
+            // Verify VpiCastOp operations for w_cast (size 16), s_cast (signed), u_cast (unsigned)
+            int cast_ops = 0;
+            bool saw_width_cast = false;
+            bool saw_signed_cast = false;
+            bool saw_unsigned_cast = false;
+            for (auto* op : db.get_factory(UhdmObjectType::Operation)) {
+                if (op->get_field_int("VpiOpType") == UhdmVpi::VpiCastOp) {
+                    ++cast_ops;
+                    int64_t sz = op->get_field_int("VpiSize");
+                    if (sz == 16) {
+                        saw_width_cast = true;
+                    } else if (sz == -1) {
+                        if (auto* ts = op->get_field_ref("Typespec")) {
+                            if (ts->get_field_bool("VpiSigned")) saw_signed_cast = true;
+                            else saw_unsigned_cast = true;
+                        }
+                    }
+                }
+            }
+            assert_eq(cast_ops, 3);
+            assert_true(saw_width_cast && saw_signed_cast && saw_unsigned_cast,
+                        "expected width, signed, and unsigned VpiCastOp nodes");
+
+            // Verify asc_p[0] -> PartSelect [31:24]
+            bool saw_asc_slice = false;
+            for (auto* ps : db.get_factory(UhdmObjectType::PartSelect)) {
+                if (ps->get_field_string("VpiName") == "asc_p") {
+                    assert_eq_str(ps->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:31");
+                    assert_eq_str(ps->get_field_ref("Right_range")->get_field_string("VpiValue"), "UINT:24");
+                    saw_asc_slice = true;
+                }
+            }
+            assert_true(saw_asc_slice, "expected asc_p[0] PartSelect [31:24]");
+
+            // Verify case (...) inside has VpiCaseType == VpiCaseInside
+            auto cases = db.get_factory(UhdmObjectType::CaseStmt);
+            assert_eq(cases.size(), size_t{1});
+            assert_eq(cases[0]->get_field_int("VpiCaseType"), int64_t{UhdmVpi::VpiCaseInside});
+        };
+
+        verify_db(res.database);
+        auto bytes = res.database.to_packed_bytes();
+        auto reloaded = UhdmDatabase::load(bytes);
+        verify_db(reloaded);
+    });
+
     run_test("cpp26_contracts_and_std_simd", [] {
         // 1. Verify C++26 compilation, Contracts, std::simd, and C++26 placeholder variables (`_`)
         SLANG_STATIC_ASSERT_MSG(__cplusplus >= 202400L,

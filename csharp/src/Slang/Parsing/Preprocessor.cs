@@ -1201,6 +1201,59 @@ public sealed class Preprocessor
                     {
                         var left = pasted[^1];
                         pasted.RemoveAt(pasted.Count - 1);
+                        if (left.Kind == TokenKind.Slash && right.Kind == TokenKind.Star)
+                        {
+                            var sb = new System.Text.StringBuilder("/*");
+                            while (k < substituted.Count)
+                            {
+                                var cur = substituted[k++];
+                                if (cur.Kind == TokenKind.Star)
+                                {
+                                    int next = k;
+                                    while (next < substituted.Count &&
+                                           substituted[next].Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument)
+                                        next++;
+                                    if (next < substituted.Count && substituted[next].Kind == TokenKind.Slash)
+                                    {
+                                        sb.Append("*/");
+                                        k = next + 1;
+                                        break;
+                                    }
+                                }
+                                if (cur.Kind is not (TokenKind.MacroPaste or TokenKind.EmptyMacroArgument))
+                                {
+                                    foreach (var tr in cur.TriviaList) sb.Append(tr.RawText);
+                                    sb.Append(cur.RawText);
+                                }
+                            }
+                            var commentTrivia = new Trivia[left.TriviaList.Length + 1];
+                            Array.Copy(left.TriviaList, commentTrivia, left.TriviaList.Length);
+                            commentTrivia[^1] = Trivia.FromText(TriviaKind.BlockComment, sb.ToString());
+                            pasted.Add(new Token(TokenKind.EmptyMacroArgument, string.Empty, left.Location, commentTrivia));
+                            continue;
+                        }
+                        if (left.Kind == TokenKind.Slash && right.Kind == TokenKind.Slash)
+                        {
+                            var sb = new System.Text.StringBuilder("//");
+                            while (k < substituted.Count)
+                            {
+                                bool hasEol = false;
+                                foreach (var tr in substituted[k].TriviaList)
+                                    if (tr.Kind == TriviaKind.EndOfLine) { hasEol = true; break; }
+                                if (hasEol) break;
+                                var cur = substituted[k++];
+                                if (cur.Kind is not (TokenKind.MacroPaste or TokenKind.EmptyMacroArgument))
+                                {
+                                    foreach (var tr in cur.TriviaList) sb.Append(tr.RawText);
+                                    sb.Append(cur.RawText);
+                                }
+                            }
+                            var commentTrivia = new Trivia[left.TriviaList.Length + 1];
+                            Array.Copy(left.TriviaList, commentTrivia, left.TriviaList.Length);
+                            commentTrivia[^1] = Trivia.FromText(TriviaKind.LineComment, sb.ToString());
+                            pasted.Add(new Token(TokenKind.EmptyMacroArgument, string.Empty, left.Location, commentTrivia));
+                            continue;
+                        }
                         List<Token> joined = [];
                         if (Lexer.ConcatenateTokens(_options.LexerOptions, kv, left, right, joined))
                             pasted.AddRange(joined);
