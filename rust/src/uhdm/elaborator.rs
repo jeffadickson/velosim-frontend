@@ -476,13 +476,18 @@ impl ConstBits {
     }
 
     #[inline(always)]
-    fn to_extended_u64(self) -> u64 {
+    fn extend_u64(self, sign_extend: bool) -> u64 {
         let mut v = self.lo;
         let w = self.width();
-        if self.is_signed() && w < 64 && ((v >> (w - 1)) & 1) != 0 {
+        if sign_extend && w < 64 && ((v >> (w - 1)) & 1) != 0 {
             v |= !0u64 << w;
         }
         v
+    }
+
+    #[inline(always)]
+    fn to_extended_u64(self) -> u64 {
+        self.extend_u64(self.is_signed())
     }
 
     #[inline(always)]
@@ -492,23 +497,28 @@ impl ConstBits {
 
     #[inline(always)]
     fn resize(self, new_w: u32, new_signed: bool) -> Self {
+        self.resize_with_ext(new_w, self.is_signed(), new_signed)
+    }
+
+    #[inline(always)]
+    fn resize_with_ext(self, new_w: u32, sign_extend: bool, new_signed: bool) -> Self {
         let w = new_w.clamp(1, 65536);
         if w == self.width() && new_signed == self.is_signed() {
             return self;
         }
         if w <= 64 && !self.is_wide() {
-            return Self::make_inline(self.to_extended_u64(), w, new_signed);
+            return Self::make_inline(self.extend_u64(sign_extend), w, new_signed);
         }
-        self.resize_wide(w, new_signed)
+        self.resize_wide(w, sign_extend, new_signed)
     }
 
     #[cold]
     #[inline(never)]
-    fn resize_wide(self, w: u32, new_signed: bool) -> Self {
+    fn resize_wide(self, w: u32, sign_extend: bool, new_signed: bool) -> Self {
         let old_w = self.width();
         let nw = Self::num_words(w);
         if nw == 1 {
-            return Self::make_inline(self.to_extended_u64(), w, new_signed);
+            return Self::make_inline(self.extend_u64(sign_extend), w, new_signed);
         }
         let mut dst = vec![0u64; nw];
         let old_nw = Self::num_words(old_w);
@@ -516,7 +526,7 @@ impl ConstBits {
         for (i, slot) in dst.iter_mut().take(copy).enumerate() {
             *slot = self.get_word(i);
         }
-        if w > old_w && self.is_negative() {
+        if w > old_w && sign_extend && self.get_bit(old_w - 1) {
             let rem = old_w & 63;
             let top = (old_w / 64) as usize;
             if rem != 0 && top < nw {
@@ -553,7 +563,7 @@ impl ConstBits {
         let w = self.width().max(o.width());
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
-            return Self::make_inline(self.to_extended_u64() & o.to_extended_u64(), w, sg);
+            return Self::make_inline(self.extend_u64(sg) & o.extend_u64(sg), w, sg);
         }
         self.bit_and_wide(*o, w, sg)
     }
@@ -561,8 +571,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn bit_and_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         for (i, slot) in dst.iter_mut().enumerate() {
@@ -576,7 +586,7 @@ impl ConstBits {
         let w = self.width().max(o.width());
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
-            return Self::make_inline(self.to_extended_u64() | o.to_extended_u64(), w, sg);
+            return Self::make_inline(self.extend_u64(sg) | o.extend_u64(sg), w, sg);
         }
         self.bit_or_wide(*o, w, sg)
     }
@@ -584,8 +594,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn bit_or_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         for (i, slot) in dst.iter_mut().enumerate() {
@@ -599,7 +609,7 @@ impl ConstBits {
         let w = self.width().max(o.width());
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
-            return Self::make_inline(self.to_extended_u64() ^ o.to_extended_u64(), w, sg);
+            return Self::make_inline(self.extend_u64(sg) ^ o.extend_u64(sg), w, sg);
         }
         self.bit_xor_wide(*o, w, sg)
     }
@@ -607,8 +617,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn bit_xor_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         for (i, slot) in dst.iter_mut().enumerate() {
@@ -623,7 +633,7 @@ impl ConstBits {
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
             return Self::make_inline(
-                self.to_extended_u64().wrapping_add(o.to_extended_u64()),
+                self.extend_u64(sg).wrapping_add(o.extend_u64(sg)),
                 w,
                 sg,
             );
@@ -634,8 +644,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn add_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         let mut carry = 0u64;
@@ -656,7 +666,7 @@ impl ConstBits {
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
             return Self::make_inline(
-                self.to_extended_u64().wrapping_sub(o.to_extended_u64()),
+                self.extend_u64(sg).wrapping_sub(o.extend_u64(sg)),
                 w,
                 sg,
             );
@@ -667,8 +677,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn sub_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         let mut borrow = 0u64;
@@ -697,7 +707,7 @@ impl ConstBits {
         let sg = self.is_signed() && o.is_signed();
         if w <= 64 && !self.is_wide() && !o.is_wide() {
             return Self::make_inline(
-                self.to_extended_u64().wrapping_mul(o.to_extended_u64()),
+                self.extend_u64(sg).wrapping_mul(o.extend_u64(sg)),
                 w,
                 sg,
             );
@@ -708,8 +718,8 @@ impl ConstBits {
     #[cold]
     #[inline(never)]
     fn mul_wide(self, o: Self, w: u32, sg: bool) -> Self {
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         let nw = Self::num_words(w);
         let mut dst = vec![0u64; nw];
         for i in 0..nw {
@@ -726,6 +736,9 @@ impl ConstBits {
 
     #[inline(always)]
     fn shl(self, shift: u32) -> Self {
+        if shift == 0 {
+            return self;
+        }
         let w = self.width();
         if !self.is_wide() {
             if shift >= w {
@@ -759,6 +772,9 @@ impl ConstBits {
 
     #[inline(always)]
     fn lshr(self, shift: u32) -> Self {
+        if shift == 0 {
+            return self;
+        }
         let w = self.width();
         if !self.is_wide() {
             if shift >= w {
@@ -792,6 +808,9 @@ impl ConstBits {
 
     #[inline]
     fn ashr(self, shift: u32) -> Self {
+        if shift == 0 {
+            return self;
+        }
         if !self.is_negative() {
             return self.lshr(shift);
         }
@@ -835,8 +854,8 @@ impl ConstBits {
             let w = self.width().max(o.width());
             let sg = self.is_signed() && o.is_signed();
             let mask = Self::top_mask(w);
-            let av = self.to_extended_u64() & mask;
-            let bv = o.to_extended_u64() & mask;
+            let av = self.extend_u64(sg) & mask;
+            let bv = o.extend_u64(sg) & mask;
             if sg {
                 let sbit = 1u64 << (w - 1);
                 let na = (av & sbit) != 0;
@@ -855,8 +874,8 @@ impl ConstBits {
     fn cmp_val_wide(self, o: Self) -> i32 {
         let w = self.width().max(o.width());
         let sg = self.is_signed() && o.is_signed();
-        let a = self.resize(w, sg);
-        let b = o.resize(w, sg);
+        let a = self.resize_with_ext(w, sg, sg);
+        let b = o.resize_with_ext(w, sg, sg);
         if sg {
             let na = a.is_negative();
             let nb = b.is_negative();
@@ -1345,6 +1364,8 @@ struct ElaboratorImpl<'a> {
     current_module_id: Option<UhdmNodeId>,
     module_gclk: HashMap<UhdmNodeId, UhdmNodeId>,
     gen_counter: usize,
+    signed_const_ts: Option<UhdmNodeId>,
+    unsigned_const_ts: Option<UhdmNodeId>,
 }
 
 impl<'a> ElaboratorImpl<'a> {
@@ -1392,6 +1413,8 @@ impl<'a> ElaboratorImpl<'a> {
             current_module_id: None,
             module_gclk: HashMap::new(),
             gen_counter: 0,
+            signed_const_ts: None,
+            unsigned_const_ts: None,
         }
     }
 
@@ -4356,11 +4379,39 @@ impl<'a> ElaboratorImpl<'a> {
         c
     }
 
+    fn get_signed_const_ts(&mut self) -> UhdmNodeId {
+        if let Some(ts) = self.signed_const_ts {
+            return ts;
+        }
+        let ts = self.db.create(UhdmObjectType::LogicTypespec);
+        self.db.node_mut(ts).set_bool("VpiSigned", true);
+        self.signed_const_ts = Some(ts);
+        ts
+    }
+
+    fn get_unsigned_const_ts(&mut self) -> UhdmNodeId {
+        if let Some(ts) = self.unsigned_const_ts {
+            return ts;
+        }
+        let ts = self.db.create(UhdmObjectType::LogicTypespec);
+        self.db.node_mut(ts).set_bool("VpiSigned", false);
+        self.unsigned_const_ts = Some(ts);
+        ts
+    }
+
     fn make_bits_const(&mut self, bits: &ConstBits) -> UhdmNodeId {
+        let signed_ts = if bits.is_signed() {
+            Some(self.get_signed_const_ts())
+        } else {
+            None
+        };
         let c = self.db.create(UhdmObjectType::Constant);
         let n = self.db.node_mut(c);
         let w = bits.width();
         n.set_int("VpiSize", w as i64);
+        if let Some(ts) = signed_ts {
+            n.set_ref("Typespec", ts);
+        }
         if w <= 32 && bits.is_signed() {
             let v = bits.to_i64();
             n.set_int("VpiConstType", VPI_INT_CONST as i64);
@@ -7780,10 +7831,14 @@ impl<'a> ElaboratorImpl<'a> {
                 let node = self.db.create(UhdmObjectType::CaseStmt);
                 self.db.node_mut(node).parent = Some(parent);
                 self.set_loc(node, stmt, sm);
-                let ctype = match cs.case_keyword.kind {
-                    TokenKind::CaseXKeyword => VPI_CASE_X,
-                    TokenKind::CaseZKeyword => VPI_CASE_Z,
-                    _ => VPI_CASE_EXACT,
+                let ctype = if cs.matches_or_inside.kind == TokenKind::InsideKeyword {
+                    VPI_CASE_INSIDE
+                } else {
+                    match cs.case_keyword.kind {
+                        TokenKind::CaseXKeyword => VPI_CASE_X,
+                        TokenKind::CaseZKeyword => VPI_CASE_Z,
+                        _ => VPI_CASE_EXACT,
+                    }
                 };
                 self.db.node_mut(node).set_int("VpiCaseType", ctype as i64);
                 let (saw_full, saw_parallel) =
@@ -9525,9 +9580,10 @@ impl<'a> ElaboratorImpl<'a> {
                             for &(l, r) in &pdims[1..] {
                                 elem_w *= (l - r).abs() + 1;
                             }
-                            let low0 = pdims[0].0.min(pdims[0].1);
+                            let (l0, r0) = pdims[0];
                             if let Some(iv) = self.eval_const(&bs0.expr, scope) {
-                                let lo = (iv - low0) * elem_w;
+                                let idx_from_lsb = if l0 >= r0 { iv - r0 } else { r0 - iv };
+                                let lo = idx_from_lsb * elem_w;
                                 let hi = lo + elem_w - 1;
                                 let ps = self.db.create(UhdmObjectType::PartSelect);
                                 self.db.node_mut(ps).parent = Some(parent);
@@ -9563,17 +9619,29 @@ impl<'a> ElaboratorImpl<'a> {
                                     .node_mut(ips)
                                     .set_int("VpiIndexedPartSelectType", VPI_POS_INDEXED as i64);
                                 let mut base_e = self.lower_expr(&bs0.expr, scope, ips, sm);
-                                if low0 != 0 {
+                                if l0 < r0 {
                                     let sub = self.db.create(UhdmObjectType::Operation);
                                     self.db.node_mut(sub).parent = Some(ips);
                                     self.db
                                         .node_mut(sub)
                                         .set_int("VpiOpType", VPI_SUB_OP as i64);
                                     self.db.node_mut(base_e).parent = Some(sub);
-                                    let l0c = self.make_uint_const(low0, 32);
-                                    self.db.node_mut(l0c).parent = Some(sub);
+                                    let r0c = self.make_uint_const(r0, 32);
+                                    self.db.node_mut(r0c).parent = Some(sub);
+                                    self.db.node_mut(sub).add_list_ref("Operands", r0c);
                                     self.db.node_mut(sub).add_list_ref("Operands", base_e);
-                                    self.db.node_mut(sub).add_list_ref("Operands", l0c);
+                                    base_e = sub;
+                                } else if r0 != 0 {
+                                    let sub = self.db.create(UhdmObjectType::Operation);
+                                    self.db.node_mut(sub).parent = Some(ips);
+                                    self.db
+                                        .node_mut(sub)
+                                        .set_int("VpiOpType", VPI_SUB_OP as i64);
+                                    self.db.node_mut(base_e).parent = Some(sub);
+                                    let r0c = self.make_uint_const(r0, 32);
+                                    self.db.node_mut(r0c).parent = Some(sub);
+                                    self.db.node_mut(sub).add_list_ref("Operands", base_e);
+                                    self.db.node_mut(sub).add_list_ref("Operands", r0c);
                                     base_e = sub;
                                 }
                                 if elem_w != 1 {
@@ -9797,6 +9865,8 @@ impl<'a> ElaboratorImpl<'a> {
                         .or_else(|| Self::parse_int_text(lit.literal.raw_text()))
                         .unwrap_or(0);
                     let c = self.make_int_const(val, 32);
+                    let signed_ts = self.get_signed_const_ts();
+                    self.db.node_mut(c).set_ref("Typespec", signed_ts);
                     self.db.node_mut(c).parent = Some(parent);
                     self.set_loc(c, expr, sm);
                     c
@@ -9833,6 +9903,13 @@ impl<'a> ElaboratorImpl<'a> {
                 }
             },
             SyntaxNode::IntegerVectorExpression(vec) => {
+                let base_txt = vec.base.raw_text().to_ascii_lowercase();
+                let is_signed = base_txt.contains('s');
+                let signed_ts = if is_signed {
+                    Some(self.get_signed_const_ts())
+                } else {
+                    None
+                };
                 let c = self.db.create(UhdmObjectType::Constant);
                 self.db.node_mut(c).parent = Some(parent);
                 self.set_loc(c, expr, sm);
@@ -9841,7 +9918,6 @@ impl<'a> ElaboratorImpl<'a> {
                 } else {
                     32
                 };
-                let base_txt = vec.base.raw_text().to_ascii_lowercase();
                 let digits: String = vec
                     .value
                     .raw_text()
@@ -9855,7 +9931,7 @@ impl<'a> ElaboratorImpl<'a> {
                     (VPI_BINARY_CONST, "BIN")
                 } else if base_txt.contains('o') {
                     (VPI_OCT_CONST, "OCT")
-                } else if base_txt.contains('s') {
+                } else if is_signed {
                     (VPI_INT_CONST, "INT")
                 } else {
                     (VPI_DEC_CONST, "DEC")
@@ -9871,6 +9947,9 @@ impl<'a> ElaboratorImpl<'a> {
                 n.set_string("VpiValue", format!("{prefix}:{digits}"));
                 n.set_string("VpiDecompile", full_raw);
                 n.set_int("VpiSize", size);
+                if let Some(ts) = signed_ts {
+                    n.set_ref("Typespec", ts);
+                }
                 c
             }
             SyntaxNode::IdentifierName(id) => {
@@ -10384,10 +10463,52 @@ impl<'a> ElaboratorImpl<'a> {
                     self.set_loc(c, expr, sm);
                     return c;
                 }
-                self.lower_expr(&ce.right.expression, scope, parent, sm)
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db
+                    .node_mut(op)
+                    .set_int("VpiOpType", VPI_CAST_OP as i64);
+                let inner = self.lower_expr(&ce.right.expression, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                if let Some(w) = self.eval_const(&ce.left, scope) {
+                    if w > 0 {
+                        self.db.node_mut(op).set_int("VpiSize", w);
+                    }
+                } else {
+                    let ts = self.lower_typespec(Some(&ce.left), scope, Some(op), sm, "");
+                    let w = self.typespec_width(ts);
+                    if w > 0 {
+                        self.db.node_mut(op).set_int("VpiSize", w);
+                    }
+                    self.db.node_mut(op).set_ref("Typespec", ts);
+                }
+                op
             }
             SyntaxNode::SignedCastExpression(sce) => {
-                self.lower_expr(&sce.inner.expression, scope, parent, sm)
+                if let Some(wb) = self.eval_const_bits(expr, scope, None, 0) {
+                    let c = self.make_bits_const(&wb);
+                    self.db.node_mut(c).parent = Some(parent);
+                    self.set_loc(c, expr, sm);
+                    return c;
+                }
+                let is_signed = sce.signing.kind == TokenKind::SignedKeyword;
+                let ts = if is_signed {
+                    self.get_signed_const_ts()
+                } else {
+                    self.get_unsigned_const_ts()
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db
+                    .node_mut(op)
+                    .set_int("VpiOpType", VPI_CAST_OP as i64);
+                self.db.node_mut(op).set_int("VpiSize", -1);
+                self.db.node_mut(op).set_ref("Typespec", ts);
+                let inner = self.lower_expr(&sce.inner.expression, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                op
             }
             SyntaxNode::InsideExpression(ie) => {
                 let mut acc: Option<UhdmNodeId> = None;

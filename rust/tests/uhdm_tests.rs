@@ -1586,4 +1586,129 @@ endmodule
     );
 }
 
+#[test]
+fn uhdm_static_audit_fixes_regressions() {
+    let src = r#"
+module audit_fixes (
+    input  logic [7:0]        a,
+    input  logic signed [7:0] sa,
+    input  logic [0:3][7:0]   asc_p,
+    output logic [15:0]       w_cast,
+    output logic signed [7:0] s_cast,
+    output logic [7:0]        u_cast,
+    output logic [7:0]        asc_elem0,
+    output logic [7:0]        case_out,
+    output logic [63:0]       ashr0_out,
+    output logic [7:0]        mixed_out
+);
+    // 1. ConstBits::ashr on 64-bit negative value with shift == 0 (was shift-by-64 panic / -1 corruption)
+    localparam logic signed [63:0] NEG64 = 64'sh8000_0000_0000_0005;
+    localparam logic signed [63:0] ASHR0 = NEG64 >>> 0;
+    assign ashr0_out = ASHR0;
+
+    // 2. IEEE 1800 §11.8.2 mixed signed/unsigned widening (4'sb1111 + 8'd0 == 8'h0F, NOT 8'hFF)
+    localparam logic [7:0] MIXED = 4'sb1111 + 8'd0;
+    assign mixed_out = MIXED;
+
+    // 3. Non-constant CastExpression and SignedCastExpression emit VPI_CAST_OP
+    assign w_cast = 16'(a);
+    assign s_cast = signed'(a);
+    assign u_cast = unsigned'(sa);
+
+    // 4. Ascending multi-dim packed array: asc_p[0] is MSB [31:24], NOT [7:0]
+    assign asc_elem0 = asc_p[0];
+
+    // 5. case (...) inside preserves VPI_CASE_INSIDE
+    always_comb begin
+        case (a) inside
+            8'b1???_0000: case_out = 8'hAA;
+            default:      case_out = 8'h55;
+        endcase
+    end
+endmodule
+"#;
+    let tree = parse_ok(src);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty(), "{:?}", db.elaboration_errors());
+
+    let top_id = db.node(db.designs()[0]).get_list_field("TopModules")[0];
+    let top = db.node(top_id);
+
+    // Verify ASHR0 == 64'h8000000000000005 and MIXED == 8'h0F
+    let mut found_ashr0 = false;
+    let mut found_mixed = false;
+    for &paid in top.get_list_field("Param_assigns") {
+        let pan = db.node(paid);
+        let name = pan.get_ref_field("Lhs").and_then(|l| db.node(l).get_string_field("VpiName"));
+        let val = pan.get_ref_field("Rhs").and_then(|r| db.node(r).get_string_field("VpiValue"));
+        match name {
+            Some("ASHR0") => {
+                assert_eq!(val, Some("HEX:8000000000000005"));
+                found_ashr0 = true;
+            }
+            Some("MIXED") => {
+                assert_eq!(val, Some("HEX:f"));
+                found_mixed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(found_ashr0 && found_mixed);
+
+    // Verify VPI_CAST_OP operations for w_cast (size 16), s_cast (signed), u_cast (unsigned)
+    let mut cast_ops = 0;
+    let mut saw_signed_cast = false;
+    let mut saw_unsigned_cast = false;
+    let mut saw_width_cast = false;
+    for cn in db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::Operation) {
+        if cn.get_int_field("VpiOpType") == Some(VPI_CAST_OP as i64) {
+            cast_ops += 1;
+            let sz = cn.get_int_field("VpiSize");
+            if sz == Some(16) {
+                saw_width_cast = true;
+            } else if sz == Some(-1) {
+                if let Some(ts) = cn.get_ref_field("Typespec") {
+                    if db.node(ts).get_bool_field("VpiSigned") {
+                        saw_signed_cast = true;
+                    } else {
+                        saw_unsigned_cast = true;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cast_ops, 3, "expected 3 VPI_CAST_OP nodes");
+    assert!(saw_width_cast && saw_signed_cast && saw_unsigned_cast);
+
+    // Verify asc_p[0] -> PartSelect [31:24]
+    let mut saw_asc_slice = false;
+    for ps in db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::PartSelect) {
+        if ps.get_string_field("VpiName") == Some("asc_p") {
+            let l = ps
+                .get_ref_field("Left_range")
+                .and_then(|c| db.node(c).get_string_field("VpiValue"));
+            let r = ps
+                .get_ref_field("Right_range")
+                .and_then(|c| db.node(c).get_string_field("VpiValue"));
+            assert_eq!(l, Some("UINT:31"));
+            assert_eq!(r, Some("UINT:24"));
+            saw_asc_slice = true;
+        }
+    }
+    assert!(saw_asc_slice, "expected asc_p[0] PartSelect [31:24]");
+
+    // Verify case (...) inside has VpiCaseType == VPI_CASE_INSIDE
+    let cases: Vec<_> = db
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::CaseStmt)
+        .collect();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(
+        cases[0].get_int_field("VpiCaseType"),
+        Some(VPI_CASE_INSIDE as i64)
+    );
+}
+
+
 

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using RailwayForge;
 using Slang.Diagnostics;
 using Slang.Numeric;
 using Slang.Parsing;
@@ -2464,6 +2465,131 @@ RunTest("uhdm_concurrent_sva_assertions_and_properties", () =>
     AssertTrue(reloaded.GetFactory(UhdmObjectType.PropertyInst).Count > 0, "expected PropertyInst");
     AssertTrue(reloaded.GetFactory(UhdmObjectType.SequenceInst).Count > 0, "expected SequenceInst");
     AssertTrue(reloaded.GetFactory(UhdmObjectType.SysFuncCall).Any(n => n.GetFieldString("VpiName") == "$initstate"), "expected $initstate SysFuncCall");
+});
+
+// ============================================================================
+// RailwayForge Errors-as-Values Adoption Tests
+// ============================================================================
+Console.WriteLine("Running RailwayForge errors-as-values tests...");
+
+RunTest("railwayforge_source_and_syntax_tree_results", () =>
+{
+    var sm = new SourceManager();
+    var missing = sm.TryReadSource("/nonexistent/path/definitely_missing_999.sv");
+    AssertTrue(missing.IsError, "expected SourceRead failure for missing file");
+    AssertTrue(missing.TryGetError(out var missingErr) && missingErr is SlangError.SourceRead { Code: "SOURCE_READ" },
+        "expected SlangError.SourceRead");
+
+    var missingHdr = sm.TryReadHeader("missing_hdr_999.svh", SourceLocation.NoLocation, false);
+    AssertTrue(missingHdr.IsError, "expected IncludeNotFound failure");
+    AssertTrue(missingHdr.TryGetError(out var hdrErr) && hdrErr is SlangError.IncludeNotFound { Code: "INCLUDE_NOT_FOUND" },
+        "expected SlangError.IncludeNotFound");
+
+    var okParse = SyntaxTree.ParseStrict("module ok_m(input logic a, output logic b); assign b = a; endmodule");
+    AssertTrue(okParse.IsOk, "expected ParseStrict success");
+
+    var badParse = SyntaxTree.ParseStrict("module broken(input logic a; endmodule");
+    AssertTrue(badParse.IsError, "expected ParseStrict failure on syntax error");
+    AssertTrue(badParse.TryGetError(out var parseErr) && parseErr is SlangError.ParseFailed { Code: "PARSE_FAILED" } pf && pf.Diagnostics.Count > 0,
+        "expected SlangError.ParseFailed with diagnostics");
+
+    var missingTree = SyntaxTree.TryFromFile("/nonexistent/path/definitely_missing_999.sv");
+    AssertTrue(missingTree.TryGetError(out var treeErr) && treeErr is SlangError.SourceRead, "expected TryFromFile SourceRead");
+});
+
+RunTest("railwayforge_capnp_and_uhdm_zero_exception_paths", () =>
+{
+    var empty = CapnpPackedStream.TryUnpack([]);
+    AssertTrue(empty.TryGetError(out var emptyErr) && emptyErr is SlangError.CapnpFormat { Code: "CAPNP_FORMAT" },
+        "expected CapnpFormat on empty stream");
+
+    var trunc = CapnpPackedStream.TryUnpack([0xFF, 0x01, 0x02]);
+    AssertTrue(trunc.TryGetError(out var truncErr) && truncErr is SlangError.CapnpFormat,
+        "expected CapnpFormat on truncated verbatim run");
+
+    var bomb = CapnpPackedStream.TryUnpack([0x00, 0xFF], maxUnpackedBytes: 128);
+    AssertTrue(bomb.TryGetError(out var bombErr) && bombErr is SlangError.CapnpFormat,
+        "expected CapnpFormat on oversized zero-word run");
+
+    var badLimit = CapnpPackedStream.TryUnpack([0x00, 0x00], maxUnpackedBytes: 0);
+    AssertTrue(badLimit.TryGetError(out var limitErr) && limitErr is SlangError.InvalidOption { Code: "INVALID_OPTION" },
+        "expected InvalidOption on non-positive maxUnpackedBytes");
+
+    var unaligned = CapnpPackedStream.TryPack([1, 2, 3]);
+    AssertTrue(unaligned.TryGetError(out var unalignedErr) && unalignedErr is SlangError.CapnpFormat,
+        "expected CapnpFormat on unaligned TryPack input");
+
+    var badReader = CapnpMessageReader.TryFromPacked([0x00, 0x00]);
+    AssertTrue(badReader.TryGetError(out var readerErr) && readerErr is SlangError.CapnpFormat,
+        "expected CapnpFormat on empty root segment");
+
+    var missingUhdm = UhdmDatabase.TryLoad("/nonexistent/path/missing_999.uhdm");
+    AssertTrue(missingUhdm.TryGetError(out var missingErr) && missingErr is SlangError.SourceRead,
+        "expected SourceRead on missing .uhdm file");
+
+    // Valid Cap'n Proto message with wrong UHDM format version (version 9999)
+    var writer = new CapnpMessageWriter();
+    int rootStart = writer.AllocateStruct(0, 1, 0);
+    writer.SetUInt32(rootStart, 0, 9999u);
+    var badVersion = UhdmDatabase.TryLoad(writer.ToPackedBytes());
+    AssertTrue(badVersion.TryGetError(out var verErr) && verErr is SlangError.UhdmFormat { Code: "UHDM_FORMAT" },
+        "expected UhdmFormat on unsupported UHDM version");
+});
+
+RunTest("railwayforge_end_to_end_pipeline_and_exhaustive_switch", () =>
+{
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"slang_rf_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpDir);
+    try
+    {
+        string svPath = Path.Combine(tmpDir, "top.sv");
+        string uhdmPath = Path.Combine(tmpDir, "out.uhdm");
+        File.WriteAllText(svPath, """
+            module rf_top #(parameter int W = 8) (
+                input  logic [W-1:0] a,
+                output logic [W-1:0] y
+            );
+                assign y = ~a;
+            endmodule
+            """);
+
+        // Full zero-exception RailwayForge pipeline: TryFromFile -> ElaborateResult -> TrySave -> TryLoad
+        var roundtrip = SyntaxTree.TryFromFile(svPath)
+            .Bind(static tree => UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "rf_top" }))
+            .Bind(uhdmPath, static (db, path) =>
+                db.TrySave(path).TryGetError(out var saveErr)
+                    ? (Result<UhdmDatabase, SlangError>)saveErr
+                    : UhdmDatabase.TryLoad(path));
+
+        AssertTrue(roundtrip.TryGetValue(out var reloadedDb, out var rtErr),
+            $"expected full railway pipeline to succeed: {rtErr?.Message}");
+        var top = reloadedDb!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+        AssertEq(top.Name, "rf_top");
+
+        // Elaboration error propagation (nonexistent top module)
+        var missingTop = SyntaxTree.TryFromFile(svPath)
+            .Bind(static tree => UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "does_not_exist" }));
+        AssertTrue(missingTop.TryGetError(out var topErr) && topErr is SlangError.Elaboration { Code: "ELABORATION" },
+            "expected Elaboration error for missing top module");
+
+        // Exhaustive C# 15 switch over closed SlangError hierarchy (no wildcard needed)
+        static string Classify(SlangError err) => err switch
+        {
+            SlangError.SourceRead => "src",
+            SlangError.IncludeNotFound => "inc",
+            SlangError.InvalidOption => "opt",
+            SlangError.ParseFailed => "parse",
+            SlangError.Elaboration => "elab",
+            SlangError.CapnpFormat => "capnp",
+            SlangError.UhdmFormat => "uhdm",
+            SlangError.IoWrite => "io",
+        };
+        AssertEq(Classify(topErr!), "elab");
+    }
+    finally
+    {
+        Directory.Delete(tmpDir, recursive: true);
+    }
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

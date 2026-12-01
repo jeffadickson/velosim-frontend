@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text;
+using RailwayForge;
+using Slang.Diagnostics;
 
 namespace Slang.Uhdm;
 
@@ -63,12 +65,15 @@ public static class CapnpPackedStream
         Array.Resize(ref buf, newSize);
     }
 
-    public static byte[] Unpack(ReadOnlySpan<byte> packed, int maxUnpackedBytes = DefaultMaxUnpackedBytes)
+    /// <summary>
+    /// Unpacks a Cap'n Proto packed byte stream without throwing exceptions on malformed or oversized input.
+    /// </summary>
+    public static Result<byte[], SlangError> TryUnpack(ReadOnlySpan<byte> packed, int maxUnpackedBytes = DefaultMaxUnpackedBytes)
     {
         if (maxUnpackedBytes <= 0 || maxUnpackedBytes > 512 * 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(maxUnpackedBytes));
+            return new SlangError.InvalidOption(nameof(maxUnpackedBytes), maxUnpackedBytes.ToString(), "maxUnpackedBytes must be in (0, 512 MiB].");
         if (packed.Length == 0)
-            throw new InvalidDataException("Empty Cap'n Proto packed stream.");
+            return new SlangError.CapnpFormat("Empty Cap'n Proto packed stream.");
 
         int initCap = Math.Min(Math.Max(packed.Length * 2, 64), maxUnpackedBytes);
         byte[] output = new byte[initCap];
@@ -81,11 +86,11 @@ public static class CapnpPackedStream
             if (tag == 0x00)
             {
                 if (i >= packed.Length)
-                    throw new InvalidDataException("Truncated Cap'n Proto zero-word run count.");
+                    return new SlangError.CapnpFormat("Truncated Cap'n Proto zero-word run count.");
                 int zeroWords = packed[i++] + 1;
                 long addBytes = (long)zeroWords * 8;
                 if ((long)outLen + addBytes > maxUnpackedBytes)
-                    throw new InvalidDataException("Cap'n Proto unpacked stream exceeds size limit.");
+                    return new SlangError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 int nextLen = outLen + (int)addBytes;
                 EnsureCapacity(ref output, nextLen);
                 output.AsSpan(outLen, (int)addBytes).Clear();
@@ -94,15 +99,15 @@ public static class CapnpPackedStream
             else if (tag == 0xFF)
             {
                 if (i + 8 >= packed.Length)
-                    throw new InvalidDataException("Truncated Cap'n Proto verbatim word or count.");
+                    return new SlangError.CapnpFormat("Truncated Cap'n Proto verbatim word or count.");
                 if ((long)outLen + 8 > maxUnpackedBytes)
-                    throw new InvalidDataException("Cap'n Proto unpacked stream exceeds size limit.");
+                    return new SlangError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 int extraWords = packed[i + 8];
                 long totalCopy = 8L + (long)extraWords * 8;
                 if (i + 9L + (long)extraWords * 8 > packed.Length)
-                    throw new InvalidDataException("Truncated Cap'n Proto verbatim run payload.");
+                    return new SlangError.CapnpFormat("Truncated Cap'n Proto verbatim run payload.");
                 if ((long)outLen + totalCopy > maxUnpackedBytes)
-                    throw new InvalidDataException("Cap'n Proto unpacked stream exceeds size limit.");
+                    return new SlangError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 EnsureCapacity(ref output, outLen + (int)totalCopy);
                 packed.Slice(i, 8).CopyTo(output.AsSpan(outLen, 8));
                 outLen += 8;
@@ -118,12 +123,12 @@ public static class CapnpPackedStream
             else
             {
                 if ((long)outLen + 8 > maxUnpackedBytes)
-                    throw new InvalidDataException("Cap'n Proto unpacked stream exceeds size limit.");
+                    return new SlangError.CapnpFormat("Cap'n Proto unpacked stream exceeds size limit.");
                 EnsureCapacity(ref output, outLen + 8);
                 var dst = output.AsSpan(outLen, 8);
                 int pop = BitOperations.PopCount(tag);
                 if (i + pop > packed.Length)
-                    throw new InvalidDataException("Truncated Cap'n Proto packed word.");
+                    return new SlangError.CapnpFormat("Truncated Cap'n Proto packed word.");
                 dst.Clear();
                 uint m = tag;
                 while (m != 0)
@@ -143,10 +148,18 @@ public static class CapnpPackedStream
         return result;
     }
 
-    public static byte[] Pack(ReadOnlySpan<byte> unpacked)
+    public static byte[] Unpack(ReadOnlySpan<byte> packed, int maxUnpackedBytes = DefaultMaxUnpackedBytes) =>
+        TryUnpack(packed, maxUnpackedBytes).OrThrow(static err => err is SlangError.InvalidOption opt
+            ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
+            : new InvalidDataException(err.Message));
+
+    /// <summary>
+    /// Packs an unpacked 8-byte-aligned Cap'n Proto message without throwing on invalid alignment.
+    /// </summary>
+    public static Result<byte[], SlangError> TryPack(ReadOnlySpan<byte> unpacked)
     {
         if (unpacked.Length == 0 || (unpacked.Length & 7) != 0)
-            throw new ArgumentException("Unpacked Cap'n Proto message must be a non-empty multiple of 8 bytes.", nameof(unpacked));
+            return new SlangError.CapnpFormat("Unpacked Cap'n Proto message must be a non-empty multiple of 8 bytes.");
 
         byte[] output = new byte[Math.Max(unpacked.Length / 2 + 64, 64)];
         int outLen = 0;
@@ -211,6 +224,9 @@ public static class CapnpPackedStream
         output.AsSpan(0, outLen).CopyTo(result);
         return result;
     }
+
+    public static byte[] Pack(ReadOnlySpan<byte> unpacked) =>
+        TryPack(unpacked).OrThrow(static err => new ArgumentException(err.Message, nameof(unpacked)));
 
     internal static byte[] PackSingleSegmentWords(ReadOnlySpan<ulong> words)
     {
@@ -320,27 +336,43 @@ public sealed class CapnpMessageReader
         this.nestingLimit = nestingLimit;
     }
 
+    /// <summary>
+    /// Unpacks and parses a Cap'n Proto packed stream without throwing exceptions on invalid input.
+    /// </summary>
+    public static Result<CapnpMessageReader, SlangError> TryFromPacked(ReadOnlySpan<byte> packed, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
+        long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
+        CapnpPackedStream.TryUnpack(packed, maxUnpackedBytes)
+            .Bind((traversalLimitWords, nestingLimit), static (unpacked, state) =>
+                TryFromUnpacked(unpacked, state.traversalLimitWords, state.nestingLimit));
+
     public static CapnpMessageReader FromPacked(ReadOnlySpan<byte> packed, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
         long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
-        FromUnpacked(CapnpPackedStream.Unpack(packed, maxUnpackedBytes), traversalLimitWords, nestingLimit);
+        TryFromPacked(packed, maxUnpackedBytes, traversalLimitWords, nestingLimit).OrThrow(static err => err is SlangError.InvalidOption opt
+            ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
+            : new InvalidDataException(err.Message));
 
-    public static CapnpMessageReader FromUnpacked(byte[] unpacked, long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit)
+    /// <summary>
+    /// Parses an unpacked Cap'n Proto message buffer without throwing exceptions on malformed segment tables.
+    /// </summary>
+    public static Result<CapnpMessageReader, SlangError> TryFromUnpacked(byte[] unpacked, long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit)
     {
         ArgumentNullException.ThrowIfNull(unpacked);
-        if (traversalLimitWords <= 0) throw new ArgumentOutOfRangeException(nameof(traversalLimitWords));
-        if (nestingLimit is <= 0 or > 1024) throw new ArgumentOutOfRangeException(nameof(nestingLimit));
+        if (traversalLimitWords <= 0)
+            return new SlangError.InvalidOption(nameof(traversalLimitWords), traversalLimitWords.ToString(), "traversalLimitWords must be positive.");
+        if (nestingLimit is <= 0 or > 1024)
+            return new SlangError.InvalidOption(nameof(nestingLimit), nestingLimit.ToString(), "nestingLimit must be in [1, 1024].");
         if (unpacked.Length < 8 || (unpacked.Length & 7) != 0)
-            throw new InvalidDataException("Cap'n Proto message must be at least 8 bytes and word-aligned.");
+            return new SlangError.CapnpFormat("Cap'n Proto message must be at least 8 bytes and word-aligned.");
 
         uint segmentCountMinusOne = BinaryPrimitives.ReadUInt32LittleEndian(unpacked.AsSpan(0, 4));
         if (segmentCountMinusOne >= 4096)
-            throw new InvalidDataException("Cap'n Proto segment count exceeds limit.");
+            return new SlangError.CapnpFormat("Cap'n Proto segment count exceeds limit.");
         int segmentCount = (int)segmentCountMinusOne + 1;
 
         long headerInt32Count = 1L + segmentCount;
         long headerBytes = ((headerInt32Count + 1) / 2) * 8;
         if (headerBytes > unpacked.Length)
-            throw new InvalidDataException("Truncated Cap'n Proto segment table.");
+            return new SlangError.CapnpFormat("Truncated Cap'n Proto segment table.");
 
         var offsets = new int[segmentCount];
         var wordLengths = new int[segmentCount];
@@ -350,17 +382,22 @@ public sealed class CapnpMessageReader
             uint words = BinaryPrimitives.ReadUInt32LittleEndian(unpacked.AsSpan(4 + s * 4, 4));
             long byteLen = (long)words * 8;
             if (words > int.MaxValue / 8 || cursor + byteLen > unpacked.Length)
-                throw new InvalidDataException($"Cap'n Proto segment {s} exceeds message bounds.");
+                return new SlangError.CapnpFormat($"Cap'n Proto segment {s} exceeds message bounds.");
             offsets[s] = (int)cursor;
             wordLengths[s] = (int)words;
             cursor += byteLen;
         }
 
         if (segmentCount == 0 || wordLengths[0] < 1)
-            throw new InvalidDataException("Cap'n Proto root segment is empty.");
+            return new SlangError.CapnpFormat("Cap'n Proto root segment is empty.");
 
         return new CapnpMessageReader(unpacked, offsets, wordLengths, traversalLimitWords, nestingLimit);
     }
+
+    public static CapnpMessageReader FromUnpacked(byte[] unpacked, long traversalLimitWords = DefaultTraversalLimitWords, int nestingLimit = DefaultNestingLimit) =>
+        TryFromUnpacked(unpacked, traversalLimitWords, nestingLimit).OrThrow(static err => err is SlangError.InvalidOption opt
+            ? new ArgumentOutOfRangeException(opt.Option, opt.Message)
+            : new InvalidDataException(err.Message));
 
     public CapnpStruct GetRootStruct() => ReadStructAtPointer(0, 0, 0);
 

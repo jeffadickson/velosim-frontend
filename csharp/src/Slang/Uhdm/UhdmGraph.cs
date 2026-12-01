@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using RailwayForge;
+using Slang.Diagnostics;
 
 namespace Slang.Uhdm;
 
@@ -353,14 +355,44 @@ public sealed class UhdmDatabase
     public IReadOnlyList<UhdmNode> GetFactory(UhdmObjectType type) =>
         factories.TryGetValue((uint)type, out var list) ? list : [];
 
+    /// <summary>
+    /// Loads a Cap'n Proto packed UHDM database from disk as a RailwayForge <see cref="Result{T, TError}"/>.
+    /// </summary>
+    public static Result<UhdmDatabase, SlangError> TryLoad(string path, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
+        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
+        Result.Try(
+            () => File.ReadAllBytes(path),
+            ex => (SlangError)new SlangError.SourceRead(path, ex.Message, ex.GetType().Name))
+            .Bind((maxUnpackedBytes, traversalLimitWords, nestingLimit), static (bytes, s) =>
+                TryLoad(bytes.AsSpan(), s.maxUnpackedBytes, s.traversalLimitWords, s.nestingLimit));
+
+    /// <summary>
+    /// Loads a Cap'n Proto packed UHDM database from bytes as a RailwayForge <see cref="Result{T, TError}"/>.
+    /// </summary>
+    public static Result<UhdmDatabase, SlangError> TryLoad(ReadOnlySpan<byte> packedBytes, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
+        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit)
+    {
+        var readerRes = CapnpMessageReader.TryFromPacked(packedBytes, maxUnpackedBytes, traversalLimitWords, nestingLimit);
+        if (!readerRes.TryGetValue(out var reader, out var readErr))
+            return readErr;
+
+        return Result.Try(
+            () => LoadFromReader(reader),
+            static ex => ex is InvalidDataException && ex.Message.StartsWith("Cap'n Proto", StringComparison.Ordinal)
+                ? (SlangError)new SlangError.CapnpFormat(ex.Message)
+                : new SlangError.UhdmFormat(ex.Message));
+    }
+
     public static UhdmDatabase Load(string path, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
         long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
         Load(File.ReadAllBytes(path), maxUnpackedBytes, traversalLimitWords, nestingLimit);
 
     public static UhdmDatabase Load(ReadOnlySpan<byte> packedBytes, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit)
+        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
+        LoadFromReader(CapnpMessageReader.FromPacked(packedBytes, maxUnpackedBytes, traversalLimitWords, nestingLimit));
+
+    private static UhdmDatabase LoadFromReader(CapnpMessageReader reader)
     {
-        var reader = CapnpMessageReader.FromPacked(packedBytes, maxUnpackedBytes, traversalLimitWords, nestingLimit);
         var root = reader.GetRootStruct();
         if (root.IsNull) throw new InvalidDataException("UHDM Cap'n Proto root struct is null.");
 
@@ -516,6 +548,14 @@ public sealed class UhdmDatabase
             throw new InvalidDataException($"UHDM reference index {oneBased} out of bounds for factory type {uhdmType}.");
         return list[(int)zeroBased];
     }
+
+    /// <summary>
+    /// Saves the UHDM database to disk as a RailwayForge <see cref="Result{TError}"/> without leaking IO exceptions.
+    /// </summary>
+    public Result<SlangError> TrySave(string path) =>
+        Result.Try(
+            () => Save(path),
+            ex => (SlangError)new SlangError.IoWrite(path, ex.Message, ex.GetType().Name));
 
     public void Save(string path)
     {

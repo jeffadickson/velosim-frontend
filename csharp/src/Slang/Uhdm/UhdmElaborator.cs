@@ -3,6 +3,8 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using RailwayForge;
+using Slang.Diagnostics;
 using Slang.Parsing;
 using Slang.Syntax;
 using Slang.Text;
@@ -25,6 +27,10 @@ public sealed record ElaborationOptions
 public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<string> Errors)
 {
     public bool Ok => Errors.Count == 0;
+
+    /// <summary>Projects this elaboration result into a zero-boxing RailwayForge <see cref="Result{T, TError}"/>.</summary>
+    public Result<UhdmDatabase, SlangError> ToResult() =>
+        Ok ? Database : new SlangError.Elaboration(Errors);
 }
 
 /// <summary>
@@ -52,6 +58,14 @@ public sealed class UhdmElaborator
             t_widePool = prevPool;
         }
     }
+
+    /// <summary>Elaborates a single syntax tree directly into a RailwayForge <see cref="Result{T, TError}"/>.</summary>
+    public static Result<UhdmDatabase, SlangError> ElaborateResult(SyntaxTree tree, ElaborationOptions? options = null) =>
+        Elaborate([tree], options).ToResult();
+
+    /// <summary>Elaborates one or more syntax trees directly into a RailwayForge <see cref="Result{T, TError}"/>.</summary>
+    public static Result<UhdmDatabase, SlangError> ElaborateResult(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
+        Elaborate(trees, options).ToResult();
 
     private struct TypeInfo
     {

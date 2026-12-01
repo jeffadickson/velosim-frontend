@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using RailwayForge;
+using Slang.Diagnostics;
 
 namespace Slang.Text;
 
@@ -60,18 +62,28 @@ public sealed class SourceManager
     public SourceBuffer AssignTextWithName(string name, string text) =>
         AssignBufferInternal(name, null, text, SourceLocation.NoLocation);
 
-    public SourceBuffer ReadSource(string path)
+    /// <summary>Reads a source file as a zero-boxing <see cref="Result{T, TError}"/> without throwing on I/O failure.</summary>
+    public Result<SourceBuffer, SlangError> TryReadSource(string path)
     {
-        string canon = Path.GetFullPath(path);
-        if (!_fileCache.TryGetValue(canon, out string? content))
-        {
-            content = File.ReadAllText(path);
-            _fileCache[canon] = content;
-        }
-        return AssignBufferInternal(path, Path.GetDirectoryName(canon), content, SourceLocation.NoLocation);
+        return Result.Try(
+            () =>
+            {
+                string canon = Path.GetFullPath(path);
+                if (!_fileCache.TryGetValue(canon, out string? content))
+                {
+                    content = File.ReadAllText(path);
+                    _fileCache[canon] = content;
+                }
+                return AssignBufferInternal(path, Path.GetDirectoryName(canon), content, SourceLocation.NoLocation);
+            },
+            ex => (SlangError)new SlangError.SourceRead(path, ex.Message, ex.GetType().Name));
     }
 
-    public SourceBuffer ReadHeader(string path, SourceLocation includedFrom, bool isSystemPath)
+    public SourceBuffer ReadSource(string path) =>
+        TryReadSource(path).OrThrow(e => new IOException(e.Message));
+
+    /// <summary>Resolves and reads an <c>`include</c> header as a zero-boxing <see cref="Result{T, TError}"/>.</summary>
+    public Result<SourceBuffer, SlangError> TryReadHeader(string path, SourceLocation includedFrom, bool isSystemPath)
     {
         string? resolved = null;
         if (Path.IsPathRooted(path) && File.Exists(path))
@@ -119,16 +131,28 @@ public sealed class SourceManager
         }
 
         if (resolved is null)
-            throw new FileNotFoundException($"Could not find include file '{path}'", path);
+            return new SlangError.IncludeNotFound(path, $"Could not find include file '{path}'");
 
-        string canon = Path.GetFullPath(resolved);
-        if (!_fileCache.TryGetValue(canon, out string? content))
-        {
-            content = File.ReadAllText(resolved);
-            _fileCache[canon] = content;
-        }
-        return AssignBufferInternal(resolved, Path.GetDirectoryName(canon), content, includedFrom);
+        return Result.Try(
+            () =>
+            {
+                string canon = Path.GetFullPath(resolved);
+                if (!_fileCache.TryGetValue(canon, out string? content))
+                {
+                    content = File.ReadAllText(resolved);
+                    _fileCache[canon] = content;
+                }
+                return AssignBufferInternal(resolved, Path.GetDirectoryName(canon), content, includedFrom);
+            },
+            ex => (SlangError)new SlangError.SourceRead(resolved, ex.Message, ex.GetType().Name));
     }
+
+    public SourceBuffer ReadHeader(string path, SourceLocation includedFrom, bool isSystemPath) =>
+        TryReadHeader(path, includedFrom, isSystemPath).OrThrow(e => e switch
+        {
+            SlangError.IncludeNotFound inc => new FileNotFoundException(inc.Message, inc.IncludePath),
+            _ => new IOException(e.Message),
+        });
 
     private SourceBuffer AssignBufferInternal(string name, string? directory, string data, SourceLocation includeLoc)
     {

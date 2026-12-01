@@ -1,3 +1,4 @@
+using RailwayForge;
 using Slang.Diagnostics;
 using Slang.Parsing;
 using Slang.Text;
@@ -44,6 +45,18 @@ public sealed class SyntaxTree
         var sm = new SourceManager();
         var buf = sm.AssignTextWithName(name, text);
         return FromBuffer(buf, sm, options);
+    }
+
+    /// <summary>Parses <paramref name="text"/> and returns <see cref="SlangError.ParseFailed"/> if any error diagnostics were emitted.</summary>
+    public static Result<SyntaxTree, SlangError> ParseStrict(string text, string name = "<source>", ParseOptions? options = null) =>
+        new Result<SyntaxTree, SlangError>(FromText(text, name, options))
+            .Ensure(static t => !t.Diagnostics.HasErrors, static t => new SlangError.ParseFailed(t.Diagnostics.Items, t.FormatDiagnostics()));
+
+    /// <summary>Reads and parses <paramref name="path"/> as a zero-boxing <see cref="Result{T, TError}"/> without throwing on I/O failure.</summary>
+    public static Result<SyntaxTree, SlangError> TryFromFile(string path, SourceManager? sourceManager = null, ParseOptions? options = null)
+    {
+        var sm = sourceManager ?? new SourceManager();
+        return sm.TryReadSource(path).Map((sm, options), static (buf, state) => FromBuffer(buf, state.sm, state.options));
     }
 
     public static SyntaxTree FromFile(string path, SourceManager? sourceManager = null, ParseOptions? options = null)

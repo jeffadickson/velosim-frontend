@@ -783,26 +783,11 @@ public sealed class Preprocessor
             SourceLocation searchLoc = _lexerStack.Count > 0
                 ? new SourceLocation(_lexerStack.Peek().BufferId, 0)
                 : dirLoc;
-            SourceBuffer? buf = null;
-            try
-            {
-                buf = _sourceManager.ReadHeader(pathStr, searchLoc, isSystem);
-            }
-            catch (IOException)
-            {
-                if (searchLoc != dirLoc)
-                {
-                    try
-                    {
-                        buf = _sourceManager.ReadHeader(pathStr, dirLoc, isSystem);
-                    }
-                    catch (IOException)
-                    {
-                    }
-                }
-            }
+            var headerResult = _sourceManager.TryReadHeader(pathStr, searchLoc, isSystem);
+            if (headerResult.IsError && searchLoc != dirLoc)
+                headerResult = _sourceManager.TryReadHeader(pathStr, dirLoc, isSystem);
 
-            if (buf is SourceBuffer b)
+            if (headerResult.TryGetValue(out SourceBuffer b))
                 PushSource(b);
             else
                 _diagnostics.Add(DiagCode.CouldNotOpenIncludeFile, dirLoc).AddArg(pathStr);

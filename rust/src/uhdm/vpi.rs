@@ -387,6 +387,7 @@ pub const VPI_NEG_INDEXED: i32 = 2;
 pub const VPI_CASE_EXACT: i32 = 1;
 pub const VPI_CASE_X: i32 = 2;
 pub const VPI_CASE_Z: i32 = 3;
+pub const VPI_CASE_INSIDE: i32 = 4;
 pub const VPI_JOIN: i32 = 0;
 pub const VPI_JOIN_ANY: i32 = 2;
 pub const VPI_JOIN_NONE: i32 = 1;

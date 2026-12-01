@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using RailwayForge;
 using Slang.Diagnostics;
 using Slang.Parsing;
 using Slang.Syntax;
@@ -12,342 +13,364 @@ if (args.Length == 0)
     return 1;
 }
 
-List<string> files = [];
-List<string> includeDirs = [];
-List<string> predefines = [];
-List<string> undefines = [];
-Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
-string? cstJsonOut = null;
-string? uhdmOut = null;
-string topModule = string.Empty;
-bool uhdmDump = false;
-bool singleUnit = false;
-var cstJsonMode = CstJsonMode.Full;
-bool preprocessOnly = false;
-bool roundtrip = false;
-var langVer = LanguageVersion.V1800_2017;
-
-for (int i = 0; i < args.Length; i++)
+if (args.Any(static a => a is "-h" or "--help"))
 {
-    switch (args[i])
-    {
-        case "-h" or "--help":
-            PrintUsage();
-            return 0;
-        case "--parse-only":
-            break;
-        case "-E" or "--preprocess":
-            preprocessOnly = true;
-            break;
-        case "--roundtrip":
-            roundtrip = true;
-            break;
-        case "--single-unit":
-            singleUnit = true;
-            break;
-        case "--uhdm-dump":
-            uhdmDump = true;
-            break;
-        case "--uhdm":
-            if (++i >= args.Length) { Console.Error.WriteLine("error: --uhdm requires an argument"); return 1; }
-            uhdmOut = args[i];
-            break;
-        case "--top":
-            if (++i >= args.Length) { Console.Error.WriteLine("error: --top requires an argument"); return 1; }
-            topModule = args[i];
-            break;
-        case "-G" or "--param":
-            if (++i >= args.Length || !TryParseParamOverride(args[i], paramOverrides))
-            {
-                Console.Error.WriteLine($"error: expected NAME=VAL after {args[i - 1]}");
-                return 1;
-            }
-            break;
-        case "--cst-json":
-            if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json requires an argument"); return 1; }
-            cstJsonOut = args[i];
-            break;
-        case "--cst-json-mode":
-            if (++i >= args.Length) { Console.Error.WriteLine("error: --cst-json-mode requires an argument"); return 1; }
-            if (CstJsonMode.Parse(args[i]) is not CstJsonMode parsedMode)
-            {
-                Console.Error.WriteLine($"error: unknown --cst-json-mode '{args[i]}'");
-                return 1;
-            }
-            cstJsonMode = parsedMode;
-            break;
-        case "-I":
-            if (++i < args.Length) includeDirs.Add(args[i]);
-            break;
-        case "-D":
-            if (++i < args.Length) predefines.Add(args[i]);
-            break;
-        case "-U":
-            if (++i < args.Length) undefines.Add(args[i]);
-            break;
-        case "--std":
-            if (++i < args.Length)
-            {
-                if (LexerFacts.ParseLanguageVersion(args[i]) is not LanguageVersion v)
-                {
-                    Console.Error.WriteLine($"error: unsupported --std '{args[i]}'");
-                    return 1;
-                }
-                langVer = v;
-            }
-            break;
-        case var s when s.StartsWith("-I", StringComparison.Ordinal):
-            includeDirs.Add(s[2..]);
-            break;
-        case var s when s.StartsWith("-D", StringComparison.Ordinal):
-            predefines.Add(s[2..]);
-            break;
-        case var s when s.StartsWith("-U", StringComparison.Ordinal):
-            undefines.Add(s[2..]);
-            break;
-        case var s when s.StartsWith("-G", StringComparison.Ordinal):
-            if (!TryParseParamOverride(s[2..], paramOverrides))
-            {
-                Console.Error.WriteLine($"error: invalid -G override '{s[2..]}'");
-                return 1;
-            }
-            break;
-        case var s when s.StartsWith("--param=", StringComparison.Ordinal):
-            if (!TryParseParamOverride(s["--param=".Length..], paramOverrides))
-            {
-                Console.Error.WriteLine($"error: invalid --param override '{s["--param=".Length..]}'");
-                return 1;
-            }
-            break;
-        case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
-            uhdmOut = s["--uhdm=".Length..];
-            break;
-        case var s when s.StartsWith("--top=", StringComparison.Ordinal):
-            topModule = s["--top=".Length..];
-            break;
-        case var s when s.StartsWith("--cst-json=", StringComparison.Ordinal):
-            cstJsonOut = s["--cst-json=".Length..];
-            break;
-        case var s when s.StartsWith("--cst-json-mode=", StringComparison.Ordinal):
-            var mv = s["--cst-json-mode=".Length..];
-            if (CstJsonMode.Parse(mv) is not CstJsonMode pm)
-            {
-                Console.Error.WriteLine($"error: unknown --cst-json-mode '{mv}'");
-                return 1;
-            }
-            cstJsonMode = pm;
-            break;
-        default:
-            files.Add(args[i]);
-            break;
-    }
-}
-
-var baseOpts = ParseOptions.WithLanguageVersion(langVer);
-var options = new ParseOptions
-{
-    LanguageVersion = langVer,
-    Preprocessor = new PreprocessorOptions
-    {
-        LanguageVersion = langVer,
-        LexerOptions = baseOpts.Preprocessor.LexerOptions,
-        Predefines = predefines,
-        Undefines = undefines,
-    },
-    Parser = baseOpts.Parser,
-};
-
-if (preprocessOnly)
-{
-    if (singleUnit && files.Count > 1)
-    {
-        var sm = new SourceManager();
-        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
-        List<SourceBuffer> buffers = [with(capacity: files.Count)];
-        foreach (var f in files)
-        {
-            try
-            {
-                buffers.Add(f == "-"
-                    ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
-                    : sm.ReadSource(f));
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"error: {f}: {ex.Message}");
-                return 1;
-            }
-        }
-        var diags = new DiagnosticCollection();
-        var pp = new Preprocessor(sm, diags, options.Preprocessor);
-        for (int i = buffers.Count - 1; i >= 0; i--) pp.PushSource(buffers[i]);
-        var sb = new StringBuilder();
-        while (true)
-        {
-            var tok = pp.Next();
-            foreach (var tr in tok.TriviaList)
-            {
-                if (tr.Kind is not (TriviaKind.Directive or TriviaKind.DisabledText))
-                    sb.Append(tr.ToText());
-            }
-            if (tok.Kind == TokenKind.EndOfFile) break;
-            sb.Append(tok.RawText);
-        }
-        Console.Write(sb.ToString());
-        if (diags.Count > 0)
-            Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
-        return 0;
-    }
-
-    foreach (var f in files)
-    {
-        var sm = new SourceManager();
-        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
-        SourceBuffer buf;
-        try
-        {
-            buf = f == "-"
-                ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
-                : sm.ReadSource(f);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"error: {f}: {ex.Message}");
-            return 1;
-        }
-        var diags = new DiagnosticCollection();
-        var pp = new Preprocessor(sm, diags, options.Preprocessor);
-        pp.PushSource(buf);
-        var sb = new StringBuilder();
-        while (true)
-        {
-            var tok = pp.Next();
-            foreach (var tr in tok.TriviaList)
-            {
-                if (tr.Kind is not (TriviaKind.Directive or TriviaKind.DisabledText))
-                    sb.Append(tr.ToText());
-            }
-            if (tok.Kind == TokenKind.EndOfFile) break;
-            sb.Append(tok.RawText);
-        }
-        Console.Write(sb.ToString());
-        if (diags.Count > 0)
-            Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
-    }
+    PrintUsage();
     return 0;
 }
 
-List<SyntaxTree> trees = [with(capacity: files.Count)];
-bool hadErrors = false;
+var outcome = ParseCliOptions(args)
+    .Bind(static cli => cli.PreprocessOnly
+        ? RunPreprocess(cli)
+        : RunCompile(cli));
 
-if (singleUnit && files.Count > 1)
+if (outcome.TryGetError(out var error))
 {
-    var sm = new SourceManager();
-    foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
-    List<SourceBuffer> buffers = [with(capacity: files.Count)];
-    foreach (var f in files)
+    ReportError(error);
+    return 1;
+}
+
+return 0;
+
+static Result<CliOptions, SlangError> ParseCliOptions(string[] args)
+{
+    List<string> files = [];
+    List<string> includeDirs = [];
+    List<string> predefines = [];
+    List<string> undefines = [];
+    Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
+    string? cstJsonOut = null;
+    string? uhdmOut = null;
+    string topModule = string.Empty;
+    bool uhdmDump = false;
+    bool singleUnit = false;
+    var cstJsonMode = CstJsonMode.Full;
+    bool preprocessOnly = false;
+    bool roundtrip = false;
+    var langVer = LanguageVersion.V1800_2017;
+
+    for (int i = 0; i < args.Length; i++)
     {
-        try
+        switch (args[i])
         {
-            buffers.Add(f == "-"
-                ? sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd())
-                : sm.ReadSource(f));
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"error: {f}: {ex.Message}");
-            return 1;
+            case "--parse-only":
+                break;
+            case "-E" or "--preprocess":
+                preprocessOnly = true;
+                break;
+            case "--roundtrip":
+                roundtrip = true;
+                break;
+            case "--single-unit":
+                singleUnit = true;
+                break;
+            case "--uhdm-dump":
+                uhdmDump = true;
+                break;
+            case "--uhdm":
+                if (++i >= args.Length)
+                    return new SlangError.InvalidOption("--uhdm", "", "--uhdm requires an argument");
+                uhdmOut = args[i];
+                break;
+            case "--top":
+                if (++i >= args.Length)
+                    return new SlangError.InvalidOption("--top", "", "--top requires an argument");
+                topModule = args[i];
+                break;
+            case "-G" or "--param":
+                if (++i >= args.Length || !TryParseParamOverride(args[i], paramOverrides))
+                    return new SlangError.InvalidOption(args[i - 1], i < args.Length ? args[i] : "", $"expected NAME=VAL after {args[i - 1]}");
+                break;
+            case "--cst-json":
+                if (++i >= args.Length)
+                    return new SlangError.InvalidOption("--cst-json", "", "--cst-json requires an argument");
+                cstJsonOut = args[i];
+                break;
+            case "--cst-json-mode":
+                if (++i >= args.Length)
+                    return new SlangError.InvalidOption("--cst-json-mode", "", "--cst-json-mode requires an argument");
+                if (CstJsonMode.Parse(args[i]) is not CstJsonMode parsedMode)
+                    return new SlangError.InvalidOption("--cst-json-mode", args[i], $"unknown --cst-json-mode '{args[i]}'");
+                cstJsonMode = parsedMode;
+                break;
+            case "-I":
+                if (++i < args.Length) includeDirs.Add(args[i]);
+                break;
+            case "-D":
+                if (++i < args.Length) predefines.Add(args[i]);
+                break;
+            case "-U":
+                if (++i < args.Length) undefines.Add(args[i]);
+                break;
+            case "--std":
+                if (++i < args.Length)
+                {
+                    if (LexerFacts.ParseLanguageVersion(args[i]) is not LanguageVersion v)
+                        return new SlangError.InvalidOption("--std", args[i], $"unsupported --std '{args[i]}'");
+                    langVer = v;
+                }
+                break;
+            case var s when s.StartsWith("-I", StringComparison.Ordinal):
+                includeDirs.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("-D", StringComparison.Ordinal):
+                predefines.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("-U", StringComparison.Ordinal):
+                undefines.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("-G", StringComparison.Ordinal):
+                if (!TryParseParamOverride(s[2..], paramOverrides))
+                    return new SlangError.InvalidOption("-G", s[2..], $"invalid -G override '{s[2..]}'");
+                break;
+            case var s when s.StartsWith("--param=", StringComparison.Ordinal):
+            {
+                var spec = s["--param=".Length..];
+                if (!TryParseParamOverride(spec, paramOverrides))
+                    return new SlangError.InvalidOption("--param", spec, $"invalid --param override '{spec}'");
+                break;
+            }
+            case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
+                uhdmOut = s["--uhdm=".Length..];
+                break;
+            case var s when s.StartsWith("--top=", StringComparison.Ordinal):
+                topModule = s["--top=".Length..];
+                break;
+            case var s when s.StartsWith("--cst-json=", StringComparison.Ordinal):
+                cstJsonOut = s["--cst-json=".Length..];
+                break;
+            case var s when s.StartsWith("--cst-json-mode=", StringComparison.Ordinal):
+            {
+                var mv = s["--cst-json-mode=".Length..];
+                if (CstJsonMode.Parse(mv) is not CstJsonMode pm)
+                    return new SlangError.InvalidOption("--cst-json-mode", mv, $"unknown --cst-json-mode '{mv}'");
+                cstJsonMode = pm;
+                break;
+            }
+            default:
+                files.Add(args[i]);
+                break;
         }
     }
-    var tree = SyntaxTree.FromBuffers(buffers, sm, options);
+
+    var baseOpts = ParseOptions.WithLanguageVersion(langVer);
+    var parseOptions = new ParseOptions
+    {
+        LanguageVersion = langVer,
+        Preprocessor = new PreprocessorOptions
+        {
+            LanguageVersion = langVer,
+            LexerOptions = baseOpts.Preprocessor.LexerOptions,
+            Predefines = predefines,
+            Undefines = undefines,
+        },
+        Parser = baseOpts.Parser,
+    };
+
+    return new CliOptions(
+        files, includeDirs, paramOverrides, cstJsonOut, uhdmOut, topModule,
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions);
+}
+
+static Result<SourceBuffer, SlangError> ReadSourceOrStdin(SourceManager sm, string path) =>
+    path == "-"
+        ? Result.Try(
+            () => sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()),
+            static ex => (SlangError)new SlangError.SourceRead("<stdin>", ex.Message, ex.GetType().Name))
+        : sm.TryReadSource(path);
+
+static Result<SlangError> RunPreprocess(CliOptions cli)
+{
+    if (cli.SingleUnit && cli.Files.Count > 1)
+    {
+        var sm = CreateSourceManager(cli.IncludeDirs);
+        List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
+        foreach (var f in cli.Files)
+        {
+            if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+            buffers.Add(buf);
+        }
+        EmitPreprocessed(sm, buffers, cli.ParseOptions.Preprocessor);
+        return Result.Ok<SlangError>();
+    }
+
+    foreach (var f in cli.Files)
+    {
+        var sm = CreateSourceManager(cli.IncludeDirs);
+        if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+        EmitPreprocessed(sm, [buf], cli.ParseOptions.Preprocessor);
+    }
+    return Result.Ok<SlangError>();
+}
+
+static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, PreprocessorOptions ppOpts)
+{
+    var diags = new DiagnosticCollection();
+    var pp = new Preprocessor(sm, diags, ppOpts);
+    for (int i = buffers.Count - 1; i >= 0; i--) pp.PushSource(buffers[i]);
+    var sb = new StringBuilder();
+    while (true)
+    {
+        var tok = pp.Next();
+        foreach (var tr in tok.TriviaList)
+        {
+            if (tr.Kind is not (TriviaKind.Directive or TriviaKind.DisabledText))
+                sb.Append(tr.ToText());
+        }
+        if (tok.Kind == TokenKind.EndOfFile) break;
+        sb.Append(tok.RawText);
+    }
+    Console.Write(sb.ToString());
+    if (diags.Count > 0)
+        Console.Error.Write(new DiagnosticEngine(sm).ReportAll(diags));
+}
+
+static Result<SlangError> RunCompile(CliOptions cli)
+{
+    if (!ParseAllTrees(cli).TryGetValue(out var parsed, out var parseErr)) return parseErr;
+
+    var (trees, hadParseErrors) = parsed;
+
+    if (cli.CstJsonOut is not null)
+    {
+        var writeRes = WriteCstJson(trees, cli.CstJsonOut, cli.CstJsonMode);
+        if (writeRes.IsError) return writeRes;
+    }
+
+    if (cli.UhdmOut is not null || cli.UhdmDump)
+    {
+        var elabRes = UhdmElaborator.ElaborateResult(trees, new ElaborationOptions
+        {
+            TopModule = cli.TopModule,
+            ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
+        })
+        .Tap(db =>
+        {
+            if (cli.UhdmDump) Console.Write(db.DumpSummary());
+        })
+        .Bind(db => cli.UhdmOut is not null
+            ? db.TrySave(cli.UhdmOut)
+            : Result.Ok<SlangError>());
+
+        if (elabRes.IsError) return elabRes;
+    }
+
+    return hadParseErrors
+        ? Result.Fail<SlangError>(new SlangError.ParseFailed(
+            trees.SelectMany(static t => t.Diagnostics.Items).ToArray(),
+            string.Empty))
+        : Result.Ok<SlangError>();
+}
+
+static Result<(List<SyntaxTree> Trees, bool HadErrors), SlangError> ParseAllTrees(CliOptions cli)
+{
+    List<SyntaxTree> trees = [with(capacity: cli.Files.Count)];
+    bool hadErrors = false;
+
+    if (cli.SingleUnit && cli.Files.Count > 1)
+    {
+        var sm = CreateSourceManager(cli.IncludeDirs);
+        List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
+        foreach (var f in cli.Files)
+        {
+            if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+            buffers.Add(buf);
+        }
+        var tree = SyntaxTree.FromBuffers(buffers, sm, cli.ParseOptions);
+        EmitTreeOutput(tree, cli.Roundtrip, ref hadErrors);
+        trees.Add(tree);
+        return (trees, hadErrors);
+    }
+
+    foreach (var f in cli.Files)
+    {
+        var sm = CreateSourceManager(cli.IncludeDirs);
+        var treeRes = ReadSourceOrStdin(sm, f)
+            .Map((sm, cli.ParseOptions), static (buf, state) => SyntaxTree.FromBuffer(buf, state.sm, state.ParseOptions));
+        if (!treeRes.TryGetValue(out var tree, out var err)) return err;
+
+        EmitTreeOutput(tree, cli.Roundtrip, ref hadErrors);
+        trees.Add(tree);
+    }
+
+    return (trees, hadErrors);
+}
+
+static void EmitTreeOutput(SyntaxTree tree, bool roundtrip, ref bool hadErrors)
+{
     if (tree.Diagnostics.Count > 0)
         Console.Error.Write(tree.FormatDiagnostics());
     if (tree.Diagnostics.HasErrors)
         hadErrors = true;
     if (roundtrip)
         Console.Write(tree.ToSourceString());
-    trees.Add(tree);
-}
-else
-{
-    foreach (var f in files)
-    {
-        var sm = new SourceManager();
-        foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
-        SyntaxTree tree;
-        try
-        {
-            tree = f == "-"
-                ? SyntaxTree.FromBuffer(sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()), sm, options)
-                : SyntaxTree.FromFile(f, sm, options);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"error: {f}: {ex.Message}");
-            return 1;
-        }
-
-        if (tree.Diagnostics.Count > 0)
-            Console.Error.Write(tree.FormatDiagnostics());
-        if (tree.Diagnostics.HasErrors)
-            hadErrors = true;
-        if (roundtrip)
-            Console.Write(tree.ToSourceString());
-        trees.Add(tree);
-    }
 }
 
-if (cstJsonOut is not null)
-{
-    try
-    {
-        using Stream rawStream = cstJsonOut == "-"
-            ? Console.OpenStandardOutput()
-            : File.Create(cstJsonOut);
-        using (var writer = new FastJsonWriter(rawStream, pretty: true, bufferSize: 65536))
+static Result<SlangError> WriteCstJson(List<SyntaxTree> trees, string cstJsonOut, CstJsonMode mode) =>
+    Result.Try(
+        () =>
         {
-            if (trees.Count == 1)
+            using Stream rawStream = cstJsonOut == "-"
+                ? Console.OpenStandardOutput()
+                : File.Create(cstJsonOut);
+            using (var writer = new FastJsonWriter(rawStream, pretty: true, bufferSize: 65536))
             {
-                new CstSerializer(writer, cstJsonMode).SerializeTree(trees[0].Root, trees[0].SourceManager);
+                if (trees.Count == 1)
+                {
+                    new CstSerializer(writer, mode).SerializeTree(trees[0].Root, trees[0].SourceManager);
+                }
+                else
+                {
+                    writer.WriteStartArray();
+                    foreach (var t in trees)
+                        new CstSerializer(writer, mode).SerializeTree(t.Root, t.SourceManager);
+                    writer.WriteEndArray();
+                }
             }
-            else
-            {
-                writer.WriteStartArray();
-                foreach (var t in trees)
-                    new CstSerializer(writer, cstJsonMode).SerializeTree(t.Root, t.SourceManager);
-                writer.WriteEndArray();
-            }
-        }
-        rawStream.WriteByte((byte)'\n');
-        rawStream.Flush();
-    }
-    catch (Exception ex)
-    {
-        Console.Error.WriteLine($"error writing {cstJsonOut}: {ex.Message}");
-        return 1;
-    }
-}
+            rawStream.WriteByte((byte)'\n');
+            rawStream.Flush();
+        },
+        ex => (SlangError)new SlangError.IoWrite(cstJsonOut, ex.Message, ex.GetType().Name));
 
-if (uhdmOut is not null || uhdmDump)
+static SourceManager CreateSourceManager(List<string> includeDirs)
 {
-    var elab = UhdmElaborator.Elaborate(trees, new ElaborationOptions
-    {
-        TopModule = topModule,
-        ParamOverrides = paramOverrides.Count > 0 ? paramOverrides : null,
-    });
-    foreach (var err in elab.Errors)
-    {
-        Console.Error.WriteLine($"elaboration error: {err}");
-        hadErrors = true;
-    }
-    if (elab.Ok)
-    {
-        if (uhdmDump) Console.Write(elab.Database.DumpSummary());
-        if (uhdmOut is not null) elab.Database.Save(uhdmOut);
-    }
+    var sm = new SourceManager();
+    foreach (var inc in includeDirs) sm.AddUserDirectory(inc);
+    return sm;
 }
 
-return hadErrors ? 1 : 0;
+static void ReportError(SlangError error)
+{
+    // Compiler-checked exhaustive C# 15 switch over the closed SlangError hierarchy.
+    switch (error)
+    {
+        case SlangError.SourceRead e:
+            Console.Error.WriteLine($"error: {e.Path}: {e.Message}");
+            break;
+        case SlangError.IncludeNotFound e:
+            Console.Error.WriteLine($"error: include '{e.IncludePath}': {e.Message}");
+            break;
+        case SlangError.InvalidOption e:
+            Console.Error.WriteLine($"error: {e.Message}");
+            break;
+        case SlangError.ParseFailed e:
+            if (e.Formatted.Length > 0) Console.Error.Write(e.Formatted);
+            break;
+        case SlangError.Elaboration e:
+            foreach (var err in e.Errors)
+                Console.Error.WriteLine($"elaboration error: {err}");
+            break;
+        case SlangError.CapnpFormat e:
+            Console.Error.WriteLine($"capnp error: {e.Message}");
+            break;
+        case SlangError.UhdmFormat e:
+            Console.Error.WriteLine($"uhdm error: {e.Message}");
+            break;
+        case SlangError.IoWrite e:
+            Console.Error.WriteLine($"error writing {e.Path}: {e.Message}");
+            break;
+    }
+}
 
 static bool TryParseParamOverride(string spec, Dictionary<string, long> map)
 {
@@ -398,3 +421,17 @@ static void PrintUsage()
           -h, --help               Show this help
         """);
 }
+
+internal sealed record CliOptions(
+    List<string> Files,
+    List<string> IncludeDirs,
+    Dictionary<string, long> ParamOverrides,
+    string? CstJsonOut,
+    string? UhdmOut,
+    string TopModule,
+    bool UhdmDump,
+    bool SingleUnit,
+    CstJsonMode CstJsonMode,
+    bool PreprocessOnly,
+    bool Roundtrip,
+    ParseOptions ParseOptions);
