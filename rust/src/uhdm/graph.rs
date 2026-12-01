@@ -309,6 +309,7 @@ pub struct UhdmDatabase {
     designs: Vec<UhdmNodeId>,
     factories: BTreeMap<u32, Vec<UhdmNodeId>>,
     next_uhdm_id: u64,
+    elaboration_errors: Vec<String>,
 }
 
 impl UhdmDatabase {
@@ -320,7 +321,16 @@ impl UhdmDatabase {
             designs: Vec::new(),
             factories: BTreeMap::new(),
             next_uhdm_id: 1,
+            elaboration_errors: Vec::new(),
         }
+    }
+
+    pub fn add_elaboration_error(&mut self, msg: String) {
+        self.elaboration_errors.push(msg);
+    }
+
+    pub fn elaboration_errors(&self) -> &[String] {
+        &self.elaboration_errors
     }
 
     pub fn node_count(&self) -> usize {

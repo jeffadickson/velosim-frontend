@@ -1380,3 +1380,210 @@ endmodule
     }), "expected bare $initstate SysFuncCall");
 }
 
+#[test]
+fn uhdm_veloformal_dual_frontend_parity_regressions() {
+    let sv = r#"
+package parity_pkg;
+    typedef enum logic [6:0] {
+        OP_LOAD = 7'h03,
+        OP_ADD  = 7'h33
+    } op_e;
+
+    function automatic logic [7:0] add_one(input logic [7:0] x);
+        return x + 8'd1;
+    endfunction
+endpackage
+
+interface bus_if;
+    logic       req;
+    logic       ack;
+    logic [7:0] data;
+
+    modport dev (
+        input  req, data,
+        output ack
+    );
+endinterface
+
+module bus_dev (
+    input  logic clk,
+    bus_if.dev   bus
+);
+    assign bus.ack = bus.req;
+endmodule
+
+module parity_top #(
+    parameter logic [7:0] FillOnes = '1
+) (
+    input  logic       clk,
+    input  logic       a,
+    input  logic       b,
+    input  logic [1:0] idx,
+    input  logic [7:0] din,
+    output logic [7:0] y_lut,
+    output logic [7:0] y_mat,
+    output logic [7:0] y_fn,
+    output logic [7:0] y_fill,
+    output logic [7:0] y_pack,
+    output logic [14:0] y_concat,
+    output logic       y_imp,
+    output logic       y_iff,
+    output logic       y_let,
+    output logic       y_ack
+);
+    import parity_pkg::*;
+
+    localparam logic [7:0] LUT [0:3] = '{8'h11, 8'h22, 8'h33, 8'h44};
+    localparam logic [7:0] MAT [0:1][0:1] = '{'{8'h01, 8'h02}, '{8'h03, 8'h04}};
+    localparam logic [1:0][7:0] PACKED2D = {8'hAA, 8'h55};
+    localparam logic [6:0] LOCAL_OP = 7'h17;
+
+    assign y_lut    = LUT[idx];
+    assign y_mat    = MAT[1][0];
+    assign y_fn     = add_one(din);
+    assign y_fill   = FillOnes;
+    assign y_pack   = PACKED2D[1];
+    assign y_concat = {1'b1, OP_ADD, LOCAL_OP};
+    assign y_imp    = a -> b;
+    assign y_iff    = a <-> b;
+
+    let nz = (din != 8'd0);
+    let eq_val(x, v) = (x == v);
+    assign y_let = nz && eq_val(din, 8'h42);
+
+    bus_if u_bus();
+    assign u_bus.req  = a;
+    assign u_bus.data = din;
+    assign y_ack      = u_bus.ack;
+    bus_dev u_dev (
+        .clk (clk),
+        .bus (u_bus.dev)
+    );
+endmodule
+"#;
+    let tree = parse_ok(sv);
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "parity_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "unexpected elaboration errors: {:?}",
+        db.elaboration_errors()
+    );
+
+    let design = db.node(db.designs()[0]);
+    assert_eq!(design.get_list_field("AllPackages").len(), 1);
+    let pkg = db.node(design.get_list_field("AllPackages")[0]);
+    assert!(
+        pkg.get_list_field("Task_funcs")
+            .iter()
+            .any(|&fid| db.node(fid).get_string_field("VpiName") == Some("add_one")),
+        "expected package function add_one in Design::AllPackages"
+    );
+
+    let top = db.node(design.get_list_field("TopModules")[0]);
+
+    // Check sized parameter FillOnes = '1 coerced to 8'hff, LOCAL_OP width = 7
+    let mut param_sizes = std::collections::HashMap::new();
+    for &pid in top.get_list_field("Parameters") {
+        let pn = db.node(pid);
+        if let Some(name) = pn.get_string_field("VpiName") {
+            let rhs_val = pn
+                .get_ref_field("Expr")
+                .and_then(|eid| db.node(eid).get_string_field("VpiValue"))
+                .unwrap_or("")
+                .to_string();
+            param_sizes.insert(name.to_string(), (pn.get_int_field("VpiSize"), rhs_val));
+        }
+    }
+    assert_eq!(param_sizes.get("FillOnes"), Some(&(Some(8), "HEX:ff".to_string())));
+    assert_eq!(param_sizes.get("LOCAL_OP"), Some(&(Some(7), "HEX:17".to_string())));
+
+    // Check static folding of MAT[1][0] = 8'h03 and PACKED2D[1] = 8'hAA, plus -> and <-> ops
+    let mut cont_rhs = std::collections::HashMap::new();
+    for &cid in top.get_list_field("Cont_assigns") {
+        let ca = db.node(cid);
+        if let (Some(lid), Some(rid)) = (ca.get_ref_field("Lhs"), ca.get_ref_field("Rhs")) {
+            if let Some(lname) = db.node(lid).get_string_field("VpiName") {
+                cont_rhs.insert(lname.to_string(), rid);
+            }
+        }
+    }
+    assert_eq!(
+        db.node(cont_rhs["y_mat"]).get_string_field("VpiValue"),
+        Some("HEX:3")
+    );
+    assert_eq!(
+        db.node(cont_rhs["y_pack"]).get_string_field("VpiValue"),
+        Some("HEX:aa")
+    );
+    assert_eq!(
+        db.node(cont_rhs["y_imp"]).get_int_field("VpiOpType"),
+        Some(VPI_IMPLY_OP as i64)
+    );
+    assert_eq!(
+        db.node(cont_rhs["y_iff"]).get_int_field("VpiOpType"),
+        Some(VPI_IFF_OP as i64)
+    );
+    // y_lut should be a VPI_CONDITION_OP mux chain for dynamic LUT[idx]
+    assert_eq!(
+        db.node(cont_rhs["y_lut"]).get_int_field("VpiOpType"),
+        Some(VPI_CONDITION_OP as i64)
+    );
+    // y_let should expand both `nz` and `eq_val(din, 8'h42)` with no unresolved RefObjs
+    assert_eq!(
+        db.node(cont_rhs["y_let"]).get_int_field("VpiOpType"),
+        Some(VPI_LOG_AND_OP as i64)
+    );
+    // y_concat operand 1 (OP_ADD) must have VpiSize == 7, not 32
+    let concat_ops = db.node(cont_rhs["y_concat"]).get_list_field("Operands");
+    assert_eq!(concat_ops.len(), 3);
+    assert_eq!(db.node(concat_ops[1]).get_int_field("VpiSize"), Some(7));
+
+    // Check interface instance u_bus and modport-expanded u_dev child module
+    let child_names: Vec<&str> = top
+        .get_list_field("Modules")
+        .iter()
+        .filter_map(|&cid| db.node(cid).get_string_field("VpiName"))
+        .collect();
+    assert!(child_names.contains(&"u_bus"), "expected u_bus interface child");
+    assert!(child_names.contains(&"u_dev"), "expected u_dev child");
+    let u_dev_id = top
+        .get_list_field("Modules")
+        .iter()
+        .copied()
+        .find(|&cid| db.node(cid).get_string_field("VpiName") == Some("u_dev"))
+        .unwrap();
+    let u_dev_ports: Vec<(&str, Option<i64>, Option<&str>)> = db
+        .node(u_dev_id)
+        .get_list_field("Ports")
+        .iter()
+        .map(|&pid| {
+            let pn = db.node(pid);
+            let hc = pn
+                .get_ref_field("High_conn")
+                .and_then(|h| db.node(h).get_string_field("VpiFullName"));
+            (
+                pn.get_string_field("VpiName").unwrap_or(""),
+                pn.get_int_field("VpiDirection"),
+                hc,
+            )
+        })
+        .collect();
+    assert!(u_dev_ports.contains(&("bus.req", Some(VPI_INPUT as i64), Some("u_bus.req"))));
+    assert!(u_dev_ports.contains(&("bus.ack", Some(VPI_OUTPUT as i64), Some("u_bus.ack"))));
+
+    // Check unknown module diagnostic reporting
+    let bad_tree = parse_ok("module bad_top; missing_sub u0(); endmodule");
+    let bad_db = UhdmElaborator::elaborate(&[&bad_tree], &ElaborationOptions::new());
+    assert!(
+        bad_db
+            .elaboration_errors()
+            .iter()
+            .any(|e| e.contains("missing_sub")),
+        "expected unknown module error, got: {:?}",
+        bad_db.elaboration_errors()
+    );
+}
+
+
