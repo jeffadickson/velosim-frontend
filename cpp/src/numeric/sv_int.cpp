@@ -1,15 +1,15 @@
-#include "slang/numeric/sv_int.hpp"
+#include "vfe/numeric/sv_int.hpp"
 
 #include <algorithm>
 #include <cstring>
 
-#include "slang/util/simd.hpp"
+#include "vfe/util/simd.hpp"
 
-namespace slang::numeric {
+namespace vfe::numeric {
 
 SVInt::SVInt(uint32_t bw, bool is_signed, uint64_t inline_val, uint64_t inline_unk) noexcept
     : bit_width_(bw == 0 ? 1 : bw), is_signed_(is_signed) {
-    SLANG_CONTRACT_ASSERT(bit_width_ >= 1 && bit_width_ <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width_ >= 1 && bit_width_ <= MaxBits);
     uint64_t mask = bit_width_ >= 64 ? ~uint64_t(0) : ((uint64_t(1) << bit_width_) - 1);
     inline_val_ = inline_val & mask;
     inline_unk_ = inline_unk & mask;
@@ -18,12 +18,12 @@ SVInt::SVInt(uint32_t bw, bool is_signed, uint64_t inline_val, uint64_t inline_u
 SVInt::SVInt(uint32_t bw, bool is_signed, std::vector<uint64_t> val, std::vector<uint64_t> unk)
     : bit_width_(bw == 0 ? 1 : bw), is_signed_(is_signed),
       val_(std::move(val)), unk_(std::move(unk)) {
-    SLANG_CONTRACT_ASSERT(bit_width_ >= 1 && bit_width_ <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width_ >= 1 && bit_width_ <= MaxBits);
     clear_unused_bits();
 }
 
 SVInt SVInt::from_u64(uint32_t bit_width, uint64_t value, bool is_signed) {
-    SLANG_CONTRACT_ASSERT(bit_width <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width <= MaxBits);
     uint32_t bw = bit_width == 0 ? 1 : bit_width;
     if (bw <= 64)
         return SVInt(bw, is_signed, value, 0);
@@ -34,7 +34,7 @@ SVInt SVInt::from_u64(uint32_t bit_width, uint64_t value, bool is_signed) {
 }
 
 SVInt SVInt::from_i64(uint32_t bit_width, int64_t value, bool is_signed) {
-    SLANG_CONTRACT_ASSERT(bit_width <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width <= MaxBits);
     uint32_t bw = bit_width == 0 ? 1 : bit_width;
     if (bw <= 64)
         return SVInt(bw, is_signed, static_cast<uint64_t>(value), 0);
@@ -45,7 +45,7 @@ SVInt SVInt::from_i64(uint32_t bit_width, int64_t value, bool is_signed) {
 }
 
 SVInt SVInt::from_logic(uint32_t bit_width, Logic bit, bool is_signed) {
-    SLANG_CONTRACT_ASSERT(bit_width <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width <= MaxBits);
     uint32_t bw = bit_width == 0 ? 1 : bit_width;
     if (bw <= 64) {
         switch (bit) {
@@ -72,7 +72,7 @@ SVInt SVInt::from_logic(uint32_t bit_width, Logic bit, bool is_signed) {
 
 SVInt SVInt::from_words(uint32_t bit_width, std::span<const uint64_t> val,
                         std::span<const uint64_t> unk, bool is_signed) {
-    SLANG_CONTRACT_ASSERT(bit_width <= MaxBits);
+    VFE_CONTRACT_ASSERT(bit_width <= MaxBits);
     uint32_t bw = bit_width == 0 ? 1 : bit_width;
     if (bw <= 64) {
         uint64_t v0 = val.empty() ? 0 : val[0];
@@ -262,4 +262,4 @@ std::string SVInt::to_string() const {
     return out;
 }
 
-} // namespace slang::numeric
+} // namespace vfe::numeric

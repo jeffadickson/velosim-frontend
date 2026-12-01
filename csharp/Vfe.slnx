@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Vfe/Vfe.csproj" />
+    <Project Path="src/Vfe.Cli/Vfe.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Vfe.Tests/Vfe.Tests.csproj" />
+  </Folder>
+</Solution>

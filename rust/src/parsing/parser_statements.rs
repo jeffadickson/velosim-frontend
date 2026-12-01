@@ -1,5 +1,5 @@
 //! SystemVerilog statement parser.
-//! Ported from upstream slang::parsing::Parser (Parser_statements.cpp).
+//! Ported from upstream vfe::parsing::Parser (Parser_statements.cpp).
 
 use crate::diagnostics::DiagCode;
 use crate::parsing::parser::{ExprOptions, NameOptions, Parser};

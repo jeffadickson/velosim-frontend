@@ -1,11 +1,11 @@
-//! Differential test suite comparing pure-Rust slang-rs CST JSON output directly
+//! Differential test suite comparing pure-Rust vfe-rs CST JSON output directly
 //! against upstream C++ `slang --parse-only --cst-json`!
 
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use slang::syntax::{CSTJsonMode, SyntaxTree};
+use vfe::syntax::{CSTJsonMode, SyntaxTree};
 
 fn upstream_slang_bin() -> String {
     std::env::var("SLANG_UPSTREAM_BIN")
@@ -56,7 +56,7 @@ fn run_rust_cst_json(src: &str, mode: CSTJsonMode) -> String {
     let tree = SyntaxTree::from_text(src);
     assert!(
         tree.diagnostics().is_empty(),
-        "slang-rs diagnostics on input:\n{src}\n{}",
+        "vfe-rs diagnostics on input:\n{src}\n{}",
         tree.format_diagnostics()
     );
     assert_eq!(tree.to_source_string(), src, "lossless roundtrip failed");

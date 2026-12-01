@@ -1,5 +1,5 @@
 //! SystemVerilog vector/numeric literal parser.
-//! Ported from upstream slang::parsing::NumberParser.
+//! Ported from upstream vfe::parsing::NumberParser.
 
 use crate::diagnostics::{DiagCode, Diagnostics};
 use crate::numeric::{Logic, SVInt};

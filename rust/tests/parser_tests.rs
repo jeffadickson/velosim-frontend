@@ -1,7 +1,7 @@
 //! Comprehensive parser unit tests covering expressions, statements, members,
 //! classes, constraints, SVA, covergroups, UDPs, configs, round-tripping, and error recovery.
 
-use slang::syntax::{CSTJsonMode, SyntaxKind, SyntaxNode, SyntaxNodeLike, SyntaxTree};
+use vfe::syntax::{CSTJsonMode, SyntaxKind, SyntaxNode, SyntaxNodeLike, SyntaxTree};
 
 fn parse_ok(src: &str) -> SyntaxTree {
     let tree = SyntaxTree::from_text(src);

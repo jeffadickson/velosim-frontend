@@ -1,14 +1,14 @@
-#include "slang/parsing/parser.hpp"
+#include "vfe/parsing/parser.hpp"
 
 #include <algorithm>
 
-#include "slang/diagnostics/diag_code.g.hpp"
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/diagnostics/diag_code.g.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
-using namespace slang::syntax;
-using slang::diagnostics::DiagCode;
+using namespace vfe::syntax;
+using vfe::diagnostics::DiagCode;
 
 MemberSyntax* Parser::parse_member() {
     if (!base_.enter_recursion()) return nullptr;
@@ -2506,4 +2506,4 @@ ElabSystemTaskSyntax* Parser::parse_elab_system_task(SyntaxList<AttributeInstanc
     return make<ElabSystemTaskSyntax>(attributes, name, args, semi);
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

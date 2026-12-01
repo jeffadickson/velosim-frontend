@@ -1,8 +1,8 @@
-#include "slang/parsing/parser.hpp"
+#include "vfe/parsing/parser.hpp"
 
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 using namespace syntax;
 using namespace diagnostics;
@@ -678,4 +678,4 @@ bool Parser::is_variable_declaration() {
     return false;
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

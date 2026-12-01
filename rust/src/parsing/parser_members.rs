@@ -1,6 +1,6 @@
 //! SystemVerilog module, interface, program, package, class, function, task,
 //! declaration, generate, instantiation, constraint, covergroup, assertion, and config parser.
-//! Ported from upstream slang::parsing::Parser (Parser_members.cpp).
+//! Ported from upstream vfe::parsing::Parser (Parser_members.cpp).
 
 use crate::diagnostics::DiagCode;
 use crate::parsing::parser::{ExprOptions, NameOptions, Parser};

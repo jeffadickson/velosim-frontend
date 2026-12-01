@@ -1,4 +1,4 @@
-//! Concrete Syntax Tree JSON serializer matching upstream slang::syntax::CSTSerializer.
+//! Concrete Syntax Tree JSON serializer matching upstream vfe::syntax::CSTSerializer.
 
 use crate::parsing::{Token, Trivia, TriviaKind};
 use crate::syntax::syntax_kind::SyntaxKind;

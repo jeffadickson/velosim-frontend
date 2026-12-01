@@ -1,6 +1,6 @@
-#include "slang/syntax/syntax_printer.hpp"
+#include "vfe/syntax/syntax_printer.hpp"
 
-namespace slang::syntax {
+namespace vfe::syntax {
 
 std::string SyntaxNode::to_source_string() const {
     return SyntaxPrinter::print_node(*this);
@@ -88,4 +88,4 @@ std::string SyntaxPrinter::print_node(const SyntaxNode& node, const text::Source
     return p.take_string();
 }
 
-} // namespace slang::syntax
+} // namespace vfe::syntax

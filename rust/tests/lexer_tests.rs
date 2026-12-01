@@ -1,9 +1,9 @@
 //! Lexer unit tests ported from upstream slang LexerTests.cpp.
 
-use slang::numeric::{Logic, TimeUnit};
-use slang::parsing::{lex_text, KeywordVersion, LanguageVersion, Lexer, LexerOptions, TokenKind, TokenValue};
-use slang::text::BufferID;
-use slang::{DiagCode, Diagnostics, TriviaKind};
+use vfe::numeric::{Logic, TimeUnit};
+use vfe::parsing::{lex_text, KeywordVersion, LanguageVersion, Lexer, LexerOptions, TokenKind, TokenValue};
+use vfe::text::BufferID;
+use vfe::{DiagCode, Diagnostics, TriviaKind};
 
 #[test]
 fn test_punctuation_and_operators() {

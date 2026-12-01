@@ -1,4 +1,4 @@
-//! Lossless Concrete Syntax Tree printer matching slang::syntax::SyntaxPrinter.
+//! Lossless Concrete Syntax Tree printer matching vfe::syntax::SyntaxPrinter.
 
 use crate::parsing::{Token, Trivia, TriviaData, TriviaKind};
 use crate::syntax::syntax_node::SyntaxNodeLike;

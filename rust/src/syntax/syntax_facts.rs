@@ -1,5 +1,5 @@
 //! Syntax-level predicates, operator precedence, associativity, and token-to-SyntaxKind mappings.
-//! Ported from upstream slang::syntax::SyntaxFacts.
+//! Ported from upstream vfe::syntax::SyntaxFacts.
 
 use crate::parsing::token_kind::TokenKind;
 use crate::syntax::syntax_kind::SyntaxKind;

@@ -1,15 +1,15 @@
-#include "slang/text/source_manager.hpp"
+#include "vfe/text/source_manager.hpp"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 
-#include "slang/util/contracts.hpp"
-#include "slang/util/simd.hpp"
+#include "vfe/util/contracts.hpp"
+#include "vfe/util/simd.hpp"
 
 namespace fs = std::filesystem;
 
-namespace slang::text {
+namespace vfe::text {
 
 namespace {
 
@@ -322,8 +322,8 @@ std::vector<uint32_t> SourceManager::compute_line_offsets(std::string_view text)
             offsets.push_back(static_cast<uint32_t>(i));
         }
     }
-    SLANG_CONTRACT_ASSERT(!offsets.empty() && offsets[0] == 0);
+    VFE_CONTRACT_ASSERT(!offsets.empty() && offsets[0] == 0);
     return offsets;
 }
 
-} // namespace slang::text
+} // namespace vfe::text

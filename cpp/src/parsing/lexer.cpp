@@ -1,16 +1,16 @@
-#include "slang/parsing/lexer.hpp"
+#include "vfe/parsing/lexer.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
 
-#include "slang/parsing/number_parser.hpp"
-#include "slang/text/char_info.hpp"
-#include "slang/util/contracts.hpp"
-#include "slang/util/simd.hpp"
+#include "vfe/parsing/number_parser.hpp"
+#include "vfe/text/char_info.hpp"
+#include "vfe/util/contracts.hpp"
+#include "vfe/util/simd.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 using namespace text;
 using namespace diagnostics;
@@ -900,4 +900,4 @@ std::optional<LiteralBase> Lexer::literal_base_from_char(char c) noexcept {
     }
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

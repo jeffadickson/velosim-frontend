@@ -1,6 +1,6 @@
 //! SystemVerilog recursive-descent parser: core struct, options, attributes, names,
 //! data types, dimensions, strengths, delays, and lookahead disambiguators.
-//! Ported from upstream slang::parsing::Parser.
+//! Ported from upstream vfe::parsing::Parser.
 
 use crate::diagnostics::DiagCode;
 use crate::parsing::lexer_facts::LanguageVersion;

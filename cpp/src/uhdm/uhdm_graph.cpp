@@ -1,4 +1,4 @@
-#include "slang/uhdm/uhdm_graph.hpp"
+#include "vfe/uhdm/uhdm_graph.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace slang::uhdm {
+namespace vfe::uhdm {
 
 namespace {
 
@@ -684,4 +684,4 @@ std::string UhdmDatabase::dump_summary() const {
     return oss.str();
 }
 
-} // namespace slang::uhdm
+} // namespace vfe::uhdm

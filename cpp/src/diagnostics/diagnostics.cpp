@@ -1,8 +1,8 @@
-#include "slang/diagnostics/diagnostics.hpp"
+#include "vfe/diagnostics/diagnostics.hpp"
 
 #include <charconv>
 
-namespace slang::diagnostics {
+namespace vfe::diagnostics {
 
 std::string format_diag_arg(const DiagArg& arg) {
     return std::visit(
@@ -121,4 +121,4 @@ void DiagnosticEngine::format_one(const Diagnostic& diag, std::string& out) cons
         format_one(note, out);
 }
 
-} // namespace slang::diagnostics
+} // namespace vfe::diagnostics

@@ -9,20 +9,20 @@
 #include <unordered_map>
 #include <vector>
 
-#include "slang/diagnostics/diagnostics.hpp"
-#include "slang/parsing/lexer_facts.hpp"
-#include "slang/parsing/preprocessor.hpp"
-#include "slang/syntax/cst_serializer.hpp"
-#include "slang/syntax/syntax_tree.hpp"
-#include "slang/text/json_writer.hpp"
-#include "slang/text/source_manager.hpp"
-#include "slang/uhdm/elaborator.hpp"
+#include "vfe/diagnostics/diagnostics.hpp"
+#include "vfe/parsing/lexer_facts.hpp"
+#include "vfe/parsing/preprocessor.hpp"
+#include "vfe/syntax/cst_serializer.hpp"
+#include "vfe/syntax/syntax_tree.hpp"
+#include "vfe/text/json_writer.hpp"
+#include "vfe/text/source_manager.hpp"
+#include "vfe/uhdm/elaborator.hpp"
 
-using namespace slang::diagnostics;
-using namespace slang::parsing;
-using namespace slang::syntax;
-using namespace slang::text;
-using namespace slang::uhdm;
+using namespace vfe::diagnostics;
+using namespace vfe::parsing;
+using namespace vfe::syntax;
+using namespace vfe::text;
+using namespace vfe::uhdm;
 
 namespace {
 
@@ -59,7 +59,7 @@ bool parse_param_override(std::string_view spec, std::unordered_map<std::string,
 
 void print_usage() {
     std::cerr
-        << "Usage: slang-cpp [options] <file.sv>...\n"
+        << "Usage: vfe-cpp [options] <file.sv>...\n"
         << "Options:\n"
         << "  --cst-json <path>        Write CST JSON to <path> ('-' for stdout)\n"
         << "  --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens\n"
@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
                     buffers.push_back(*opt_buf);
                 }
             }
-            slang::util::Arena arena;
+            vfe::util::Arena arena;
             Diagnostics diags;
             Preprocessor pp(*sm, arena, diags, options.preprocessor);
             for (size_t i = buffers.size(); i-- > 0;) pp.push_source(buffers[i]);
@@ -265,7 +265,7 @@ int main(int argc, char** argv) {
                 }
                 buf = *opt_buf;
             }
-            slang::util::Arena arena;
+            vfe::util::Arena arena;
             Diagnostics diags;
             Preprocessor pp(*sm, arena, diags, options.preprocessor);
             pp.push_source(buf);

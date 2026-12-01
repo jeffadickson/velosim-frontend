@@ -1,4 +1,4 @@
-#include "slang/uhdm/elaborator.hpp"
+#include "vfe/uhdm/elaborator.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -14,15 +14,15 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "slang/parsing/token_kind.g.hpp"
-#include "slang/syntax/all_syntax.g.hpp"
-#include "slang/syntax/syntax_facts.hpp"
-#include "slang/syntax/syntax_printer.hpp"
+#include "vfe/parsing/token_kind.g.hpp"
+#include "vfe/syntax/all_syntax.g.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
+#include "vfe/syntax/syntax_printer.hpp"
 
-namespace slang::uhdm {
+namespace vfe::uhdm {
 
-using namespace slang::syntax;
-using namespace slang::parsing;
+using namespace vfe::syntax;
+using namespace vfe::parsing;
 
 namespace {
 
@@ -8426,4 +8426,4 @@ ElaborationResult UhdmElaborator::elaborate(std::span<const SyntaxTree* const> t
     return ElaboratorImpl(trees, options).run();
 }
 
-} // namespace slang::uhdm
+} // namespace vfe::uhdm

@@ -1,9 +1,0 @@
-<Solution>
-  <Folder Name="/src/">
-    <Project Path="src/Slang/Slang.csproj" />
-    <Project Path="src/Slang.Cli/Slang.Cli.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/Slang.Tests/Slang.Tests.csproj" />
-  </Folder>
-</Solution>

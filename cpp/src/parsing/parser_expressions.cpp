@@ -1,9 +1,9 @@
-#include "slang/parsing/parser.hpp"
+#include "vfe/parsing/parser.hpp"
 
-#include "slang/parsing/number_parser.hpp"
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/parsing/number_parser.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 using namespace syntax;
 using namespace diagnostics;
@@ -1264,4 +1264,4 @@ SequenceRepetitionSyntax* Parser::parse_sequence_repetition() {
     return nullptr;
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

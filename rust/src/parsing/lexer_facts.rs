@@ -1,5 +1,5 @@
 //! Lexer keyword tables, language versions, directive lookup, and token text utilities.
-//! Ported from upstream slang::parsing::LexerFacts.
+//! Ported from upstream vfe::parsing::LexerFacts.
 
 use crate::parsing::token_kind::TokenKind;
 use crate::syntax::syntax_kind::SyntaxKind;

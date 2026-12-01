@@ -1,4 +1,4 @@
-//! High-throughput zero-dependency JSON writer matching slang::JsonWriter formatting.
+//! High-throughput zero-dependency JSON writer matching vfe::JsonWriter formatting.
 
 static SPACES: &str = "                                                                                                                                ";
 

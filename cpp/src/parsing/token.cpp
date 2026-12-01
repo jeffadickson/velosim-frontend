@@ -1,11 +1,11 @@
-#include "slang/parsing/token.hpp"
+#include "vfe/parsing/token.hpp"
 
 #include <array>
 
-#include "slang/syntax/syntax_node.hpp"
-#include "slang/syntax/syntax_printer.hpp"
+#include "vfe/syntax/syntax_node.hpp"
+#include "vfe/syntax/syntax_printer.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 namespace {
 
@@ -173,4 +173,4 @@ std::string Token::to_full_string() const {
     return out;
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

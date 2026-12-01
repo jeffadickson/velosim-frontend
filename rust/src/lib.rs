@@ -1,4 +1,4 @@
-//! Pure-Rust port of the Slang SystemVerilog parsing frontend.
+//! Pure-Rust VFE (VeloSim Frontend) SystemVerilog parsing & UHDM elaboration frontend.
 //!
 //! Modules:
 //! - [`text`]: Source locations, buffers, include path resolution, line tables, JSON writer.

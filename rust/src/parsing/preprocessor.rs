@@ -1,5 +1,5 @@
 //! SystemVerilog Preprocessor.
-//! Ported from upstream slang::parsing::Preprocessor.
+//! Ported from upstream vfe::parsing::Preprocessor.
 
 use std::collections::{HashMap, HashSet};
 

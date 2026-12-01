@@ -1,8 +1,8 @@
-#include "slang/syntax/syntax_tree.hpp"
+#include "vfe/syntax/syntax_tree.hpp"
 
-#include "slang/parsing/parser.hpp"
+#include "vfe/parsing/parser.hpp"
 
-namespace slang::syntax {
+namespace vfe::syntax {
 
 SyntaxTree SyntaxTree::from_text(std::string text, std::string name, ParseOptions options) {
     auto sm = std::make_shared<text::SourceManager>();
@@ -65,4 +65,4 @@ SyntaxTree SyntaxTree::parse_statement(std::string text, ParseOptions options) {
                       std::move(parser.meta()));
 }
 
-} // namespace slang::syntax
+} // namespace vfe::syntax

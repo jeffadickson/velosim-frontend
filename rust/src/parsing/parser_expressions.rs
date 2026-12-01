@@ -1,5 +1,5 @@
 //! SystemVerilog expression, pattern, timing control, event, sequence, and property parser.
-//! Ported from upstream slang::parsing::Parser (Parser_expressions.cpp).
+//! Ported from upstream vfe::parsing::Parser (Parser_expressions.cpp).
 
 use crate::diagnostics::DiagCode;
 use crate::parsing::number_parser::NumberParser;

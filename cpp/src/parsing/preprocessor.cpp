@@ -1,11 +1,11 @@
-#include "slang/parsing/preprocessor.hpp"
+#include "vfe/parsing/preprocessor.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 using namespace text;
 using namespace diagnostics;
@@ -1209,4 +1209,4 @@ std::vector<Token> Preprocessor::expand_macro_body(
     return output;
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

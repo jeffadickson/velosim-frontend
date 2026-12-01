@@ -1,6 +1,6 @@
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::syntax {
+namespace vfe::syntax {
 
 using TK = parsing::TokenKind;
 using SK = SyntaxKind;
@@ -503,4 +503,4 @@ bool SyntaxFacts::is_end_of_attribute(TK kind) noexcept {
     }
 }
 
-} // namespace slang::syntax
+} // namespace vfe::syntax

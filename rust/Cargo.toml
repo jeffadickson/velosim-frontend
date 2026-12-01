@@ -1,17 +1,17 @@
 [package]
-name = "slang-rs"
+name = "vfe-rs"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Pure-Rust port of the Slang SystemVerilog parsing frontend (lexer, preprocessor, recursive-descent parser, CST, diagnostics)"
+description = "Pure-Rust VFE (VeloSim Frontend) SystemVerilog parsing & UHDM elaboration frontend (lexer, preprocessor, recursive-descent parser, CST, diagnostics)"
 
 [lib]
-name = "slang"
+name = "vfe"
 path = "src/lib.rs"
 
 [[bin]]
-name = "slang-rs"
-path = "src/bin/slang-rs.rs"
+name = "vfe-rs"
+path = "src/bin/vfe-rs.rs"
 
 [dependencies]
 

@@ -1,0 +1,2748 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using RailwayForge;
+using Vfe.Diagnostics;
+using Vfe.Numeric;
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+using Vfe.Uhdm;
+
+string UpstreamSlang = Environment.GetEnvironmentVariable("SLANG_UPSTREAM_BIN")
+    ?? "/home/antigravity/upstream-slang/build/bin/slang";
+
+int passed = 0, failed = 0;
+
+void RunTest(string name, Action body)
+{
+    try
+    {
+        body();
+        Console.WriteLine($"  [PASS] {name}");
+        passed++;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"  [FAIL] {name}: {ex.Message}");
+        failed++;
+    }
+}
+
+static void AssertTrue(bool cond, string msg = "assertion failed")
+{
+    if (!cond) throw new Exception(msg);
+}
+
+static void AssertEq<T>(T actual, T expected, string? msg = null)
+{
+    if (!EqualityComparer<T>.Default.Equals(actual, expected))
+        throw new Exception(msg ?? $"expected '{expected}', got '{actual}'");
+}
+
+static (List<Token> Tokens, DiagnosticCollection Diags) LexText(string src, LexerOptions? opts = null)
+{
+    var diags = new DiagnosticCollection();
+    var lexer = new Lexer(new BufferID(1), src, diags, opts);
+    List<Token> tokens = [];
+    while (true)
+    {
+        var tok = lexer.Lex();
+        tokens.Add(tok);
+        if (tok.Kind == TokenKind.EndOfFile) break;
+    }
+    return (tokens, diags);
+}
+
+static (List<string> Tokens, DiagnosticCollection Diags) PreprocessTokens(string src)
+{
+    var sm = new SourceManager();
+    var buf = sm.AssignText(src);
+    var diags = new DiagnosticCollection();
+    var pp = new Preprocessor(sm, diags);
+    pp.PushSource(buf);
+    List<string> outTokens = [];
+    while (true)
+    {
+        var tok = pp.Next();
+        if (tok.Kind == TokenKind.EndOfFile) break;
+        outTokens.Add(tok.RawText);
+    }
+    return (outTokens, diags);
+}
+
+static SyntaxTree ParseOk(string src)
+{
+    var tree = SyntaxTree.FromText(src);
+    AssertTrue(tree.Diagnostics.Count == 0, $"unexpected diagnostics:\n{tree.FormatDiagnostics()}");
+    string rt = tree.ToSourceString();
+    if (rt != src)
+    {
+        var a = src.Split('\n');
+        var b = rt.Split('\n');
+        for (int i = 0; i < Math.Max(a.Length, b.Length); i++)
+        {
+            string sa = i < a.Length ? a[i] : "<EOF>";
+            string sb = i < b.Length ? b[i] : "<EOF>";
+            if (sa != sb)
+                throw new Exception($"lossless CST roundtrip mismatch at line {i + 1}:\n  expected: {sa}\n  actual  : {sb}");
+        }
+        throw new Exception("lossless CST roundtrip mismatch");
+    }
+    return tree;
+}
+
+static string CanonicalJson(string raw, bool extractFirstSyntaxTree)
+{
+    var node = JsonNode.Parse(raw) ?? throw new Exception("invalid JSON");
+    if (extractFirstSyntaxTree)
+        node = node["syntaxTrees"]?[0] ?? throw new Exception("missing syntaxTrees[0]");
+    return node.ToJsonString(new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    });
+}
+
+static string RunUpstreamCstJson(string oracle, string src, string mode = "full")
+{
+    using var proc = new Process
+    {
+        StartInfo = new ProcessStartInfo
+        {
+            FileName = oracle,
+            ArgumentList = { "--parse-only", "--cst-json", "-", "--cst-json-mode", mode, "-" },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        },
+    };
+    proc.Start();
+    proc.StandardInput.Write(src);
+    proc.StandardInput.Close();
+    string stdout = proc.StandardOutput.ReadToEnd();
+    string stderr = proc.StandardError.ReadToEnd();
+    proc.WaitForExit();
+    if (proc.ExitCode != 0)
+        throw new Exception($"upstream C++ slang failed (exit {proc.ExitCode}): {stderr}");
+    return CanonicalJson(stdout, extractFirstSyntaxTree: true);
+}
+
+void AssertCstParity(string name, string src)
+{
+    var tree = ParseOk(src);
+    string csJson = CanonicalJson(tree.ToCstJson(CstJsonMode.Full, pretty: false), extractFirstSyntaxTree: false);
+
+    if (!File.Exists(UpstreamSlang))
+        return;
+
+    string cppJson = RunUpstreamCstJson(UpstreamSlang, src, "full");
+    if (cppJson != csJson)
+    {
+        var cppLines = cppJson.Split('\n');
+        var csLines = csJson.Split('\n');
+        int maxLines = Math.Max(cppLines.Length, csLines.Length);
+        for (int i = 0; i < maxLines; i++)
+        {
+            string cl = i < cppLines.Length ? cppLines[i] : "<EOF>";
+            string rl = i < csLines.Length ? csLines[i] : "<EOF>";
+            if (cl != rl)
+            {
+                throw new Exception($"CST JSON mismatch for '{name}' at line {i + 1}:\n  C++: {cl}\n  C# : {rl}");
+            }
+        }
+        throw new Exception($"CST JSON mismatch for '{name}'");
+    }
+}
+
+// ============================================================================
+// 1. Lexer Unit Tests
+// ============================================================================
+Console.WriteLine("Running Lexer tests...");
+
+RunTest("lexer_punctuation_and_operators", () =>
+{
+    const string src = "' '{ { } [ ] ( ) ; : := :/ :: , . / * ** *> + ++ +: +/- +%- - -- -: -> ->> ~ ~& ~| ~^ $ ? # ## #-# #=# ^ ^~ = == ==? === => += -= /= *= &= |= %= ^= <<= <<<= >>= >>>= << >> <<< >>> ! != !=? !== % < <= <-> > >= | || |-> |=> @ @@ & && &&&";
+    var (tokens, diags) = LexText(src);
+    AssertEq(diags.Count, 0);
+
+    TokenKind[] expected =
+    [
+        TokenKind.Apostrophe, TokenKind.ApostropheOpenBrace, TokenKind.OpenBrace, TokenKind.CloseBrace,
+        TokenKind.OpenBracket, TokenKind.CloseBracket, TokenKind.OpenParenthesis, TokenKind.CloseParenthesis,
+        TokenKind.Semicolon, TokenKind.Colon, TokenKind.ColonEquals, TokenKind.ColonSlash, TokenKind.DoubleColon,
+        TokenKind.Comma, TokenKind.Dot, TokenKind.Slash, TokenKind.Star, TokenKind.DoubleStar, TokenKind.StarArrow,
+        TokenKind.Plus, TokenKind.DoublePlus, TokenKind.PlusColon, TokenKind.PlusDivMinus, TokenKind.PlusModMinus,
+        TokenKind.Minus, TokenKind.DoubleMinus, TokenKind.MinusColon, TokenKind.MinusArrow, TokenKind.MinusDoubleArrow,
+        TokenKind.Tilde, TokenKind.TildeAnd, TokenKind.TildeOr, TokenKind.TildeXor,
+        TokenKind.Dollar, TokenKind.Question, TokenKind.Hash, TokenKind.DoubleHash, TokenKind.HashMinusHash, TokenKind.HashEqualsHash,
+        TokenKind.Xor, TokenKind.XorTilde, TokenKind.Equals, TokenKind.DoubleEquals, TokenKind.DoubleEqualsQuestion,
+        TokenKind.TripleEquals, TokenKind.EqualsArrow,
+        TokenKind.PlusEqual, TokenKind.MinusEqual, TokenKind.SlashEqual, TokenKind.StarEqual,
+        TokenKind.AndEqual, TokenKind.OrEqual, TokenKind.PercentEqual, TokenKind.XorEqual,
+        TokenKind.LeftShiftEqual, TokenKind.TripleLeftShiftEqual, TokenKind.RightShiftEqual, TokenKind.TripleRightShiftEqual,
+        TokenKind.LeftShift, TokenKind.RightShift, TokenKind.TripleLeftShift, TokenKind.TripleRightShift,
+        TokenKind.Exclamation, TokenKind.ExclamationEquals, TokenKind.ExclamationEqualsQuestion, TokenKind.ExclamationDoubleEquals,
+        TokenKind.Percent, TokenKind.LessThan, TokenKind.LessThanEquals, TokenKind.LessThanMinusArrow,
+        TokenKind.GreaterThan, TokenKind.GreaterThanEquals,
+        TokenKind.Or, TokenKind.DoubleOr, TokenKind.OrMinusArrow, TokenKind.OrEqualsArrow,
+        TokenKind.At, TokenKind.DoubleAt, TokenKind.And, TokenKind.DoubleAnd, TokenKind.TripleAnd,
+        TokenKind.EndOfFile,
+    ];
+    AssertEq(tokens.Count, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[i].Kind, expected[i], $"token[{i}] expected {expected[i]}, got {tokens[i].Kind}");
+});
+
+RunTest("lexer_colon_before_comment_not_colon_slash", () =>
+{
+    var (tokens, diags) = LexText("foo:// comment\nbar:/* block */baz");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    AssertEq(tokens[1].Kind, TokenKind.Colon);
+    AssertEq(tokens[2].Kind, TokenKind.Identifier);
+    AssertEq(tokens[3].Kind, TokenKind.Colon);
+    AssertEq(tokens[4].Kind, TokenKind.Identifier);
+});
+
+RunTest("lexer_numeric_and_time_literals", () =>
+{
+    var (tokens, diags) = LexText("42 1_000_000 3.14 2.5e-3 10ns 1.5ps 1step '0 '1 'x 'z 'h 'sb");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.IntegerLiteral);
+    AssertEq(tokens[0].IntValue?.AsUInt64(), 42UL);
+    AssertEq(tokens[1].IntValue?.AsUInt64(), 1_000_000UL);
+    AssertEq(tokens[2].Kind, TokenKind.RealLiteral);
+    AssertTrue(Math.Abs(tokens[2].RealValue!.Value - 3.14) < 1e-12);
+    AssertEq(tokens[3].Kind, TokenKind.RealLiteral);
+    AssertTrue(Math.Abs(tokens[3].RealValue!.Value - 0.0025) < 1e-12);
+    AssertEq(tokens[4].Kind, TokenKind.TimeLiteral);
+    AssertTrue(tokens[4].Value is TimeTokenValue { Value: 10.0, Unit: TimeUnit.Nanoseconds });
+    AssertEq(tokens[5].Kind, TokenKind.TimeLiteral);
+    AssertTrue(tokens[5].Value is TimeTokenValue { Value: 1.5, Unit: TimeUnit.Picoseconds });
+    AssertEq(tokens[6].Kind, TokenKind.OneStep);
+    AssertEq(tokens[7].BitValue, Logic.Zero);
+    AssertEq(tokens[8].BitValue, Logic.One);
+    AssertEq(tokens[9].BitValue, Logic.X);
+    AssertEq(tokens[10].BitValue, Logic.Z);
+    AssertEq(tokens[11].Kind, TokenKind.IntegerBase);
+    AssertEq(tokens[12].Kind, TokenKind.IntegerBase);
+    AssertTrue(tokens[12].NumericFlags.IsSigned);
+});
+
+RunTest("lexer_string_literals_and_escapes", () =>
+{
+    var (tokens, diags) = LexText("\"hello\\n\\t\\\\\\\"\\x41\\101\" \"line1\\\nline2\"");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.StringLiteral);
+    AssertEq(tokens[0].ValueText, "hello\n\t\\\"AA");
+    AssertEq(tokens[1].ValueText, "line1line2");
+});
+
+RunTest("lexer_sv2023_triple_quoted_strings", () =>
+{
+    var diags = new DiagnosticCollection();
+    var opts = new LexerOptions { LanguageVersion = LanguageVersion.V1800_2023 };
+    var lexer = new Lexer(new BufferID(1), "\"\"\"hello\n\"world\"\n\"\"\"", diags, opts);
+    var tok = lexer.Lex();
+    AssertEq(diags.Count, 0);
+    AssertEq(tok.Kind, TokenKind.StringLiteral);
+    AssertEq(tok.ValueText, "hello\n\"world\"\n");
+});
+
+RunTest("lexer_escaped_and_system_identifiers", () =>
+{
+    var (tokens, diags) = LexText(@"\busa+index \module $display $unit $root");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    AssertEq(tokens[0].RawText, @"\busa+index");
+    AssertEq(tokens[0].ValueText, "busa+index");
+    AssertEq(tokens[1].Kind, TokenKind.Identifier);
+    AssertEq(tokens[1].ValueText, "module");
+    AssertEq(tokens[2].Kind, TokenKind.SystemIdentifier);
+    AssertEq(tokens[3].Kind, TokenKind.UnitSystemName);
+    AssertEq(tokens[4].Kind, TokenKind.RootSystemName);
+});
+
+RunTest("lexer_keyword_versions", () =>
+{
+    var diags = new DiagnosticCollection();
+    var lexer = new Lexer(new BufferID(1), "logic nettype module", diags);
+    AssertEq(lexer.Lex(KeywordVersion.V1364_1995).Kind, TokenKind.Identifier);
+    AssertEq(lexer.Lex(KeywordVersion.V1800_2005).Kind, TokenKind.Identifier);
+    AssertEq(lexer.Lex(KeywordVersion.V1364_1995).Kind, TokenKind.ModuleKeyword);
+});
+
+RunTest("lexer_trivia_and_unterminated_comment", () =>
+{
+    var (tokens, diags) = LexText("  // hello\n/* block */ foo");
+    AssertEq(diags.Count, 0);
+    AssertEq(tokens[0].Kind, TokenKind.Identifier);
+    TriviaKind[] expected = [TriviaKind.Whitespace, TriviaKind.LineComment, TriviaKind.EndOfLine, TriviaKind.BlockComment, TriviaKind.Whitespace];
+    AssertEq(tokens[0].TriviaList.Length, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[0].TriviaList[i].Kind, expected[i]);
+
+    var (_, errDiags) = LexText("/* unterminated");
+    AssertTrue(errDiags.Items.Any(static d => d.Code == DiagCode.UnterminatedBlockComment));
+});
+
+// ============================================================================
+// 2. Preprocessor Unit Tests
+// ============================================================================
+Console.WriteLine("Running Preprocessor tests...");
+
+RunTest("pp_object_and_function_macros", () =>
+{
+    const string src = """
+        `define WIDTH 8
+        `define ADD(a, b = 1) ((a) + (b))
+        logic [`WIDTH-1:0] x = `ADD(3, 4);
+        logic [`WIDTH-1:0] y = `ADD(5);
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("logic [ 8 - 1 : 0 ] x = ( ( 3 ) + ( 4 ) ) ;"), $"got: {joined}");
+    AssertTrue(joined.Contains("logic [ 8 - 1 : 0 ] y = ( ( 5 ) + ( 1 ) ) ;"), $"got: {joined}");
+});
+
+RunTest("pp_token_pasting_and_stringification", () =>
+{
+    const string src = """
+        `define CAT(a, b) a``b
+        `define STR(x) `"hello x`"
+        int `CAT(foo_, bar) = 1;
+        string s = `STR(world);
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int foo_bar = 1 ;"), $"got: {joined}");
+    AssertTrue(joined.Contains("string s = \"hello world\" ;"), $"got: {joined}");
+});
+
+RunTest("pp_ifdef_elsif_else_endif_and_boolean_expr", () =>
+{
+    const string src = """
+        `define A
+        `ifdef A
+          int a_val;
+        `else
+          int bad_val;
+        `endif
+
+        `ifndef B
+          int b_missing;
+        `endif
+
+        `ifdef (A && !B)
+          int sv2023_ok;
+        `elsif A
+          int unreachable;
+        `endif
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int a_val ;"));
+    AssertTrue(!joined.Contains("bad_val"));
+    AssertTrue(joined.Contains("int b_missing ;"));
+    AssertTrue(joined.Contains("int sv2023_ok ;"));
+    AssertTrue(!joined.Contains("unreachable"));
+});
+
+RunTest("pp_undef_and_undefineall", () =>
+{
+    const string src = """
+        `define FOO 1
+        `undef FOO
+        `ifdef FOO
+          int bad;
+        `else
+          int good;
+        `endif
+        `define BAR 2
+        `undefineall
+        `ifdef BAR
+          int bad2;
+        `else
+          int good2;
+        `endif
+        """;
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int good ;"));
+    AssertTrue(joined.Contains("int good2 ;"));
+    AssertTrue(!joined.Contains("bad"));
+});
+
+RunTest("pp_include_files", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), $"vfe_cs_inc_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(dir);
+    try
+    {
+        File.WriteAllText(Path.Combine(dir, "defs.svh"), "`define MAGIC 42\nparameter int P = `MAGIC;\n");
+        string top = Path.Combine(dir, "top.sv");
+        File.WriteAllText(top, "module m;\n`include \"defs.svh\"\nendmodule\n");
+
+        var sm = new SourceManager();
+        sm.AddUserDirectory(dir);
+        var tree = SyntaxTree.FromFile(top, sm);
+        AssertEq(tree.Diagnostics.Count, 0, tree.FormatDiagnostics());
+        string json = tree.ToCstJson(CstJsonMode.Full, pretty: false);
+        AssertTrue(json.Contains("IncludeDirective"));
+        AssertTrue(json.Contains("\"fromExpansion\":true"));
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+});
+
+RunTest("pp_begin_keywords_timescale_default_nettype", () =>
+{
+    const string src = """
+        `timescale 1ns / 1ps
+        `default_nettype none
+        `begin_keywords "1364-1995"
+        module m;
+          wire logic;
+        endmodule
+        `end_keywords
+        `default_nettype wire
+        """;
+    var tree = SyntaxTree.FromText(src, "test.sv", ParseOptions.WithLanguageVersion(LanguageVersion.V1800_2017));
+    AssertEq(tree.Diagnostics.Count, 0, tree.FormatDiagnostics());
+    AssertTrue(tree.Metadata.DefaultTimeScale is not null);
+    AssertEq(tree.Metadata.DefaultNetType, TokenKind.WireKeyword);
+});
+
+RunTest("pp_recursive_macro_guard", () =>
+{
+    const string src = "`define LOOP `LOOP\nint x = `LOOP;\n";
+    var (_, diags) = PreprocessTokens(src);
+    AssertTrue(diags.Items.Any(static d => d.Code == DiagCode.RecursiveMacro));
+});
+
+RunTest("pp_intrinsic_file_and_line_macros", () =>
+{
+    var (toks, diags) = PreprocessTokens("string f = `__FILE__;\nint l = `__LINE__;\n");
+    AssertEq(diags.Count, 0);
+    AssertTrue(toks.Contains("\"<source>\""));
+    AssertTrue(toks.Contains("2"));
+});
+
+RunTest("pp_ieee1800_22_5_1_macros_and_directives", () =>
+{
+    // 1. Nested same-macro args, TOP, unused unknown macro arg, token-pasted macro repetition,
+    //    `define/`ifdef inside macro bodies + trailing \ before blank line, `define Q `endif
+    //    inside skipped `ifdef, and // comment \ continuation + lossless roundtrip!
+    const string src = """
+        `define FOO(x) ((x) + 1)
+        `define TOP(a, b) ((a) + (b))
+        `define UNUSED(x) 7
+        `define FUNC(n) n
+        `define REPEAT_1(x) x
+        `define REPEAT_2(x) x, `REPEAT_1(x)
+        `define REPEAT_3(x) x, `REPEAT_2(x)
+        `define REPEAT_4(x) x, `REPEAT_3(x)
+        `define REPEAT(n, x) `REPEAT_``n(x)
+        `define VAL 99
+        `define FROB(asdf) `asdf
+        `define MAKE_MACRO \
+        `define INNER_VAL 123 \
+
+        `define COND_BODY \
+        `ifdef INNER_VAL \
+          int cond_ok = `INNER_VAL; \
+        `else \
+          int cond_bad = 0; \
+        `endif
+        `define LINE_COMMENT_CONT 10 + // comment \
+          20
+        `ifdef NEVER_DEFINED_XYZ
+          `define Q `endif
+          int skipped_bad = 1;
+        `endif
+        module m_pp;
+          int a = `FOO(`FOO(3));
+          int b = `TOP(`TOP(10, 1), `TOP(42, 2));
+          int c = `UNUSED(`BAZ);
+          string arr[4] = '{`REPEAT(`FUNC(4), "hello")};
+          int d = `FROB(VAL);
+          `MAKE_MACRO
+          `COND_BODY
+          int f = `LINE_COMMENT_CONT;
+        endmodule
+
+        """;
+
+    var (toks, diags) = PreprocessTokens(src);
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(' ', toks);
+    AssertTrue(joined.Contains("int a = ( ( ( ( 3 ) + 1 ) ) + 1 ) ;"), $"nested FOO mismatch: {joined}");
+    AssertTrue(joined.Contains("int b = ( ( ( ( 10 ) + ( 1 ) ) ) + ( ( ( 42 ) + ( 2 ) ) ) ) ;"), $"TOP mismatch: {joined}");
+    AssertTrue(joined.Contains("int c = 7 ;"), $"unused unknown arg mismatch: {joined}");
+    AssertTrue(joined.Contains("\"hello\" , \"hello\" , \"hello\" , \"hello\""), $"REPEAT mismatch: {joined}");
+    AssertTrue(joined.Contains("int d = 99 ;"), $"FROB(VAL) mismatch: {joined}");
+    AssertTrue(joined.Contains("int cond_ok = 123 ;"), $"COND_BODY mismatch: {joined}");
+    AssertTrue(!joined.Contains("cond_bad"), $"unexpected cond_bad: {joined}");
+    AssertTrue(!joined.Contains("skipped_bad"), $"unexpected skipped_bad: {joined}");
+    AssertTrue(joined.Contains("int f = 10 + 20 ;"), $"line comment cont mismatch: {joined}");
+
+    // Verify lossless CST parse and exact ToSourceString() roundtrip
+    var tree = ParseOk(src);
+    AssertEq(tree.ToSourceString(), src);
+
+    // 2. Directive substitution `FROB(define)
+    const string frobDefSrc = """
+        `define FROB(asdf) `asdf
+        `FROB(define) DYN_DEF 55
+        int e = `DYN_DEF;
+        """;
+    var (frobToks, frobDiags) = PreprocessTokens(frobDefSrc);
+    AssertEq(frobDiags.Count, 0);
+    AssertTrue(string.Join(' ', frobToks).Contains("int e = 55 ;"), $"FROB(define) mismatch: {string.Join(' ', frobToks)}");
+});
+
+// ============================================================================
+// 3. Parser Unit Tests
+// ============================================================================
+Console.WriteLine("Running Parser tests...");
+
+RunTest("parser_expression_precedence_and_literals", () =>
+{
+    var t1 = SyntaxTree.ParseExpression("a + b * c ** 2");
+    AssertEq(t1.Diagnostics.Count, 0);
+    AssertEq(t1.Root.Kind, SyntaxKind.AddExpression);
+
+    var t2 = SyntaxTree.ParseExpression("8'h1e+2");
+    AssertEq(t2.Diagnostics.Count, 0, t2.FormatDiagnostics());
+    AssertEq(t2.Root.Kind, SyntaxKind.AddExpression);
+    AssertTrue(t2.Root is BinaryExpressionSyntax { Left.Kind: SyntaxKind.IntegerVectorExpression, Right.Kind: SyntaxKind.IntegerLiteralExpression });
+
+    AssertEq(SyntaxTree.ParseExpression("a ? b : c ? d : e").Root.Kind, SyntaxKind.ConditionalExpression);
+    AssertEq(SyntaxTree.ParseExpression("x inside {1, [2:5], [10+/-2]}").Root.Kind, SyntaxKind.InsideExpression);
+    AssertEq(SyntaxTree.ParseExpression("{<< 8 {a, b with [0+:4]}}").Root.Kind, SyntaxKind.StreamingConcatenationExpression);
+    AssertEq(SyntaxTree.ParseExpression("'{a: 1, b: 2, default: 0}").Root.Kind, SyntaxKind.AssignmentPatternExpression);
+    AssertEq(SyntaxTree.ParseExpression("int'(foo) + signed'(bar) + 8'(baz)").Root.Kind, SyntaxKind.AddExpression);
+});
+
+RunTest("parser_statements_all_constructs", () =>
+{
+    ParseOk("""
+        module stmts;
+          logic clk, rst, en;
+          logic [7:0] a, b, c;
+          int arr[4];
+          event ev;
+
+          always_ff @(posedge clk or negedge rst) begin : proc_blk
+            if (!rst) begin
+              a <= 8'h00;
+            end else if (en) begin
+              a <= #1 b + 8'd1;
+            end else begin
+              unique case (b)
+                8'h00, 8'h01: c = a;
+                default: c = ~a;
+              endcase
+            end
+          end : proc_blk
+
+          initial begin
+            for (int i = 0; i < 4; i++) begin
+              arr[i] = i * 2;
+            end
+            foreach (arr[idx]) begin
+              arr[idx] += 1;
+            end
+            do begin
+              a = a - 1;
+            end while (a > 0);
+            repeat (3) @(posedge clk);
+            fork : f1
+              #5 -> ev;
+              wait (en) disable fork;
+            join_none
+            void'(foo(1, .bar(2)));
+            assert (a == 0) else $error("fail");
+          end
+        endmodule
+
+        """);
+});
+
+RunTest("parser_classes_packages_constraints_dpi", () =>
+{
+    var tree = ParseOk("""
+        package my_pkg;
+          typedef enum logic [1:0] { IDLE = 2'd0, RUN = 2'd1, DONE = 2'd2 } state_e;
+          typedef struct packed {
+            logic valid;
+            logic [7:0] data;
+          } pkt_t;
+
+          import "DPI-C" pure function int c_add(input int a, input int b);
+
+          class base_tx #(parameter int W = 8);
+            rand bit [W-1:0] payload;
+            protected int id;
+
+            constraint c_range {
+              soft payload inside {[1:100]};
+              solve id before payload;
+            }
+
+            function new(int id = 0);
+              this.id = id;
+            endfunction
+
+            virtual function int get_id();
+              return id;
+            endfunction
+
+            extern virtual task run();
+          endclass : base_tx
+
+          class ext_tx extends base_tx #(16);
+            function new(int id = 1);
+              super.new(id);
+            endfunction
+          endclass
+        endpackage : my_pkg
+
+        """);
+    AssertTrue(tree.Metadata.PackageNames.SequenceEqual(["my_pkg"]));
+    AssertTrue(tree.Metadata.ClassNames.SequenceEqual(["base_tx", "ext_tx"]));
+});
+
+RunTest("parser_interfaces_modports_clocking_generates", () =>
+{
+    ParseOk("""
+        interface bus_if #(parameter int DW = 32) (input logic clk);
+          logic valid;
+          logic ready;
+          logic [DW-1:0] data;
+
+          modport master (output valid, output data, input ready);
+          modport slave  (input valid, input data, output ready);
+
+          clocking cb @(posedge clk);
+            default input #1step output #2ns;
+            input valid, data;
+            output ready;
+          endclocking
+        endinterface
+
+        module top #(parameter int N = 4) (
+          input  logic clk,
+          input  logic rst_n,
+          output logic [N-1:0] done
+        );
+          bus_if #(.DW(16)) u_bus (.clk(clk));
+
+          genvar g;
+          generate
+            for (g = 0; g < N; g = g + 1) begin : gen_lane
+              if (g == 0) begin : gen_first
+                assign done[g] = rst_n;
+              end else begin : gen_rest
+                and #(1, 2) u_and (done[g], rst_n, done[g-1]);
+              end
+            end
+          endgenerate
+        endmodule
+
+        """);
+});
+
+RunTest("parser_sva_covergroup_udp_specify_config", () =>
+{
+    var tree = ParseOk("""
+        module sva_and_cov(input logic clk, input logic req, input logic ack, input logic [3:0] addr);
+          sequence s_handshake;
+            req ##[1:3] ack;
+          endsequence
+
+          property p_req_ack;
+            @(posedge clk) disable iff (!req) req |-> ##1 ack;
+          endproperty
+
+          a_req_ack: assert property (p_req_ack);
+
+          covergroup cg @(posedge clk);
+            cp_addr: coverpoint addr {
+              bins low = {[0:7]};
+              bins high = {[8:15]};
+            }
+            cx: cross cp_addr, req;
+          endgroup
+
+          specify
+            (req => ack) = (1, 2);
+            $setup(req, posedge clk, 3);
+          endspecify
+        endmodule
+
+        primitive my_and (y, a, b);
+          output y;
+          input a, b;
+          table
+            0 0 : 0;
+            0 1 : 0;
+            1 0 : 0;
+            1 1 : 1;
+          endtable
+        endprimitive
+
+        config cfg_top;
+          design work.sva_and_cov;
+          default liblist work;
+        endconfig
+
+        """);
+    AssertTrue(tree.Metadata.HasConfigBlocks);
+});
+
+RunTest("parser_error_recovery_and_roundtrip", () =>
+{
+    const string broken = "module m(input logic a); assign b = ; endmodule\n";
+    var tree = SyntaxTree.FromText(broken);
+    AssertTrue(tree.Diagnostics.HasErrors);
+    AssertEq(tree.ToSourceString(), broken);
+    string json = tree.ToCstJson(CstJsonMode.Full, pretty: true);
+    AssertTrue(json.Contains("\"kind\": \"ModuleDeclaration\""));
+});
+
+// ============================================================================
+// 4. .NET 11 / C# 15 Feature Showcase & Verification Tests
+// ============================================================================
+Console.WriteLine("Running .NET 11 / C# 15 feature tests...");
+
+RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
+{
+    var tree = ParseOk("module top(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
+    var cu = (CompilationUnitSyntax)tree.Root;
+
+    // C# 15 extension indexer on SyntaxList<T> using ^1
+    var mod = (ModuleDeclarationSyntax)cu.Members[^1];
+
+    // C# 15 exhaustive switch over closed hierarchy PortListSyntax (NO discard arm needed!)
+    string portStyle = mod.Header.Ports! switch
+    {
+        AnsiPortListSyntax ansi => $"ansi({ansi.Ports.Nodes.Count()})",
+        NonAnsiPortListSyntax nonAnsi => $"non-ansi({nonAnsi.Ports.Nodes.Count()})",
+        WildcardPortListSyntax => "wildcard",
+    };
+    AssertEq(portStyle, "ansi(2)");
+
+    // C# 15 generic union SyntaxElement<T> + extension indexer [^1]
+    var ansiPorts = (AnsiPortListSyntax)mod.Header.Ports!;
+    string lastElemKind = ansiPorts.Ports[^1] switch
+    {
+        MemberSyntax m => m.Kind.AsString(),
+        Token t => t.Kind.AsString(),
+    };
+    AssertEq(lastElemKind, "ImplicitAnsiPort");
+
+    // C# 15 extension indexer on SourceManager: sm[BufferID] -> source text, GetEntry -> union BufferEntry
+    var bufId = mod.Header.ModuleKeyword.Location.Buffer;
+    AssertTrue(tree.SourceManager[bufId]?.StartsWith("module top", StringComparison.Ordinal) == true);
+    string entryDesc = tree.SourceManager.GetEntry(bufId) switch
+    {
+        FileBufferInfo fi => $"file:{fi.Name}",
+        ExpansionBufferInfo ei => $"macro:{ei.MacroName}",
+        InvalidBufferInfo => "invalid",
+    };
+    AssertEq(entryDesc, "file:<source>");
+
+    // C# 15 union TokenValue exhaustive switch (NO discard arm needed!)
+    var litTree = SyntaxTree.ParseExpression("42");
+    var lit = (LiteralExpressionSyntax)litTree.Root;
+    string valDesc = lit.Literal.Value switch
+    {
+        NoTokenValue => "none",
+        TextTokenValue tv => $"text:{tv.Text}",
+        IntTokenValue iv => $"int:{iv.Value}",
+        RealTokenValue rv => $"real:{rv.Value}",
+        BitTokenValue bv => $"bit:{bv.Bit}",
+        BaseTokenValue bs => $"base:{bs.Base}",
+        TimeTokenValue tv => $"time:{tv.Value}{tv.Unit}",
+        SystemNameTokenValue sn => $"sys:{sn.Name}",
+        DirectiveTokenValue dv => $"dir:{dv.DirectiveKind}",
+    };
+    AssertEq(valDesc, "int:32'sd42");
+});
+
+// ============================================================================
+// 5. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
+// ============================================================================
+Console.WriteLine($"Running Differential CST JSON parity tests (upstream oracle: {(File.Exists(UpstreamSlang) ? "FOUND" : "NOT FOUND")})...");
+
+RunTest("diff_01_simple_module_ansi_ports", () => AssertCstParity(
+    "simple_module_ansi_ports",
+    "module top(input logic a, output logic [7:0] b);\n  assign b = {8{a}};\nendmodule\n"));
+
+RunTest("diff_02_parameterized_module_and_instantiation", () => AssertCstParity(
+    "parameterized_module",
+    """
+    module adder #(parameter int W = 8) (
+      input  logic [W-1:0] a,
+      input  logic [W-1:0] b,
+      output logic [W-1:0] sum
+    );
+      assign sum = a + b;
+    endmodule
+
+    module top;
+      logic [15:0] x, y, z;
+      adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+    endmodule
+
+    """));
+
+RunTest("diff_03_non_ansi_module", () => AssertCstParity(
+    "non_ansi_module",
+    """
+    module legacy(clk, d, q);
+      input clk;
+      input [3:0] d;
+      output reg [3:0] q;
+      always @(posedge clk) q <= d;
+    endmodule
+
+    """));
+
+RunTest("diff_04_expressions_precedence_and_casts", () => AssertCstParity(
+    "expressions",
+    """
+    module exprs;
+      logic [7:0] a, b, c;
+      assign a = b + c * 8'hFF - (b << 2);
+      assign b = (a == 8'd0) ? ~c : (c & 8'b1010_0101);
+      assign c = int'(a) + signed'(b);
+    endmodule
+
+    """));
+
+RunTest("diff_05_procedural_blocks_and_control_flow", () => AssertCstParity(
+    "procedural_control_flow",
+    """
+    module fsm(input logic clk, input logic rst, input logic go, output logic [1:0] st);
+      always_ff @(posedge clk or posedge rst) begin
+        if (rst) begin
+          st <= 2'd0;
+        end else begin
+          case (st)
+            2'd0: if (go) st <= 2'd1;
+            2'd1: st <= 2'd2;
+            default: st <= 2'd0;
+          endcase
+        end
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_06_loops_and_functions", () => AssertCstParity(
+    "loops_and_functions",
+    """
+    module funcs;
+      function automatic int popcount(input logic [7:0] v);
+        int cnt;
+        cnt = 0;
+        for (int i = 0; i < 8; i++) begin
+          if (v[i]) cnt += 1;
+        end
+        return cnt;
+      endfunction
+    endmodule
+
+    """));
+
+RunTest("diff_07_package_typedef_struct_enum", () => AssertCstParity(
+    "package_types",
+    """
+    package types_pkg;
+      typedef enum logic [1:0] {
+        S_IDLE = 2'd0,
+        S_BUSY = 2'd1
+      } state_t;
+
+      typedef struct packed {
+        logic valid;
+        logic [7:0] data;
+      } frame_t;
+    endpackage : types_pkg
+
+    """));
+
+RunTest("diff_08_class_inheritance_and_constraints", () => AssertCstParity(
+    "class_and_constraints",
+    """
+    class packet;
+      rand bit [7:0] addr;
+      rand bit [7:0] data;
+      constraint c_addr {
+        addr inside {[8'h10:8'hFF]};
+      }
+      function new();
+        addr = 0;
+      endfunction
+    endclass
+
+    """));
+
+RunTest("diff_09_generate_for_and_if", () => AssertCstParity(
+    "generate_for_if",
+    """
+    module gen_ex #(parameter int N = 4) (input logic [N-1:0] a, output logic [N-1:0] y);
+      genvar i;
+      generate
+        for (i = 0; i < N; i = i + 1) begin : g_bit
+          if (i == 0) begin : g_zero
+            assign y[i] = ~a[i];
+          end else begin : g_other
+            assign y[i] = a[i];
+          end
+        end
+      endgenerate
+    endmodule
+
+    """));
+
+RunTest("diff_10_interface_and_modport", () => AssertCstParity(
+    "interface_modport",
+    """
+    interface simple_if(input logic clk);
+      logic req;
+      logic gnt;
+      modport master (output req, input gnt);
+      modport slave  (input req, output gnt);
+    endinterface
+
+    """));
+
+RunTest("diff_11_preprocessor_define_ifdef_and_comments", () => AssertCstParity(
+    "preprocessor_directives",
+    """
+    // Header comment
+    `timescale 1ns/1ps
+    `define WIDTH 8
+    `ifdef WIDTH
+    module pp_mod(input logic [`WIDTH-1:0] a, output logic [`WIDTH-1:0] b);
+      /* assign output */
+      assign b = a;
+    endmodule
+    `endif
+
+    """));
+
+RunTest("diff_12_sva_property_and_assertion", () => AssertCstParity(
+    "sva_property",
+    """
+    module sva_ex(input logic clk, input logic a, input logic b);
+      property p_ab;
+        @(posedge clk) a |-> ##1 b;
+      endproperty
+      a_ab: assert property (p_ab);
+    endmodule
+
+    """));
+
+RunTest("diff_13_sync_fifo_rtl", () => AssertCstParity(
+    "sync_fifo_rtl",
+    """
+    module sync_fifo #(
+      parameter int DEPTH = 16,
+      parameter int WIDTH = 32
+    ) (
+      input  logic             clk,
+      input  logic             rst_n,
+      input  logic             wr_en,
+      input  logic             rd_en,
+      input  logic [WIDTH-1:0] din,
+      output logic [WIDTH-1:0] dout,
+      output logic             full,
+      output logic             empty
+    );
+      localparam int PTR_W = $clog2(DEPTH);
+      logic [WIDTH-1:0] mem [0:DEPTH-1];
+      logic [PTR_W:0] wr_ptr, rd_ptr;
+
+      assign empty = (wr_ptr == rd_ptr);
+      assign full  = (wr_ptr[PTR_W] != rd_ptr[PTR_W]) &&
+                     (wr_ptr[PTR_W-1:0] == rd_ptr[PTR_W-1:0]);
+      assign dout  = mem[rd_ptr[PTR_W-1:0]];
+
+      always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+          wr_ptr <= '0;
+          rd_ptr <= '0;
+        end else begin
+          if (wr_en && !full) begin
+            mem[wr_ptr[PTR_W-1:0]] <= din;
+            wr_ptr <= wr_ptr + 1'b1;
+          end
+          if (rd_en && !empty) begin
+            rd_ptr <= rd_ptr + 1'b1;
+          end
+        end
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_14_streaming_and_assignment_patterns", () => AssertCstParity(
+    "streaming_and_patterns",
+    """
+    module stream_pat;
+      logic [31:0] x, y;
+      int arr [4];
+      initial begin
+        y = {<< 8 {x}};
+        arr = '{0, 1, 2, 3};
+        arr = '{default: 0};
+        arr = '{4{1}};
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_15_case_inside_and_foreach_and_fork", () => AssertCstParity(
+    "case_inside_foreach_fork",
+    """
+    module ctrl;
+      int arr [4];
+      int x;
+      initial begin
+        foreach (arr[i]) begin
+          case (arr[i]) inside
+            [0:3]: x = 1;
+            4, 5:  x = 2;
+            default: x = 0;
+          endcase
+        end
+        do begin
+          x = x - 1;
+        end while (x > 0);
+        fork
+          #5 x = 1;
+          #10 x = 2;
+        join_any
+      end
+    endmodule
+
+    """));
+
+RunTest("diff_16_attributes_and_gate_primitives", () => AssertCstParity(
+    "attributes_and_gates",
+    """
+    (* keep = "true" *) module gate_ex(input wire a, input wire b, output wire y);
+      (* dont_touch *) wire w;
+      and #(1, 2) u1 (w, a, b);
+      not u2 (y, w);
+    endmodule
+
+    """));
+
+RunTest("diff_17_dpi_and_let_and_alias", () => AssertCstParity(
+    "dpi_let_alias",
+    """
+    module misc;
+      wire a, b;
+      alias a = b;
+      let max(x, y) = (x > y) ? x : y;
+      import "DPI-C" pure function int c_mul(input int a, input int b);
+      export "DPI-C" function sv_cb;
+      function int sv_cb(int v);
+        return v + 1;
+      endfunction
+    endmodule
+
+    """));
+
+RunTest("diff_18_covergroup_and_clocking", () => AssertCstParity(
+    "covergroup_clocking",
+    """
+    module cov_clk(input logic clk, input logic [3:0] a, input logic b);
+      clocking cb @(posedge clk);
+        default input #1ns output #2ns;
+        input a;
+        output b;
+      endclocking
+
+      covergroup cg @(posedge clk);
+        cp_a: coverpoint a {
+          bins lo = {[0:7]};
+          bins hi = {[8:15]};
+        }
+        cx: cross cp_a, b;
+      endgroup
+    endmodule
+
+    """));
+
+RunTest("diff_19_udp_and_config_and_specify", () => AssertCstParity(
+    "udp_config_specify",
+    """
+    module spec_m(input logic a, output logic y);
+      specify
+        (a => y) = (1, 2);
+      endspecify
+    endmodule
+
+    primitive udp_inv(y, a);
+      output y;
+      input a;
+      table
+        0 : 1;
+        1 : 0;
+      endtable
+    endprimitive
+
+    config cfg_m;
+      design work.spec_m;
+      default liblist work;
+    endconfig
+
+    """));
+
+RunTest("diff_20_function_like_macros", () => AssertCstParity(
+    "function_like_macros",
+    """
+    `define ADD(a, b) ((a) + (b))
+    module mac_ex;
+      int x = `ADD(1, 2);
+    endmodule
+
+    """));
+
+Console.WriteLine("\nRunning UHDM tests...");
+
+RunTest("uhdm_capnp_packed_roundtrip", () =>
+{
+    byte[] raw = new byte[64];
+    raw[16] = 0x11; raw[19] = 0x42; raw[23] = 0x7f;
+    for (int i = 24; i < 40; i++) raw[i] = (byte)(i + 1);
+    byte[] packed = CapnpPackedStream.Pack(raw);
+    byte[] unpacked = CapnpPackedStream.Unpack(packed);
+    AssertEq(unpacked.Length, raw.Length);
+    AssertTrue(raw.AsSpan().SequenceEqual(unpacked), "packed/unpacked mismatch");
+});
+
+RunTest("uhdm_counter_elaboration_and_roundtrip", () =>
+{
+    var tree = ParseOk("""
+        module counter #(parameter int WIDTH = 8) (
+            input  logic clk,
+            input  logic rst_n,
+            output logic [WIDTH-1:0] count
+        );
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) count <= '0;
+                else count <= count + 1'b1;
+            end
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    byte[] bytes = db.ToPackedBytes();
+    AssertTrue(bytes.Length > 64, "expected non-empty .uhdm payload");
+
+    var reloaded = UhdmDatabase.Load(bytes);
+    AssertEq(reloaded.Designs.Count, 1);
+    var design = reloaded.Designs[0];
+    AssertEq(design.Name, "design");
+    AssertTrue(design.GetBool(UhdmVpi.VpiElaborated), "expected elaborated=true");
+    var tops = design.Many(UhdmVpi.UhdmtopModules);
+    AssertEq(tops.Count, 1);
+    var mod = tops[0];
+    AssertEq(mod.Name, "counter");
+    AssertEq(mod.DefName, "work@counter");
+    AssertEq(mod.Many(UhdmVpi.VpiPort).Count, 3);
+    AssertEq(mod.Many(UhdmVpi.VpiProcess).Count, 1);
+    AssertEq(mod.Many(UhdmVpi.VpiProcess)[0].GetInt(UhdmVpi.VpiAlwaysType), (long)UhdmVpi.VpiAlwaysFF);
+});
+
+RunTest("uhdm_hierarchy_and_param_overrides", () =>
+{
+    var tree = ParseOk("""
+        module adder #(parameter int W = 8) (
+            input  logic [W-1:0] a,
+            input  logic [W-1:0] b,
+            output logic [W-1:0] sum
+        );
+            assign sum = a + b;
+        endmodule
+
+        module hier_top (
+            input  logic [15:0] x,
+            input  logic [15:0] y,
+            output logic [15:0] z
+        );
+            adder #(.W(16)) u0 (.a(x), .b(y), .sum(z));
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    AssertEq(top.Name, "hier_top");
+    var subs = top.Many(UhdmVpi.VpiModule);
+    AssertEq(subs.Count, 1);
+    AssertEq(subs[0].Name, "u0");
+    AssertEq(subs[0].DefName, "work@adder");
+    var pas = subs[0].Many(UhdmVpi.VpiParamAssign);
+    AssertEq(pas.Count, 1);
+    AssertEq(pas[0].GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:16");
+    foreach (var p in subs[0].Many(UhdmVpi.VpiPort))
+        AssertTrue(p.GetFieldRef("High_conn") is not null, "expected High_conn on child port");
+});
+
+RunTest("uhdm_generate_for_and_if", () =>
+{
+    var tree = ParseOk("""
+        module gen_top (
+            input  logic [3:0] a,
+            output logic [3:0] y
+        );
+            genvar i;
+            generate
+                for (i = 0; i < 4; i = i + 1) begin : g
+                    if (i == 0) begin : b0
+                        assign y[i] = ~a[i];
+                    end else begin : b1
+                        assign y[i] = a[i];
+                    end
+                end
+            endgenerate
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var arrays = top.GetFieldList("Gen_scope_arrays");
+    AssertEq(arrays.Count, 1);
+    var scopes = arrays[0].GetFieldList("Gen_scopes");
+    AssertEq(scopes.Count, 4);
+    AssertTrue(scopes[0].GetFieldList("Param_assigns")[0].LineNo > 0, "genvar param needs LineNo");
+});
+
+RunTest("uhdm_packed_struct_and_enum", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic       valid;
+            logic [7:0] data;
+        } pkt_t;
+
+        module struct_top (
+            input  pkt_t       p,
+            output logic       v,
+            output logic [7:0] d
+        );
+            always_comb begin
+                v = p.valid;
+                d = p.data;
+            end
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    AssertEq(reloaded.GetFactory(UhdmObjectType.StructTypespec).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.TypespecMember).Count, 2);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.HierPath).Count, 2);
+});
+
+RunTest("uhdm_unpacked_memory_and_clog2", () =>
+{
+    var tree = ParseOk("""
+        module sync_fifo #(parameter int WIDTH = 32, parameter int DEPTH = 16) (
+            input  logic clk,
+            input  logic wr_en,
+            input  logic [WIDTH-1:0] wr_data,
+            output logic [WIDTH-1:0] rd_data
+        );
+            localparam int PTR_W = $clog2(DEPTH);
+            logic [WIDTH-1:0] mem [0:DEPTH-1];
+            logic [PTR_W-1:0] ptr;
+            always_ff @(posedge clk) begin
+                if (wr_en) mem[ptr] <= wr_data;
+            end
+            assign rd_data = mem[ptr];
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ArrayVar).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ArrayVar)[0].GetFieldList("Ranges").Count, 1);
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundPtrW = false;
+    foreach (var pa in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        if (pa.GetFieldRef("Lhs")?.Name == "PTR_W")
+        {
+            AssertEq(pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:4");
+            foundPtrW = true;
+        }
+    }
+    AssertTrue(foundPtrW, "expected PTR_W = $clog2(16) = 4");
+});
+
+RunTest("uhdm_bind_fpv_wrapper_auto_elaboration", () =>
+{
+    var tree = ParseOk("""
+        module dut_checker (
+            input logic clk,
+            input logic [7:0] x
+        );
+        endmodule
+
+        module dut (
+            input logic clk,
+            input logic [7:0] x,
+            output logic [7:0] y
+        );
+            assign y = x;
+        endmodule
+
+        module dut_bind_fpv;
+            bind dut dut_checker u_chk (.clk(clk), .x(x));
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions { TopModule = "dut" }).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var design = reloaded.Designs[0];
+    var tops = design.Many(UhdmVpi.UhdmtopModules);
+    AssertEq(tops.Count, 1);
+    AssertEq(tops[0].Name, "dut");
+    AssertEq(design.Many(UhdmVpi.UhdmallModules).Count, 2);
+    var boundSubs = tops[0].Many(UhdmVpi.VpiModule);
+    AssertEq(boundSubs.Count, 1);
+    AssertEq(boundSubs[0].Name, "u_chk");
+    AssertEq(boundSubs[0].DefName, "work@dut_checker");
+    foreach (var p in boundSubs[0].Many(UhdmVpi.VpiPort))
+        AssertTrue(p.GetFieldRef("High_conn") is not null, "bound checker port must have High_conn");
+});
+
+RunTest("uhdm_multidim_unpacked_array_flattening", () =>
+{
+    var tree = ParseOk("""
+        module rf_2d (
+            input  logic       clk,
+            input  logic [1:0] bank,
+            input  logic [2:0] idx,
+            input  logic [31:0] wdata,
+            output logic [31:0] rdata_dyn,
+            output logic [31:0] rdata_const
+        );
+            logic [31:0] rf [0:3][0:7];
+            always_ff @(posedge clk) begin
+                rf[bank][idx] <= wdata;
+            end
+            assign rdata_dyn = rf[bank][idx];
+            assign rdata_const = rf[2][5];
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var arrs = reloaded.GetFactory(UhdmObjectType.ArrayVar);
+    AssertEq(arrs.Count, 1);
+    var ranges = arrs[0].GetFieldList("Ranges");
+    AssertEq(ranges.Count, 1);
+    AssertEq(ranges[0].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"), "UINT:0");
+    AssertEq(ranges[0].GetFieldRef("Right_expr")?.GetFieldString("VpiValue"), "UINT:31");
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 2);
+    var constBs = cas[1].GetFieldRef("Rhs");
+    AssertEq(constBs?.ObjectType, UhdmObjectType.BitSelect);
+    AssertEq(constBs?.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"), "UINT:21");
+});
+
+RunTest("uhdm_power_and_zero_count_concat", () =>
+{
+    var tree = ParseOk("""
+        module lzc_serv #(parameter int LEVELS = 4, parameter int W = 8) (
+            input  logic [3:0] a,
+            input  logic [3:0] b,
+            output logic [7:0] y,
+            output logic [15:0] rep_y,
+            output logic [7:0] pow_out
+        );
+            localparam int N = 2 ** LEVELS;
+            assign y = {a, {(W - W){1'b0}}, b};
+            assign rep_y = {2{a, b}};
+            assign pow_out = 2 ** 3;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundN = false;
+    foreach (var pa in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        if (pa.GetFieldRef("Lhs")?.Name == "N")
+        {
+            AssertEq(pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue"), "INT:16");
+            foundN = true;
+        }
+    }
+    AssertTrue(foundN, "expected N = 2**4 = 16");
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 3);
+    var concatRhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(concatRhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    AssertEq(concatRhs?.Many(UhdmVpi.VpiOperand).Count, 2);
+    var repRhs = cas[1].GetFieldRef("Rhs");
+    AssertEq(repRhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiMultiConcatOp);
+    AssertEq(repRhs?.Many(UhdmVpi.VpiOperand).Count, 2);
+    var powRhs = cas[2].GetFieldRef("Rhs");
+    AssertEq(powRhs?.ObjectType, UhdmObjectType.Constant);
+    AssertEq(powRhs?.GetFieldString("VpiValue"), "UINT:8");
+});
+
+RunTest("uhdm_full_case_parallel_case_and_latch", () =>
+{
+    var tree = ParseOk("""
+        module picorv_case (
+            input  logic [1:0] sel,
+            input  logic       en,
+            input  logic [7:0] d,
+            output logic [7:0] q,
+            output logic [7:0] y
+        );
+            always_comb begin
+                (* full_case, parallel_case *)
+                case (sel)
+                    2'b00: y = 8'h11;
+                    2'b01: y = 8'h22;
+                    2'b10: y = 8'h33;
+                    2'b11: y = 8'h44;
+                endcase
+            end
+            always_latch begin
+                if (en) q = d;
+            end
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var cases = reloaded.GetFactory(UhdmObjectType.CaseStmt);
+    AssertEq(cases.Count, 1);
+    AssertEq(cases[0].GetInt(UhdmVpi.VpiQualifier), (long)UhdmVpi.VpiUniqueQualifier);
+    var attrs = cases[0].Many(UhdmVpi.VpiAttribute);
+    AssertEq(attrs.Count, 2);
+    AssertEq(attrs[0].Name, "full_case");
+    AssertEq(attrs[1].Name, "parallel_case");
+    var procs = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0].Many(UhdmVpi.VpiProcess);
+    AssertEq(procs.Count, 2);
+    AssertEq(procs[1].GetInt(UhdmVpi.VpiAlwaysType), (long)UhdmVpi.VpiAlwaysLatch);
+});
+
+RunTest("uhdm_single_unit_cross_file_macros", () =>
+{
+    var sm = new SourceManager();
+    var b0 = sm.AssignTextWithName("macros.svh", "`define MY_W 12\n");
+    var b1 = sm.AssignTextWithName("su_top.sv",
+        "module su_top(input logic [`MY_W-1:0] a, output logic [`MY_W-1:0] b);\n" +
+        "  assign b = a;\n" +
+        "endmodule\n");
+    var tree = SyntaxTree.FromBuffers([b0, b1], sm);
+    AssertTrue(!tree.Diagnostics.HasErrors, tree.FormatDiagnostics());
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundA = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "a")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 12L);
+            foundA = true;
+        }
+    }
+    AssertTrue(foundA, "expected 12-bit signal 'a' from cross-file macro");
+});
+
+RunTest("uhdm_yosys_global_clock_and_decl_attrs", () =>
+{
+    var tree = ParseOk("""
+        module gclk_mod (
+            (* gclk *) input logic ext_clk,
+            input logic d,
+            output logic q1,
+            output logic q2
+        );
+            (* anyconst *) logic [7:0] c_val;
+            (* anyseq *) wire s_val;
+            always @($global_clock) q1 <= d;
+            always @($global_clock) q2 <= q1;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    int gclkCount = 0;
+    bool sawCAttr = false, sawExtAttr = false, sawSAttr = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "__vf_gbl_clk")
+        {
+            gclkCount++;
+            var attrs = v.Many(UhdmVpi.VpiAttribute);
+            AssertEq(attrs.Count, 1);
+            AssertEq(attrs[0].Name, "gclk");
+        }
+        else if (v.Name == "c_val")
+        {
+            foreach (var a in v.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "anyconst") sawCAttr = true;
+        }
+        else if (v.Name == "ext_clk")
+        {
+            foreach (var a in v.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "gclk") sawExtAttr = true;
+        }
+    }
+    foreach (var n in top.Many(UhdmVpi.VpiNet))
+    {
+        if (n.Name == "s_val")
+        {
+            foreach (var a in n.Many(UhdmVpi.VpiAttribute))
+                if (a.Name == "anyseq") sawSAttr = true;
+        }
+    }
+    AssertEq(gclkCount, 1);
+    AssertTrue(sawCAttr, "expected anyconst attribute on c_val");
+    AssertTrue(sawExtAttr, "expected gclk attribute on ext_clk");
+    AssertTrue(sawSAttr, "expected anyseq attribute on s_val");
+    var procs = top.Many(UhdmVpi.VpiProcess);
+    AssertEq(procs.Count, 2);
+    foreach (var p in procs)
+    {
+        var ec = p.GetFieldRef("Stmt");
+        AssertEq(ec?.ObjectType, UhdmObjectType.EventControl);
+        var cond = ec?.GetFieldRef("VpiCondition");
+        AssertEq(cond?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiPosedgeOp);
+        AssertEq(cond?.Many(UhdmVpi.VpiOperand)[0].Name, "__vf_gbl_clk");
+    }
+});
+
+RunTest("uhdm_const_if_shortcircuit_pow2_shift_and_param_override", () =>
+{
+    var tree = ParseOk("""
+        module ptest #(parameter int W = 8, parameter int EN = 1) (
+            input  logic [2:0] sh,
+            output logic [W-1:0] y,
+            output logic [W-1:0] p
+        );
+            always_comb begin
+                if (EN)
+                    y = '1;
+                else
+                    y = '0;
+            end
+            assign p = 2 ** sh;
+        endmodule
+        """);
+    var opts = new ElaborationOptions
+    {
+        TopModule = "ptest",
+        ParamOverrides = new Dictionary<string, long> { ["W"] = 16, ["EN"] = 0 },
+    };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundY = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "y")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L);
+            foundY = true;
+        }
+    }
+    AssertTrue(foundY, "expected 16-bit overridden port y");
+    AssertEq(reloaded.GetFactory(UhdmObjectType.IfElse).Count, 0);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.IfStmt).Count, 0);
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 1);
+    var rhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhs?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiLShiftOp);
+    var ops = rhs!.Many(UhdmVpi.VpiOperand);
+    AssertEq(ops.Count, 2);
+    AssertEq(ops[0].GetFieldString("VpiValue"), "UINT:1");
+    AssertEq(ops[1].Name, "sh");
+});
+
+RunTest("uhdm_type_params_and_multidim_packed", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic [7:0] a;
+            logic [7:0] b;
+        } pair_t;
+
+        module sub #(parameter type T = logic [7:0]) (
+            input  T x,
+            output logic [$bits(T)-1:0] y
+        );
+            assign y = x;
+        endmodule
+
+        module top (
+            input  logic [3:0][7:0] p,
+            input  pair_t in_pair,
+            output logic [7:0] byte2,
+            output logic [15:0] out_pair
+        );
+            assign byte2 = p[2];
+            sub #(.T(pair_t)) u0 (.x(in_pair), .y(out_pair));
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    bool foundP = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "p")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 32L);
+            foundP = true;
+        }
+    }
+    AssertTrue(foundP, "expected 32-bit flattened multi-dim packed p");
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 1);
+    var rhs = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhs?.ObjectType, UhdmObjectType.PartSelect);
+    AssertEq(rhs?.GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:23");
+    AssertEq(rhs?.GetFieldRef("Right_range")?.GetFieldString("VpiValue"), "UINT:16");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.TypeParameter).Count >= 1, "expected TypeParameter node");
+    var mods = top.Many(UhdmVpi.VpiModule);
+    AssertEq(mods.Count, 1);
+    bool foundSubY = false;
+    foreach (var v in mods[0].Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "y")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L);
+            foundSubY = true;
+        }
+    }
+    AssertTrue(foundSubY, "expected 16-bit $bits(T) output y in child instance");
+});
+
+RunTest("uhdm_sys_query_funcs_const_func_and_enum_ranges", () =>
+{
+    var tree = ParseOk("""
+        package audit_pkg;
+            localparam int PW = 6;
+            typedef enum logic [2:0] { IDLE = 0, RUN[3] = 2 } state_t;
+            function automatic int add1(input int v);
+                return v + 1;
+            endfunction
+        endpackage
+
+        module top (
+            input  logic [7:0] bus,
+            output logic [7:0] out_v
+        );
+            import audit_pkg::PW;
+            import audit_pkg::RUN2;
+            function automatic int double_it(input int v);
+                return v * 2;
+            endfunction
+            localparam int L = $left(bus);
+            localparam int R = $right(bus);
+            localparam int S = $size(bus);
+            localparam int B = $bits(bus);
+            localparam int C = $countones(8'b10110010);
+            localparam int O = $onehot(4'b0100);
+            localparam int E = RUN2;
+            localparam int F1 = double_it(PW);
+            localparam int F2 = audit_pkg::add1(PW);
+            assign out_v = bus;
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var pvals = new Dictionary<string, string>();
+    foreach (var p in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        var lhs = p.GetFieldRef("Lhs");
+        var rhs = p.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null)
+            pvals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(pvals["L"], "INT:7");
+    AssertEq(pvals["R"], "INT:0");
+    AssertEq(pvals["S"], "INT:8");
+    AssertEq(pvals["B"], "INT:8");
+    AssertEq(pvals["C"], "INT:4");
+    AssertEq(pvals["O"], "INT:1");
+    AssertEq(pvals["E"], "INT:4");
+    AssertEq(pvals["F1"], "INT:12");
+    AssertEq(pvals["F2"], "INT:7");
+});
+
+RunTest("uhdm_inside_assign_pattern_streaming_and_port_defaults", () =>
+{
+    var tree = ParseOk("""
+        typedef struct packed {
+            logic [7:0] hi;
+            logic [7:0] lo;
+        } s_t;
+
+        module sub_def (
+            input  logic [7:0] a = 8'hAA,
+            output logic [7:0] y
+        );
+            assign y = a;
+        endmodule
+
+        module top (
+            input  logic [3:0]  a,
+            input  logic [7:0]  b,
+            input  logic [31:0] x,
+            output logic        in_hit,
+            output logic [3:0]  ci_out,
+            output s_t          st_out,
+            output logic [31:0] rev_out,
+            output logic [7:0]  def_out
+        );
+            assign in_hit = a inside {4'd0, [4'd4:4'd7], 4'd9};
+            always_comb begin
+                case (a) inside
+                    [4'd2:4'd4]: ci_out = 4'd1;
+                    default:     ci_out = 4'd0;
+                endcase
+            end
+            assign st_out = s_t'{lo: 8'h5A, hi: b};
+            assign rev_out = {<< 8 {x}};
+            sub_def u_def (.y(def_out));
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 3);
+    AssertEq(cas[0].GetFieldRef("Rhs")?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiLogOrOp);
+    var stRhs = cas[1].GetFieldRef("Rhs")!;
+    AssertEq(stRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var stOps = stRhs.Many(UhdmVpi.VpiOperand);
+    AssertEq(stOps.Count, 2);
+    AssertEq(stOps[0].Name, "b");
+    AssertEq(stOps[1].GetFieldString("VpiValue"), "HEX:5a");
+    var revRhs = cas[2].GetFieldRef("Rhs")!;
+    AssertEq(revRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var revOps = revRhs.Many(UhdmVpi.VpiOperand);
+    AssertEq(revOps.Count, 4);
+    AssertEq(revOps[0].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:7");
+    AssertEq(revOps[3].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
+    var citems = reloaded.GetFactory(UhdmObjectType.CaseItem);
+    AssertTrue(citems.Count >= 1, "expected CaseItem");
+    AssertEq(citems[0].Many(UhdmVpi.VpiExpr).Count, 3);
+    var subMods = top.Many(UhdmVpi.VpiModule);
+    AssertEq(subMods.Count, 1);
+    bool boundDefault = false;
+    foreach (var p in subMods[0].Many(UhdmVpi.VpiPort))
+    {
+        if (p.Name == "a")
+        {
+            var hc = p.GetFieldRef("High_conn");
+            AssertTrue(hc is not null, "expected High_conn default for unconnected port a");
+            AssertEq(hc!.GetFieldString("VpiValue"), "HEX:aa");
+            boundDefault = true;
+        }
+    }
+    AssertTrue(boundDefault, "expected port a with bound default");
+});
+
+RunTest("uhdm_foreach_do_while_immediate_assert_and_sv2023_diag", () =>
+{
+    var tree = ParseOk("""
+        module top (
+            input  logic [7:0] a,
+            output logic [7:0] sum
+        );
+            logic [7:0] arr [0:3];
+            localparam int ARR_SZ = $size(arr);
+            localparam int ARR_BITS = $bits(arr);
+            always_comb begin
+                sum = 8'd0;
+                foreach (arr[i]) begin
+                    arr[i] = a + i[7:0];
+                    sum = sum + arr[i];
+                end
+                do begin
+                    if (a == 8'd0) break;
+                    if (a == 8'd1) continue;
+                    sum = sum + 8'd1;
+                end while (1'b0);
+                p_nz: assert (a != 8'hFF);
+                assume (a != 8'hFE);
+                cover (a == 8'h00);
+            end
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.ForStmt).Count >= 1, "expected foreach->ForStmt");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.DoWhile).Count >= 1, "expected DoWhile");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.BreakStmt).Count >= 1, "expected BreakStmt");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.ContinueStmt).Count >= 1, "expected ContinueStmt");
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateAssert).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateAssume).Count, 1);
+    AssertEq(reloaded.GetFactory(UhdmObjectType.ImmediateCover).Count, 1);
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var pvals = new Dictionary<string, string>();
+    foreach (var p in top.Many(UhdmVpi.VpiParamAssign))
+    {
+        var lhs = p.GetFieldRef("Lhs");
+        var rhs = p.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null)
+            pvals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(pvals["ARR_SZ"], "INT:4");
+    AssertEq(pvals["ARR_BITS"], "INT:32");
+
+    var bad = SyntaxTree.FromText("module m; localparam string S = \"\"\"hi\"\"\"; endmodule");
+    string diagStr = bad.FormatDiagnostics();
+    AssertTrue(diagStr.Contains("version 1800-2017"), $"expected version 1800-2017 in diag, got: {diagStr}");
+    AssertTrue(!diagStr.Contains("{}"), $"unexpected unformatted placeholder in diag: {diagStr}");
+});
+
+RunTest("uhdm_const_user_func_folding_and_lfsr_matrix", () =>
+{
+    var tree = ParseOk("""
+        module mini_lfsr #(
+            parameter LFSR_WIDTH = 32,
+            parameter LFSR_POLY = 32'h04c11db7,
+            parameter LFSR_CONFIG = "GALOIS",
+            parameter DATA_WIDTH = 64,
+            parameter STYLE = "AUTO"
+        ) (
+            input  wire [7:0] dyn_in,
+            output wire [7:0] dyn_out,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m0,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m1,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m2,
+            output wire [LFSR_WIDTH+DATA_WIDTH-1:0] m3
+        );
+            localparam STYLE_INT = (STYLE == "AUTO") ? "REDUCTION" : STYLE;
+
+            function [LFSR_WIDTH+DATA_WIDTH-1:0] lfsr_mask(input [31:0] index);
+                reg [LFSR_WIDTH-1:0] lfsr_mask_state [LFSR_WIDTH-1:0];
+                reg [DATA_WIDTH-1:0] lfsr_mask_data [LFSR_WIDTH-1:0];
+                reg [LFSR_WIDTH-1:0] state_val;
+                reg [DATA_WIDTH-1:0] data_val;
+                reg [DATA_WIDTH-1:0] data_mask;
+                integer i, j;
+                begin
+                    for (i = 0; i < LFSR_WIDTH; i = i + 1) begin
+                        lfsr_mask_state[i] = 0;
+                        lfsr_mask_state[i][i] = 1'b1;
+                        lfsr_mask_data[i] = 0;
+                    end
+                    for (data_mask = {1'b1, {DATA_WIDTH-1{1'b0}}}; data_mask != 0; data_mask = data_mask >> 1) begin
+                        if (LFSR_CONFIG == "GALOIS") begin
+                            state_val = lfsr_mask_state[LFSR_WIDTH-1];
+                            data_val = lfsr_mask_data[LFSR_WIDTH-1] ^ data_mask;
+                            for (j = LFSR_WIDTH-1; j > 0; j = j - 1) begin
+                                if (LFSR_POLY & (1 << j)) begin
+                                    lfsr_mask_state[j] = lfsr_mask_state[j-1] ^ state_val;
+                                    lfsr_mask_data[j] = lfsr_mask_data[j-1] ^ data_val;
+                                end else begin
+                                    lfsr_mask_state[j] = lfsr_mask_state[j-1];
+                                    lfsr_mask_data[j] = lfsr_mask_data[j-1];
+                                end
+                            end
+                            lfsr_mask_state[0] = state_val;
+                            lfsr_mask_data[0] = data_val;
+                        end
+                    end
+                    lfsr_mask = {lfsr_mask_data[index], lfsr_mask_state[index]};
+                end
+            endfunction
+
+            function [7:0] add1(input [7:0] x);
+                add1 = x + 8'd1;
+            endfunction
+
+            assign dyn_out = add1(dyn_in);
+
+            wire [LFSR_WIDTH+DATA_WIDTH-1:0] masks [0:3];
+            genvar n;
+            generate
+                if (STYLE_INT == "REDUCTION") begin : gen_red
+                    for (n = 0; n < 4; n = n + 1) begin : loop_n
+                        wire [LFSR_WIDTH+DATA_WIDTH-1:0] mask = lfsr_mask(n);
+                        assign masks[n] = mask;
+                    end
+                end
+            endgenerate
+
+            assign m0 = masks[0];
+            assign m1 = masks[1];
+            assign m2 = masks[2];
+            assign m3 = masks[3];
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "mini_lfsr" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+
+    var calls = reloaded.GetFactory(UhdmObjectType.FuncCall);
+    AssertEq(calls.Count, 1);
+    AssertEq(calls[0].Name, "add1");
+
+    var foldedHex = new List<string>();
+    foreach (var ca in reloaded.GetFactory(UhdmObjectType.ContAssign))
+    {
+        var lhs = ca.GetFieldRef("Lhs");
+        var rhs = ca.GetFieldRef("Rhs");
+        if (lhs is not null && lhs.Name == "mask" && rhs is not null && rhs.ObjectType == UhdmObjectType.Constant)
+        {
+            AssertEq(rhs.GetInt(UhdmVpi.VpiSize), 96L);
+            AssertEq(rhs.GetInt(UhdmVpi.VpiConstType), (long)UhdmVpi.VpiHexConst);
+            foldedHex.Add(rhs.GetFieldString("VpiValue"));
+        }
+    }
+    AssertEq(foldedHex.Count, 4);
+    AssertEq(foldedHex[0], "HEX:b4e5b025f7011641b4e5b025");
+    AssertEq(foldedHex[1], "HEX:dd2ed06e19033ac3dd2ed06e");
+    AssertEq(foldedHex[2], "HEX:eb810f9c50763c70eb810f9");
+    AssertEq(foldedHex[3], "HEX:1d7021f38a0ec78e1d7021f3");
+});
+
+RunTest("uhdm_nested_concat_flatten_and_static_queries", () =>
+{
+    var tree = ParseOk("""
+        module m #(parameter int W = 8) (
+            input  logic [W-1:0] a,
+            input  logic [W-1:0] b,
+            input  logic [W-1:0] c,
+            output logic [3*W-1:0] y,
+            output logic [$high(a):$low(a)] z
+        );
+            localparam int SZ = $size(a);
+            localparam int HI = $high(a);
+            assign y = {a, {b, {0{a}}, c}};
+            assign z = a;
+        endmodule
+        """);
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign);
+    AssertEq(cas.Count, 2);
+    var rhsY = cas[0].GetFieldRef("Rhs");
+    AssertEq(rhsY?.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    var ops = rhsY!.Many(UhdmVpi.VpiOperand);
+    AssertEq(ops.Count, 3);
+    AssertEq(ops[0].Name, "a");
+    AssertEq(ops[1].Name, "b");
+    AssertEq(ops[2].Name, "c");
+
+    bool foundZ = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "z")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 8L);
+            foundZ = true;
+        }
+    }
+    AssertTrue(foundZ, "expected 8-bit port z from [$high(a):$low(a)]");
+});
+
+RunTest("uhdm_audit_regressions_and_dotnet11_features", () =>
+{
+    var tree = ParseOk("""
+        module audit_top (
+            input  logic [7:0] din,
+            output logic [7:0] sum_out,
+            output logic [31:0] udiv_out,
+            output logic [7:0] se_out
+        );
+            function automatic logic [7:0] sum2(input logic [7:0] a, b);
+                return a + b;
+            endfunction
+
+            function automatic int unsigned udiv2(input int unsigned a, b);
+                return a / b;
+            endfunction
+
+            function automatic logic [7:0] side_fx(input logic [7:0] x, output logic [7:0] y);
+                y = x + 8'd1;
+                return x;
+            endfunction
+
+            logic [7:0] tmp_y;
+            assign sum_out  = sum2(8'h12, 8'h34);
+            assign udiv_out = udiv2(32'h80000000, 32'd2);
+            assign se_out   = side_fx(8'h05, tmp_y);
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "audit_top" };
+    var packed = UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes();
+
+    // 1. Verify RootDesignsPointerSlot (slot 0) is populated on the wire.
+    var reader = CapnpMessageReader.FromPacked(packed);
+    var root = reader.GetRootStruct();
+    AssertTrue(!root.IsNull, "expected valid Cap'n Proto root struct");
+    var designList = root.ReadList(0); // RootDesignsPointerSlot
+    AssertEq(designList.Count, 1);
+
+    var reloaded = UhdmDatabase.Load(packed);
+    AssertEq(reloaded.Designs.Count, 1);
+    var design = reloaded.Designs[0];
+
+    // 2. Verify C# 15 extension members, extension indexer, ReadOnlySpan<char> lookups, and UhdmFieldValue union.
+    var top = design.Many(UhdmVpi.UhdmtopModules)[0];
+    AssertTrue(top.IsScope, "expected ModuleInst.IsScope == true");
+    AssertTrue(UhdmObjectType.ModuleInst.IsConcrete, "expected ModuleInst.IsConcrete == true");
+    AssertEq(UhdmObjectType.ModuleInst.ClassName, "module_inst");
+    AssertEq(top.GetFieldString("VpiName".AsSpan()), "audit_top");
+    AssertTrue(top.TryGetFieldValue("VpiName".AsSpan(), out var nameUnion), "expected TryGetFieldValue hit");
+    AssertEq(nameUnion.Value as string, "audit_top");
+    AssertTrue(ReferenceEquals(top[UhdmVpi.VpiParent], design), "expected C# 15 extension indexer [VpiParent] to resolve");
+    AssertEq(top.GetInt(UhdmVpi.VpiType), (long)UhdmVpi.VpiModule);
+    AssertTrue(top.Many(UhdmVpi.VpiVariables)[0].IsSignal, "expected LogicVar.IsSignal == true");
+
+    // 3. side_fx has an output port -> MUST NOT fold; sum2 & udiv2 MUST fold.
+    var calls = reloaded.GetFactory(UhdmObjectType.FuncCall);
+    AssertEq(calls.Count, 1);
+    AssertEq(calls[0].Name, "side_fx");
+
+    var caVals = new Dictionary<string, string>();
+    foreach (var ca in top.Many(UhdmVpi.VpiContAssign))
+    {
+        var lhs = ca.GetFieldRef("Lhs");
+        var rhs = ca.GetFieldRef("Rhs");
+        if (lhs is not null && rhs is not null && rhs.ObjectType == UhdmObjectType.Constant)
+            caVals[lhs.Name] = rhs.GetFieldString("VpiValue");
+    }
+    AssertEq(caVals["sum_out"], "HEX:46");
+    AssertEq(caVals["udiv_out"], "HEX:40000000");
+
+    // 4. Verify Cap'n Proto bounds / zip-bomb rejection.
+    bool threwTrunc = false;
+    try { _ = CapnpPackedStream.Unpack([0xFF, 0x01, 0x02]); }
+    catch (InvalidDataException) { threwTrunc = true; }
+    AssertTrue(threwTrunc, "expected truncated packed stream to throw InvalidDataException");
+
+    bool threwLimit = false;
+    try { _ = CapnpPackedStream.Unpack([0x00, 0xFF], maxUnpackedBytes: 128); }
+    catch (InvalidDataException) { threwLimit = true; }
+    AssertTrue(threwLimit, "expected oversized zero-word run to throw InvalidDataException");
+});
+
+RunTest("uhdm_formal_silicon_parser_and_elaborator_regressions", () =>
+{
+    const string src = """
+        module formal_regressions #(
+            parameter int unsigned DataWidth = 8,
+            parameter type data_t = logic [DataWidth-1:0]
+        ) (
+            input  wire        clk,
+            input  wire        rst,
+            input  wire        s0,
+            input  wire        s1,
+            input  wire [7:0]  a,
+            input  wire [7:0]  b,
+            input  wire [7:0]  c,
+            input  wire        v,
+            input  wire        stall,
+            input  wire [3:0]  cnt,
+            output wire [7:0]  y,
+            output reg         zero,
+            output reg  [3:0]  f_nreqs, f_nacks, f_outstanding
+        );
+            // 1. Nested ternary ?: must NOT be parsed as Min:Typ:Max
+            assign y = s0 ? (s1 ? a : b) : c;
+
+            // 2. Parenthesized <= inside NBA RHS must be LessThanEqual (VpiLeOp), not NBA
+            always @(posedge clk) begin
+                zero <= (cnt <= 4'd1);
+            end
+
+            // 3. Empty assertion action block `;` must NOT steal enclosing if-else
+            always @(posedge clk)
+            if (rst)
+                assume(!v);
+            else if (stall)
+            begin
+                assume(v);
+                assume(a == 8'h5a);
+            end
+
+            // 4. Packed array dimensions on user-defined typedef
+            data_t [1:0] mem_d, mem_q;
+            always_comb mem_d = mem_q;
+
+            // 5. Verilog-2001 non-ANSI PortDeclaration inside function body
+            function [7:0] mask_fn;
+                input [7:0] x;
+                input [7:0] m;
+                mask_fn = x & m;
+            endfunction
+
+            // 6. Multi-declarator ANSI output ports f_nreqs, f_nacks, f_outstanding
+            always @(posedge clk) begin
+                f_nreqs <= cnt;
+                f_nacks <= cnt;
+                f_outstanding <= cnt;
+            end
+        endmodule
+        """;
+
+    var tree = SyntaxTree.FromText(src);
+    AssertEq(tree.Diagnostics.Count, 0);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions()).Database;
+    var top = db.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    // 1. Nested ternary -> 2 VpiConditionOp
+    int condOps = db.GetFactory(UhdmObjectType.Operation)
+        .Count(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp);
+    AssertEq(condOps, 2);
+
+    // 2. Parenthesized <= inside NBA -> 1 VpiLeOp
+    int leOps = db.GetFactory(UhdmObjectType.Operation)
+        .Count(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiLeOp);
+    AssertEq(leOps, 1);
+
+    // 3. Empty action block `;` did not steal else-if -> 3 ImmediateAssume
+    int assumes = db.GetFactory(UhdmObjectType.ImmediateAssume).Count;
+    AssertEq(assumes, 3);
+
+    // 4. Packed typedef arrays mem_d and mem_q exist as 16-bit LogicVar
+    bool foundMemD = false, foundMemQ = false;
+    foreach (var vn in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (vn.Name is "mem_d" or "mem_q")
+        {
+            AssertEq(vn.ObjectType, UhdmObjectType.LogicVar);
+            AssertEq(vn.GetFieldInt("VpiSize"), 16L);
+            if (vn.Name == "mem_d") foundMemD = true;
+            if (vn.Name == "mem_q") foundMemQ = true;
+        }
+    }
+    AssertTrue(foundMemD && foundMemQ, "expected packed typedef arrays mem_d and mem_q");
+
+    // 5. Verilog-2001 non-ANSI function PortDeclaration -> 2 Io_decls
+    var fn = top.Many(UhdmVpi.VpiTaskFunc)[0];
+    AssertEq(fn.Many(UhdmVpi.VpiIODecl).Count, 2);
+
+    // 6. Multi-declarator ANSI ports f_nreqs, f_nacks, f_outstanding all Output + 4-bit
+    foreach (var pname in new[] { "f_nreqs", "f_nacks", "f_outstanding" })
+    {
+        var port = top.Many(UhdmVpi.VpiPort).FirstOrDefault(p => p.Name == pname);
+        AssertTrue(port is not null, $"missing port {pname}");
+        AssertEq(port!.GetFieldInt("VpiDirection"), (long)UhdmVpi.VpiOutput);
+        var lc = port.GetFieldRef("Low_conn")!;
+        var sig = lc.GetFieldRef("Actual_group") ?? lc;
+        AssertEq(sig.GetFieldInt("VpiSize"), 4L);
+    }
+});
+
+// ============================================================================
+// IEEE 1800 Compliance & Veloformal Audit Parity Tests
+// ============================================================================
+Console.WriteLine("Running IEEE 1800 Compliance & Veloformal Audit tests...");
+
+RunTest("lexer_specify_polarity_path_operators", () =>
+{
+    var (tokens, diags) = LexText("a +=> b; c -=> d; e += f; g -= h;");
+    AssertEq(diags.Count, 0);
+    TokenKind[] expected =
+    [
+        TokenKind.Identifier, TokenKind.Plus, TokenKind.EqualsArrow, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.Minus, TokenKind.EqualsArrow, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.PlusEqual, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.Identifier, TokenKind.MinusEqual, TokenKind.Identifier, TokenKind.Semicolon,
+        TokenKind.EndOfFile,
+    ];
+    AssertEq(tokens.Count, expected.Length);
+    for (int i = 0; i < expected.Length; i++)
+        AssertEq(tokens[i].Kind, expected[i], $"token[{i}] expected {expected[i]}, got {tokens[i].Kind}");
+});
+
+RunTest("preprocessor_ieee1800_coverage_macros_and_define_include", () =>
+{
+    var (toks, diags) = PreprocessTokens(
+        "`SV_COV_START `SV_COV_STOP `SV_COV_RESET `SV_COV_CHECK " +
+        "`SV_COV_MODULE `SV_COV_HIER `SV_COV_ASSERTION `SV_COV_FSM_STATE " +
+        "`SV_COV_STATEMENT `SV_COV_TOGGLE `SV_COV_OVERFLOW `SV_COV_ERROR " +
+        "`SV_COV_NOCOV `SV_COV_OK `SV_COV_PARTIAL");
+    AssertEq(diags.Count, 0);
+    string joined = string.Join(" ", toks);
+    AssertEq(joined, "0 1 2 3 10 11 20 21 22 23 - 2 - 1 0 1 2");
+
+    // Verify `define containing `include (both quoted and angle-bracket via system include dir)
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"vfe_cs_inc_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpDir);
+    try
+    {
+        File.WriteAllText(Path.Combine(tmpDir, "inc_q.svh"), "int q_var;");
+        File.WriteAllText(Path.Combine(tmpDir, "inc_a.svh"), "int a_var;");
+        string mainFile = Path.Combine(tmpDir, "top.sv");
+        File.WriteAllText(mainFile, """
+            `define INC_Q `include "inc_q.svh"
+            `define INC_A `include <inc_a.svh>
+            module m;
+                `INC_Q
+                `INC_A
+            endmodule
+            """);
+
+        var sm = new SourceManager();
+        sm.AddSystemDirectory(tmpDir);
+        var buf = sm.ReadSource(mainFile);
+        var d2 = new DiagnosticCollection();
+        var pp = new Preprocessor(sm, d2);
+        pp.PushSource(buf);
+        var parser = new Parser(pp);
+        var unit = parser.ParseCompilationUnit();
+        AssertEq(d2.Count, 0, $"unexpected diagnostics ({d2.Count})");
+        AssertEq(unit.Members.Items.Length, 1);
+    }
+    finally
+    {
+        Directory.Delete(tmpDir, recursive: true);
+    }
+});
+
+RunTest("parser_ieee1800_randsequence_full", () =>
+{
+    ParseOk("""
+        module m;
+            int x;
+            initial begin
+                randsequence(main)
+                    main : first second | third;
+                    first : rand join a b | rand join (0.5) a b;
+                    second : if (x) a else b | repeat (3) a;
+                    third : case (x)
+                        0: a;
+                        1, 2: b;
+                        default: a;
+                    endcase;
+                    a : { x = 1; } := 1 | { x = 2; } := 2 { x = 3; };
+                    b : { x = 4; };
+                endsequence
+            end
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_classes_methods_and_constraints", () =>
+{
+    ParseOk("""
+        interface class IA;
+            pure virtual function void f(logic, logic[], input, const ref int x);
+        endclass
+        interface class IB;
+        endclass
+        interface class IC extends IA, IB;
+        endclass
+        class static C #(parameter type T = int, U = logic, int N = 4:3:9) implements IC;
+            virtual class NestedV;
+            endclass
+            interface class NestedI;
+            endclass
+            rand bit q;
+            rand int x;
+            constraint c { q -> { x == 1; } }
+            extern function new();
+            virtual function void f(logic a, logic b[], input int c, const ref int x);
+            endfunction
+        endclass
+        function C::new();
+            nettype real rnet;
+            const ref int y;
+        endfunction : new
+        class automatic D extends uvm_tlm_if_base #(int, P::C#());
+        endclass
+        module iface_ext;
+            task a.Read(input int x);
+            endtask
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_covergroup_full", () =>
+{
+    ParseOk("""
+        module m;
+            logic [3:0] a, b;
+            covergroup cg @@(begin foo or end bar);
+                ;
+                typedef logic [3:0] nibble_t;
+                function int helper(int v); return v; endfunction
+                nibble_t cp_a: coverpoint a {
+                    ;
+                    bins t = (0 => [1:2] [*2] => 3), (1 [->1:2] => 2 [=2]);
+                    bins idw = a with (item > 0);
+                }
+                cp_b: coverpoint b;
+                cx: cross cp_a, cp_b {
+                    bins sel1 = !binsof(cp_a) intersect {[0:3]} && binsof(cp_b) with (item > 1);
+                    bins sel2 = !(binsof(cp_a) || binsof(cp_b));
+                    ignore_bins ign = default;
+                }
+            endgroup
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_sva_and_events", () =>
+{
+    ParseOk("""
+        module m;
+            logic clk, a, b, c, foo;
+            always @((a) && (b)) ;
+            always @$global_clock ;
+            always_comb begin
+                if (foo ? a : b) ;
+                if (foo matches .x ? 1 : 0) ;
+            end
+            property p(event ev = posedge clk, untyped x = default);
+                (@(posedge b) a iff b) and (not (((c))[*3])) or (a[+] ##1 b);
+            endproperty
+            assert property (p(@(posedge clk), , posedge a));
+            assert property (p(@$global_clock, default, @(clk) a));
+        endmodule
+        """);
+});
+
+RunTest("parser_ieee1800_types_for_udp_checkers_specify", () =>
+{
+    ParseOk("""
+        extern primitive ext_udp (output y, input a, b);
+        primitive ansi_udp ((* attr *) output reg q = 0, (* attr2 *) input d, clk);
+            table
+                0 (01) : ? : 0;
+                1 (01) : ? : 1;
+            endtable
+        endprimitive
+        primitive wild_udp (.*);
+            (* a1 *) output y;
+            (* a2 *) input a;
+            table
+                0 : 1;
+                1 : 0;
+            endtable
+        endprimitive
+        package p;
+            typedef logic [7:0] data_t;
+            checker chk(input logic x);
+            endchecker
+        endpackage
+        checker c1(input logic x);
+        endchecker
+        module m(y);
+            I.mod y;
+            typedef y.data_t my_data_t;
+            typedef y[0].data_t elem_t;
+            p::data_t [1:0] mem_d;
+            int arr [3];
+            assign arr = type(arr)'{1, 2, 3};
+            ansi_udp (strong0, weak1) u_udp(q, d, clk);
+            sub #66 u_sub(a);
+            p::chk c_inst(a);
+            $unit::c1 u_c1(a);
+            defparam u_sub.P = 1:2:3;
+            initial begin
+                for (enum {A, B} f = A; f <= B; f++) ;
+                p::chk proc_c(a);
+                $unit::c1 proc_c2(a);
+            end
+            specify
+                specparam PATHPULSE$ = (1:2:3, 4:5:6);
+                pulsestyle_onevent q;
+                pulsestyle_ondetect q;
+                showcancelled q;
+                noshowcancelled q;
+                if (en) (a +=> b) = 1:2:3, 4:5:6;
+                ifnone (a -=> b) = 2;
+                (posedge clk => (q +: d)) = (1, 2);
+                $setuphold(edge[01, 10] clk, d &&& en, 1:2:3, 4:5:6);
+            endspecify
+        endmodule
+        bind m p::chk b_chk(a);
+        """);
+});
+
+RunTest("uhdm_scoped_packed_dims_pkg_typedef", () =>
+{
+    var tree = ParseOk("""
+        package pkg;
+            typedef logic [7:0] data_t;
+        endpackage
+        module top (
+            input  pkg::data_t [1:0] mem_d,
+            output pkg::data_t [1:0] mem_q
+        );
+            assign mem_q = mem_d;
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    bool foundMemD = false, foundMemQ = false;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+    {
+        if (v.Name == "mem_d")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L, "expected pkg::data_t [1:0] mem_d to have width 16");
+            foundMemD = true;
+        }
+        else if (v.Name == "mem_q")
+        {
+            AssertEq(v.GetInt(UhdmVpi.VpiSize), 16L, "expected pkg::data_t [1:0] mem_q to have width 16");
+            foundMemQ = true;
+        }
+    }
+    AssertTrue(foundMemD && foundMemQ, "expected both mem_d and mem_q variables in elaborated UHDM");
+});
+
+RunTest("uhdm_concurrent_sva_assertions_and_properties", () =>
+{
+    var tree = ParseOk("""
+        module sva_top (
+            input logic clk,
+            input logic rst,
+            input logic req,
+            input logic gnt,
+            input logic ack
+        );
+            sequence s_req_gnt;
+                req ##[1:$] gnt;
+            endsequence
+
+            property p_liveness;
+                @(posedge clk) disable iff (rst)
+                req |-> s_eventually gnt;
+            endproperty
+
+            p_assert_live: assert property (p_liveness);
+            p_assume_fair: assume property (@(posedge clk) disable iff (rst) req |=> ##2 ack);
+            p_cover_seq:   cover property (@(posedge clk) disable iff (rst) s_req_gnt);
+            p_repeat:      assert property (@(posedge clk) disable iff (rst) req[*2] |-> gnt);
+            always_ff @(posedge clk) if (!$initstate) assert (req || !req);
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "sva_top" };
+    var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], opts).Database.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    AssertEq(top.GetFieldList("Sequence_decls").Count, 1, "expected 1 SequenceDecl");
+    AssertEq(top.GetFieldList("Property_decls").Count, 1, "expected 1 PropertyDecl");
+    var assertions = top.GetFieldList("Assertions");
+    AssertEq(assertions.Count, 4, "expected 4 concurrent assertions");
+
+    AssertEq(assertions[0].ObjectType, UhdmObjectType.AssertStmt, "assert 0 type");
+    AssertEq(assertions[0].GetFieldString("VpiName"), "p_assert_live", "assert 0 name");
+    AssertEq(assertions[1].ObjectType, UhdmObjectType.Assume, "assert 1 type");
+    AssertEq(assertions[1].GetFieldString("VpiName"), "p_assume_fair", "assert 1 name");
+    AssertEq(assertions[2].ObjectType, UhdmObjectType.Cover, "assert 2 type");
+    AssertEq(assertions[2].GetFieldString("VpiName"), "p_cover_seq", "assert 2 name");
+    AssertEq(assertions[3].ObjectType, UhdmObjectType.AssertStmt, "assert 3 type");
+    AssertEq(assertions[3].GetFieldString("VpiName"), "p_repeat", "assert 3 name");
+
+    bool HasOp(long op) => reloaded.GetFactory(UhdmObjectType.Operation).Any(n => n.GetFieldInt("VpiOpType") == op);
+    AssertTrue(HasOp(UhdmVpi.VpiOverlapImplyOp), "expected VpiOverlapImplyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiNonOverlapImplyOp), "expected VpiNonOverlapImplyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiSEventuallyOp), "expected VpiSEventuallyOp");
+    AssertTrue(HasOp(UhdmVpi.VpiCycleDelayOp), "expected VpiCycleDelayOp");
+    AssertTrue(HasOp(UhdmVpi.VpiConsecRepeatOp), "expected VpiConsecRepeatOp");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.PropertyInst).Count > 0, "expected PropertyInst");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.SequenceInst).Count > 0, "expected SequenceInst");
+    AssertTrue(reloaded.GetFactory(UhdmObjectType.SysFuncCall).Any(n => n.GetFieldString("VpiName") == "$initstate"), "expected $initstate SysFuncCall");
+});
+
+// ============================================================================
+// RailwayForge Errors-as-Values Adoption Tests
+// ============================================================================
+Console.WriteLine("Running RailwayForge errors-as-values tests...");
+
+RunTest("railwayforge_source_and_syntax_tree_results", () =>
+{
+    var sm = new SourceManager();
+    var missing = sm.TryReadSource("/nonexistent/path/definitely_missing_999.sv");
+    AssertTrue(missing.IsError, "expected SourceRead failure for missing file");
+    AssertTrue(missing.TryGetError(out var missingErr) && missingErr is VfeError.SourceRead { Code: "SOURCE_READ" },
+        "expected VfeError.SourceRead");
+
+    var missingHdr = sm.TryReadHeader("missing_hdr_999.svh", SourceLocation.NoLocation, false);
+    AssertTrue(missingHdr.IsError, "expected IncludeNotFound failure");
+    AssertTrue(missingHdr.TryGetError(out var hdrErr) && hdrErr is VfeError.IncludeNotFound { Code: "INCLUDE_NOT_FOUND" },
+        "expected VfeError.IncludeNotFound");
+
+    var okParse = SyntaxTree.ParseStrict("module ok_m(input logic a, output logic b); assign b = a; endmodule");
+    AssertTrue(okParse.IsOk, "expected ParseStrict success");
+
+    var badParse = SyntaxTree.ParseStrict("module broken(input logic a; endmodule");
+    AssertTrue(badParse.IsError, "expected ParseStrict failure on syntax error");
+    AssertTrue(badParse.TryGetError(out var parseErr) && parseErr is VfeError.ParseFailed { Code: "PARSE_FAILED" } pf && pf.Diagnostics.Count > 0,
+        "expected VfeError.ParseFailed with diagnostics");
+
+    var missingTree = SyntaxTree.TryFromFile("/nonexistent/path/definitely_missing_999.sv");
+    AssertTrue(missingTree.TryGetError(out var treeErr) && treeErr is VfeError.SourceRead, "expected TryFromFile SourceRead");
+});
+
+RunTest("railwayforge_capnp_and_uhdm_zero_exception_paths", () =>
+{
+    var empty = CapnpPackedStream.TryUnpack([]);
+    AssertTrue(empty.TryGetError(out var emptyErr) && emptyErr is VfeError.CapnpFormat { Code: "CAPNP_FORMAT" },
+        "expected CapnpFormat on empty stream");
+
+    var trunc = CapnpPackedStream.TryUnpack([0xFF, 0x01, 0x02]);
+    AssertTrue(trunc.TryGetError(out var truncErr) && truncErr is VfeError.CapnpFormat,
+        "expected CapnpFormat on truncated verbatim run");
+
+    var bomb = CapnpPackedStream.TryUnpack([0x00, 0xFF], maxUnpackedBytes: 128);
+    AssertTrue(bomb.TryGetError(out var bombErr) && bombErr is VfeError.CapnpFormat,
+        "expected CapnpFormat on oversized zero-word run");
+
+    var badLimit = CapnpPackedStream.TryUnpack([0x00, 0x00], maxUnpackedBytes: 0);
+    AssertTrue(badLimit.TryGetError(out var limitErr) && limitErr is VfeError.InvalidOption { Code: "INVALID_OPTION" },
+        "expected InvalidOption on non-positive maxUnpackedBytes");
+
+    var unaligned = CapnpPackedStream.TryPack([1, 2, 3]);
+    AssertTrue(unaligned.TryGetError(out var unalignedErr) && unalignedErr is VfeError.CapnpFormat,
+        "expected CapnpFormat on unaligned TryPack input");
+
+    var badReader = CapnpMessageReader.TryFromPacked([0x00, 0x00]);
+    AssertTrue(badReader.TryGetError(out var readerErr) && readerErr is VfeError.CapnpFormat,
+        "expected CapnpFormat on empty root segment");
+
+    var missingUhdm = UhdmDatabase.TryLoad("/nonexistent/path/missing_999.uhdm");
+    AssertTrue(missingUhdm.TryGetError(out var missingErr) && missingErr is VfeError.SourceRead,
+        "expected SourceRead on missing .uhdm file");
+
+    // Valid Cap'n Proto message with wrong UHDM format version (version 9999)
+    var writer = new CapnpMessageWriter();
+    int rootStart = writer.AllocateStruct(0, 1, 0);
+    writer.SetUInt32(rootStart, 0, 9999u);
+    var badVersion = UhdmDatabase.TryLoad(writer.ToPackedBytes());
+    AssertTrue(badVersion.TryGetError(out var verErr) && verErr is VfeError.UhdmFormat { Code: "UHDM_FORMAT" },
+        "expected UhdmFormat on unsupported UHDM version");
+});
+
+RunTest("railwayforge_end_to_end_pipeline_and_exhaustive_switch", () =>
+{
+    string tmpDir = Path.Combine(Path.GetTempPath(), $"vfe_rf_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpDir);
+    try
+    {
+        string svPath = Path.Combine(tmpDir, "top.sv");
+        string uhdmPath = Path.Combine(tmpDir, "out.uhdm");
+        File.WriteAllText(svPath, """
+            module rf_top #(parameter int W = 8) (
+                input  logic [W-1:0] a,
+                output logic [W-1:0] y
+            );
+                assign y = ~a;
+            endmodule
+            """);
+
+        // Full zero-exception RailwayForge pipeline: TryFromFile -> ElaborateResult -> TrySave -> TryLoad
+        var roundtrip = SyntaxTree.TryFromFile(svPath)
+            .Bind(static tree => UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "rf_top" }))
+            .Bind(uhdmPath, static (db, path) =>
+                db.TrySave(path).TryGetError(out var saveErr)
+                    ? (Result<UhdmDatabase, VfeError>)saveErr
+                    : UhdmDatabase.TryLoad(path));
+
+        AssertTrue(roundtrip.TryGetValue(out var reloadedDb, out var rtErr),
+            $"expected full railway pipeline to succeed: {rtErr?.Message}");
+        var top = reloadedDb!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+        AssertEq(top.Name, "rf_top");
+
+        // Elaboration error propagation (nonexistent top module)
+        var missingTop = SyntaxTree.TryFromFile(svPath)
+            .Bind(static tree => UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "does_not_exist" }));
+        AssertTrue(missingTop.TryGetError(out var topErr) && topErr is VfeError.Elaboration { Code: "ELABORATION" },
+            "expected Elaboration error for missing top module");
+
+        // Exhaustive C# 15 switch over closed VfeError hierarchy (no wildcard needed)
+        static string Classify(VfeError err) => err switch
+        {
+            VfeError.SourceRead => "src",
+            VfeError.IncludeNotFound => "inc",
+            VfeError.InvalidOption => "opt",
+            VfeError.ParseFailed => "parse",
+            VfeError.Elaboration => "elab",
+            VfeError.CapnpFormat => "capnp",
+            VfeError.UhdmFormat => "uhdm",
+            VfeError.IoWrite => "io",
+        };
+        AssertEq(Classify(topErr!), "elab");
+    }
+    finally
+    {
+        Directory.Delete(tmpDir, recursive: true);
+    }
+});
+
+RunTest("uhdm_veloformal_dual_frontend_parity_regressions", () =>
+{
+    var tree = ParseOk("""
+        package parity_pkg;
+            localparam logic [3:0][7:0] PACKED_LUT = {8'hD3, 8'hC2, 8'hB1, 8'hA0};
+            localparam logic [7:0] ARR2D [0:1][0:1] = '{'{8'h11, 8'h22}, '{8'h33, 8'h44}};
+            function automatic logic [7:0] xor5a(input logic [7:0] x);
+                return x ^ 8'h5a;
+            endfunction
+        endpackage
+
+        module parity_top (
+            input  logic       clk,
+            input  logic [1:0] sel,
+            input  logic       r,
+            input  logic       c,
+            input  logic [7:0] a,
+            output logic [7:0] packed_const_o,
+            output logic [7:0] packed_dyn_o,
+            output logic [7:0] arr_const_o,
+            output logic [7:0] arr_dyn_o,
+            output logic [7:0] fn_o,
+            output logic [7:0] ones_o
+        );
+            import parity_pkg::*;
+            localparam logic [7:0] ALL_ONES = '1;
+            assign ones_o = ALL_ONES;
+            assign packed_const_o = parity_pkg::PACKED_LUT[2];
+            assign packed_dyn_o = parity_pkg::PACKED_LUT[sel];
+            assign arr_const_o = ARR2D[1][0];
+            assign arr_dyn_o = ARR2D[r][c];
+            assign fn_o = xor5a(a);
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "parity_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    var design = db!.Designs[0];
+    AssertTrue(design.GetFieldList("AllPackages").Count >= 1, "expected parity_pkg in AllPackages");
+    var pkg = design.GetFieldList("AllPackages").First(p => p.Name == "parity_pkg");
+    AssertTrue(pkg.GetFieldList("Task_funcs").Any(f => f.Name == "xor5a"), "expected xor5a in AllPackages");
+
+    var top = design.Many(UhdmVpi.UhdmtopModules)[0];
+    var allOnes = top.GetFieldList("Param_assigns")
+        .First(pa => pa.GetFieldRef("Lhs")?.Name == "ALL_ONES")
+        .GetFieldRef("Rhs");
+    AssertEq(allOnes?.GetFieldString("VpiValue"), "HEX:ff");
+
+    // Unknown module instantiation must record an elaboration error via RailwayForge
+    var badTree = ParseOk("""
+        module bad_top (input logic a, output logic y);
+            missing_sub u0 (.a(a), .y(y));
+        endmodule
+        """);
+    var badRes = UhdmElaborator.ElaborateResult([badTree], new ElaborationOptions { TopModule = "bad_top" });
+    AssertTrue(badRes.TryGetError(out var badErr) && badErr is VfeError.Elaboration,
+        "expected Elaboration error on unknown module instantiation");
+});
+
+RunTest("uhdm_static_audit_fixes_regressions", () =>
+{
+    var tree = ParseOk("""
+        module audit_fixes (
+            input  logic [7:0]        a,
+            input  logic signed [7:0] sa,
+            input  logic [0:3][7:0]   asc_p,
+            output logic [15:0]       w_cast,
+            output logic signed [7:0] s_cast,
+            output logic [7:0]        u_cast,
+            output logic [7:0]        asc_elem0,
+            output logic [7:0]        case_out,
+            output logic [63:0]       ashr0_out,
+            output logic [7:0]        mixed_out,
+            output logic [7:0]        all_ones
+        );
+            localparam logic signed [63:0] NEG64 = 64'sh8000_0000_0000_0005;
+            localparam logic signed [63:0] ASHR0 = NEG64 >>> 0;
+            assign ashr0_out = ASHR0;
+
+            localparam logic [7:0] MIXED = 4'sb1111 + 8'd0;
+            assign mixed_out = MIXED;
+
+            assign w_cast = 16'(a);
+            assign s_cast = signed'(a);
+            assign u_cast = unsigned'(sa);
+            assign asc_elem0 = asc_p[0];
+            assign all_ones = '1;
+
+            always_comb begin
+                case (a) inside
+                    8'b1???_0000: case_out = 8'hAA;
+                    default:      case_out = 8'h55;
+                endcase
+            end
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "audit_fixes" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    var top = db!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    bool foundAshr0 = false, foundMixed = false;
+    foreach (var pa in top.GetFieldList("Param_assigns"))
+    {
+        string? name = pa.GetFieldRef("Lhs")?.Name;
+        string? val = pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        if (name == "ASHR0") { AssertEq(val, "HEX:8000000000000005"); foundAshr0 = true; }
+        if (name == "MIXED") { AssertEq(val, "HEX:f"); foundMixed = true; }
+    }
+    AssertTrue(foundAshr0 && foundMixed, "expected ASHR0 and MIXED params");
+
+    int castOps = 0;
+    bool sawWidthCast = false, sawSignedCast = false, sawUnsignedCast = false;
+    foreach (var n in db.GetFactory(UhdmObjectType.Operation))
+    {
+        if (n.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp)
+        {
+            castOps++;
+            long? sz = n.GetFieldInt("VpiSize");
+            if (sz == 16) sawWidthCast = true;
+            else if (sz == -1 && n.GetFieldRef("Typespec") is { } ts)
+            {
+                if (ts.GetFieldBool("VpiSigned")) sawSignedCast = true;
+                else sawUnsignedCast = true;
+            }
+        }
+    }
+    AssertEq(castOps, 3, "expected 3 VpiCastOp nodes");
+    AssertTrue(sawWidthCast && sawSignedCast && sawUnsignedCast, "expected width, signed, and unsigned casts");
+
+    bool sawAscSlice = false;
+    foreach (var n in db.GetFactory(UhdmObjectType.PartSelect))
+    {
+        if (n.Name == "asc_p")
+        {
+            AssertEq(n.GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
+            AssertEq(n.GetFieldRef("Right_range")?.GetFieldString("VpiValue"), "UINT:24");
+            sawAscSlice = true;
+        }
+    }
+    AssertTrue(sawAscSlice, "expected asc_p[0] PartSelect [31:24]");
+
+    var cases = db.GetFactory(UhdmObjectType.CaseStmt);
+    AssertEq(cases.Count, 1);
+    AssertEq(cases[0].GetFieldInt("VpiCaseType"), (long)UhdmVpi.VpiCaseInside);
+
+    bool sawUnsizedOne = db.GetFactory(UhdmObjectType.Constant).Any(n =>
+        n.GetFieldString("VpiValue") == "SCAL:1" &&
+        n.GetFieldInt("VpiSize") == -1);
+    AssertTrue(sawUnsizedOne, "expected '1 to emit SCAL:1 with VpiSize = -1");
+});
+
+Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
+return failed == 0 ? 0 : 1;

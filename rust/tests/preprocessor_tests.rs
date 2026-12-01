@@ -3,10 +3,10 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use slang::parsing::{LanguageVersion, Preprocessor, PreprocessorOptions, TokenKind};
-use slang::syntax::{ParseOptions, SyntaxTree};
-use slang::text::SourceManager;
-use slang::{DiagCode, Diagnostics};
+use vfe::parsing::{LanguageVersion, Preprocessor, PreprocessorOptions, TokenKind};
+use vfe::syntax::{ParseOptions, SyntaxTree};
+use vfe::text::SourceManager;
+use vfe::{DiagCode, Diagnostics};
 
 fn preprocess_tokens(src: &str) -> (Vec<String>, Diagnostics) {
     let mut sm = SourceManager::new();
@@ -117,7 +117,7 @@ fn test_include_files() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("slang_rs_inc_{stamp}"));
+    let dir = std::env::temp_dir().join(format!("vfe_rs_inc_{stamp}"));
     fs::create_dir_all(&dir).unwrap();
     let hdr = dir.join("defs.svh");
     fs::write(&hdr, "`define MAGIC 42\nparameter int P = `MAGIC;\n").unwrap();
@@ -132,7 +132,7 @@ fn test_include_files() {
         "diags: {}",
         tree.format_diagnostics()
     );
-    let json = tree.to_cst_json(slang::CSTJsonMode::Full, false);
+    let json = tree.to_cst_json(vfe::CSTJsonMode::Full, false);
     assert!(json.contains("IncludeDirective"));
     assert!(json.contains("\"fromExpansion\":true"));
 
@@ -190,7 +190,7 @@ fn test_define_with_include_directive_and_coverage_macros() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("slang_rs_def_inc_{stamp}"));
+    let dir = std::env::temp_dir().join(format!("vfe_rs_def_inc_{stamp}"));
     fs::create_dir_all(&dir).unwrap();
     let hdr = dir.join("body.svh");
     fs::write(&hdr, "localparam int INC_VAL = `SV_COV_MODULE;\n").unwrap();

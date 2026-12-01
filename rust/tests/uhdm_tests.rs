@@ -1,7 +1,7 @@
-use slang::syntax::SyntaxTree;
-use slang::uhdm::capnp_wire::CapnpPackedStream;
-use slang::uhdm::vpi::*;
-use slang::uhdm::{ElaborationOptions, UhdmDatabase, UhdmElaborator, UhdmObjectType};
+use vfe::syntax::SyntaxTree;
+use vfe::uhdm::capnp_wire::CapnpPackedStream;
+use vfe::uhdm::vpi::*;
+use vfe::uhdm::{ElaborationOptions, UhdmDatabase, UhdmElaborator, UhdmObjectType};
 
 fn parse_ok(src: &str) -> SyntaxTree {
     let tree = SyntaxTree::from_text(src);
@@ -410,13 +410,13 @@ endmodule
 
 #[test]
 fn uhdm_single_unit_cross_file_macros() {
-    let mut sm = slang::text::SourceManager::new();
+    let mut sm = vfe::text::SourceManager::new();
     let b0 = sm.assign_text_with_name("macros.svh", "`define MY_W 12\n");
     let b1 = sm.assign_text_with_name(
         "su_top.sv",
         "module su_top(input logic [`MY_W-1:0] a, output logic [`MY_W-1:0] b);\n  assign b = a;\nendmodule\n",
     );
-    let tree = SyntaxTree::from_buffers(&[b0, b1], sm, slang::syntax::ParseOptions::default());
+    let tree = SyntaxTree::from_buffers(&[b0, b1], sm, vfe::syntax::ParseOptions::default());
     assert!(
         !tree.diagnostics().has_errors(),
         "unexpected errors: {}",
@@ -1037,8 +1037,8 @@ endmodule
 
 #[test]
 fn uhdm_audit_regressions() {
-    use slang::uhdm::capnp_wire::CapnpMessageReader;
-    use slang::uhdm::schema::ROOT_DESIGNS_POINTER_SLOT;
+    use vfe::uhdm::capnp_wire::CapnpMessageReader;
+    use vfe::uhdm::schema::ROOT_DESIGNS_POINTER_SLOT;
 
     let tree = parse_ok(
         r#"module audit_top (

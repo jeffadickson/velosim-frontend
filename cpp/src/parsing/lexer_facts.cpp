@@ -1,9 +1,9 @@
-#include "slang/parsing/lexer_facts.hpp"
+#include "vfe/parsing/lexer_facts.hpp"
 
 #include <array>
 #include <cstring>
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 namespace {
 
@@ -539,4 +539,4 @@ std::string_view LexerFacts::get_fixed_text_quoted_json(TokenKind kind) noexcept
     return {};
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

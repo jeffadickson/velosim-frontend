@@ -1,8 +1,8 @@
-#include "slang/parsing/parser.hpp"
+#include "vfe/parsing/parser.hpp"
 
-#include "slang/syntax/syntax_facts.hpp"
+#include "vfe/syntax/syntax_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 using namespace syntax;
 using namespace diagnostics;
@@ -655,4 +655,4 @@ ExpressionSyntax* Parser::parse_expression_no_lte() {
     return parse_sub_expression(opts, 0);
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

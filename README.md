@@ -12,11 +12,11 @@ velosim-frontend/
 ├── scripts/            # Schema code generators
 │   ├── gen_cpp.py      # Generates cpp/{include,src}/slang/{parsing,syntax,diagnostics}/*.g.{hpp,cpp}
 │   ├── gen_rust.py     # Generates rust/src/{parsing,syntax,diagnostics}/*.rs
-│   ├── gen_csharp.py   # Generates csharp/src/Slang/{Parsing,Syntax,Diagnostics}/*.g.cs
+│   ├── gen_csharp.py   # Generates csharp/src/Vfe/{Parsing,Syntax,Diagnostics}/*.g.cs
 │   └── gen_uhdm.py     # Generates UHDM schema & VPI bindings for C++26, Rust, and C#
-├── cpp/                # Zero-dependency C++26 library (`slang_cpp`), CLI (`slang-cpp`), & tests
-├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`slang-rs`)
-└── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`slang-cs`), & tests
+├── cpp/                # Zero-dependency C++26 library (`vfe_cpp`), CLI (`vfe-cpp`), & tests
+├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`vfe-rs`)
+└── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`vfe-cs`), & tests
 ```
 
 ## Features (Shared Across Implementations)
@@ -36,8 +36,8 @@ velosim-frontend/
 
 Zero external dependencies (standard C++26 only — no Boost, no fmtlib, no Cap'n Proto runtime, no third-party JSON library):
 
-- **C++26 Contracts & Language Features**: Compiler-enforced `pre`/`post`/`assert` contracts (`-fcontracts`, forward-compatible with P2900) across `Arena`, `ParserBase`, `FastJsonWriter`, `SVInt`, `UhdmNode`/`UhdmDatabase`, Cap'n Proto wire helpers, and all SIMD kernels (`cpp/include/slang/util/contracts.hpp`), alongside P2741R3 user-generated `static_assert` messages, P2169R4 `_` placeholder variables, and `std::unreachable()`.
-- **Portable Standard `std::simd` Acceleration**: Zero-intrinsic SIMD scanning kernels (`cpp/include/slang/util/simd.hpp`, supporting C++26 `<simd>` and libstdc++ `<experimental/simd>` with `-march=native` 256-bit AVX2 codegen) accelerating lexer whitespace/comment/identifier/string/disabled-branch scanning, `SourceManager` line-table construction, `FastJsonWriter` JSON escape scanning, Cap'n Proto packed tag/zero-word run encoding, and wide 4-state `SVInt` unknown detection.
+- **C++26 Contracts & Language Features**: Compiler-enforced `pre`/`post`/`assert` contracts (`-fcontracts`, forward-compatible with P2900) across `Arena`, `ParserBase`, `FastJsonWriter`, `SVInt`, `UhdmNode`/`UhdmDatabase`, Cap'n Proto wire helpers, and all SIMD kernels (`cpp/include/vfe/util/contracts.hpp`), alongside P2741R3 user-generated `static_assert` messages, P2169R4 `_` placeholder variables, and `std::unreachable()`.
+- **Portable Standard `std::simd` Acceleration**: Zero-intrinsic SIMD scanning kernels (`cpp/include/vfe/util/simd.hpp`, supporting C++26 `<simd>` and libstdc++ `<experimental/simd>` with `-march=native` 256-bit AVX2 codegen) accelerating lexer whitespace/comment/identifier/string/disabled-branch scanning, `SourceManager` line-table construction, `FastJsonWriter` JSON escape scanning, Cap'n Proto packed tag/zero-word run encoding, and wide 4-state `SVInt` unknown detection.
 - **Zero-vtable, bump-allocated CST**: All 391 CST structs, `Token`, and `Trivia` are `std::is_trivially_destructible_v` and allocated in a slab `Arena` with O(#slabs) bulk teardown; generated jump-table switches dispatch JSON serialization, lossless printing, and token bounds.
 - **Compile-time tables**: `constexpr` open-addressed keyword lookup table, flat quoted-JSON pools, static `.rodata` common whitespace/newline trivia spans, and a 64 KB streaming `FastJsonWriter`.
 
@@ -50,14 +50,14 @@ cmake --build cpp/build
 ctest --test-dir cpp/build --output-on-failure
 
 # Parse and emit CST JSON
-./cpp/build/slang-cpp --parse-only --cst-json - --cst-json-mode full design.sv
+./cpp/build/vfe-cpp --parse-only --cst-json - --cst-json-mode full design.sv
 
 # Elaborate to a VeloSim-compatible .uhdm binary (with --single-unit and -G parameter overrides)
-./cpp/build/slang-cpp --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
+./cpp/build/vfe-cpp --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
 
 # Preprocess only / lossless round-trip check
-./cpp/build/slang-cpp -E -I include/ -D WIDTH=16 design.sv
-./cpp/build/slang-cpp --roundtrip design.sv
+./cpp/build/vfe-cpp -E -I include/ -D WIDTH=16 design.sv
+./cpp/build/vfe-cpp --roundtrip design.sv
 ```
 
 ---
@@ -76,14 +76,14 @@ cargo test
 cargo build --release
 
 # Parse and emit CST JSON
-./target/release/slang-rs --parse-only --cst-json - --cst-json-mode full design.sv
+./target/release/vfe-rs --parse-only --cst-json - --cst-json-mode full design.sv
 
 # Elaborate to a VeloSim-compatible .uhdm binary (with --single-unit and -G parameter overrides)
-./target/release/slang-rs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
+./target/release/vfe-rs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
 
 # Preprocess only / lossless round-trip check
-./target/release/slang-rs -E -I include/ -D WIDTH=16 design.sv
-./target/release/slang-rs --roundtrip design.sv
+./target/release/vfe-rs -E -I include/ -D WIDTH=16 design.sv
+./target/release/vfe-rs --roundtrip design.sv
 ```
 
 ---
@@ -101,18 +101,18 @@ Zero external NuGet dependencies, 100% NativeAOT compatible (`<IsAotCompatible>t
 cd csharp
 
 # Build library, CLI, and test runner
-dotnet build -c Release Slang.slnx
+dotnet build -c Release Vfe.slnx
 
 # Run all 63 unit, C# 15 feature, UHDM, IEEE 1800 compliance, and differential CST tests
-dotnet run -c Release --project tests/Slang.Tests/Slang.Tests.csproj
+dotnet run -c Release --project tests/Vfe.Tests/Vfe.Tests.csproj
 
 # Run CLI (JIT) — CST JSON or VeloSim-compatible .uhdm
-dotnet run -c Release --project src/Slang.Cli/Slang.Cli.csproj -- --parse-only --cst-json - --cst-json-mode full design.sv
-dotnet run -c Release --project src/Slang.Cli/Slang.Cli.csproj -- --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
+dotnet run -c Release --project src/Vfe.Cli/Vfe.Cli.csproj -- --parse-only --cst-json - --cst-json-mode full design.sv
+dotnet run -c Release --project src/Vfe.Cli/Vfe.Cli.csproj -- --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 --uhdm-dump macros.svh design.sv
 
 # Publish a self-contained NativeAOT binary (~4.9 MB, zero JIT startup)
-dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPreference=Speed src/Slang.Cli/Slang.Cli.csproj -o out-aot
-./out-aot/slang-cs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 macros.svh design.sv
+dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:OptimizationPreference=Speed src/Vfe.Cli/Vfe.Cli.csproj -o out-aot
+./out-aot/vfe-cs --single-unit --uhdm design.uhdm --top my_top -G WIDTH=16 macros.svh design.sv
 ```
 
 ---

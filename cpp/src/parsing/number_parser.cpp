@@ -1,11 +1,11 @@
-#include "slang/parsing/number_parser.hpp"
+#include "vfe/parsing/number_parser.hpp"
 
 #include <algorithm>
 #include <bit>
 
-#include "slang/text/char_info.hpp"
+#include "vfe/text/char_info.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 numeric::SVInt NumberParser::parse_simple_decimal(std::string_view digits_str) {
     uint64_t acc = 0;
@@ -249,4 +249,4 @@ numeric::SVInt NumberParser::build_sv_int() {
     return res;
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing

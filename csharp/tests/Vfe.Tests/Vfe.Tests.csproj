@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Vfe.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Vfe/Vfe.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj')">
+    <ProjectReference Include="../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj')">
+    <PackageReference Include="RailwayForge.Analyzers" Version="1.1.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

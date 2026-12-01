@@ -1,8 +1,8 @@
-#include "slang/syntax/cst_serializer.hpp"
+#include "vfe/syntax/cst_serializer.hpp"
 
-#include "slang/parsing/lexer_facts.hpp"
+#include "vfe/parsing/lexer_facts.hpp"
 
-namespace slang::syntax {
+namespace vfe::syntax {
 
 void CstJsonVisitor::write_invalid_node(std::span<const SyntaxChild> children) {
     start_node(SyntaxKind::Unknown);
@@ -176,4 +176,4 @@ std::string CstSerializer::serialize_tree_to_string(const SyntaxNode& root,
     return writer.str();
 }
 
-} // namespace slang::syntax
+} // namespace vfe::syntax

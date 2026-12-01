@@ -1,4 +1,4 @@
-//! Token and Trivia data structures matching upstream slang::parsing::Token.
+//! Token and Trivia data structures matching upstream vfe::parsing::Token.
 //! Uses zero-allocation static slices for common whitespace/newline trivia and fixed token texts,
 //! and O(1)-cloneable Arc<str> / Arc<[Trivia]> for interned identifiers and macro expansions.
 

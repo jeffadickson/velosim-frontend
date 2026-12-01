@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <RootNamespace>Vfe</RootNamespace>
+    <AssemblyName>Vfe</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Pure-C# (.NET 11 / C# 15) VFE (VeloSim Frontend) SystemVerilog parsing &amp; UHDM elaboration frontend.</Description>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('../../../../RailwayForge/src/RailwayForge/RailwayForge.csproj')">
+    <ProjectReference Include="../../../../RailwayForge/src/RailwayForge/RailwayForge.csproj" />
+    <ProjectReference Include="../../../../RailwayForge/src/RailwayForge.Analyzers/RailwayForge.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('../../../../RailwayForge/src/RailwayForge/RailwayForge.csproj')">
+    <PackageReference Include="RailwayForge" Version="1.1.0" />
+    <PackageReference Include="RailwayForge.Analyzers" Version="1.1.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

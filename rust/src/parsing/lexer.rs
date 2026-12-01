@@ -1,5 +1,5 @@
 //! SystemVerilog source lexer.
-//! Ported from upstream slang::parsing::Lexer.
+//! Ported from upstream vfe::parsing::Lexer.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};

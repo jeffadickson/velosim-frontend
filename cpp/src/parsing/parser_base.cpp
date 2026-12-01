@@ -1,8 +1,8 @@
-#include "slang/parsing/parser_base.hpp"
+#include "vfe/parsing/parser_base.hpp"
 
-#include "slang/parsing/lexer_facts.hpp"
+#include "vfe/parsing/lexer_facts.hpp"
 
-namespace slang::parsing {
+namespace vfe::parsing {
 
 ParserBase::ParserBase(Preprocessor& preprocessor, size_t max_depth)
     : pp_(preprocessor), buffer_(32), mask_(31), max_depth_(max_depth) {}
@@ -79,4 +79,4 @@ Token ParserBase::consume_eof() {
     return consume();
 }
 
-} // namespace slang::parsing
+} // namespace vfe::parsing
