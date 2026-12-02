@@ -2197,6 +2197,7 @@ public sealed class UhdmElaborator
             if (depth > 8) return null;
             ExpressionSyntax curExpr = initExpr;
             while (curExpr is ParenthesizedExpressionSyntax pe) curExpr = pe.Expression;
+            bool isUnion = tsNode.ObjectType == UhdmObjectType.UnionTypespec;
             var members = tsNode.GetFieldList("Members");
             if (members.Count == 0) return null;
 
@@ -2208,7 +2209,8 @@ public sealed class UhdmElaborator
                 var mts = UnwrapRefTypespec(m.GetFieldRef("Typespec"));
                 uint mw = mts is not null ? (uint)Math.Clamp(TypespecWidth(mts), 1L, 65536L) : 1u;
                 bool msg = mts is not null && mts.GetFieldBool("VpiSigned");
-                totalW += mw;
+                if (isUnion) totalW = Math.Max(totalW, mw);
+                else totalW += mw;
                 memInfo.Add((mname, mw, msg, mts));
             }
             if (totalW == 0 || totalW > 65536) return null;
@@ -2236,6 +2238,54 @@ public sealed class UhdmElaborator
                 else return null;
 
                 var full = ConstBits.Zero(totalW, false);
+                if (isUnion)
+                {
+                    (string Name, uint Width, bool Signed, UhdmNode? Typespec)? chosenMi = null;
+                    ExpressionSyntax? chosenExpr = null;
+                    foreach (var mi in memInfo)
+                    {
+                        if (mi.Name.Length > 0 && namedMap.TryGetValue(mi.Name, out var ne))
+                        {
+                            chosenMi = mi;
+                            chosenExpr = ne;
+                            break;
+                        }
+                    }
+                    if (chosenMi is null && memInfo.Count > 0)
+                    {
+                        var e = posList.Count > 0 ? posList[0] : defExpr;
+                        if (e is not null) { chosenMi = memInfo[0]; chosenExpr = e; }
+                    }
+                    if (chosenMi is { } cm && chosenExpr is not null)
+                    {
+                        var subTs = UnwrapToStructTypespec(cm.Typespec);
+                        ConstBits mbits;
+                        if (subTs is not null && EvalConstStructByTs(subTs, chosenExpr, scope, depth + 1) is { } subRes)
+                        {
+                            mbits = subRes.Full.Resize(cm.Width, cm.Signed);
+                        }
+                        else
+                        {
+                            var bv = EvalConstBits(chosenExpr, scope, null, 0) ?? ConstBits.Zero(cm.Width, cm.Signed);
+                            mbits = CoerceParamBits(chosenExpr, bv, (cm.Width, cm.Signed));
+                        }
+                        for (uint b = 0; b < cm.Width; b++)
+                            if (mbits.GetBit(b)) full.SetBit(b, true);
+                    }
+                    foreach (var (mname, mw, msg, mts) in memInfo)
+                    {
+                        var mbits = ConstBits.Zero(mw, msg);
+                        for (uint b = 0; b < mw; b++)
+                            if (full.GetBit(b)) mbits.SetBit(b, true);
+                        if (mname.Length > 0)
+                        {
+                            if (UnwrapToStructTypespec(mts) is { } subTs)
+                                CollectStructSubfields(subTs, in mbits, mname, fields, depth + 1);
+                            fields.Add((mname, mbits));
+                        }
+                    }
+                    return (full, fields);
+                }
                 uint hi = totalW;
                 for (int idx = 0; idx < memInfo.Count; idx++)
                 {
@@ -2276,7 +2326,7 @@ public sealed class UhdmElaborator
             uint hiS = totalW;
             foreach (var (mname, mw, msg, mts) in memInfo)
             {
-                uint lo = hiS - mw;
+                uint lo = isUnion ? 0u : (hiS - mw);
                 var mbits = ConstBits.Zero(mw, msg);
                 for (uint b = 0; b < mw; b++)
                     if (fullScalar.GetBit(lo + b)) mbits.SetBit(b, true);
@@ -2286,7 +2336,7 @@ public sealed class UhdmElaborator
                         CollectStructSubfields(subTs, in mbits, mname, fields, depth + 1);
                     fields.Add((mname, mbits));
                 }
-                hiS = lo;
+                if (!isUnion) hiS = lo;
             }
             return (fullScalar, fields);
         }
@@ -2295,6 +2345,7 @@ public sealed class UhdmElaborator
             List<(string Field, ConstBits Value)> outFields, int depth)
         {
             if (depth > 8) return;
+            bool isUnion = tsNode.ObjectType == UhdmObjectType.UnionTypespec;
             var members = tsNode.GetFieldList("Members");
             var infos = new List<(string Name, uint Width, bool Signed, UhdmNode? Ts)>(members.Count);
             uint totalW = 0;
@@ -2304,14 +2355,15 @@ public sealed class UhdmElaborator
                 var mts = UnwrapRefTypespec(m.GetFieldRef("Typespec"));
                 uint mw = mts is not null ? (uint)Math.Clamp(TypespecWidth(mts), 1L, 65536L) : 1u;
                 bool msg = mts is not null && mts.GetFieldBool("VpiSigned");
-                totalW += mw;
+                if (isUnion) totalW = Math.Max(totalW, mw);
+                else totalW += mw;
                 infos.Add((mname, mw, msg, mts));
             }
             uint hi = totalW;
             foreach (var (mname, mw, msg, mts) in infos)
             {
-                if (hi < mw) break;
-                uint lo = hi - mw;
+                if (!isUnion && hi < mw) break;
+                uint lo = isUnion ? 0u : (hi - mw);
                 var mb = ConstBits.Zero(mw, msg);
                 for (uint b = 0; b < mw; b++)
                     if (val.GetBit(lo + b)) mb.SetBit(b, true);
@@ -2322,7 +2374,7 @@ public sealed class UhdmElaborator
                         CollectStructSubfields(subTs, in mb, fullName, outFields, depth + 1);
                     outFields.Add((fullName, mb));
                 }
-                hi = lo;
+                if (!isUnion) hi = lo;
             }
         }
 
@@ -7326,6 +7378,13 @@ public sealed class UhdmElaborator
                     if (TryFoldConstCall(inv, scope, null, 0) is ConstBits bv)
                     {
                         var c = MakeBitsConst(bv);
+                        c.Parent = parent;
+                        SetLoc(c, inv, sm);
+                        return c;
+                    }
+                    if (EvalConstBits(inv, scope, null, 0) is ConstBits wb)
+                    {
+                        var c = MakeBitsConst(wb);
                         c.Parent = parent;
                         SetLoc(c, inv, sm);
                         return c;

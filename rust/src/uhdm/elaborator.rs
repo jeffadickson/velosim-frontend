@@ -3218,6 +3218,7 @@ impl<'a> ElaboratorImpl<'a> {
         while let SyntaxNode::ParenthesizedExpression(pe) = cur_expr {
             cur_expr = pe.expression.as_ref();
         }
+        let is_union = self.db.node(ts_id).object_type() == UhdmObjectType::UnionTypespec;
         let members: Vec<UhdmNodeId> = self.db.node(ts_id).get_list_field("Members").to_vec();
         if members.is_empty() {
             return None;
@@ -3238,7 +3239,11 @@ impl<'a> ElaboratorImpl<'a> {
             let msg = mts
                 .map(|t| self.db.node(t).get_bool_field("VpiSigned"))
                 .unwrap_or(false);
-            total_w = total_w.saturating_add(mw);
+            if is_union {
+                total_w = total_w.max(mw);
+            } else {
+                total_w = total_w.saturating_add(mw);
+            }
             mem_info.push((mname, mw, msg, mts));
         }
         if total_w == 0 || total_w > 65536 {
@@ -3278,6 +3283,68 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 _ => return None,
             }
+            if is_union {
+                let mut chosen: Option<(u32, bool, Option<UhdmNodeId>, &SyntaxNode)> = None;
+                for &(ref mname, mw, msg, mts) in &mem_info {
+                    if let Some(&e) = named_map.get(mname) {
+                        chosen = Some((mw, msg, mts, e));
+                        break;
+                    }
+                }
+                if chosen.is_none() {
+                    if let Some((_mname, mw, msg, mts)) = mem_info.first() {
+                        if let Some(e) = pos_list.first().copied().or(default_expr) {
+                            chosen = Some((*mw, *msg, *mts, e));
+                        }
+                    }
+                }
+                if let Some((mw, msg, mts, e)) = chosen {
+                    let sub_ts = mts.and_then(|t| self.unwrap_to_struct_typespec(t));
+                    let mbits = if let Some(sts) = sub_ts {
+                        if let Some((sb, _)) =
+                            self.eval_const_struct_by_ts(sts, e, scope, depth + 1)
+                        {
+                            sb.resize(mw, msg)
+                        } else {
+                            let bv = self
+                                .eval_const_bits(e, scope, None, 0)
+                                .unwrap_or_else(|| ConstBits::zero(mw, msg));
+                            Self::coerce_param_bits(Some(e), bv, Some((mw, msg)))
+                        }
+                    } else {
+                        let bv = self
+                            .eval_const_bits(e, scope, None, 0)
+                            .unwrap_or_else(|| ConstBits::zero(mw, msg));
+                        Self::coerce_param_bits(Some(e), bv, Some((mw, msg)))
+                    };
+                    for b in 0..mw {
+                        if mbits.get_bit(b) {
+                            full.set_bit(b, true);
+                        }
+                    }
+                }
+                for (mname, mw, msg, mts) in mem_info {
+                    let mut mbits = ConstBits::zero(mw, msg);
+                    for b in 0..mw {
+                        if full.get_bit(b) {
+                            mbits.set_bit(b, true);
+                        }
+                    }
+                    if !mname.is_empty() {
+                        if let Some(sub_ts) = mts.and_then(|t| self.unwrap_to_struct_typespec(t)) {
+                            self.collect_struct_subfields(
+                                sub_ts,
+                                &mbits,
+                                &mname,
+                                &mut fields,
+                                depth + 1,
+                            );
+                        }
+                        fields.push((mname, mbits));
+                    }
+                }
+                return Some((full, fields));
+            }
             let mut hi = total_w;
             for (idx, (mname, mw, msg, mts)) in mem_info.into_iter().enumerate() {
                 let lo = hi - mw;
@@ -3286,19 +3353,7 @@ impl<'a> ElaboratorImpl<'a> {
                     .copied()
                     .or_else(|| pos_list.get(idx).copied())
                     .or(default_expr);
-                let sub_ts = mts.and_then(|mut t| {
-                    for _ in 0..8 {
-                        if self.db.node(t).object_type() == UhdmObjectType::StructTypespec {
-                            return Some(t);
-                        }
-                        if let Some(b) = self.db.node(t).get_ref_field("Base_typespec") {
-                            t = b;
-                        } else {
-                            break;
-                        }
-                    }
-                    None
-                });
+                let sub_ts = mts.and_then(|t| self.unwrap_to_struct_typespec(t));
                 let mbits = if let (Some(sts), Some(e)) = (sub_ts, expr_opt) {
                     if let Some((sb, sub_fields)) =
                         self.eval_const_struct_by_ts(sts, e, scope, depth + 1)
@@ -3336,12 +3391,12 @@ impl<'a> ElaboratorImpl<'a> {
             return Some((full, fields));
         }
 
-        // Scalar / concat initializer for a packed struct parameter: slice out fields
+        // Scalar / concat initializer for a packed struct or union parameter: slice out fields
         let raw = self.eval_const_bits(cur_expr, scope, None, 0)?;
         let full = Self::coerce_param_bits(Some(cur_expr), raw, Some((total_w, false)));
         let mut hi = total_w;
         for (mname, mw, msg, mts) in mem_info {
-            let lo = hi - mw;
+            let lo = if is_union { 0 } else { hi - mw };
             let mut mbits = ConstBits::zero(mw, msg);
             for b in 0..mw {
                 if full.get_bit(lo + b) {
@@ -3354,7 +3409,9 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 fields.push((mname, mbits));
             }
-            hi = lo;
+            if !is_union {
+                hi = lo;
+            }
         }
         Some((full, fields))
     }
@@ -3370,6 +3427,7 @@ impl<'a> ElaboratorImpl<'a> {
         if depth > 8 {
             return;
         }
+        let is_union = self.db.node(ts_id).object_type() == UhdmObjectType::UnionTypespec;
         let members = self.db.node(ts_id).get_list_field("Members");
         let mut mems = Vec::with_capacity(members.len());
         let mut total_w = 0u32;
@@ -3383,15 +3441,19 @@ impl<'a> ElaboratorImpl<'a> {
             let msg = mts
                 .map(|t| self.db.node(t).get_bool_field("VpiSigned"))
                 .unwrap_or(false);
-            total_w = total_w.saturating_add(mw);
+            if is_union {
+                total_w = total_w.max(mw);
+            } else {
+                total_w = total_w.saturating_add(mw);
+            }
             mems.push((mname, mw, msg, mts));
         }
         let mut hi = total_w;
         for (mname, mw, msg, mts) in mems {
-            if hi < mw {
+            if !is_union && hi < mw {
                 break;
             }
-            let lo = hi - mw;
+            let lo = if is_union { 0 } else { hi - mw };
             let mut mb = ConstBits::zero(mw, msg);
             for b in 0..mw {
                 if val.get_bit(lo + b) {
@@ -3405,7 +3467,9 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 out.push((full_name, mb));
             }
-            hi = lo;
+            if !is_union {
+                hi = lo;
+            }
         }
     }
 
@@ -11323,6 +11387,12 @@ impl<'a> ElaboratorImpl<'a> {
                 if let Some(fb) = self.try_fold_const_call(inv, scope, None, 0) {
                     let c = self.make_bits_const(&fb);
                     self.db.node_mut(c).parent = Some(parent);
+                    return c;
+                }
+                if let Some(wb) = self.eval_const_bits(expr, scope, None, 0) {
+                    let c = self.make_bits_const(&wb);
+                    self.db.node_mut(c).parent = Some(parent);
+                    self.set_loc(c, expr, sm);
                     return c;
                 }
                 if let Some(cv) = self.eval_const(expr, scope) {

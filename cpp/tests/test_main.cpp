@@ -3640,6 +3640,86 @@ endmodule
         assert_true(has_pkg_param, "expected MUBI_TRUE Parameter (size 4) on Package node");
     });
 
+    run_test("uhdm_packed_union_localparam_regression", [&]() {
+        const char* src = R"SV(
+module union_lp_test (
+    output logic [5:0] out_hi,
+    output logic [5:0] out_lo,
+    output logic [11:0] out_raw,
+    output logic [3:0] out_ashr
+);
+    typedef struct packed {
+        logic [5:0] hi;
+        logic [5:0] lo;
+    } pair_s;
+    typedef union packed {
+        pair_s s;
+        logic [11:0] raw;
+    } u_t;
+    function automatic u_t fn_build(input logic [5:0] x, input logic [5:0] y);
+        u_t tmp;
+        tmp = '0;
+        tmp.s.hi = x ^ y;
+        tmp.s.lo = x + y;
+        return tmp;
+    endfunction
+    localparam u_t LP_CFG = fn_build(6'd19, 6'd44);
+    assign out_hi = LP_CFG.s.hi;
+    assign out_lo = LP_CFG.s.lo;
+    assign out_raw = LP_CFG.raw;
+    assign out_ashr = $unsigned($signed(4'd12) >>> 2);
+endmodule
+)SV";
+        auto tree = parse_ok(src);
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "union_lp_test";
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+
+        UhdmNode* top = nullptr;
+        for (auto* m : reloaded.get_factory(UhdmObjectType::ModuleInst)) {
+            if (m->get_field_string("VpiName") == "union_lp_test") { top = m; break; }
+        }
+        assert_true(top != nullptr, "expected union_lp_test ModuleInst");
+
+        bool found_lp = false;
+        for (auto* p : top->get_field_list("Parameters")) {
+            if (p->get_field_string("VpiName") == "LP_CFG") {
+                assert_eq<int64_t>(p->get_field_int("VpiSize"), 12, "packed union LP_CFG must be 12 bits");
+                found_lp = true;
+            }
+        }
+        assert_true(found_lp, "expected LP_CFG Parameter");
+
+        auto lower_str = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        int matched = 0;
+        for (auto* ca : top->get_field_list("Cont_assigns")) {
+            auto* lhs = ca->get_field_ref("Lhs");
+            auto* rhs = ca->get_field_ref("Rhs");
+            if (!lhs || !rhs) continue;
+            std::string nm = lhs->get_field_string("VpiName");
+            if (nm == "out_hi" || nm == "out_lo") {
+                assert_eq<int64_t>(rhs->get_field_int("VpiSize"), 6, nm);
+                assert_eq<std::string>(lower_str(rhs->get_field_string("VpiValue")), "hex:3f", nm);
+                ++matched;
+            } else if (nm == "out_raw") {
+                assert_eq<int64_t>(rhs->get_field_int("VpiSize"), 12, nm);
+                assert_eq<std::string>(lower_str(rhs->get_field_string("VpiValue")), "hex:fff", nm);
+                ++matched;
+            } else if (nm == "out_ashr") {
+                assert_eq<int64_t>(rhs->get_field_int("VpiSize"), 4, nm);
+                assert_eq<std::string>(lower_str(rhs->get_field_string("VpiValue")), "hex:f", nm);
+                ++matched;
+            }
+        }
+        assert_eq<int>(matched, 4, "expected 4 continuous assign checks");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

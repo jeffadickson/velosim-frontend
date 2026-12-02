@@ -2363,6 +2363,76 @@ endmodule
     assert!(has_pkg_param, "expected MUBI_TRUE Parameter (size 4) on Package node");
 }
 
+#[test]
+fn uhdm_packed_union_localparam_regression() {
+    let src = r#"
+module union_lp_test (
+    output logic [5:0] out_hi,
+    output logic [5:0] out_lo,
+    output logic [11:0] out_raw,
+    output logic [3:0] out_ashr
+);
+    typedef struct packed {
+        logic [5:0] hi;
+        logic [5:0] lo;
+    } pair_s;
+    typedef union packed {
+        pair_s s;
+        logic [11:0] raw;
+    } u_t;
+    function automatic u_t fn_build(input logic [5:0] x, input logic [5:0] y);
+        u_t tmp;
+        tmp = '0;
+        tmp.s.hi = x ^ y;
+        tmp.s.lo = x + y;
+        return tmp;
+    endfunction
+    localparam u_t LP_CFG = fn_build(6'd19, 6'd44);
+    assign out_hi = LP_CFG.s.hi;
+    assign out_lo = LP_CFG.s.lo;
+    assign out_raw = LP_CFG.raw;
+    assign out_ashr = $unsigned($signed(4'd12) >>> 2);
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(tree.diagnostics().is_empty(), "diagnostics: {:?}", tree.diagnostics());
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "union_lp_test".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "errors: {:?}",
+        db.elaboration_errors()
+    );
+    let top = db.all_nodes().iter().find(|n| {
+        n.object_type() == UhdmObjectType::ModuleInst
+            && n.get_string_field("VpiName") == Some("union_lp_test")
+    }).expect("union_lp_test ModuleInst");
+
+    let lp = top.get_list_field("Parameters").iter().map(|&p| db.node(p))
+        .find(|p| p.get_string_field("VpiName") == Some("LP_CFG"))
+        .expect("LP_CFG Parameter");
+    assert_eq!(lp.get_int_field("VpiSize"), Some(12), "packed union LP_CFG must be 12 bits");
+
+    for lhs_name in ["out_hi", "out_lo", "out_raw", "out_ashr"] {
+        let ca = top.get_list_field("Cont_assigns").iter().map(|&cid| db.node(cid))
+            .find(|c| c.get_ref_field("Lhs").is_some_and(|l| db.node(l).get_string_field("VpiName") == Some(lhs_name)))
+            .expect(lhs_name);
+        let rhs = db.node(ca.get_ref_field("Rhs").expect("Rhs"));
+        assert_eq!(rhs.object_type(), UhdmObjectType::Constant, "{lhs_name} RHS must fold to Constant");
+        if lhs_name == "out_raw" {
+            assert_eq!(rhs.get_int_field("VpiSize"), Some(12));
+            assert_eq!(rhs.get_string_field("VpiValue").map(|s| s.to_ascii_lowercase()).as_deref(), Some("hex:fff"));
+        } else if lhs_name == "out_ashr" {
+            assert_eq!(rhs.get_int_field("VpiSize"), Some(4));
+            assert_eq!(rhs.get_string_field("VpiValue").map(|s| s.to_ascii_lowercase()).as_deref(), Some("hex:f"));
+        } else {
+            assert_eq!(rhs.get_int_field("VpiSize"), Some(6));
+            assert_eq!(rhs.get_string_field("VpiValue").map(|s| s.to_ascii_lowercase()).as_deref(), Some("hex:3f"));
+        }
+    }
+}
+
 
 
 

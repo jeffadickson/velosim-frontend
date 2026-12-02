@@ -3280,5 +3280,84 @@ RunTest("uhdm_integration_suite_parity_regressions", () =>
     AssertTrue(hasPkgParam, "expected MUBI_TRUE Parameter (size 4) on Package node");
 });
 
+RunTest("uhdm_packed_union_localparam_regression", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module union_lp_test (
+            output logic [5:0] out_hi,
+            output logic [5:0] out_lo,
+            output logic [11:0] out_raw,
+            output logic [3:0] out_ashr
+        );
+            typedef struct packed {
+                logic [5:0] hi;
+                logic [5:0] lo;
+            } pair_s;
+            typedef union packed {
+                pair_s s;
+                logic [11:0] raw;
+            } u_t;
+            function automatic u_t fn_build(input logic [5:0] x, input logic [5:0] y);
+                u_t tmp;
+                tmp = '0;
+                tmp.s.hi = x ^ y;
+                tmp.s.lo = x + y;
+                return tmp;
+            endfunction
+            localparam u_t LP_CFG = fn_build(6'd19, 6'd44);
+            assign out_hi = LP_CFG.s.hi;
+            assign out_lo = LP_CFG.s.lo;
+            assign out_raw = LP_CFG.raw;
+            assign out_ashr = $unsigned($signed(4'd12) >>> 2);
+        endmodule
+        """);
+    var opts = new ElaborationOptions { TopModule = "union_lp_test" };
+    var res = UhdmElaborator.ElaborateResult([tree], opts);
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+
+    UhdmNode? top = null;
+    foreach (var m in db!.GetFactory(UhdmObjectType.ModuleInst))
+        if (m.GetFieldString("VpiName") == "union_lp_test") { top = m; break; }
+    AssertTrue(top is not null, "expected union_lp_test ModuleInst");
+
+    bool foundLp = false;
+    foreach (var p in top!.GetFieldList("Parameters"))
+    {
+        if (p.GetFieldString("VpiName") == "LP_CFG")
+        {
+            AssertEq(p.GetFieldInt("VpiSize"), 12L);
+            foundLp = true;
+        }
+    }
+    AssertTrue(foundLp, "expected LP_CFG Parameter");
+
+    int matched = 0;
+    foreach (var ca in top.GetFieldList("Cont_assigns"))
+    {
+        string? nm = ca.GetFieldRef("Lhs")?.GetFieldString("VpiName");
+        var rhs = ca.GetFieldRef("Rhs");
+        if (nm is null || rhs is null) continue;
+        if (nm is "out_hi" or "out_lo")
+        {
+            AssertEq(rhs.GetFieldInt("VpiSize"), 6L);
+            AssertEq(rhs.GetFieldString("VpiValue").ToLowerInvariant(), "hex:3f");
+            matched++;
+        }
+        else if (nm == "out_raw")
+        {
+            AssertEq(rhs.GetFieldInt("VpiSize"), 12L);
+            AssertEq(rhs.GetFieldString("VpiValue").ToLowerInvariant(), "hex:fff");
+            matched++;
+        }
+        else if (nm == "out_ashr")
+        {
+            AssertEq(rhs.GetFieldInt("VpiSize"), 4L);
+            AssertEq(rhs.GetFieldString("VpiValue").ToLowerInvariant(), "hex:f");
+            matched++;
+        }
+    }
+    AssertEq(matched, 4);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

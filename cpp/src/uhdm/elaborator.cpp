@@ -3826,6 +3826,7 @@ private:
             cur_expr = static_cast<const ParenthesizedExpressionSyntax*>(cur_expr)->expression;
         if (!cur_expr) return std::nullopt;
 
+        bool is_union = (ts_node->object_type() == UhdmObjectType::UnionTypespec);
         auto members = ts_node->get_field_list("Members");
         if (members.empty()) return std::nullopt;
 
@@ -3837,7 +3838,8 @@ private:
             UhdmNode* mts = unwrap_ref_typespec(mid->get_field_ref("Typespec"));
             uint32_t mw = mts ? static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(mts), 1, 65536)) : 1u;
             bool msg = mts ? typespec_is_signed(mts) : false;
-            total_w += mw;
+            if (is_union) total_w = std::max(total_w, mw);
+            else total_w += mw;
             mem_info.push_back({std::move(mname), mw, msg, mts});
         }
         if (total_w == 0 || total_w > 65536) return std::nullopt;
@@ -3866,6 +3868,52 @@ private:
                 return std::nullopt;
             }
             ConstBits full = ConstBits::zero(total_w, false);
+            if (is_union) {
+                const MemInfo* chosen_mi = nullptr;
+                const ExpressionSyntax* chosen_expr = nullptr;
+                for (const auto& mi : mem_info) {
+                    if (auto it = named_map.find(mi.name); it != named_map.end()) {
+                        chosen_mi = &mi;
+                        chosen_expr = it->second;
+                        break;
+                    }
+                }
+                if (!chosen_mi && !mem_info.empty()) {
+                    const ExpressionSyntax* e = !pos_list.empty() ? pos_list[0] : default_expr;
+                    if (e) { chosen_mi = &mem_info[0]; chosen_expr = e; }
+                }
+                if (chosen_mi && chosen_expr) {
+                    UhdmNode* sub_ts = unwrap_to_struct_typespec(chosen_mi->ts);
+                    ConstBits mbits = ConstBits::zero(chosen_mi->width, chosen_mi->is_signed);
+                    if (sub_ts) {
+                        if (auto sub = eval_const_struct_by_ts(sub_ts, chosen_expr, scope, depth + 1)) {
+                            mbits = sub->first.resize(chosen_mi->width, chosen_mi->is_signed);
+                        } else {
+                            auto bv = eval_const_bits(chosen_expr, scope, nullptr, 0).value_or(ConstBits::zero(chosen_mi->width, chosen_mi->is_signed));
+                            mbits = coerce_param_bits(chosen_expr, bv, std::make_pair(chosen_mi->width, chosen_mi->is_signed));
+                        }
+                    } else {
+                        auto bv = eval_const_bits(chosen_expr, scope, nullptr, 0).value_or(ConstBits::zero(chosen_mi->width, chosen_mi->is_signed));
+                        mbits = coerce_param_bits(chosen_expr, bv, std::make_pair(chosen_mi->width, chosen_mi->is_signed));
+                    }
+                    for (uint32_t b = 0; b < chosen_mi->width; ++b) {
+                        if (mbits.get_bit(b)) full.set_bit(b, true);
+                    }
+                }
+                for (const auto& mi : mem_info) {
+                    ConstBits mbits = ConstBits::zero(mi.width, mi.is_signed);
+                    for (uint32_t b = 0; b < mi.width; ++b) {
+                        if (full.get_bit(b)) mbits.set_bit(b, true);
+                    }
+                    if (!mi.name.empty()) {
+                        if (UhdmNode* sub_ts = unwrap_to_struct_typespec(mi.ts)) {
+                            collect_struct_subfields(sub_ts, mbits, mi.name, fields, depth + 1);
+                        }
+                        fields.emplace_back(mi.name, mbits);
+                    }
+                }
+                return std::make_pair(full, std::move(fields));
+            }
             uint32_t hi = total_w;
             for (size_t idx = 0; idx < mem_info.size(); ++idx) {
                 const auto& mi = mem_info[idx];
@@ -3900,13 +3948,13 @@ private:
             return std::make_pair(full, std::move(fields));
         }
 
-        // Scalar / concat initializer for a packed struct parameter: slice out fields
+        // Scalar / concat initializer for a packed struct or union parameter: slice out fields
         auto raw = eval_const_bits(cur_expr, scope, nullptr, 0);
         if (!raw) return std::nullopt;
         ConstBits full = coerce_param_bits(cur_expr, *raw, std::make_pair(total_w, false));
         uint32_t hi = total_w;
         for (const auto& mi : mem_info) {
-            uint32_t lo = hi - mi.width;
+            uint32_t lo = is_union ? 0u : (hi - mi.width);
             ConstBits mbits = ConstBits::zero(mi.width, mi.is_signed);
             for (uint32_t b = 0; b < mi.width; ++b) {
                 if (full.get_bit(lo + b)) mbits.set_bit(b, true);
@@ -3917,7 +3965,7 @@ private:
                 }
                 fields.emplace_back(mi.name, mbits);
             }
-            hi = lo;
+            if (!is_union) hi = lo;
         }
         return std::make_pair(full, std::move(fields));
     }
@@ -3928,6 +3976,7 @@ private:
                                   std::vector<std::pair<std::string, ConstBits>>& out,
                                   int depth) {
         if (!ts_node || depth > 8) return;
+        bool is_union = (ts_node->object_type() == UhdmObjectType::UnionTypespec);
         auto members = ts_node->get_field_list("Members");
         struct Info { std::string name; uint32_t w; bool s; UhdmNode* mts; };
         std::vector<Info> infos;
@@ -3938,13 +3987,14 @@ private:
             UhdmNode* mts = unwrap_ref_typespec(mid->get_field_ref("Typespec"));
             uint32_t mw = mts ? static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(mts), 1, 65536)) : 1u;
             bool msg = mts ? typespec_is_signed(mts) : false;
-            total_w += mw;
+            if (is_union) total_w = std::max(total_w, mw);
+            else total_w += mw;
             infos.push_back({std::move(mname), mw, msg, mts});
         }
         uint32_t hi = total_w;
         for (const auto& mi : infos) {
-            if (hi < mi.w) break;
-            uint32_t lo = hi - mi.w;
+            if (!is_union && hi < mi.w) break;
+            uint32_t lo = is_union ? 0u : (hi - mi.w);
             ConstBits mb = ConstBits::zero(mi.w, mi.s);
             for (uint32_t b = 0; b < mi.w; ++b) {
                 if (val.get_bit(lo + b)) mb.set_bit(b, true);
@@ -3956,7 +4006,7 @@ private:
                 }
                 out.emplace_back(std::move(full_name), mb);
             }
-            hi = lo;
+            if (!is_union) hi = lo;
         }
     }
 
@@ -7816,6 +7866,12 @@ private:
                 }
                 if (auto bv = try_fold_const_call(inv, scope, nullptr, 0)) {
                     UhdmNode* c = make_bits_const(*bv);
+                    c->parent = parent;
+                    set_loc(c, inv, sm);
+                    return c;
+                }
+                if (auto wb = eval_const_bits(expr, scope, nullptr, 0)) {
+                    UhdmNode* c = make_bits_const(*wb);
                     c->parent = parent;
                     set_loc(c, inv, sm);
                     return c;
