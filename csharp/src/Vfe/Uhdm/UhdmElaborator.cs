@@ -934,6 +934,10 @@ public sealed class UhdmElaborator
         public Dictionary<string, SequenceDeclarationSyntax> SeqDecls = [];
         public Dictionary<string, LetDeclarationSyntax> LetDecls = [];
         public Dictionary<string, ArrayDimInfo> ArrayDims = [];
+        public HashSet<string> Checkers = [];
+        public Dictionary<string, (string IfaceName, List<long> Indices)> IfaceArrays = [];
+        public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];
+        public Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams = [];
         public SyntaxNode? DefaultClockingEvent;
         public ExpressionSyntax? DefaultDisableExpr;
 
@@ -1000,12 +1004,34 @@ public sealed class UhdmElaborator
 
         public ArrayDimInfo? LookupArrayDims(string name) =>
             ArrayDims.TryGetValue(name, out var a) ? a : Parent?.LookupArrayDims(name);
+
+        public bool HasChecker(string name) =>
+            Checkers.Contains(name) || (Parent?.HasChecker(name) ?? false);
+
+        public (string IfaceName, List<long> Indices)? LookupIfaceArray(string name) =>
+            IfaceArrays.TryGetValue(name, out var a) ? a : Parent?.LookupIfaceArray(name);
+
+        public HashSet<string>? LookupIfacePortMpMembers(string name) =>
+            IfacePortMpMembers.TryGetValue(name, out var m) ? m : Parent?.LookupIfacePortMpMembers(name);
+
+        public Dictionary<string, (long Val, ConstBits? Bits)>? LookupIfaceInstParams(string name) =>
+            IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
+    }
+
+    private sealed class IfacePortInfo(
+        string ifaceName,
+        List<long>? indices,
+        List<(long? Idx, string MemberName, UhdmNode Port)> expanded)
+    {
+        public string IfaceName { get; } = ifaceName;
+        public List<long>? Indices { get; } = indices;
+        public List<(long? Idx, string MemberName, UhdmNode Port)> Expanded { get; } = expanded;
     }
 
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);
     private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm);
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
-    private readonly record struct BindEntry(string TargetModule, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
+    private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
     private sealed class Impl(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
     {
@@ -1029,9 +1055,12 @@ public sealed class UhdmElaborator
         private readonly Dictionary<string, Dictionary<string, PropertyDeclarationSyntax>> pkgPropDecls = [];
         private readonly Dictionary<string, Dictionary<string, SequenceDeclarationSyntax>> pkgSeqDecls = [];
         private readonly Dictionary<string, Dictionary<string, LetDeclarationSyntax>> pkgLetDecls = [];
+        private readonly Dictionary<string, HashSet<string>> pkgCheckers = [];
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
         private int letDepth;
-        private readonly Dictionary<UhdmNode, Dictionary<string, (string IfaceName, List<(string MemberName, UhdmNode Port)> Expanded)>> ifacePorts = new(ReferenceEqualityComparer.Instance);
+        private int evalConstDepth;
+        private readonly Dictionary<UhdmNode, Dictionary<string, IfacePortInfo>> ifacePorts = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> ifaceInstParamsByHier = [];
         private readonly Dictionary<UhdmNode, List<LogicalPort>> logicalPorts = new(ReferenceEqualityComparer.Instance);
         private readonly List<PendingNetInit> pendingNetInits = [];
         private readonly List<BindEntry> bindEntries = [];
@@ -1215,16 +1244,13 @@ public sealed class UhdmElaborator
 
             List<string> tops = [];
             List<string> bindWrappers = [];
-            if (options.AutoElaborateBindWrappers)
+            foreach (var name in moduleOrder)
             {
-                foreach (var name in moduleOrder)
+                var def = modules[name];
+                CollectBindsInMembers(def.Syntax.Members.Items, def.Sm);
+                if (options.AutoElaborateBindWrappers && IsPortlessBindWrapper(name, def.Syntax))
                 {
-                    var def = modules[name];
-                    if (IsPortlessBindWrapper(name, def.Syntax))
-                    {
-                        bindWrappers.Add(name);
-                        CollectBindsInMembers(def.Syntax.Members.Items, def.Sm);
-                    }
+                    bindWrappers.Add(name);
                 }
             }
 
@@ -1244,8 +1270,12 @@ public sealed class UhdmElaborator
                     CollectInstantiated(def.Syntax.Members.Items, instantiated);
                 foreach (var be in bindEntries)
                     instantiated.Add(be.Instantiation.Type.ValueText);
+                List<string> uninst = [];
                 foreach (var name in moduleOrder)
-                    if (!instantiated.Contains(name) && !bindWrappers.Contains(name)) tops.Add(name);
+                    if (!instantiated.Contains(name) && !bindWrappers.Contains(name)) uninst.Add(name);
+                foreach (var name in uninst)
+                    if (!HasRequiredParam(modules[name].Syntax)) tops.Add(name);
+                if (tops.Count == 0) tops.AddRange(uninst);
                 if (tops.Count == 0 && moduleOrder.Count > 0)
                     tops.Add(moduleOrder[^1]);
             }
@@ -1297,22 +1327,55 @@ public sealed class UhdmElaborator
             return false;
         }
 
+        private static bool HasHierarchyInst(IReadOnlyList<MemberSyntax> members)
+        {
+            foreach (var m in members)
+            {
+                if (m is HierarchyInstantiationSyntax) return true;
+                if (m is GenerateRegionSyntax gr && HasHierarchyInst(gr.Members.Items)) return true;
+                if (m is GenerateBlockSyntax gb && HasHierarchyInst(gb.Members.Items)) return true;
+            }
+            return false;
+        }
+
         private static bool IsPortlessBindWrapper(string name, ModuleDeclarationSyntax mod)
         {
             if (!IsPortlessModule(mod)) return false;
             if (name.EndsWith("_bind_fpv", StringComparison.Ordinal) || name.EndsWith("_bind", StringComparison.Ordinal))
                 return true;
-            return HasBindDirective(mod.Members.Items);
+            return HasBindDirective(mod.Members.Items) && !HasHierarchyInst(mod.Members.Items);
+        }
+
+        private static bool HasRequiredParam(ModuleDeclarationSyntax mod)
+        {
+            if (mod.Header.Parameters is null) return false;
+            foreach (var pnode in mod.Header.Parameters.Declarations.Nodes)
+            {
+                if (pnode is ParameterDeclarationSyntax pd)
+                {
+                    if (pd.Keyword.Kind == TokenKind.LocalParamKeyword) continue;
+                    foreach (var d in pd.Declarators.Nodes)
+                        if (d.Initializer is null) return true;
+                }
+                else if (pnode is TypeParameterDeclarationSyntax tpd)
+                {
+                    if (tpd.Keyword.Kind == TokenKind.LocalParamKeyword) continue;
+                    foreach (var d in tpd.Declarators.Nodes)
+                        if (d.Assignment is null) return true;
+                }
+            }
+            return false;
         }
 
         private void CollectBindDirective(BindDirectiveSyntax bd, SourceManager sm)
         {
             if (bd.Instantiation is not HierarchyInstantiationSyntax hi) return;
-            string tgt = ExtractNameText(bd.Target);
-            int dot = tgt.LastIndexOf('.');
-            if (dot >= 0) tgt = tgt[(dot + 1)..];
+            string raw = ExtractNameText(bd.Target);
+            string tgt = raw;
+            int dot = raw.LastIndexOf('.');
+            if (dot >= 0) tgt = raw[(dot + 1)..];
             if (tgt.Length == 0) return;
-            bindEntries.Add(new BindEntry(tgt, hi, sm));
+            bindEntries.Add(new BindEntry(tgt, raw, hi, sm));
         }
 
         private void CollectBindsInMembers(IReadOnlyList<MemberSyntax> members, SourceManager sm)
@@ -1445,7 +1508,20 @@ public sealed class UhdmElaborator
 
         private long? EvalConst(ExpressionSyntax? expr, ScopeContext scope)
         {
-            if (expr is null) return null;
+            if (expr is null || evalConstDepth > 32) return null;
+            evalConstDepth++;
+            try
+            {
+                return EvalConstInner(expr, scope);
+            }
+            finally
+            {
+                evalConstDepth--;
+            }
+        }
+
+        private long? EvalConstInner(ExpressionSyntax expr, ScopeContext scope)
+        {
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax pe:
@@ -1475,6 +1551,9 @@ public sealed class UhdmElaborator
                     return EvalConstBits(expr, scope, null, 0) is ConstBits sb ? sb.ToI64() : null;
                 case MemberAccessExpressionSyntax:
                     return EvalConstBits(expr, scope, null, 0) is ConstBits mb ? mb.ToI64() : null;
+                case ScopedNameSyntax { Left: SystemNameSyntax uLeft, Right: IdentifierNameSyntax uSym }
+                    when uLeft.SystemIdentifier.ValueText == "$unit":
+                    return rootScope.LookupParam(uSym.Identifier.ValueText);
                 case ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym }:
                 {
                     string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
@@ -1482,8 +1561,10 @@ public sealed class UhdmElaborator
                     if (pkgParams.TryGetValue(pn, out var pm) && pm.TryGetValue(sn, out long pv)) return pv;
                     return null;
                 }
-                case ScopedNameSyntax sc when sc.Separator.Kind == TokenKind.DoubleColon:
-                    return EvalConstBits(sc, scope, null, 0) is ConstBits scb ? scb.ToI64() : null;
+                case ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierSelectNameSyntax }:
+                    return EvalConstBits(expr, scope, null, 0) is ConstBits ssb ? ssb.ToI64() : null;
+                case ScopedNameSyntax:
+                    return null;
                 case CastExpressionSyntax castE:
                     return EvalConst(castE.Right.Expression, scope);
                 case SignedCastExpressionSyntax scastE:
@@ -1852,6 +1933,53 @@ public sealed class UhdmElaborator
                 acc.OrLowBits(b);
             }
             return acc;
+        }
+
+        private bool CollectDottedPartsEval(ExpressionSyntax? expr, ScopeContext scope, List<string> parts)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            switch (expr)
+            {
+                case IdentifierNameSyntax id:
+                    parts.Add(id.Identifier.ValueText);
+                    return true;
+                case IdentifierSelectNameSyntax isn:
+                {
+                    string name = isn.Identifier.ValueText;
+                    if (scope.LookupIfaceArray(name) is null) return false;
+                    foreach (var sel in isn.Selectors.Items)
+                    {
+                        if (sel.Selector is BitSelectSyntax bs && EvalConst(bs.Expr, scope) is long idx)
+                        {
+                            name += $"[{idx}]";
+                            continue;
+                        }
+                        return false;
+                    }
+                    parts.Add(name);
+                    return true;
+                }
+                case ElementSelectExpressionSyntax es:
+                {
+                    if (!CollectDottedPartsEval(es.Left, scope, parts) || parts.Count == 0) return false;
+                    if (scope.LookupIfaceArray(parts[^1]) is null) return false;
+                    if (es.Select.Selector is BitSelectSyntax bs && EvalConst(bs.Expr, scope) is long idx)
+                    {
+                        parts[^1] += $"[{idx}]";
+                        return true;
+                    }
+                    return false;
+                }
+                case MemberAccessExpressionSyntax ma:
+                    if (!CollectDottedPartsEval(ma.Left, scope, parts)) return false;
+                    parts.Add(ma.Name.ValueText);
+                    return true;
+                case ScopedNameSyntax sc when sc.Separator.Kind == TokenKind.Dot:
+                    if (!CollectDottedPartsEval(sc.Left, scope, parts)) return false;
+                    return CollectDottedPartsEval(sc.Right, scope, parts);
+                default:
+                    return false;
+            }
         }
 
         private static bool CollectDottedParts(ExpressionSyntax? expr, List<string> parts)
@@ -2839,7 +2967,7 @@ public sealed class UhdmElaborator
                 case SyntaxKind.MemberAccessExpression:
                 {
                     var parts = new List<string>(4);
-                    if (CollectDottedParts(expr, parts) && parts.Count >= 2)
+                    if (CollectDottedPartsEval(expr, scope, parts) && parts.Count >= 2)
                     {
                         string dotted = string.Join('.', parts);
                         if (scope.TryLookupWideParam(dotted, out result)) return true;
@@ -2860,6 +2988,14 @@ public sealed class UhdmElaborator
                 case SyntaxKind.ScopedName:
                 {
                     var sn = Unsafe.As<ScopedNameSyntax>(expr);
+                    if (sn.Left is SystemNameSyntax uLeft && uLeft.SystemIdentifier.ValueText == "$unit" &&
+                        sn.Right is IdentifierNameSyntax uSym)
+                    {
+                        string unm = uSym.Identifier.ValueText;
+                        if (rootScope.LookupWideParam(unm) is ConstBits uwb) { result = uwb; return true; }
+                        if (rootScope.LookupParam(unm) is long upv) { result = ConstBits.FromI64(upv, 32, true); return true; }
+                        return false;
+                    }
                     if (sn.Left is IdentifierNameSyntax pkg && sn.Right is IdentifierSelectNameSyntax isn)
                     {
                         string pn = pkg.Identifier.ValueText;
@@ -2898,7 +3034,6 @@ public sealed class UhdmElaborator
                             return true;
                         }
                     }
-                    if (EvalConst(expr, scope) is long scv) { result = ConstBits.FromI64(scv, 32, true); return true; }
                     return false;
                 }
                 case SyntaxKind.ConcatenationExpression:
@@ -3086,7 +3221,7 @@ public sealed class UhdmElaborator
                         }
                     }
                     if (TryFoldConstCall(inv, scope, frame, depth + 1) is ConstBits folded) { result = folded; return true; }
-                    if (EvalConst(expr, scope) is long iv2) { result = ConstBits.FromI64(iv2, 32, true); return true; }
+                    if (depth == 0 && frame is null && evalConstDepth == 0 && EvalConst(expr, scope) is long iv2) { result = ConstBits.FromI64(iv2, 32, true); return true; }
                     return false;
                 }
                 default:
@@ -3131,7 +3266,7 @@ public sealed class UhdmElaborator
 
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth)
         {
-            if (depth > 16) return null;
+            if (depth > 16 || evalConstDepth > 16) return null;
             string fname = ExtractNameText(fd.Prototype.Name);
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;
@@ -4237,6 +4372,7 @@ public sealed class UhdmElaborator
             var pprops = new Dictionary<string, PropertyDeclarationSyntax>(StringComparer.Ordinal);
             var pseqs = new Dictionary<string, SequenceDeclarationSyntax>(StringComparer.Ordinal);
             var plets = new Dictionary<string, LetDeclarationSyntax>(StringComparer.Ordinal);
+            var pcheckers = new HashSet<string>(StringComparer.Ordinal);
             var funcDeclList = new List<FunctionDeclarationSyntax>();
 
             foreach (var imp in def.Syntax.Header.Imports.Items)
@@ -4347,6 +4483,12 @@ public sealed class UhdmElaborator
                         if (letName.Length > 0) plets[letName] = letDecl;
                         break;
                     }
+                    case CheckerDeclarationSyntax chkDecl:
+                    {
+                        string chkName = chkDecl.Name.ValueText;
+                        if (chkName.Length > 0) pcheckers.Add(chkName);
+                        break;
+                    }
                 }
             }
 
@@ -4371,6 +4513,7 @@ public sealed class UhdmElaborator
             pkgPropDecls[pkgName] = pprops;
             pkgSeqDecls[pkgName] = pseqs;
             pkgLetDecls[pkgName] = plets;
+            pkgCheckers[pkgName] = pcheckers;
         }
 
         private void ImportPackageInto(string pkgName, string itemName, ScopeContext target)
@@ -4415,6 +4558,9 @@ public sealed class UhdmElaborator
             if (pkgLetDecls.TryGetValue(pkgName, out var lm))
                 foreach (var (k, v) in lm)
                     if (all || k == itemName) target.LetDecls[k] = v;
+            if (pkgCheckers.TryGetValue(pkgName, out var cm))
+                foreach (var c in cm)
+                    if (all || c == itemName) target.Checkers.Add(c);
         }
 
         private void EmitTypeParameter(ScopeContext scope, UhdmNode owner, TypeAssignmentSyntax decl,
@@ -4473,73 +4619,145 @@ public sealed class UhdmElaborator
             return dirs;
         }
 
-        private List<(string MemberName, UhdmNode Port)> ElaborateInterfaceAnsiPort(
-            ModuleDef ifaceDef, string? modportName, string pname, SyntaxNode locSyn,
-            ScopeContext scope, UhdmNode modNode, ref long portIdx, SourceManager sm)
+        private string? ExtractIfaceFromDataType(DataTypeSyntax? dt) =>
+            dt is NamedTypeSyntax { Name: IdentifierNameSyntax id } && interfaces.ContainsKey(id.Identifier.ValueText)
+                ? id.Identifier.ValueText : null;
+
+        private List<long>? EvalUnpackedDimIndices(SyntaxList<VariableDimensionSyntax> dims, ScopeContext scope)
         {
-            var ifaceScope = new ScopeContext { ScopeNode = modNode, Parent = rootScope, HierPath = scope.HierPath };
+            if (dims.Count == 0) return null;
+            var first = dims.Items[0];
+            SyntaxNode? inner = first.Specifier is RangeDimensionSpecifierSyntax rds ? rds.Selector : first.Specifier;
+            var indices = new List<long>();
+            if (inner is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)
+            {
+                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv) return null;
+                long count = Math.Abs(lv - rv) + 1;
+                if (count <= 0 || count > 4096) return null;
+                long step = lv <= rv ? 1 : -1;
+                for (long k = 0, cur = lv; k < count; k++, cur += step) indices.Add(cur);
+            }
+            else if (inner is BitSelectSyntax bs)
+            {
+                if (EvalConst(bs.Expr, scope) is not long sz || sz <= 0 || sz > 4096) return null;
+                for (long k = 0; k < sz; k++) indices.Add(k);
+            }
+            else return null;
+            return indices;
+        }
+
+        private ScopeContext EvalIfaceScopeParams(ModuleDef ifaceDef,
+            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null)
+        {
+            var ifaceScope = new ScopeContext { Parent = rootScope };
+            void ProcessPd(ParameterDeclarationSyntax pd)
+            {
+                bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                foreach (var decl in pd.Declarators.Nodes)
+                {
+                    string k = decl.Name.ValueText;
+                    if (!isLocal && portParamOv is not null && portParamOv.TryGetValue(k, out var ov))
+                    {
+                        ifaceScope.Params[k] = ov.Val;
+                        ifaceScope.WideParams[k] = ov.Bits ?? ConstBits.FromI64(ov.Val, 32, true);
+                        continue;
+                    }
+                    if (decl.Initializer?.Expr is { } ie)
+                    {
+                        if (EvalConstBits(ie, ifaceScope, null, 0) is ConstBits wb)
+                        {
+                            ifaceScope.Params[k] = wb.ToI64();
+                            ifaceScope.WideParams[k] = wb;
+                        }
+                        else if (EvalConst(ie, ifaceScope) is long v)
+                        {
+                            ifaceScope.Params[k] = v;
+                            ifaceScope.WideParams[k] = ConstBits.FromI64(v, 32, true);
+                        }
+                    }
+                }
+            }
             if (ifaceDef.Syntax.Header.Parameters is not null)
             {
                 foreach (var pnode in ifaceDef.Syntax.Header.Parameters.Declarations.Nodes)
-                {
-                    if (pnode is ParameterDeclarationSyntax pd)
-                    {
-                        foreach (var decl in pd.Declarators.Nodes)
-                            if (decl.Initializer?.Expr is { } ie && EvalConst(ie, ifaceScope) is long v)
-                                ifaceScope.Params[decl.Name.ValueText] = v;
-                    }
-                }
+                    if (pnode is ParameterDeclarationSyntax pd) ProcessPd(pd);
             }
             foreach (var mem in ifaceDef.Syntax.Members.Items)
-            {
-                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
-                {
-                    foreach (var decl in pd.Declarators.Nodes)
-                        if (decl.Initializer?.Expr is { } ie && EvalConst(ie, ifaceScope) is long v)
-                            ifaceScope.Params[decl.Name.ValueText] = v;
-                }
-            }
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) ProcessPd(pd);
+            return ifaceScope;
+        }
+
+        private IfacePortInfo ElaborateInterfaceAnsiPort(
+            string ifaceName,
+            ModuleDef ifaceDef,
+            string? modportName,
+            string pname,
+            SyntaxList<VariableDimensionSyntax> portDims,
+            SyntaxNode locSyn,
+            ScopeContext scope,
+            UhdmNode modNode,
+            ref long portIdx,
+            SourceManager sm,
+            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null)
+        {
+            var ifaceScope = EvalIfaceScopeParams(ifaceDef, portParamOv);
+            ifaceScope.ScopeNode = modNode;
+            foreach (var (k, v) in ifaceScope.Params) scope.Params[$"{pname}.{k}"] = v;
+            foreach (var (k, wb) in ifaceScope.WideParams) scope.WideParams[$"{pname}.{k}"] = wb;
 
             var mpDirs = ExtractModportDirs(ifaceDef, modportName);
             bool filterByMp = modportName is not null && mpDirs.Count > 0;
-            var expanded = new List<(string MemberName, UhdmNode Port)>();
-            foreach (var mem in ifaceDef.Syntax.Members.Items)
+            if (filterByMp)
+                scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
+            var indices = EvalUnpackedDimIndices(portDims, scope);
+            if (indices is not null) scope.IfaceArrays[pname] = (ifaceName, indices);
+
+            var expanded = new List<(long? Idx, string MemberName, UhdmNode Port)>();
+            var prefixes = new List<(long? Idx, string Prefix)>();
+            if (indices is not null)
+                foreach (long idx in indices) prefixes.Add((idx, $"{pname}[{idx}]"));
+            else
+                prefixes.Add((null, pname));
+
+            foreach (var (optIdx, pfx) in prefixes)
             {
-                if (mem is DataDeclarationSyntax dd)
+                foreach (var mem in ifaceDef.Syntax.Members.Items)
                 {
-                    var ti = ResolveDataType(dd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                    foreach (var decl in dd.Declarators.Nodes)
+                    if (mem is DataDeclarationSyntax dd)
                     {
-                        string mname = decl.Name.ValueText;
-                        if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                        var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                        string flatName = $"{pname}.{mname}";
-                        var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
-                        var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                        expanded.Add((mname, port));
+                        var ti = ResolveDataType(dd.Type, ifaceScope, modNode, ifaceDef.Sm);
+                        foreach (var decl in dd.Declarators.Nodes)
+                        {
+                            string mname = decl.Name.ValueText;
+                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
+                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
+                            string flatName = $"{pfx}.{mname}";
+                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
+                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
+                            expanded.Add((optIdx, mname, port));
+                        }
                     }
-                }
-                else if (mem is NetDeclarationSyntax nd)
-                {
-                    var ti = ResolveDataType(nd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                    foreach (var decl in nd.Declarators.Nodes)
+                    else if (mem is NetDeclarationSyntax nd)
                     {
-                        string mname = decl.Name.ValueText;
-                        if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                        var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                        string flatName = $"{pname}.{mname}";
-                        var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
-                        var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                        expanded.Add((mname, port));
+                        var ti = ResolveDataType(nd.Type, ifaceScope, modNode, ifaceDef.Sm);
+                        foreach (var decl in nd.Declarators.Nodes)
+                        {
+                            string mname = decl.Name.ValueText;
+                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
+                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
+                            string flatName = $"{pfx}.{mname}";
+                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
+                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
+                            expanded.Add((optIdx, mname, port));
+                        }
                     }
                 }
             }
-            return expanded;
+            return new IfacePortInfo(ifaceName, indices, expanded);
         }
 
         private void WireInterfacePortConn(
-            List<(string MemberName, UhdmNode Port)> memberPorts,
-            string ifaceName,
+            IfacePortInfo ifinfo,
             PropertyExprSyntax? actualPropExpr,
             string fallbackName,
             ScopeContext scope,
@@ -4549,15 +4767,9 @@ public sealed class UhdmElaborator
             ExpressionSyntax? innerExpr = actualPropExpr is not null ? UnwrapPropExpr(actualPropExpr) : null;
             if (innerExpr is not null)
             {
-                if (innerExpr is IdentifierNameSyntax id)
+                if (!CollectDottedPartsEval(innerExpr, scope, baseParts) || baseParts.Count == 0)
                 {
-                    baseParts.Add(id.Identifier.ValueText);
-                }
-                else if (CollectDottedParts(innerExpr, baseParts) && baseParts.Count > 0)
-                {
-                }
-                else
-                {
+                    baseParts.Clear();
                     string s = new SyntaxPrinter().Print(innerExpr).ToString().Trim();
                     if (s.Length > 0)
                         foreach (var part in s.Split('.')) baseParts.Add(part.Trim());
@@ -4570,16 +4782,34 @@ public sealed class UhdmElaborator
             if (baseParts.Count == 0) return;
 
             // Strip trailing modport qualifier (e.g. `u_tl.dev` -> `u_tl`) when it matches a modport on the interface
-            if (baseParts.Count >= 2 && interfaces.TryGetValue(ifaceName, out var idef))
+            if (baseParts.Count >= 2 && interfaces.TryGetValue(ifinfo.IfaceName, out var idef))
             {
                 if (InterfaceHasModport(idef, baseParts[^1]))
                     baseParts.RemoveAt(baseParts.Count - 1);
             }
-
-            foreach (var (mname, pid) in memberPorts)
+            List<long>? actualArrayIdxs = null;
+            if (ifinfo.Indices is not null && baseParts.Count == 1 && scope.LookupIfaceArray(baseParts[0]) is { } arr)
+                actualArrayIdxs = arr.Indices;
+            HashSet<string>? allowedMpMembers = null;
+            if (baseParts.Count == 1)
             {
+                int br = baseParts[0].IndexOf('[');
+                string baseRoot = br >= 0 ? baseParts[0][..br] : baseParts[0];
+                allowedMpMembers = scope.LookupIfacePortMpMembers(baseRoot);
+            }
+
+            foreach (var (optFidx, mname, pid) in ifinfo.Expanded)
+            {
+                if (allowedMpMembers is not null && !allowedMpMembers.Contains(mname))
+                    continue;
                 var fullParts = new List<string>(baseParts.Count + 1);
                 fullParts.AddRange(baseParts);
+                if (optFidx is long fidx && ifinfo.Indices is { } fidxs && actualArrayIdxs is not null)
+                {
+                    int pos = fidxs.IndexOf(fidx);
+                    if (pos >= 0 && pos < actualArrayIdxs.Count)
+                        fullParts[^1] += $"[{actualArrayIdxs[pos]}]";
+                }
                 fullParts.Add(mname);
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;
@@ -4598,7 +4828,9 @@ public sealed class UhdmElaborator
             UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long> orderedOverrides, int depth,
             IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
             IReadOnlyDictionary<string, string>? namedStrOverrides = null, List<string?>? orderedStrOverrides = null,
-            IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null)
+            IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null,
+            IReadOnlyDictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifaceParamOverrides = null,
+            ScopeContext? callerScope = null)
         {
             if (depth > options.MaxDepth)
             {
@@ -4768,6 +5000,9 @@ public sealed class UhdmElaborator
 
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
+            var nonAnsiPortNames = new List<string>();
+            var nonAnsiPortSet = new HashSet<string>(StringComparer.Ordinal);
+            long nonAnsiIfacePortIdx = 0;
             if (mod.Header.Ports is AnsiPortListSyntax apl)
             {
                 long curDir = UhdmVpi.VpiInput;
@@ -4784,10 +5019,29 @@ public sealed class UhdmElaborator
                         string ipname = iap.Declarator.Name.ValueText;
                         if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
                         {
-                            var expanded = ElaborateInterfaceAnsiPort(ifaceDef, modportName, ipname, iap, scope, inst, ref portIdx, sm);
+                            Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                            ifaceParamOverrides?.TryGetValue(ipname, out pov);
+                            var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, ipname,
+                                iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
                             if (!ifacePorts.TryGetValue(inst, out var ifMap))
-                                ifacePorts[inst] = ifMap = new Dictionary<string, (string, List<(string, UhdmNode)>)>(StringComparer.Ordinal);
-                            ifMap[ipname] = (ifaceName, expanded);
+                                ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                            ifMap[ipname] = info;
+                            modLogicalPorts.Add(new LogicalPort(null, ipname));
+                            continue;
+                        }
+                    }
+                    else if (iap.Header is VariablePortHeaderSyntax vphIf && vphIf.Direction.IsEmpty && vphIf.VarKeyword.IsEmpty)
+                    {
+                        if (ExtractIfaceFromDataType(vphIf.DataType) is { } ifaceName && interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                        {
+                            string ipname = iap.Declarator.Name.ValueText;
+                            Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                            ifaceParamOverrides?.TryGetValue(ipname, out pov);
+                            var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, null, ipname,
+                                iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
+                            if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                            ifMap[ipname] = info;
                             modLogicalPorts.Add(new LogicalPort(null, ipname));
                             continue;
                         }
@@ -4826,22 +5080,26 @@ public sealed class UhdmElaborator
             }
             else if (mod.Header.Ports is NonAnsiPortListSyntax napl)
             {
-                long portIdx = 0;
                 foreach (var np in napl.Ports.Nodes)
                 {
-                    if (np is ImplicitNonAnsiPortSyntax { Expr: PortReferenceSyntax pr })
+                    string pname = np switch
                     {
-                        string pname = pr.Name.ValueText;
-                        var port = db.Create(UhdmObjectType.Port);
-                        port.Parent = inst;
-                        SetLoc(port, pr, sm);
-                        port.SetString("VpiName", pname);
-                        port.SetInt("VpiPortIndex", portIdx++);
-                        inst.AddListRef("Ports", port);
-                        portMap[pname] = port;
-                    }
+                        ImplicitNonAnsiPortSyntax { Expr: PortReferenceSyntax pr } => pr.Name.ValueText,
+                        ExplicitNonAnsiPortSyntax enap => enap.Name.ValueText,
+                        _ => string.Empty,
+                    };
+                    if (pname.Length == 0) continue;
+                    nonAnsiPortNames.Add(pname);
+                    nonAnsiPortSet.Add(pname);
+                    var port = db.Create(UhdmObjectType.Port);
+                    port.Parent = inst;
+                    SetLoc(port, np, sm);
+                    port.SetString("VpiName", pname);
+                    portMap[pname] = port;
                 }
             }
+
+            var nonAnsiIfacePorts = new HashSet<string>(StringComparer.Ordinal);
 
             bool hasTaskFuncs = false;
             foreach (var m in flatMembers)
@@ -4945,6 +5203,27 @@ public sealed class UhdmElaborator
                     }
                     case PortDeclarationSyntax pd:
                     {
+                        if (pd.Header is InterfacePortHeaderSyntax iph)
+                        {
+                            string ifaceName = iph.NameOrKeyword.ValueText;
+                            string? modportName = iph.Modport?.Member.ValueText;
+                            if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                            {
+                                foreach (var decl in pd.Declarators.Nodes)
+                                {
+                                    string pname = decl.Name.ValueText;
+                                    Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                                    ifaceParamOverrides?.TryGetValue(pname, out pov);
+                                    var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, pname,
+                                        decl.Dimensions, pd, scope, inst, ref nonAnsiIfacePortIdx, sm, pov);
+                                    if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                        ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                                    ifMap[pname] = info;
+                                    nonAnsiIfacePorts.Add(pname);
+                                }
+                                break;
+                            }
+                        }
                         long dir = UhdmVpi.VpiInput;
                         bool isNet = true;
                         DataTypeSyntax? dt = null;
@@ -4991,6 +5270,30 @@ public sealed class UhdmElaborator
                     }
                     case DataDeclarationSyntax dd:
                     {
+                        if (nonAnsiPortSet.Count > 0 && ExtractIfaceFromDataType(dd.Type) is { } ifaceName &&
+                            interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                        {
+                            bool anyPort = false;
+                            foreach (var decl in dd.Declarators.Nodes)
+                                if (nonAnsiPortSet.Contains(decl.Name.ValueText)) { anyPort = true; break; }
+                            if (anyPort)
+                            {
+                                foreach (var decl in dd.Declarators.Nodes)
+                                {
+                                    string pname = decl.Name.ValueText;
+                                    if (!nonAnsiPortSet.Contains(pname)) continue;
+                                    Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                                    ifaceParamOverrides?.TryGetValue(pname, out pov);
+                                    var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, null, pname,
+                                        decl.Dimensions, dd, scope, inst, ref nonAnsiIfacePortIdx, sm, pov);
+                                    if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                        ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                                    ifMap[pname] = info;
+                                    nonAnsiIfacePorts.Add(pname);
+                                }
+                                break;
+                            }
+                        }
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
@@ -5014,6 +5317,24 @@ public sealed class UhdmElaborator
                         break;
                     }
                 }
+            }
+
+            if (nonAnsiPortNames.Count > 0)
+            {
+                var naLports = new List<LogicalPort>(nonAnsiPortNames.Count);
+                long sidx = 0;
+                foreach (var pname in nonAnsiPortNames)
+                {
+                    if (nonAnsiIfacePorts.Contains(pname))
+                        naLports.Add(new LogicalPort(null, pname));
+                    else if (portMap.TryGetValue(pname, out var port))
+                    {
+                        port.SetInt("VpiPortIndex", sidx++);
+                        inst.AddListRef("Ports", port);
+                        naLports.Add(new LogicalPort(port, null));
+                    }
+                }
+                if (naLports.Count > 0) logicalPorts[inst] = naLports;
             }
 
             if (hasTaskFuncs)
@@ -5042,10 +5363,25 @@ public sealed class UhdmElaborator
 
             foreach (var be in bindEntries)
             {
-                if (be.TargetModule == defName)
+                if (be.TargetModule == defName || be.RawTarget == hierPath)
+                {
+                    PredeclareImplicitPortNetsHi(be.Instantiation, scope, inst, be.Sm);
                     ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
+                }
             }
             AttachAttributes(inst, mod.Attributes, scope, sm, out _, out _);
+
+            if (mod.Kind == SyntaxKind.InterfaceDeclaration)
+            {
+                var iparams = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+                foreach (var (k, v) in scope.Params)
+                {
+                    scope.WideParams.TryGetValue(k, out var wb);
+                    iparams[k] = (v, scope.WideParams.ContainsKey(k) ? wb : null);
+                }
+                if (callerScope is not null) callerScope.IfaceInstParams[instName] = iparams;
+                ifaceInstParamsByHier[hierPath] = iparams;
+            }
 
             return inst;
         }
@@ -5061,6 +5397,39 @@ public sealed class UhdmElaborator
             scope.LookupStringParam(name) is not null ||
             interfaces.ContainsKey(name);
 
+        private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm)
+        {
+            if (expr is IdentifierNameSyntax id)
+            {
+                string nm = id.Identifier.ValueText;
+                if (!string.IsNullOrEmpty(nm) && !IsKnownInScope(nm, scope))
+                {
+                    var ti = ResolveDataType(null, scope, scopeNode, sm);
+                    var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
+                    SetLoc(net, expr, sm);
+                }
+            }
+        }
+
+        private void PredeclareImplicitPortNetsHi(HierarchyInstantiationSyntax hi, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm)
+        {
+            foreach (var instSyn in hi.Instances.Nodes)
+            {
+                foreach (var conn in instSyn.Connections.Nodes)
+                {
+                    ExpressionSyntax? portExpr = conn switch
+                    {
+                        NamedPortConnectionSyntax npc => UnwrapPropExpr(npc.Expr),
+                        OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
+                        _ => null,
+                    };
+                    EnsureImplicitNetExpr(portExpr, scope, scopeNode, sm);
+                }
+            }
+        }
+
         private void PredeclareImplicitPortNets(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
             UhdmNode scopeNode, SourceManager sm)
         {
@@ -5072,28 +5441,7 @@ public sealed class UhdmElaborator
                 }
                 else if (m is HierarchyInstantiationSyntax hi)
                 {
-                    foreach (var instSyn in hi.Instances.Nodes)
-                    {
-                        foreach (var conn in instSyn.Connections.Nodes)
-                        {
-                            ExpressionSyntax? portExpr = conn switch
-                            {
-                                NamedPortConnectionSyntax npc => UnwrapPropExpr(npc.Expr),
-                                OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
-                                _ => null,
-                            };
-                            if (portExpr is IdentifierNameSyntax id)
-                            {
-                                string nm = id.Identifier.ValueText;
-                                if (!string.IsNullOrEmpty(nm) && !IsKnownInScope(nm, scope))
-                                {
-                                    var ti = ResolveDataType(null, scope, scopeNode, sm);
-                                    var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
-                                    SetLoc(net, portExpr, sm);
-                                }
-                            }
-                        }
-                    }
+                    PredeclareImplicitPortNetsHi(hi, scope, scopeNode, sm);
                 }
             }
         }
@@ -5158,11 +5506,16 @@ public sealed class UhdmElaborator
             {
                 switch (m)
                 {
+                    case CheckerDeclarationSyntax chkDecl:
+                        if (!string.IsNullOrEmpty(chkDecl.Name.ValueText))
+                            scope.Checkers.Add(chkDecl.Name.ValueText);
+                        break;
                     case ContinuousAssignSyntax caSyn:
                         foreach (var expr in caSyn.Assignments.Nodes)
                         {
                             if (expr is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
                             {
+                                EnsureImplicitNetExpr(bin.Left, scope, scopeNode, sm);
                                 var ca = db.Create(UhdmObjectType.ContAssign);
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);
@@ -5624,10 +5977,178 @@ public sealed class UhdmElaborator
             ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
         }
 
+        private static (HierarchyInstantiationSyntax? Hi, HierarchicalInstanceSyntax? Inst) FindHiInstInMembers(
+            IReadOnlyList<MemberSyntax> members, string targetName)
+        {
+            foreach (var mem in members)
+            {
+                if (mem is HierarchyInstantiationSyntax hi)
+                {
+                    foreach (var inst in hi.Instances.Nodes)
+                        if (inst.Decl?.Name.ValueText == targetName) return (hi, inst);
+                }
+                else if (mem is GenerateRegionSyntax gr)
+                {
+                    var r = FindHiInstInMembers(gr.Members.Items, targetName);
+                    if (r.Hi is not null) return r;
+                }
+                else if (mem is GenerateBlockSyntax gb)
+                {
+                    var r = FindHiInstInMembers(gb.Members.Items, targetName);
+                    if (r.Hi is not null) return r;
+                }
+            }
+            return (null, null);
+        }
+
+        private List<(string PortName, string IfaceName)> CollectTargetIfacePorts(ModuleDef targetDef)
+        {
+            var res = new List<(string, string)>();
+            if (targetDef.Syntax.Header.Ports is AnsiPortListSyntax apl)
+            {
+                foreach (var pm in apl.Ports.Nodes)
+                {
+                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
+                    if (iap.Header is InterfacePortHeaderSyntax iph)
+                    {
+                        string iname = iph.NameOrKeyword.ValueText;
+                        if (interfaces.ContainsKey(iname)) res.Add((iap.Declarator.Name.ValueText, iname));
+                    }
+                    else if (iap.Header is VariablePortHeaderSyntax vph && vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty)
+                    {
+                        if (ExtractIfaceFromDataType(vph.DataType) is { } iname)
+                            res.Add((iap.Declarator.Name.ValueText, iname));
+                    }
+                }
+            }
+            else if (targetDef.Syntax.Header.Ports is NonAnsiPortListSyntax napl)
+            {
+                var portIfaces = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var mem in targetDef.Syntax.Members.Items)
+                {
+                    if (mem is PortDeclarationSyntax { Header: InterfacePortHeaderSyntax iph } pd)
+                    {
+                        string iname = iph.NameOrKeyword.ValueText;
+                        if (interfaces.ContainsKey(iname))
+                            foreach (var d in pd.Declarators.Nodes) portIfaces[d.Name.ValueText] = iname;
+                    }
+                    else if (mem is DataDeclarationSyntax dd && ExtractIfaceFromDataType(dd.Type) is { } iname)
+                    {
+                        foreach (var d in dd.Declarators.Nodes) portIfaces[d.Name.ValueText] = iname;
+                    }
+                }
+                foreach (var np in napl.Ports.Nodes)
+                {
+                    string pname = np switch
+                    {
+                        ImplicitNonAnsiPortSyntax { Expr: PortReferenceSyntax pr } => pr.Name.ValueText,
+                        ExplicitNonAnsiPortSyntax enap => enap.Name.ValueText,
+                        _ => string.Empty,
+                    };
+                    if (portIfaces.TryGetValue(pname, out var iname)) res.Add((pname, iname));
+                }
+            }
+            return res;
+        }
+
+        private Dictionary<string, (long Val, ConstBits? Bits)> ResolveHiParamMap(
+            HierarchyInstantiationSyntax hi, ModuleDef targetDef, ScopeContext evalScope)
+        {
+            var posVals = new List<(long Val, ConstBits? Bits)>();
+            var namedVals = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+            if (hi.Parameters is not null)
+            {
+                foreach (var pa in hi.Parameters.Parameters.Nodes)
+                {
+                    if (pa is OrderedParamAssignmentSyntax oa)
+                    {
+                        if (EvalConstBits(oa.Expr, evalScope, null, 0) is ConstBits bv) posVals.Add((bv.ToI64(), bv));
+                        else if (EvalConst(oa.Expr, evalScope) is long v) posVals.Add((v, null));
+                        else posVals.Add((0, null));
+                    }
+                    else if (pa is NamedParamAssignmentSyntax { Expr: { } e } na)
+                    {
+                        string pn = na.Name.ValueText;
+                        if (EvalConstBits(e, evalScope, null, 0) is ConstBits bv) namedVals[pn] = (bv.ToI64(), bv);
+                        else if (EvalConst(e, evalScope) is long v) namedVals[pn] = (v, null);
+                    }
+                }
+            }
+            int pidx = 0;
+            void FillPd(ParameterDeclarationSyntax pd)
+            {
+                if (pd.Keyword.Kind == TokenKind.LocalParamKeyword) return;
+                foreach (var d in pd.Declarators.Nodes)
+                {
+                    string pn = d.Name.ValueText;
+                    if (!namedVals.ContainsKey(pn) && pidx < posVals.Count) namedVals[pn] = posVals[pidx];
+                    pidx++;
+                }
+            }
+            if (targetDef.Syntax.Header.Parameters is not null)
+                foreach (var pnode in targetDef.Syntax.Header.Parameters.Declarations.Nodes)
+                    if (pnode is ParameterDeclarationSyntax pd) FillPd(pd);
+            foreach (var mem in targetDef.Syntax.Members.Items)
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) FillPd(pd);
+            return namedVals;
+        }
+
+        private Dictionary<string, (long Val, ConstBits? Bits)>? ResolveActualIfaceParams(
+            ExpressionSyntax actualExpr, string ifaceName, UhdmNode parentNode, string hierPath, ScopeContext scope)
+        {
+            var parts = new List<string>();
+            if (!CollectDottedPartsEval(actualExpr, scope, parts) || parts.Count == 0) return null;
+            if (parts.Count >= 2 && interfaces.TryGetValue(ifaceName, out var idef) && InterfaceHasModport(idef, parts[^1]))
+                parts.RemoveAt(parts.Count - 1);
+            if (parts.Count == 1 && scope.LookupIfaceInstParams(parts[0]) is { } lp) return lp;
+            string fullHier = hierPath + "." + string.Join('.', parts);
+            if (ifaceInstParamsByHier.TryGetValue(fullHier, out var hp)) return hp;
+
+            string? parentDefName = parentNode.GetFieldString("VpiDefName");
+            if (parentDefName is null) return null;
+            if (parentDefName.StartsWith("work@", StringComparison.Ordinal)) parentDefName = parentDefName[5..];
+            if (!modules.TryGetValue(parentDefName, out var curDef)) return null;
+            var curScope = scope;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                string part = parts[i];
+                int br = part.IndexOf('[');
+                if (br >= 0) part = part[..br];
+                var (hi, _) = FindHiInstInMembers(curDef.Syntax.Members.Items, part);
+                if (hi is null) return null;
+                string subType = hi.Type.ValueText;
+                if (i + 1 == parts.Count)
+                {
+                    if (!interfaces.TryGetValue(subType, out var subIfaceDef)) return null;
+                    var ov = ResolveHiParamMap(hi, subIfaceDef, curScope);
+                    var iscope = EvalIfaceScopeParams(subIfaceDef, ov);
+                    var outP = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+                    foreach (var (k, v) in iscope.Params)
+                    {
+                        iscope.WideParams.TryGetValue(k, out var wb);
+                        outP[k] = (v, iscope.WideParams.ContainsKey(k) ? wb : null);
+                    }
+                    return outP;
+                }
+                if (!modules.TryGetValue(subType, out var nextDef)) return null;
+                var nov = ResolveHiParamMap(hi, nextDef, curScope);
+                var nextScope = new ScopeContext { Parent = rootScope };
+                foreach (var (k, pr) in nov)
+                {
+                    nextScope.Params[k] = pr.Val;
+                    nextScope.WideParams[k] = pr.Bits ?? ConstBits.FromI64(pr.Val, 32, true);
+                }
+                curDef = nextDef;
+                curScope = nextScope;
+            }
+            return null;
+        }
+
         private void ElaborateInstantiation(HierarchyInstantiationSyntax hi, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
         {
             string modType = hi.Type.ValueText;
             ModuleDef def;
+            bool isIface = false;
             if (modules.TryGetValue(modType, out var mdef))
             {
                 def = mdef;
@@ -5635,10 +6156,11 @@ public sealed class UhdmElaborator
             else if (interfaces.TryGetValue(modType, out var idef))
             {
                 def = idef;
+                isIface = true;
             }
             else
             {
-                if (!knownNonModules.Contains(modType))
+                if (!knownNonModules.Contains(modType) && !parent.HasChecker(modType))
                     AddError($"unknown module '{modType}'");
                 return;
             }
@@ -5704,13 +6226,66 @@ public sealed class UhdmElaborator
                 }
             }
 
+            var targetIfacePorts = !isIface ? CollectTargetIfacePorts(def) : [];
+
             foreach (var instSyn in hi.Instances.Nodes)
             {
                 string instName = instSyn.Decl?.Name.ValueText ?? modType;
+                if (isIface && instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent) is { } arrIndices)
+                {
+                    parent.IfaceArrays[instName] = (modType, arrIndices);
+                    foreach (long idx in arrIndices)
+                    {
+                        string elemName = $"{instName}[{idx}]";
+                        string ePath = parent.HierPath + "." + elemName;
+                        var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
+                            namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
+                            namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
+                            null, parent);
+                        if (subMod is not null) parentNode.AddListRef("Modules", subMod);
+                    }
+                    continue;
+                }
+
+                Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
+                if (targetIfacePorts.Count > 0)
+                {
+                    var byPort = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var (pn, itype) in targetIfacePorts) byPort[pn] = itype;
+                    int ordIfIdx = 0;
+                    foreach (var conn in instSyn.Connections.Nodes)
+                    {
+                        if (conn is NamedPortConnectionSyntax npc && byPort.TryGetValue(npc.Name.ValueText, out var itype))
+                        {
+                            if (UnwrapPropExpr(npc.Expr) is { } inner &&
+                                ResolveActualIfaceParams(inner, itype, parentNode, parent.HierPath, parent) is { } p)
+                            {
+                                ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
+                                ifacePortParamOv[npc.Name.ValueText] = p;
+                            }
+                        }
+                        else if (conn is OrderedPortConnectionSyntax opc)
+                        {
+                            if (ordIfIdx < targetIfacePorts.Count)
+                            {
+                                var (pn, it2) = targetIfacePorts[ordIfIdx];
+                                if (UnwrapPropExpr(opc.Expr) is { } inner &&
+                                    ResolveActualIfaceParams(inner, it2, parentNode, parent.HierPath, parent) is { } p)
+                                {
+                                    ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
+                                    ifacePortParamOv[pn] = p;
+                                }
+                            }
+                            ordIfIdx++;
+                        }
+                    }
+                }
+
                 string childPath = parent.HierPath + "." + instName;
                 var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
                     namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
-                    namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides);
+                    namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
+                    ifacePortParamOv, parent);
                 if (child is null) continue;
                 parentNode.AddListRef("Modules", child);
 
@@ -5728,7 +6303,7 @@ public sealed class UhdmElaborator
                         string pname = npc.Name.ValueText;
                         if (subIfacePorts is not null && subIfacePorts.TryGetValue(pname, out var ifEntry))
                         {
-                            WireInterfacePortConn(ifEntry.Expanded, ifEntry.IfaceName, npc.Expr, pname, parent, sm);
+                            WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm);
                         }
                         else if (childPortMap.TryGetValue(pname, out var port))
                         {
@@ -5752,7 +6327,7 @@ public sealed class UhdmElaborator
                                 }
                                 else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
                                 {
-                                    WireInterfacePortConn(ifEntry.Expanded, ifEntry.IfaceName, opc.Expr, ifName, parent, sm);
+                                    WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm);
                                 }
                             }
                         }
@@ -5767,10 +6342,10 @@ public sealed class UhdmElaborator
                     {
                         if (subIfacePorts is not null)
                         {
-                            foreach (var (pname, (ifaceName, memberPorts)) in subIfacePorts)
+                            foreach (var (pname, ifEntry) in subIfacePorts)
                             {
-                                if (memberPorts.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
-                                    WireInterfacePortConn(memberPorts, ifaceName, null, pname, parent, sm);
+                                if (ifEntry.Expanded.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
+                                    WireInterfacePortConn(ifEntry, null, pname, parent, sm);
                             }
                         }
                         foreach (var p2 in childPorts)
@@ -7039,6 +7614,23 @@ public sealed class UhdmElaborator
                         op.AddListRef("Operands", LowerExpr(se.Expr, scope, op, sm));
                         return op;
                     }
+                    if (se.Edge.Kind == TokenKind.EdgeKeyword)
+                    {
+                        var orOp = db.Create(UhdmObjectType.Operation);
+                        orOp.Parent = parent;
+                        SetLoc(orOp, se, sm);
+                        orOp.SetInt("VpiOpType", UhdmVpi.VpiEventOrOp);
+                        foreach (int ot in new[] { UhdmVpi.VpiPosedgeOp, UhdmVpi.VpiNegedgeOp })
+                        {
+                            var subOp = db.Create(UhdmObjectType.Operation);
+                            subOp.Parent = orOp;
+                            SetLoc(subOp, se, sm);
+                            subOp.SetInt("VpiOpType", ot);
+                            subOp.AddListRef("Operands", LowerExpr(se.Expr, scope, subOp, sm));
+                            orOp.AddListRef("Operands", subOp);
+                        }
+                        return orOp;
+                    }
                     return LowerExpr(se.Expr, scope, parent, sm);
                 case BinaryEventExpressionSyntax be:
                 {
@@ -7280,11 +7872,17 @@ public sealed class UhdmElaborator
                 case MemberAccessExpressionSyntax mae:
                 {
                     var parts = new List<string>();
-                    if (CollectDottedParts(mae, parts) && parts.Count >= 2)
+                    if (CollectDottedPartsEval(mae, scope, parts) && parts.Count >= 2)
                     {
                         string dotted = string.Join('.', parts);
                         if (scope.TryLookupWideParam(dotted, out var wbDot))
                             return MakeWideOrIntConst(in wbDot, mae, parent, sm);
+                        if (scope.LookupDecl(dotted) is { } declId)
+                        {
+                            var r = MakeRefObj(dotted, declId, parent);
+                            SetLoc(r, mae, sm);
+                            return r;
+                        }
                         return BuildHierPath(parts, mae, scope, parent, sm);
                     }
                     string fieldName = mae.Name.ValueText;

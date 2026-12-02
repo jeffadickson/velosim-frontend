@@ -3720,6 +3720,191 @@ endmodule
         assert_eq<int>(matched, 4, "expected 4 continuous assign checks");
     });
 
+    run_test("uhdm_sv_tests_and_interface_array_regressions", [] {
+        auto t_misc = parse_ok(R"SV(
+`define PASTE_M(ARG) \
+    if (1) begin: size``ARG \
+        assign var_``ARG = 1'b1; \
+    end
+`define DEF_M(x, y) \
+    `ifndef x \
+        `define x (y) \
+    `endif
+`DEF_M(BAZ_VAL,
+    1 ?
+        42 :
+        7)
+
+package chk_pkg;
+    checker my_chk(a);
+    endchecker
+endpackage
+
+module req_mod #(parameter int REQ_P);
+    logic x;
+endmodule
+
+module baz_mod(input q);
+endmodule
+
+module n_mod #(parameter int f);
+    logic thing;
+endmodule
+
+module misc_top;
+    import chk_pkg::*;
+    my_chk c1(1);
+
+    localparam int j = 42;
+    n_mod #(j + 5) n1();
+    bind n_mod baz_mod bz(.q(b_imp));
+
+    wire [3:0] aa = 4'd8, bb = 4'd5;
+    assign imp_c = |(aa | bb);
+
+    reg toggle = 0;
+    wire clk = 0;
+    always @(edge clk) toggle = ~toggle;
+
+    logic var_4K;
+    `PASTE_M(4K)
+    localparam int baz_lp = `BAZ_VAL;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> ts_misc = { &t_misc };
+        auto elab_misc = UhdmElaborator::elaborate(ts_misc, ElaborationOptions{});
+        assert_true(elab_misc.errors.empty(), "expected no misc elaboration errors");
+        auto db_misc = UhdmDatabase::load(elab_misc.database.to_packed_bytes());
+
+        std::vector<std::string> tops;
+        UhdmNode* mtop = nullptr;
+        for (auto* m : db_misc.get_factory(UhdmObjectType::ModuleInst)) {
+            if (m->get_field_bool("VpiTopModule")) tops.push_back(m->get_field_string("VpiName"));
+            if (m->get_field_string("VpiName") == "misc_top") mtop = m;
+        }
+        assert_eq<size_t>(tops.size(), 1, "expected single top module");
+        assert_eq<std::string>(tops[0], "misc_top", "misc_top name");
+        assert_true(mtop != nullptr, "expected misc_top");
+
+        bool has_imp_c = false;
+        for (auto* net : mtop->get_field_list("Nets")) {
+            if (net->get_field_string("VpiName") == "imp_c") has_imp_c = true;
+        }
+        assert_true(has_imp_c, "expected implicit net imp_c");
+
+        bool checked_baz = false;
+        for (auto* p : mtop->get_field_list("Parameters")) {
+            if (p->get_field_string("VpiName") == "baz_lp") {
+                assert_eq<std::string>(p->get_field_ref("Expr")->get_field_string("VpiValue"), "INT:42", "baz_lp value");
+                checked_baz = true;
+            }
+        }
+        assert_true(checked_baz, "expected baz_lp == 42");
+
+        bool has_dual_edge = false;
+        for (auto* op : db_misc.get_factory(UhdmObjectType::Operation)) {
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiEventOrOp &&
+                op->get_field_list("Operands").size() == 2) {
+                has_dual_edge = true;
+            }
+        }
+        assert_true(has_dual_edge, "expected always @(edge clk) EventOrOp");
+
+        auto t_if = parse_ok(R"SV(
+interface intf_t #(parameter int P = 0);
+    int val;
+    modport mod(input val);
+endinterface
+
+module sub_wrap(input logic d);
+    intf_t #(3) i1();
+endmodule
+
+module dut_hier(intf_t pi);
+    localparam int LP_P = pi.P;
+endmodule
+
+module dut_na(x, y);
+    intf_t x;
+    localparam int LP_X = x.P;
+    wire int w_y = y.val;
+    intf_t.mod y;
+endmodule
+
+module sub_arr(intf_t iface [3:2]);
+    assign iface[2].val = iface[3].val;
+endmodule
+
+interface mp_bus_if;
+    logic clk;
+    logic [7:0] data;
+    modport data_only(output data);
+endinterface
+
+module mp_child(mp_bus_if bus);
+    assign bus.data = 8'h55;
+endmodule
+
+module mp_parent(mp_bus_if.data_only bus);
+    mp_child u_c(.bus(bus));
+endmodule
+
+module iface_top;
+    dut_hier dh(sw.i1);
+    sub_wrap sw(.d(1'b0));
+    intf_t #(7) i_na();
+    dut_na dna(i_na, i_na);
+    intf_t arr_i[1:0]();
+    sub_arr sa(arr_i);
+    mp_bus_if mp_bus();
+    mp_parent u_mp(.bus(mp_bus.data_only));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> ts_if = { &t_if };
+        ElaborationOptions opts_if;
+        opts_if.top_module = "iface_top";
+        auto elab_if = UhdmElaborator::elaborate(ts_if, opts_if);
+        assert_true(elab_if.errors.empty(), "expected no iface elaboration errors");
+        auto db_if = UhdmDatabase::load(elab_if.database.to_packed_bytes());
+
+        UhdmNode *dh = nullptr, *dna = nullptr, *sa = nullptr, *u_c = nullptr;
+        for (auto* m : db_if.get_factory(UhdmObjectType::ModuleInst)) {
+            auto nm = m->get_field_string("VpiName");
+            if (nm == "dh") dh = m;
+            else if (nm == "dna") dna = m;
+            else if (nm == "sa") sa = m;
+            else if (nm == "u_c") u_c = m;
+        }
+        assert_true(dh && dna && sa && u_c, "expected dh, dna, sa, u_c");
+        auto find_param = [](UhdmNode* mod, std::string_view pname) -> std::string {
+            for (auto* p : mod->get_field_list("Parameters"))
+                if (p->get_field_string("VpiName") == pname && p->get_field_ref("Expr"))
+                    return p->get_field_ref("Expr")->get_field_string("VpiValue");
+            return "";
+        };
+        assert_eq<std::string>(find_param(dh, "LP_P"), "INT:3", "dh LP_P");
+        assert_eq<std::string>(find_param(dna, "LP_X"), "INT:7", "dna LP_X");
+
+        std::string p3_high;
+        for (auto* p : sa->get_field_list("Ports")) {
+            if (p->get_field_string("VpiName") == "iface[3].val" && p->get_field_ref("High_conn"))
+                p3_high = p->get_field_ref("High_conn")->get_field_string("VpiFullName");
+        }
+        assert_eq<std::string>(p3_high, "arr_i[1].val", "sa p3_high");
+
+        std::string uc_data_high;
+        bool uc_clk_has_high = false;
+        for (auto* p : u_c->get_field_list("Ports")) {
+            auto pnm = p->get_field_string("VpiName");
+            if (pnm == "bus.data" && p->get_field_ref("High_conn"))
+                uc_data_high = p->get_field_ref("High_conn")->get_field_string("VpiFullName");
+            else if (pnm == "bus.clk" && p->get_field_ref("High_conn"))
+                uc_clk_has_high = true;
+        }
+        assert_eq<std::string>(uc_data_high, "bus.data", "uc_data_high");
+        assert_true(!uc_clk_has_high, "uc_clk should not have High_conn");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

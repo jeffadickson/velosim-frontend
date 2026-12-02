@@ -1174,7 +1174,34 @@ public sealed class Preprocessor
                 else
                 {
                     for (int j = 0; j < replacement.Count; j++)
-                        substituted.Add(j == 0 ? replacement[j].WithTrivia(tok.TriviaList) : replacement[j]);
+                    {
+                        if (j == 0)
+                        {
+                            substituted.Add(replacement[j].WithTrivia(tok.TriviaList));
+                        }
+                        else
+                        {
+                            var rt = replacement[j];
+                            bool hasEol = false;
+                            foreach (var tr in rt.TriviaList)
+                                if (tr.Kind == TriviaKind.EndOfLine) { hasEol = true; break; }
+                            if (hasEol)
+                            {
+                                var newTr = new Trivia[rt.TriviaList.Length];
+                                for (int ti = 0; ti < rt.TriviaList.Length; ti++)
+                                {
+                                    newTr[ti] = rt.TriviaList[ti].Kind == TriviaKind.EndOfLine
+                                        ? Trivia.FromText(TriviaKind.Whitespace, " ")
+                                        : rt.TriviaList[ti];
+                                }
+                                substituted.Add(rt.WithTrivia(newTr));
+                            }
+                            else
+                            {
+                                substituted.Add(rt);
+                            }
+                        }
+                    }
                 }
             }
             else
@@ -1195,6 +1222,29 @@ public sealed class Preprocessor
                 if (k < substituted.Count)
                 {
                     var right = substituted[k++];
+                    static bool IsIdentChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$';
+                    string? combinedRight = null;
+                    while (k < substituted.Count)
+                    {
+                        var nextT = substituted[k];
+                        if (nextT.TriviaList.Length > 0 ||
+                            nextT.Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument or TokenKind.EndOfFile)
+                            break;
+                        string curTxt = combinedRight ?? right.RawText;
+                        if (curTxt.Length > 0 && nextT.RawText.Length > 0 &&
+                            IsIdentChar(curTxt[^1]) && IsIdentChar(nextT.RawText[0]))
+                        {
+                            combinedRight ??= right.RawText;
+                            combinedRight += nextT.RawText;
+                            k++;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    if (combinedRight is not null)
+                        right = new Token(TokenKind.Identifier, combinedRight, right.Location, right.TriviaList);
                     while (pasted.Count > 0 && pasted[^1].Kind == TokenKind.EmptyMacroArgument)
                         pasted.RemoveAt(pasted.Count - 1);
                     if (pasted.Count > 0)

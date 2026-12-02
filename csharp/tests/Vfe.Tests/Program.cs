@@ -3359,5 +3359,152 @@ RunTest("uhdm_packed_union_localparam_regression", () =>
     AssertEq(matched, 4);
 });
 
+RunTest("uhdm_sv_tests_and_interface_array_regressions", () =>
+{
+    var tMisc = ParseOk("""
+        `define PASTE_M(ARG) \
+            if (1) begin: size``ARG \
+                assign var_``ARG = 1'b1; \
+            end
+        `define DEF_M(x, y) \
+            `ifndef x \
+                `define x (y) \
+            `endif
+        `DEF_M(BAZ_VAL,
+            1 ?
+                42 :
+                7)
+
+        package chk_pkg;
+            checker my_chk(a);
+            endchecker
+        endpackage
+
+        module req_mod #(parameter int REQ_P);
+            logic x;
+        endmodule
+
+        module baz_mod(input q);
+        endmodule
+
+        module n_mod #(parameter int f);
+            logic thing;
+        endmodule
+
+        module misc_top;
+            import chk_pkg::*;
+            my_chk c1(1);
+
+            localparam int j = 42;
+            n_mod #(j + 5) n1();
+            bind n_mod baz_mod bz(.q(b_imp));
+
+            wire [3:0] aa = 4'd8, bb = 4'd5;
+            assign imp_c = |(aa | bb);
+
+            reg toggle = 0;
+            wire clk = 0;
+            always @(edge clk) toggle = ~toggle;
+
+            logic var_4K;
+            `PASTE_M(4K)
+            localparam int baz_lp = `BAZ_VAL;
+        endmodule
+        """);
+    var rMisc = UhdmElaborator.ElaborateResult([tMisc], new ElaborationOptions());
+    AssertTrue(rMisc.TryGetValue(out var dbMisc, out var errMisc), $"misc error: {errMisc?.Message}");
+
+    var tops = new List<string>();
+    UhdmNode? mtop = null;
+    foreach (var m in dbMisc!.GetFactory(UhdmObjectType.ModuleInst))
+    {
+        if (m.GetFieldBool("VpiTopModule")) tops.Add(m.GetFieldString("VpiName"));
+        if (m.GetFieldString("VpiName") == "misc_top") mtop = m;
+    }
+    AssertEq(tops.Count, 1);
+    AssertEq(tops[0], "misc_top");
+    AssertTrue(mtop!.GetFieldList("Nets").Any(n => n.GetFieldString("VpiName") == "imp_c"), "expected imp_c");
+    var bazLp = mtop.GetFieldList("Parameters").First(p => p.GetFieldString("VpiName") == "baz_lp");
+    AssertEq(bazLp.GetFieldRef("Expr")!.GetFieldString("VpiValue"), "INT:42");
+
+    bool hasDualEdge = dbMisc.GetFactory(UhdmObjectType.Operation)
+        .Any(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiEventOrOp && op.GetFieldList("Operands").Count == 2);
+    AssertTrue(hasDualEdge, "expected always @(edge clk) EventOrOp");
+
+    var tIf = ParseOk("""
+        interface intf_t #(parameter int P = 0);
+            int val;
+            modport mod(input val);
+        endinterface
+
+        module sub_wrap(input logic d);
+            intf_t #(3) i1();
+        endmodule
+
+        module dut_hier(intf_t pi);
+            localparam int LP_P = pi.P;
+        endmodule
+
+        module dut_na(x, y);
+            intf_t x;
+            localparam int LP_X = x.P;
+            wire int w_y = y.val;
+            intf_t.mod y;
+        endmodule
+
+        module sub_arr(intf_t iface [3:2]);
+            assign iface[2].val = iface[3].val;
+        endmodule
+
+        interface mp_bus_if;
+            logic clk;
+            logic [7:0] data;
+            modport data_only(output data);
+        endinterface
+
+        module mp_child(mp_bus_if bus);
+            assign bus.data = 8'h55;
+        endmodule
+
+        module mp_parent(mp_bus_if.data_only bus);
+            mp_child u_c(.bus(bus));
+        endmodule
+
+        module iface_top;
+            dut_hier dh(sw.i1);
+            sub_wrap sw(.d(1'b0));
+            intf_t #(7) i_na();
+            dut_na dna(i_na, i_na);
+            intf_t arr_i[1:0]();
+            sub_arr sa(arr_i);
+            mp_bus_if mp_bus();
+            mp_parent u_mp(.bus(mp_bus.data_only));
+        endmodule
+        """);
+    var rIf = UhdmElaborator.ElaborateResult([tIf], new ElaborationOptions { TopModule = "iface_top" });
+    AssertTrue(rIf.TryGetValue(out var dbIf, out var errIf), $"iface error: {errIf?.Message}");
+
+    UhdmNode? dh = null, dna = null, sa = null, u_c = null;
+    foreach (var m in dbIf!.GetFactory(UhdmObjectType.ModuleInst))
+    {
+        switch (m.GetFieldString("VpiName"))
+        {
+            case "dh": dh = m; break;
+            case "dna": dna = m; break;
+            case "sa": sa = m; break;
+            case "u_c": u_c = m; break;
+        }
+    }
+    AssertTrue(dh is not null && dna is not null && sa is not null && u_c is not null, "expected dh, dna, sa, u_c");
+    AssertEq(dh!.GetFieldList("Parameters").First(p => p.GetFieldString("VpiName") == "LP_P").GetFieldRef("Expr")!.GetFieldString("VpiValue"), "INT:3");
+    AssertEq(dna!.GetFieldList("Parameters").First(p => p.GetFieldString("VpiName") == "LP_X").GetFieldRef("Expr")!.GetFieldString("VpiValue"), "INT:7");
+    var p3High = sa!.GetFieldList("Ports").First(p => p.GetFieldString("VpiName") == "iface[3].val").GetFieldRef("High_conn")!.GetFieldString("VpiFullName");
+    AssertEq(p3High, "arr_i[1].val");
+    var ucDataHigh = u_c!.GetFieldList("Ports").First(p => p.GetFieldString("VpiName") == "bus.data").GetFieldRef("High_conn")!.GetFieldString("VpiFullName");
+    var ucClkHigh = u_c!.GetFieldList("Ports").First(p => p.GetFieldString("VpiName") == "bus.clk").GetFieldRef("High_conn");
+    AssertEq(ucDataHigh, "bus.data");
+    AssertTrue(ucClkHigh is null, "u_c bus.clk should not have High_conn");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

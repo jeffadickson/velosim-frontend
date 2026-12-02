@@ -879,6 +879,10 @@ struct ScopeContext {
     std::unordered_map<std::string, const FunctionDeclarationSyntax*> func_decls; // for IEEE 1800 §13.4 const func eval
     std::unordered_map<std::string, UhdmNode*> struct_members; // "struct_ptr_key::member" -> typespec_member
     std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
+    std::unordered_set<std::string> checkers;
+    std::unordered_map<std::string, std::pair<std::string, std::vector<int64_t>>> iface_arrays;
+    std::unordered_map<std::string, std::unordered_set<std::string>> iface_port_mp_members;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params;
     const SyntaxNode* default_clocking_event = nullptr;
     const ExpressionSyntax* default_disable_expr = nullptr;
 
@@ -973,6 +977,38 @@ struct ScopeContext {
         if (auto it = array_dims.find(name); it != array_dims.end()) return &it->second;
         return parent ? parent->lookup_array_dims(name) : nullptr;
     }
+
+    bool has_checker(const std::string& name) const noexcept {
+        if (checkers.find(name) != checkers.end()) return true;
+        return parent ? parent->has_checker(name) : false;
+    }
+
+    std::optional<std::pair<std::string, std::vector<int64_t>>> lookup_iface_array(const std::string& name) const {
+        if (auto it = iface_arrays.find(name); it != iface_arrays.end()) return it->second;
+        return parent ? parent->lookup_iface_array(name) : std::nullopt;
+    }
+
+    const std::unordered_set<std::string>* lookup_iface_port_mp_members(const std::string& name) const noexcept {
+        if (auto it = iface_port_mp_members.find(name); it != iface_port_mp_members.end()) return &it->second;
+        return parent ? parent->lookup_iface_port_mp_members(name) : nullptr;
+    }
+
+    const std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>*
+    lookup_iface_inst_params(const std::string& name) const noexcept {
+        if (auto it = iface_inst_params.find(name); it != iface_inst_params.end()) return &it->second;
+        return parent ? parent->lookup_iface_inst_params(name) : nullptr;
+    }
+};
+
+struct IfacePortInfo {
+    std::string iface_name;
+    std::optional<std::vector<int64_t>> indices;
+    struct MemberPort {
+        std::optional<int64_t> idx;
+        std::string mname;
+        UhdmNode* port = nullptr;
+    };
+    std::vector<MemberPort> expanded;
 };
 
 struct LogicalPort {
@@ -999,6 +1035,7 @@ struct PackageDef {
 
 struct BindEntry {
     std::string target_module;
+    std::string raw_target;
     const HierarchyInstantiationSyntax* instantiation = nullptr;
     const text::SourceManager* sm = nullptr;
 };
@@ -1156,16 +1193,14 @@ public:
             elaborate_function_body(cu_fd, root_scope_, cu_sm);
         }
 
-        // 3. Determine top module(s) and portless bind-wrapper modules (*_bind_fpv, *_bind, or containing `bind`).
+        // 3. Collect bind directives from all modules and identify portless bind-wrapper modules.
         std::vector<std::string> tops;
         std::vector<std::string> bind_wrappers;
-        if (options_.auto_elaborate_bind_wrappers) {
-            for (const auto& name : module_order_) {
-                const auto& def = modules_[name];
-                if (is_portless_bind_wrapper(name, def.syntax)) {
-                    bind_wrappers.push_back(name);
-                    collect_binds_in_members(def.syntax->members, def.sm);
-                }
+        for (const auto& name : module_order_) {
+            const auto& def = modules_[name];
+            collect_binds_in_members(def.syntax->members, def.sm);
+            if (options_.auto_elaborate_bind_wrappers && is_portless_bind_wrapper(name, def.syntax)) {
+                bind_wrappers.push_back(name);
             }
         }
 
@@ -1183,11 +1218,17 @@ public:
                 if (be.instantiation)
                     instantiated.insert(std::string(be.instantiation->type.value_text()));
             }
+            std::vector<std::string> uninst;
             for (const auto& name : module_order_) {
                 if (instantiated.find(name) == instantiated.end() &&
                     std::find(bind_wrappers.begin(), bind_wrappers.end(), name) == bind_wrappers.end())
+                    uninst.push_back(name);
+            }
+            for (const auto& name : uninst) {
+                if (!has_required_param(modules_[name].syntax))
                     tops.push_back(name);
             }
+            if (tops.empty()) tops = std::move(uninst);
             if (tops.empty() && !module_order_.empty())
                 tops.push_back(module_order_.back());
         }
@@ -1240,20 +1281,55 @@ public:
         return false;
     }
 
+    static bool has_hierarchy_inst(SyntaxList<MemberSyntax> members) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::HierarchyInstantiation) return true;
+            if (m->kind == SyntaxKind::GenerateRegion &&
+                has_hierarchy_inst(static_cast<const GenerateRegionSyntax*>(m)->members)) return true;
+            if (m->kind == SyntaxKind::GenerateBlock &&
+                has_hierarchy_inst(static_cast<const GenerateBlockSyntax*>(m)->members)) return true;
+        }
+        return false;
+    }
+
     static bool is_portless_bind_wrapper(const std::string& name, const ModuleDeclarationSyntax* mod) {
         if (!is_portless_module(mod)) return false;
         if (name.ends_with("_bind_fpv") || name.ends_with("_bind")) return true;
-        return has_bind_directive(mod->members);
+        return has_bind_directive(mod->members) && !has_hierarchy_inst(mod->members);
+    }
+
+    static bool has_required_param(const ModuleDeclarationSyntax* mod) {
+        if (!mod || !mod->header || !mod->header->parameters) return false;
+        for (const auto* pnode : mod->header->parameters->declarations) {
+            if (!pnode) continue;
+            if (pnode->kind == SyntaxKind::ParameterDeclaration) {
+                const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pnode);
+                if (pd->keyword.kind == TokenKind::LocalParamKeyword) continue;
+                for (const auto* d : pd->declarators) {
+                    if (d && !d->initializer) return true;
+                }
+            } else if (pnode->kind == SyntaxKind::TypeParameterDeclaration) {
+                const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pnode);
+                if (tpd->keyword.kind == TokenKind::LocalParamKeyword) continue;
+                for (const auto* d : tpd->declarators) {
+                    if (d && !d->assignment) return true;
+                }
+            }
+        }
+        return false;
     }
 
     void collect_bind_directive(const BindDirectiveSyntax* bd, const text::SourceManager* sm) {
         if (!bd || !bd->target || !bd->instantiation) return;
         if (bd->instantiation->kind != SyntaxKind::HierarchyInstantiation) return;
-        std::string tgt = extract_name_text(bd->target);
-        if (auto dot = tgt.rfind('.'); dot != std::string::npos) tgt = tgt.substr(dot + 1);
+        std::string raw = extract_name_text(bd->target);
+        std::string tgt = raw;
+        if (auto dot = raw.rfind('.'); dot != std::string::npos) tgt = raw.substr(dot + 1);
         if (tgt.empty()) return;
         bind_entries_.push_back(BindEntry{
             std::move(tgt),
+            std::move(raw),
             static_cast<const HierarchyInstantiationSyntax*>(bd->instantiation),
             sm,
         });
@@ -1439,7 +1515,12 @@ private:
     }
 
     std::optional<int64_t> eval_const(const ExpressionSyntax* expr, const ScopeContext& scope) {
-        if (!expr) return std::nullopt;
+        if (!expr || eval_const_depth_ > 32) return std::nullopt;
+        struct DepthGuard {
+            int& d;
+            DepthGuard(int& v) : d(v) { ++d; }
+            ~DepthGuard() { --d; }
+        } dg(eval_const_depth_);
         switch (expr->kind) {
             case SyntaxKind::ParenthesizedExpression:
                 return eval_const(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope);
@@ -1485,6 +1566,12 @@ private:
                     if (auto bv = eval_const_bits(expr, scope, nullptr, 0))
                         return bv->to_i64();
                     return std::nullopt;
+                }
+                if (sc->left && sc->left->kind == SyntaxKind::SystemName &&
+                    sc->right && sc->right->kind == SyntaxKind::IdentifierName &&
+                    static_cast<const SystemNameSyntax*>(sc->left)->systemIdentifier.value_text() == "$unit") {
+                    std::string sym_name(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                    return root_scope_.lookup_param(sym_name);
                 }
                 if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
                     sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
@@ -2362,7 +2449,7 @@ private:
             }
             case SyntaxKind::MemberAccessExpression: {
                 std::vector<std::string> parts;
-                if (collect_dotted_parts(expr, parts) && parts.size() >= 2) {
+                if (collect_dotted_parts_eval(expr, scope, parts) && parts.size() >= 2) {
                     std::string dotted = join_dotted(parts);
                     if (scope.try_lookup_wide_param(dotted, out)) return true;
                 }
@@ -2667,7 +2754,9 @@ private:
                     }
                 }
                 if (auto folded = try_fold_const_call(inv, scope, frame, depth + 1)) { out = *folded; return true; }
-                if (auto v = eval_const(expr, scope)) { out = ConstBits::from_i64(*v, 32, true); return true; }
+                if (depth == 0 && !frame && eval_const_depth_ == 0) {
+                    if (auto v = eval_const(expr, scope)) { out = ConstBits::from_i64(*v, 32, true); return true; }
+                }
                 return false;
             }
             default:
@@ -3362,6 +3451,7 @@ private:
                                            const std::vector<int64_t>& args,
                                            const ScopeContext& outer_scope,
                                            int depth) {
+        if (depth > 16 || eval_const_depth_ > 16) return std::nullopt;
         std::vector<ConstBits> bargs;
         bargs.reserve(args.size());
         for (int64_t a : args) bargs.push_back(ConstBits::from_i64(a, 32, true));
@@ -3509,6 +3599,55 @@ private:
                 return typespec_is_signed(bts, depth + 1);
         }
         return ts->get_field_bool("VpiSigned");
+    }
+
+    bool collect_dotted_parts_eval(const ExpressionSyntax* expr, const ScopeContext& scope, std::vector<std::string>& out) {
+        if (!expr) return false;
+        if (expr->kind == SyntaxKind::IdentifierName) {
+            out.emplace_back(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+            return true;
+        }
+        if (expr->kind == SyntaxKind::IdentifierSelectName) {
+            const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(expr);
+            std::string name(isn->identifier.value_text());
+            if (!scope.lookup_iface_array(name)) return false;
+            for (const auto* sel : isn->selectors) {
+                if (sel && sel->selector && sel->selector->kind == SyntaxKind::BitSelect) {
+                    if (auto iv = eval_const(static_cast<const BitSelectSyntax*>(sel->selector)->expr, scope)) {
+                        name += "[" + std::to_string(*iv) + "]";
+                        continue;
+                    }
+                }
+                return false;
+            }
+            out.push_back(std::move(name));
+            return true;
+        }
+        if (expr->kind == SyntaxKind::ElementSelectExpression) {
+            const auto* es = static_cast<const ElementSelectExpressionSyntax*>(expr);
+            if (!collect_dotted_parts_eval(es->left, scope, out) || out.empty()) return false;
+            if (!scope.lookup_iface_array(out.back())) return false;
+            if (es->select && es->select->selector && es->select->selector->kind == SyntaxKind::BitSelect) {
+                if (auto iv = eval_const(static_cast<const BitSelectSyntax*>(es->select->selector)->expr, scope)) {
+                    out.back() += "[" + std::to_string(*iv) + "]";
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (expr->kind == SyntaxKind::MemberAccessExpression) {
+            const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+            if (!collect_dotted_parts_eval(ma->left, scope, out)) return false;
+            out.emplace_back(ma->name.value_text());
+            return true;
+        }
+        if (expr->kind == SyntaxKind::ScopedName) {
+            const auto* sn = static_cast<const ScopedNameSyntax*>(expr);
+            if (sn->separator.kind != TokenKind::Dot) return false;
+            if (!collect_dotted_parts_eval(sn->left, scope, out)) return false;
+            return collect_dotted_parts_eval(sn->right, scope, out);
+        }
+        return false;
     }
 
     static bool collect_dotted_parts(const ExpressionSyntax* expr, std::vector<std::string>& out) {
@@ -4310,77 +4449,159 @@ private:
         return dirs;
     }
 
-    std::vector<std::pair<std::string, UhdmNode*>> elaborate_interface_ansi_port(
+    std::optional<std::string> extract_iface_from_data_type(const DataTypeSyntax* dt) const {
+        if (dt && dt->kind == SyntaxKind::NamedType) {
+            const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+            if (nt->name && nt->name->kind == SyntaxKind::IdentifierName) {
+                std::string nm(static_cast<const IdentifierNameSyntax*>(nt->name)->identifier.value_text());
+                if (interfaces_.contains(nm)) return nm;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::vector<int64_t>> eval_unpacked_dim_indices(
+        SyntaxList<VariableDimensionSyntax> dims, const ScopeContext& scope) {
+        if (dims.empty()) return std::nullopt;
+        const VariableDimensionSyntax* first = dims[0];
+        if (!first || !first->specifier) return std::nullopt;
+        const SyntaxNode* inner = first->specifier;
+        if (inner->kind == SyntaxKind::RangeDimensionSpecifier)
+            inner = static_cast<const RangeDimensionSpecifierSyntax*>(inner)->selector;
+        if (!inner) return std::nullopt;
+        std::vector<int64_t> indices;
+        if (inner->kind == SyntaxKind::SimpleRangeSelect) {
+            const auto* rs = static_cast<const RangeSelectSyntax*>(inner);
+            auto lv = eval_const(rs->left, scope);
+            auto rv = eval_const(rs->right, scope);
+            if (!lv || !rv) return std::nullopt;
+            int64_t count = std::abs(*lv - *rv) + 1;
+            if (count <= 0 || count > 4096) return std::nullopt;
+            int64_t step = (*lv <= *rv) ? 1 : -1;
+            int64_t cur = *lv;
+            for (int64_t k = 0; k < count; ++k, cur += step) indices.push_back(cur);
+        } else if (inner->kind == SyntaxKind::BitSelect) {
+            auto sz = eval_const(static_cast<const BitSelectSyntax*>(inner)->expr, scope);
+            if (!sz || *sz <= 0 || *sz > 4096) return std::nullopt;
+            for (int64_t k = 0; k < *sz; ++k) indices.push_back(k);
+        } else {
+            return std::nullopt;
+        }
+        return indices;
+    }
+
+    ScopeContext eval_iface_scope_params(
         const ModuleDef& iface_def,
-        const std::optional<std::string>& modport_name,
-        const std::string& pname,
-        const SyntaxNode* loc_syn,
-        ScopeContext& scope,
-        UhdmNode* mod_id,
-        int64_t& port_idx,
-        const text::SourceManager* sm) {
+        const std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>* port_param_ov = nullptr) {
         ScopeContext iface_scope;
-        iface_scope.scope_node = mod_id;
         iface_scope.parent = &root_scope_;
-        if (iface_def.syntax->header && iface_def.syntax->header->parameters) {
-            for (const auto* pnode : iface_def.syntax->header->parameters->declarations) {
-                if (pnode && pnode->kind == SyntaxKind::ParameterDeclaration) {
-                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pnode);
-                    for (const auto* decl : pd->declarators) {
-                        if (decl->initializer && decl->initializer->expr) {
-                            if (auto v = eval_const(decl->initializer->expr, iface_scope))
-                                iface_scope.params[std::string(decl->name.value_text())] = *v;
-                        }
+        auto process_param_decl = [&](const ParameterDeclarationSyntax* pd) {
+            bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
+            for (const auto* decl : pd->declarators) {
+                std::string k(decl->name.value_text());
+                if (!is_local && port_param_ov) {
+                    if (auto it = port_param_ov->find(k); it != port_param_ov->end()) {
+                        iface_scope.params[k] = it->second.first;
+                        iface_scope.wide_params[k] = it->second.second
+                            ? *it->second.second : ConstBits::from_i64(it->second.first, 32, true);
+                        continue;
                     }
                 }
+                if (decl->initializer && decl->initializer->expr) {
+                    if (auto wb = eval_const_bits(decl->initializer->expr, iface_scope, nullptr, 0)) {
+                        iface_scope.params[k] = wb->to_i64();
+                        iface_scope.wide_params[k] = *wb;
+                    } else if (auto v = eval_const(decl->initializer->expr, iface_scope)) {
+                        iface_scope.params[k] = *v;
+                        iface_scope.wide_params[k] = ConstBits::from_i64(*v, 32, true);
+                    }
+                }
+            }
+        };
+        if (iface_def.syntax->header && iface_def.syntax->header->parameters) {
+            for (const auto* pnode : iface_def.syntax->header->parameters->declarations) {
+                if (pnode && pnode->kind == SyntaxKind::ParameterDeclaration)
+                    process_param_decl(static_cast<const ParameterDeclarationSyntax*>(pnode));
             }
         }
         for (const auto* mem : iface_def.syntax->members) {
             if (mem && mem->kind == SyntaxKind::ParameterDeclarationStatement) {
                 const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(mem);
-                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
-                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
-                    for (const auto* decl : pd->declarators) {
-                        if (decl->initializer && decl->initializer->expr) {
-                            if (auto v = eval_const(decl->initializer->expr, iface_scope))
-                                iface_scope.params[std::string(decl->name.value_text())] = *v;
-                        }
-                    }
+                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration)
+                    process_param_decl(static_cast<const ParameterDeclarationSyntax*>(pds->parameter));
+            }
+        }
+        return iface_scope;
+    }
+
+    IfacePortInfo elaborate_interface_ansi_port(
+        const std::string& iface_name,
+        const ModuleDef& iface_def,
+        const std::optional<std::string>& modport_name,
+        const std::string& pname,
+        SyntaxList<VariableDimensionSyntax> port_dims,
+        const SyntaxNode* loc_syn,
+        ScopeContext& scope,
+        UhdmNode* mod_id,
+        int64_t& port_idx,
+        const text::SourceManager* sm,
+        const std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>* port_param_ov = nullptr) {
+        ScopeContext iface_scope = eval_iface_scope_params(iface_def, port_param_ov);
+        iface_scope.scope_node = mod_id;
+        for (const auto& [k, v] : iface_scope.params) scope.params[pname + "." + k] = v;
+        for (const auto& [k, wb] : iface_scope.wide_params) scope.wide_params[pname + "." + k] = wb;
+
+        auto mp_dirs = extract_modport_dirs(iface_def, modport_name);
+        bool filter_by_mp = modport_name.has_value() && !mp_dirs.empty();
+        if (filter_by_mp) {
+            auto& mp_set = scope.iface_port_mp_members[pname];
+            for (const auto& [mk, _] : mp_dirs) mp_set.insert(mk);
+        }
+        auto indices = eval_unpacked_dim_indices(port_dims, scope);
+        if (indices) scope.iface_arrays[pname] = {iface_name, *indices};
+
+        IfacePortInfo info;
+        info.iface_name = iface_name;
+        info.indices = indices;
+
+        std::vector<std::pair<std::optional<int64_t>, std::string>> prefixes;
+        if (indices) {
+            for (int64_t idx : *indices)
+                prefixes.emplace_back(idx, pname + "[" + std::to_string(idx) + "]");
+        } else {
+            prefixes.emplace_back(std::nullopt, pname);
+        }
+
+        for (const auto& [opt_idx, pfx] : prefixes) {
+            auto add_member_port = [&](const std::string& mname, const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl) {
+                if (filter_by_mp && mp_dirs.find(mname) == mp_dirs.end()) return;
+                TokenKind dir_tok = TokenKind::InOutKeyword;
+                if (auto it = mp_dirs.find(mname); it != mp_dirs.end()) dir_tok = it->second;
+                std::string flat_name = pfx + "." + mname;
+                UhdmNode* sig = emit_signal_decl(scope, mod_id, flat_name, ti, is_net, decl, /*is_port=*/true, sm);
+                UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
+                info.expanded.push_back(IfacePortInfo::MemberPort{opt_idx, mname, port});
+            };
+            for (const auto* mem : iface_def.syntax->members) {
+                if (!mem) continue;
+                if (mem->kind == SyntaxKind::DataDeclaration) {
+                    const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
+                    TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
+                    for (const auto* decl : dd->declarators)
+                        add_member_port(std::string(decl->name.value_text()), ti, false, decl);
+                } else if (mem->kind == SyntaxKind::NetDeclaration) {
+                    const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
+                    TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
+                    for (const auto* decl : nd->declarators)
+                        add_member_port(std::string(decl->name.value_text()), ti, true, decl);
                 }
             }
         }
-        auto mp_dirs = extract_modport_dirs(iface_def, modport_name);
-        bool filter_by_mp = modport_name.has_value() && !mp_dirs.empty();
-        std::vector<std::pair<std::string, UhdmNode*>> expanded;
-        auto add_member_port = [&](const std::string& mname, const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl) {
-            if (filter_by_mp && mp_dirs.find(mname) == mp_dirs.end()) return;
-            TokenKind dir_tok = TokenKind::InOutKeyword;
-            if (auto it = mp_dirs.find(mname); it != mp_dirs.end()) dir_tok = it->second;
-            std::string flat_name = pname + "." + mname;
-            UhdmNode* sig = emit_signal_decl(scope, mod_id, flat_name, ti, is_net, decl, /*is_port=*/true, sm);
-            UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
-            expanded.emplace_back(mname, port);
-        };
-        for (const auto* mem : iface_def.syntax->members) {
-            if (!mem) continue;
-            if (mem->kind == SyntaxKind::DataDeclaration) {
-                const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
-                TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
-                for (const auto* decl : dd->declarators)
-                    add_member_port(std::string(decl->name.value_text()), ti, false, decl);
-            } else if (mem->kind == SyntaxKind::NetDeclaration) {
-                const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
-                TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
-                for (const auto* decl : nd->declarators)
-                    add_member_port(std::string(decl->name.value_text()), ti, true, decl);
-            }
-        }
-        return expanded;
+        return info;
     }
 
     void wire_interface_port_conn(
-        const std::vector<std::pair<std::string, UhdmNode*>>& member_ports,
-        const std::string& iface_name,
+        const IfacePortInfo& ifinfo,
         const PropertyExprSyntax* actual_prop,
         const std::string& fallback_name,
         const ScopeContext& scope,
@@ -4388,7 +4609,7 @@ private:
         std::vector<std::string> base_parts;
         const ExpressionSyntax* actual_expr = unwrap_prop_expr(actual_prop);
         if (actual_expr) {
-            if (!collect_dotted_parts(actual_expr, base_parts)) {
+            if (!collect_dotted_parts_eval(actual_expr, scope, base_parts)) {
                 std::string s = SyntaxPrinter{}.print(*actual_expr).str();
                 size_t pos = 0;
                 while (pos < s.size()) {
@@ -4405,18 +4626,38 @@ private:
             base_parts.push_back(fallback_name);
         }
         if (base_parts.empty()) return;
-        // Strip trailing modport qualifier (e.g. `u_tl.dev` -> `u_tl`) when it matches a modport on the interface
         if (base_parts.size() >= 2) {
-            if (auto it = interfaces_.find(iface_name); it != interfaces_.end()) {
+            if (auto it = interfaces_.find(ifinfo.iface_name); it != interfaces_.end()) {
                 if (interface_has_modport(it->second, base_parts.back()))
                     base_parts.pop_back();
             }
         }
-        for (const auto& [mname, pid] : member_ports) {
+        std::optional<std::vector<int64_t>> actual_array_idxs;
+        if (ifinfo.indices && base_parts.size() == 1) {
+            if (auto arr = scope.lookup_iface_array(base_parts[0]))
+                actual_array_idxs = std::move(arr->second);
+        }
+        const std::unordered_set<std::string>* allowed_mp_members = nullptr;
+        if (base_parts.size() == 1) {
+            size_t br = base_parts[0].find('[');
+            std::string base_root = (br == std::string::npos) ? base_parts[0] : base_parts[0].substr(0, br);
+            allowed_mp_members = scope.lookup_iface_port_mp_members(base_root);
+        }
+        for (const auto& mp : ifinfo.expanded) {
+            if (allowed_mp_members && allowed_mp_members->find(mp.mname) == allowed_mp_members->end())
+                continue;
             std::vector<std::string> full_parts = base_parts;
-            full_parts.push_back(mname);
+            if (mp.idx && ifinfo.indices && actual_array_idxs) {
+                for (size_t pos = 0; pos < ifinfo.indices->size(); ++pos) {
+                    if ((*ifinfo.indices)[pos] == *mp.idx && pos < actual_array_idxs->size()) {
+                        full_parts.back() += "[" + std::to_string((*actual_array_idxs)[pos]) + "]";
+                        break;
+                    }
+                }
+            }
+            full_parts.push_back(mp.mname);
             UhdmNode* hp = db_.create(UhdmObjectType::HierPath);
-            hp->parent = pid;
+            hp->parent = mp.port;
             if (actual_expr) set_loc(hp, actual_expr, sm);
             hp->set_string("VpiFullName", join_dotted(full_parts));
             for (size_t i = 0; i < full_parts.size(); ++i) {
@@ -4429,7 +4670,7 @@ private:
                 }
                 hp->add_list_ref("Path_elems", ro);
             }
-            pid->set_ref("High_conn", hp);
+            mp.port->set_ref("High_conn", hp);
         }
     }
 
@@ -4858,6 +5099,7 @@ private:
         std::unordered_map<std::string, const PropertyDeclarationSyntax*> pprops;
         std::unordered_map<std::string, const SequenceDeclarationSyntax*> pseqs;
         std::unordered_map<std::string, const LetDeclarationSyntax*> plets;
+        std::unordered_set<std::string> pcheckers;
 
         for (const auto* m : def.syntax->members) {
             if (!m) continue;
@@ -4950,6 +5192,10 @@ private:
                 const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
                 std::string lname(ld->identifier.value_text());
                 if (!lname.empty()) plets[lname] = ld;
+            } else if (m->kind == SyntaxKind::CheckerDeclaration) {
+                const auto* chk = static_cast<const CheckerDeclarationSyntax*>(m);
+                std::string cname(chk->name.value_text());
+                if (!cname.empty()) pcheckers.insert(std::move(cname));
             }
         }
 
@@ -4977,6 +5223,7 @@ private:
         pkg_prop_decls_[pkg_name] = std::move(pprops);
         pkg_seq_decls_[pkg_name] = std::move(pseqs);
         pkg_let_decls_[pkg_name] = std::move(plets);
+        pkg_checkers_[pkg_name] = std::move(pcheckers);
 
         if (design_) design_->add_list_ref("AllPackages", pnode);
     }
@@ -5021,6 +5268,10 @@ private:
         if (auto it = pkg_functions_.find(pkg_name); it != pkg_functions_.end()) {
             for (const auto& [k, v] : it->second)
                 if (all || item_name == k) target.functions[k] = v;
+        }
+        if (auto it = pkg_checkers_.find(pkg_name); it != pkg_checkers_.end()) {
+            for (const auto& c : it->second)
+                if (all || item_name == c) target.checkers.insert(c);
         }
         if (current_module_) {
             if (auto it = pkg_prop_decls_.find(pkg_name); it != pkg_prop_decls_.end()) {
@@ -5073,7 +5324,9 @@ private:
         const std::unordered_map<std::string, std::string>& named_str_overrides = {},
         const std::vector<std::optional<std::string>>& ordered_str_overrides = {},
         const std::unordered_map<std::string, ConstBits>& named_bits_overrides = {},
-        const std::vector<std::optional<ConstBits>>& ordered_bits_overrides = {})
+        const std::vector<std::optional<ConstBits>>& ordered_bits_overrides = {},
+        const std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>>* iface_param_overrides = nullptr,
+        ScopeContext* caller_scope = nullptr)
     {
         if (depth > options_.max_depth) {
             add_error("module instantiation depth exceeded at " + hier_path);
@@ -5261,6 +5514,9 @@ private:
         std::vector<UhdmNode*> ordered_ports;
         std::unordered_map<std::string, UhdmNode*> port_map;
         std::vector<LogicalPort> mod_logical_ports;
+        std::vector<std::string> non_ansi_port_names;
+        std::unordered_set<std::string> non_ansi_port_set;
+        int64_t non_ansi_port_idx = 0;
         if (mod->header->ports) {
             if (mod->header->ports->kind == SyntaxKind::AnsiPortList) {
                 const auto* apl = static_cast<const AnsiPortListSyntax*>(mod->header->ports);
@@ -5278,11 +5534,31 @@ private:
                         if (iph->modport) modport_name = std::string(iph->modport->member.value_text());
                         std::string pname(iap->declarator->name.value_text());
                         if (auto iit = interfaces_.find(iface_name); iit != interfaces_.end()) {
-                            auto expanded = elaborate_interface_ansi_port(
-                                iit->second, modport_name, pname, iap, scope, inst, port_idx, sm);
-                            iface_ports_[inst][pname] = {iface_name, std::move(expanded)};
+                            const auto* pov = (iface_param_overrides && iface_param_overrides->count(pname))
+                                ? &iface_param_overrides->at(pname) : nullptr;
+                            auto info = elaborate_interface_ansi_port(
+                                iface_name, iit->second, modport_name, pname,
+                                iap->declarator->dimensions, iap, scope, inst, port_idx, sm, pov);
+                            iface_ports_[inst][pname] = std::move(info);
                             mod_logical_ports.push_back(LogicalPort{true, nullptr, pname});
                             continue;
+                        }
+                    } else if (iap->header && iap->header->kind == SyntaxKind::VariablePortHeader) {
+                        const auto* vph = static_cast<const VariablePortHeaderSyntax*>(iap->header);
+                        if (vph->direction.is_empty() && vph->varKeyword.is_empty()) {
+                            if (auto iface_name = extract_iface_from_data_type(vph->dataType)) {
+                                if (auto iit = interfaces_.find(*iface_name); iit != interfaces_.end()) {
+                                    std::string pname(iap->declarator->name.value_text());
+                                    const auto* pov = (iface_param_overrides && iface_param_overrides->count(pname))
+                                        ? &iface_param_overrides->at(pname) : nullptr;
+                                    auto info = elaborate_interface_ansi_port(
+                                        *iface_name, iit->second, std::nullopt, pname,
+                                        iap->declarator->dimensions, iap, scope, inst, port_idx, sm, pov);
+                                    iface_ports_[inst][pname] = std::move(info);
+                                    mod_logical_ports.push_back(LogicalPort{true, nullptr, pname});
+                                    continue;
+                                }
+                            }
                         }
                     }
                     const DataTypeSyntax* dt = nullptr;
@@ -5323,25 +5599,33 @@ private:
                     logical_ports_[inst] = std::move(mod_logical_ports);
             } else if (mod->header->ports->kind == SyntaxKind::NonAnsiPortList) {
                 const auto* napl = static_cast<const NonAnsiPortListSyntax*>(mod->header->ports);
-                int64_t port_idx = 0;
                 for (const auto* np : napl->ports) {
-                    if (np->kind != SyntaxKind::ImplicitNonAnsiPort) continue;
-                    const auto* inp = static_cast<const ImplicitNonAnsiPortSyntax*>(np);
-                    if (inp->expr && inp->expr->kind == SyntaxKind::PortReference) {
-                        const auto* pr = static_cast<const PortReferenceSyntax*>(inp->expr);
-                        std::string pname(pr->name.value_text());
-                        UhdmNode* port = db_.create(UhdmObjectType::Port);
-                        port->parent = inst;
-                        set_loc(port, pr, sm);
-                        port->set_string("VpiName", pname);
-                        port->set_int("VpiPortIndex", port_idx++);
-                        inst->add_list_ref("Ports", port);
-                        ordered_ports.push_back(port);
-                        port_map[pname] = port;
+                    std::string pname;
+                    const SyntaxNode* loc_np = np;
+                    if (np->kind == SyntaxKind::ImplicitNonAnsiPort) {
+                        const auto* inp = static_cast<const ImplicitNonAnsiPortSyntax*>(np);
+                        if (inp->expr && inp->expr->kind == SyntaxKind::PortReference) {
+                            pname = std::string(static_cast<const PortReferenceSyntax*>(inp->expr)->name.value_text());
+                            loc_np = inp->expr;
+                        }
+                    } else if (np->kind == SyntaxKind::ExplicitNonAnsiPort) {
+                        pname = std::string(static_cast<const ExplicitNonAnsiPortSyntax*>(np)->name.value_text());
                     }
+                    if (pname.empty()) continue;
+                    non_ansi_port_names.push_back(pname);
+                    non_ansi_port_set.insert(pname);
+                    UhdmNode* port = db_.create(UhdmObjectType::Port);
+                    port->parent = inst;
+                    set_loc(port, loc_np, sm);
+                    port->set_string("VpiName", pname);
+                    ordered_ports.push_back(port);
+                    port_map[pname] = port;
                 }
             }
         }
+
+        std::unordered_set<std::string> non_ansi_iface_ports;
+        int64_t& iface_port_idx_ref = non_ansi_port_idx;
 
         // 5. Pass 2 on body members in source order: body parameters/localparams, port declarations, nets, variables, functions/tasks
         bool has_task_funcs = false;
@@ -5454,6 +5738,25 @@ private:
                 }
                 case SyntaxKind::PortDeclaration: {
                     const auto* pd = static_cast<const PortDeclarationSyntax*>(m);
+                    if (pd->header && pd->header->kind == SyntaxKind::InterfacePortHeader) {
+                        const auto* iph = static_cast<const InterfacePortHeaderSyntax*>(pd->header);
+                        std::string iface_name(iph->nameOrKeyword.value_text());
+                        std::optional<std::string> modport_name;
+                        if (iph->modport) modport_name = std::string(iph->modport->member.value_text());
+                        if (auto iit = interfaces_.find(iface_name); iit != interfaces_.end()) {
+                            for (const auto* decl : pd->declarators) {
+                                std::string pname(decl->name.value_text());
+                                const auto* pov = (iface_param_overrides && iface_param_overrides->count(pname))
+                                    ? &iface_param_overrides->at(pname) : nullptr;
+                                auto info = elaborate_interface_ansi_port(
+                                    iface_name, iit->second, modport_name, pname,
+                                    decl->dimensions, pd, scope, inst, iface_port_idx_ref, sm, pov);
+                                iface_ports_[inst][pname] = std::move(info);
+                                non_ansi_iface_ports.insert(pname);
+                            }
+                            break;
+                        }
+                    }
                     int64_t dir = UhdmVpi::VpiInput;
                     bool is_net = true;
                     const DataTypeSyntax* dt = nullptr;
@@ -5500,6 +5803,34 @@ private:
                 }
                 case SyntaxKind::DataDeclaration: {
                     const auto* dd = static_cast<const DataDeclarationSyntax*>(m);
+                    if (!non_ansi_port_set.empty()) {
+                        if (auto iface_name = extract_iface_from_data_type(dd->type)) {
+                            if (auto iit = interfaces_.find(*iface_name); iit != interfaces_.end()) {
+                                bool any_port = false;
+                                for (const auto* decl : dd->declarators) {
+                                    if (non_ansi_port_set.contains(std::string(decl->name.value_text()))) {
+                                        any_port = true;
+                                        break;
+                                    }
+                                }
+                                if (any_port) {
+                                    for (const auto* decl : dd->declarators) {
+                                        std::string pname(decl->name.value_text());
+                                        if (non_ansi_port_set.contains(pname)) {
+                                            const auto* pov = (iface_param_overrides && iface_param_overrides->count(pname))
+                                                ? &iface_param_overrides->at(pname) : nullptr;
+                                            auto info = elaborate_interface_ansi_port(
+                                                *iface_name, iit->second, std::nullopt, pname,
+                                                decl->dimensions, dd, scope, inst, iface_port_idx_ref, sm, pov);
+                                            iface_ports_[inst][pname] = std::move(info);
+                                            non_ansi_iface_ports.insert(pname);
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     TypeInfo ti = resolve_data_type(dd->type, scope, inst, sm);
                     for (const auto* decl : dd->declarators) {
                         std::string name(decl->name.value_text());
@@ -5528,6 +5859,23 @@ private:
             }
         }
 
+        if (!non_ansi_port_names.empty()) {
+            std::vector<LogicalPort> na_lports;
+            int64_t sidx = 0;
+            for (const auto& pname : non_ansi_port_names) {
+                if (non_ansi_iface_ports.contains(pname)) {
+                    na_lports.push_back(LogicalPort{true, nullptr, pname});
+                } else if (auto it = port_map.find(pname); it != port_map.end()) {
+                    UhdmNode* port = it->second;
+                    port->set_int("VpiPortIndex", sidx++);
+                    inst->add_list_ref("Ports", port);
+                    na_lports.push_back(LogicalPort{false, port, {}});
+                }
+            }
+            if (!na_lports.empty())
+                logical_ports_[inst] = std::move(na_lports);
+        }
+
         if (has_task_funcs) {
             UhdmNode* attr = db_.create(UhdmObjectType::Attribute);
             attr->parent = inst;
@@ -5554,13 +5902,26 @@ private:
         }
         std::erase_if(pending_net_inits_, [&](const PendingNetInit& p) { return p.scope_node == inst; });
 
-        // Apply IEEE 1800 bind directives targeting this module definition (e.g., from *_bind_fpv wrappers).
+        // Apply IEEE 1800 bind directives targeting this module definition or instance path.
         for (const auto& be : bind_entries_) {
-            if (be.target_module == def_name && be.instantiation) {
-                elaborate_instantiation(be.instantiation, scope, inst, be.sm ? be.sm : sm, depth + 1);
+            if ((be.target_module == def_name || be.raw_target == hier_path) && be.instantiation) {
+                const text::SourceManager* bsm = be.sm ? be.sm : sm;
+                predeclare_implicit_port_nets_hi(be.instantiation, scope, inst, bsm);
+                elaborate_instantiation(be.instantiation, scope, inst, bsm, depth + 1);
             }
         }
         attach_attributes(inst, mod->attributes, scope, sm);
+
+        if (mod->kind == SyntaxKind::InterfaceDeclaration) {
+            std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>> iparams;
+            for (const auto& [k, v] : scope.params) {
+                std::optional<ConstBits> wb;
+                if (auto wit = scope.wide_params.find(k); wit != scope.wide_params.end()) wb = wit->second;
+                iparams[k] = {v, wb};
+            }
+            if (caller_scope) caller_scope->iface_inst_params[inst_name] = iparams;
+            iface_inst_params_by_hier_[hier_path] = std::move(iparams);
+        }
 
         current_module_ = prev_mod;
         return inst;
@@ -5578,6 +5939,34 @@ private:
                interfaces_.contains(name);
     }
 
+    void ensure_implicit_net_expr(const ExpressionSyntax* expr, ScopeContext& scope,
+                                  UhdmNode* scope_node, const text::SourceManager* sm) {
+        if (expr && expr->kind == SyntaxKind::IdentifierName) {
+            std::string nm(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
+            if (!nm.empty() && !is_known_in_scope(nm, scope)) {
+                TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
+                UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
+                set_loc(net, expr, sm);
+            }
+        }
+    }
+
+    void predeclare_implicit_port_nets_hi(const HierarchyInstantiationSyntax* hi, ScopeContext& scope,
+                                          UhdmNode* scope_node, const text::SourceManager* sm) {
+        for (const auto* inst_syn : hi->instances) {
+            if (!inst_syn) continue;
+            for (const auto* conn : inst_syn->connections) {
+                const ExpressionSyntax* port_expr = nullptr;
+                if (conn->kind == SyntaxKind::NamedPortConnection) {
+                    port_expr = unwrap_prop_expr(static_cast<const NamedPortConnectionSyntax*>(conn)->expr);
+                } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
+                    port_expr = unwrap_prop_expr(static_cast<const OrderedPortConnectionSyntax*>(conn)->expr);
+                }
+                ensure_implicit_net_expr(port_expr, scope, scope_node, sm);
+            }
+        }
+    }
+
     void predeclare_implicit_port_nets(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                        UhdmNode* scope_node, const text::SourceManager* sm) {
         for (const auto* m : members) {
@@ -5586,26 +5975,8 @@ private:
                 predeclare_implicit_port_nets(
                     static_cast<const GenerateRegionSyntax*>(m)->members, scope, scope_node, sm);
             } else if (m->kind == SyntaxKind::HierarchyInstantiation) {
-                const auto* hi = static_cast<const HierarchyInstantiationSyntax*>(m);
-                for (const auto* inst_syn : hi->instances) {
-                    if (!inst_syn) continue;
-                    for (const auto* conn : inst_syn->connections) {
-                        const ExpressionSyntax* port_expr = nullptr;
-                        if (conn->kind == SyntaxKind::NamedPortConnection) {
-                            port_expr = unwrap_prop_expr(static_cast<const NamedPortConnectionSyntax*>(conn)->expr);
-                        } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
-                            port_expr = unwrap_prop_expr(static_cast<const OrderedPortConnectionSyntax*>(conn)->expr);
-                        }
-                        if (port_expr && port_expr->kind == SyntaxKind::IdentifierName) {
-                            std::string nm(static_cast<const IdentifierNameSyntax*>(port_expr)->identifier.value_text());
-                            if (!nm.empty() && !is_known_in_scope(nm, scope)) {
-                                TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
-                                UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
-                                set_loc(net, port_expr, sm);
-                            }
-                        }
-                    }
-                }
+                predeclare_implicit_port_nets_hi(
+                    static_cast<const HierarchyInstantiationSyntax*>(m), scope, scope_node, sm);
             }
         }
     }
@@ -5658,11 +6029,17 @@ private:
         for (const auto* m : members) {
             if (!m) continue;
             switch (m->kind) {
+                case SyntaxKind::CheckerDeclaration: {
+                    std::string cname(static_cast<const CheckerDeclarationSyntax*>(m)->name.value_text());
+                    if (!cname.empty()) scope.checkers.insert(std::move(cname));
+                    break;
+                }
                 case SyntaxKind::ContinuousAssign: {
                     const auto* ca_syn = static_cast<const ContinuousAssignSyntax*>(m);
                     for (const auto* expr : ca_syn->assignments) {
                         if (expr->kind == SyntaxKind::AssignmentExpression) {
                             const auto* bin = static_cast<const BinaryExpressionSyntax*>(expr);
+                            ensure_implicit_net_expr(bin->left, scope, scope_node, sm);
                             UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
                             ca->parent = scope_node;
                             set_loc(ca, ca_syn, sm);
@@ -6178,16 +6555,211 @@ private:
     // Hierarchy Instantiation
     // ------------------------------------------------------------------------
 
+    static std::pair<const HierarchyInstantiationSyntax*, const HierarchicalInstanceSyntax*>
+    find_hi_inst_in_members(SyntaxList<MemberSyntax> members, std::string_view target_name) {
+        for (const auto* mem : members) {
+            if (!mem) continue;
+            if (mem->kind == SyntaxKind::HierarchyInstantiation) {
+                const auto* hi = static_cast<const HierarchyInstantiationSyntax*>(mem);
+                for (const auto* inst : hi->instances) {
+                    if (inst && inst->decl && inst->decl->name.value_text() == target_name)
+                        return {hi, inst};
+                }
+            } else if (mem->kind == SyntaxKind::GenerateRegion) {
+                auto r = find_hi_inst_in_members(static_cast<const GenerateRegionSyntax*>(mem)->members, target_name);
+                if (r.first) return r;
+            } else if (mem->kind == SyntaxKind::GenerateBlock) {
+                auto r = find_hi_inst_in_members(static_cast<const GenerateBlockSyntax*>(mem)->members, target_name);
+                if (r.first) return r;
+            }
+        }
+        return {nullptr, nullptr};
+    }
+
+    std::vector<std::pair<std::string, std::string>> collect_target_iface_ports(const ModuleDef& target_def) const {
+        std::vector<std::pair<std::string, std::string>> res;
+        if (!target_def.syntax || !target_def.syntax->header || !target_def.syntax->header->ports) return res;
+        const auto* ports = target_def.syntax->header->ports;
+        if (ports->kind == SyntaxKind::AnsiPortList) {
+            const auto* apl = static_cast<const AnsiPortListSyntax*>(ports);
+            for (const auto* pm : apl->ports) {
+                if (!pm || pm->kind != SyntaxKind::ImplicitAnsiPort) continue;
+                const auto* iap = static_cast<const ImplicitAnsiPortSyntax*>(pm);
+                if (iap->header && iap->header->kind == SyntaxKind::InterfacePortHeader) {
+                    std::string iname(static_cast<const InterfacePortHeaderSyntax*>(iap->header)->nameOrKeyword.value_text());
+                    if (interfaces_.contains(iname))
+                        res.emplace_back(std::string(iap->declarator->name.value_text()), std::move(iname));
+                } else if (iap->header && iap->header->kind == SyntaxKind::VariablePortHeader) {
+                    const auto* vph = static_cast<const VariablePortHeaderSyntax*>(iap->header);
+                    if (vph->direction.is_empty() && vph->varKeyword.is_empty()) {
+                        if (auto iname = extract_iface_from_data_type(vph->dataType))
+                            res.emplace_back(std::string(iap->declarator->name.value_text()), *iname);
+                    }
+                }
+            }
+        } else if (ports->kind == SyntaxKind::NonAnsiPortList) {
+            std::unordered_map<std::string, std::string> port_ifaces;
+            for (const auto* mem : target_def.syntax->members) {
+                if (!mem) continue;
+                if (mem->kind == SyntaxKind::PortDeclaration) {
+                    const auto* pd = static_cast<const PortDeclarationSyntax*>(mem);
+                    if (pd->header && pd->header->kind == SyntaxKind::InterfacePortHeader) {
+                        std::string iname(static_cast<const InterfacePortHeaderSyntax*>(pd->header)->nameOrKeyword.value_text());
+                        if (interfaces_.contains(iname)) {
+                            for (const auto* d : pd->declarators)
+                                port_ifaces[std::string(d->name.value_text())] = iname;
+                        }
+                    }
+                } else if (mem->kind == SyntaxKind::DataDeclaration) {
+                    const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
+                    if (auto iname = extract_iface_from_data_type(dd->type)) {
+                        for (const auto* d : dd->declarators)
+                            port_ifaces[std::string(d->name.value_text())] = *iname;
+                    }
+                }
+            }
+            const auto* napl = static_cast<const NonAnsiPortListSyntax*>(ports);
+            for (const auto* np : napl->ports) {
+                std::string pname;
+                if (np->kind == SyntaxKind::ImplicitNonAnsiPort) {
+                    const auto* inp = static_cast<const ImplicitNonAnsiPortSyntax*>(np);
+                    if (inp->expr && inp->expr->kind == SyntaxKind::PortReference)
+                        pname = std::string(static_cast<const PortReferenceSyntax*>(inp->expr)->name.value_text());
+                } else if (np->kind == SyntaxKind::ExplicitNonAnsiPort) {
+                    pname = std::string(static_cast<const ExplicitNonAnsiPortSyntax*>(np)->name.value_text());
+                }
+                if (auto it = port_ifaces.find(pname); it != port_ifaces.end())
+                    res.emplace_back(pname, it->second);
+            }
+        }
+        return res;
+    }
+
+    std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>
+    resolve_hi_param_map(const HierarchyInstantiationSyntax* hi, const ModuleDef& target_def, const ScopeContext& eval_scope) {
+        std::vector<std::pair<int64_t, std::optional<ConstBits>>> pos_vals;
+        std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>> named_vals;
+        if (hi->parameters) {
+            for (const auto* pa : hi->parameters->parameters) {
+                if (pa->kind == SyntaxKind::OrderedParamAssignment) {
+                    const auto* oa = static_cast<const OrderedParamAssignmentSyntax*>(pa);
+                    if (auto bv = eval_const_bits(oa->expr, eval_scope, nullptr, 0))
+                        pos_vals.emplace_back(bv->to_i64(), bv);
+                    else if (auto v = eval_const(oa->expr, eval_scope))
+                        pos_vals.emplace_back(*v, std::nullopt);
+                    else
+                        pos_vals.emplace_back(0, std::nullopt);
+                } else if (pa->kind == SyntaxKind::NamedParamAssignment) {
+                    const auto* na = static_cast<const NamedParamAssignmentSyntax*>(pa);
+                    if (na->expr) {
+                        std::string pn(na->name.value_text());
+                        if (auto bv = eval_const_bits(na->expr, eval_scope, nullptr, 0))
+                            named_vals[pn] = {bv->to_i64(), bv};
+                        else if (auto v = eval_const(na->expr, eval_scope))
+                            named_vals[pn] = {*v, std::nullopt};
+                    }
+                }
+            }
+        }
+        size_t pidx = 0;
+        auto fill_pd = [&](const ParameterDeclarationSyntax* pd) {
+            if (pd->keyword.kind == TokenKind::LocalParamKeyword) return;
+            for (const auto* d : pd->declarators) {
+                std::string pn(d->name.value_text());
+                if (named_vals.find(pn) == named_vals.end() && pidx < pos_vals.size())
+                    named_vals[pn] = pos_vals[pidx];
+                ++pidx;
+            }
+        };
+        if (target_def.syntax->header && target_def.syntax->header->parameters) {
+            for (const auto* pn : target_def.syntax->header->parameters->declarations)
+                if (pn && pn->kind == SyntaxKind::ParameterDeclaration)
+                    fill_pd(static_cast<const ParameterDeclarationSyntax*>(pn));
+        }
+        for (const auto* mem : target_def.syntax->members) {
+            if (mem && mem->kind == SyntaxKind::ParameterDeclarationStatement) {
+                const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(mem);
+                if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration)
+                    fill_pd(static_cast<const ParameterDeclarationSyntax*>(pds->parameter));
+            }
+        }
+        return named_vals;
+    }
+
+    std::optional<std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>>
+    resolve_actual_iface_params(const ExpressionSyntax* actual_expr, const std::string& iface_name,
+                                UhdmNode* parent_node, const std::string& hier_path, const ScopeContext& scope) {
+        std::vector<std::string> parts;
+        if (!collect_dotted_parts_eval(actual_expr, scope, parts) || parts.empty()) return std::nullopt;
+        if (parts.size() >= 2) {
+            if (auto it = interfaces_.find(iface_name); it != interfaces_.end()) {
+                if (interface_has_modport(it->second, parts.back())) parts.pop_back();
+            }
+        }
+        if (parts.size() == 1) {
+            if (const auto* p = scope.lookup_iface_inst_params(parts[0])) return *p;
+        }
+        std::string full_hier = hier_path + "." + join_dotted(parts);
+        if (auto it = iface_inst_params_by_hier_.find(full_hier); it != iface_inst_params_by_hier_.end())
+            return it->second;
+
+        std::string parent_def_name;
+        if (parent_node) {
+            std::string def_str = parent_node->get_field_string("VpiDefName");
+            std::string_view sv = def_str;
+            if (sv.starts_with("work@")) sv.remove_prefix(5);
+            parent_def_name = std::string(sv);
+        }
+        auto mit = modules_.find(parent_def_name);
+        if (mit == modules_.end()) return std::nullopt;
+        const ModuleDef* cur_def = &mit->second;
+        ScopeContext cur_scope = scope;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            std::string_view psv = parts[i];
+            if (auto br = psv.find('['); br != std::string_view::npos) psv = psv.substr(0, br);
+            auto [hi, _] = find_hi_inst_in_members(cur_def->syntax->members, psv);
+            if (!hi) return std::nullopt;
+            std::string sub_type(hi->type.value_text());
+            if (i + 1 == parts.size()) {
+                auto iit = interfaces_.find(sub_type);
+                if (iit == interfaces_.end()) return std::nullopt;
+                auto ov = resolve_hi_param_map(hi, iit->second, cur_scope);
+                ScopeContext iscope = eval_iface_scope_params(iit->second, &ov);
+                std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>> out;
+                for (const auto& [k, v] : iscope.params) {
+                    std::optional<ConstBits> wb;
+                    if (auto wit = iscope.wide_params.find(k); wit != iscope.wide_params.end()) wb = wit->second;
+                    out[k] = {v, wb};
+                }
+                return out;
+            }
+            auto next_it = modules_.find(sub_type);
+            if (next_it == modules_.end()) return std::nullopt;
+            auto ov = resolve_hi_param_map(hi, next_it->second, cur_scope);
+            ScopeContext next_scope;
+            next_scope.parent = &root_scope_;
+            for (const auto& [k, pr] : ov) {
+                next_scope.params[k] = pr.first;
+                next_scope.wide_params[k] = pr.second ? *pr.second : ConstBits::from_i64(pr.first, 32, true);
+            }
+            cur_def = &next_it->second;
+            cur_scope = std::move(next_scope);
+        }
+        return std::nullopt;
+    }
+
     void elaborate_instantiation(const HierarchyInstantiationSyntax* hi, ScopeContext& parent,
                                  UhdmNode* parent_node, const text::SourceManager* sm, int32_t depth) {
         std::string mod_type(hi->type.value_text());
         const ModuleDef* target_def = nullptr;
+        bool is_iface = false;
         if (auto it = modules_.find(mod_type); it != modules_.end()) {
             target_def = &it->second;
         } else if (auto iit = interfaces_.find(mod_type); iit != interfaces_.end()) {
             target_def = &iit->second;
+            is_iface = true;
         } else {
-            if (known_non_modules_.find(mod_type) == known_non_modules_.end()) {
+            if (known_non_modules_.find(mod_type) == known_non_modules_.end() && !parent.has_checker(mod_type)) {
                 add_error("unknown module '" + mod_type + "'");
             }
             return;
@@ -6242,14 +6814,66 @@ private:
             }
         }
 
+        auto target_iface_ports = !is_iface
+            ? collect_target_iface_ports(*target_def)
+            : std::vector<std::pair<std::string, std::string>>{};
+
         for (const auto* inst_syn : hi->instances) {
             std::string inst_name = inst_syn->decl ? std::string(inst_syn->decl->name.value_text()) : mod_type;
+            if (is_iface && inst_syn->decl) {
+                if (auto arr_indices = eval_unpacked_dim_indices(inst_syn->decl->dimensions, parent)) {
+                    parent.iface_arrays[inst_name] = {mod_type, *arr_indices};
+                    for (int64_t idx : *arr_indices) {
+                        std::string elem_iname = inst_name + "[" + std::to_string(idx) + "]";
+                        std::string child_path = parent.hier_path + "." + elem_iname;
+                        UhdmNode* sub_mod = elaborate_module(
+                            *target_def, elem_iname, child_path, /*is_top=*/false, parent_node,
+                            named_overrides, ordered_overrides, depth + 1,
+                            named_type_overrides, ordered_type_overrides,
+                            named_str_overrides, ordered_str_overrides,
+                            named_bits_overrides, ordered_bits_overrides, nullptr, &parent);
+                        if (sub_mod) parent_node->add_list_ref("Modules", sub_mod);
+                    }
+                    continue;
+                }
+            }
+
+            std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_port_param_ov;
+            if (!target_iface_ports.empty()) {
+                std::unordered_map<std::string, std::string> by_port;
+                for (const auto& [pn, itype] : target_iface_ports) by_port[pn] = itype;
+                size_t ord_iface_idx = 0;
+                for (const auto* conn : inst_syn->connections) {
+                    if (conn->kind == SyntaxKind::NamedPortConnection) {
+                        const auto* npc = static_cast<const NamedPortConnectionSyntax*>(conn);
+                        std::string pn(npc->name.value_text());
+                        if (auto bit = by_port.find(pn); bit != by_port.end()) {
+                            if (const auto* inner = unwrap_prop_expr(npc->expr)) {
+                                if (auto p = resolve_actual_iface_params(inner, bit->second, parent_node, parent.hier_path, parent))
+                                    iface_port_param_ov[pn] = std::move(*p);
+                            }
+                        }
+                    } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
+                        const auto* opc = static_cast<const OrderedPortConnectionSyntax*>(conn);
+                        if (ord_iface_idx < target_iface_ports.size()) {
+                            const auto& [pn, itype] = target_iface_ports[ord_iface_idx];
+                            if (const auto* inner = unwrap_prop_expr(opc->expr)) {
+                                if (auto p = resolve_actual_iface_params(inner, itype, parent_node, parent.hier_path, parent))
+                                    iface_port_param_ov[pn] = std::move(*p);
+                            }
+                        }
+                        ++ord_iface_idx;
+                    }
+                }
+            }
+
             std::string child_path = parent.hier_path + "." + inst_name;
             UhdmNode* child = elaborate_module(*target_def, inst_name, child_path, /*is_top=*/false,
                                                parent_node, named_overrides, ordered_overrides, depth + 1,
                                                named_type_overrides, ordered_type_overrides,
                                                named_str_overrides, ordered_str_overrides,
-                                               named_bits_overrides, ordered_bits_overrides);
+                                               named_bits_overrides, ordered_bits_overrides,
+                                               iface_port_param_ov.empty() ? nullptr : &iface_port_param_ov, &parent);
             if (!child) continue;
             parent_node->add_list_ref("Modules", child);
 
@@ -6268,8 +6892,7 @@ private:
                     std::string pname(npc->name.value_text());
                     if (iface_it != iface_ports_.end()) {
                         if (auto iport = iface_it->second.find(pname); iport != iface_it->second.end()) {
-                            wire_interface_port_conn(iport->second.second, iport->second.first,
-                                                     npc->expr, pname, parent, sm);
+                            wire_interface_port_conn(iport->second, npc->expr, pname, parent, sm);
                             continue;
                         }
                     }
@@ -6293,8 +6916,7 @@ private:
                             if (lp.is_interface) {
                                 if (iface_it != iface_ports_.end()) {
                                     if (auto iport = iface_it->second.find(lp.iface_port_name); iport != iface_it->second.end()) {
-                                        wire_interface_port_conn(iport->second.second, iport->second.first,
-                                                                 opc->expr, lp.iface_port_name, parent, sm);
+                                        wire_interface_port_conn(iport->second, opc->expr, lp.iface_port_name, parent, sm);
                                     }
                                 }
                             } else if (lp.scalar_port) {
@@ -6316,14 +6938,14 @@ private:
                     if (iface_it != iface_ports_.end()) {
                         for (const auto& [pname, info] : iface_it->second) {
                             bool all_unconnected = true;
-                            for (const auto& [_, pid] : info.second) {
-                                if (pid->one(UhdmVpi::VpiHighConn) != nullptr) {
+                            for (const auto& mp : info.expanded) {
+                                if (mp.port->one(UhdmVpi::VpiHighConn) != nullptr) {
                                     all_unconnected = false;
                                     break;
                                 }
                             }
                             if (all_unconnected) {
-                                wire_interface_port_conn(info.second, info.first, nullptr, pname, parent, sm);
+                                wire_interface_port_conn(info, nullptr, pname, parent, sm);
                             }
                         }
                     }
@@ -7605,6 +8227,21 @@ private:
                                 ? UhdmVpi::VpiPosedgeOp : UhdmVpi::VpiNegedgeOp);
                     op->add_list_ref("Operands", lower_expr(se->expr, scope, op, sm));
                     return op;
+                }
+                if (se->edge.kind == TokenKind::EdgeKeyword) {
+                    UhdmNode* or_op = db_.create(UhdmObjectType::Operation);
+                    or_op->parent = parent;
+                    set_loc(or_op, se, sm);
+                    or_op->set_int("VpiOpType", UhdmVpi::VpiEventOrOp);
+                    for (int ot : {UhdmVpi::VpiPosedgeOp, UhdmVpi::VpiNegedgeOp}) {
+                        UhdmNode* sub_op = db_.create(UhdmObjectType::Operation);
+                        sub_op->parent = or_op;
+                        set_loc(sub_op, se, sm);
+                        sub_op->set_int("VpiOpType", ot);
+                        sub_op->add_list_ref("Operands", lower_expr(se->expr, scope, sub_op, sm));
+                        or_op->add_list_ref("Operands", sub_op);
+                    }
+                    return or_op;
                 }
                 return lower_expr(se->expr, scope, parent, sm);
             }
@@ -9014,7 +9651,7 @@ private:
     UhdmNode* lower_member_access(const MemberAccessExpressionSyntax* mae, ScopeContext& scope,
                                   UhdmNode* parent, const text::SourceManager* sm) {
         std::vector<std::string> parts;
-        if (collect_dotted_parts(mae, parts) && parts.size() >= 2) {
+        if (collect_dotted_parts_eval(mae, scope, parts) && parts.size() >= 2) {
             std::string dotted = join_dotted(parts);
             if (auto wb = scope.lookup_wide_param(dotted)) {
                 UhdmNode* c = (wb->width != 32 || !wb->is_signed)
@@ -9024,6 +9661,11 @@ private:
                 c->parent = parent;
                 set_loc(c, mae, sm);
                 return c;
+            }
+            if (UhdmNode* decl_id = scope.lookup_decl(dotted)) {
+                UhdmNode* ro = make_ref_obj(dotted, decl_id, parent);
+                set_loc(ro, mae, sm);
+                return ro;
             }
             return build_hier_path(parts, mae, scope, parent, sm);
         }
@@ -9136,13 +9778,16 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, const PropertyDeclarationSyntax*>> pkg_prop_decls_;
     std::unordered_map<std::string, std::unordered_map<std::string, const SequenceDeclarationSyntax*>> pkg_seq_decls_;
     std::unordered_map<std::string, std::unordered_map<std::string, const LetDeclarationSyntax*>> pkg_let_decls_;
+    std::unordered_map<std::string, std::unordered_set<std::string>> pkg_checkers_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, const PropertyDeclarationSyntax*>> mod_prop_decls_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, const SequenceDeclarationSyntax*>> mod_seq_decls_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, const LetDeclarationSyntax*>> mod_let_decls_;
     std::unordered_map<std::string, const LetDeclarationSyntax*> top_let_decls_;
     std::vector<std::unordered_map<std::string, const SyntaxNode*>> let_arg_frames_;
     size_t let_depth_ = 0;
-    std::unordered_map<UhdmNode*, std::unordered_map<std::string, std::pair<std::string, std::vector<std::pair<std::string, UhdmNode*>>>>> iface_ports_;
+    int eval_const_depth_ = 0;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, IfacePortInfo>> iface_ports_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params_by_hier_;
     std::unordered_map<UhdmNode*, std::vector<LogicalPort>> logical_ports_;
     std::vector<PendingNetInit> pending_net_inits_;
     std::vector<BindEntry> bind_entries_;

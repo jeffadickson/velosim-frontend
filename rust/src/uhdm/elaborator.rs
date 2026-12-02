@@ -75,6 +75,7 @@ struct ModuleDef<'a> {
 #[derive(Clone)]
 struct BindEntry<'a> {
     target_module: String,
+    raw_target: String,
     instantiation: &'a HierarchyInstantiationSyntax,
     sm: &'a SourceManager,
 }
@@ -1213,6 +1214,10 @@ struct ScopeContext {
     enum_consts: FxHashMap<String, i64>,
     struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     array_dims: HashMap<String, ArrayDimInfo>,
+    checkers: HashSet<String>,
+    iface_arrays: HashMap<String, (String, Vec<i64>)>,
+    iface_port_mp_members: HashMap<String, HashSet<String>>,
+    iface_inst_params: HashMap<String, HashMap<String, (i64, Option<ConstBits>)>>,
     default_clocking_event: Option<SyntaxNode>,
     default_disable_expr: Option<SyntaxNode>,
     parent: Option<Box<ScopeContext>>,
@@ -1338,6 +1343,48 @@ impl ScopeContext {
             .as_deref()
             .and_then(|p| p.lookup_array_dims(name))
     }
+
+    fn has_checker(&self, name: &str) -> bool {
+        self.checkers.contains(name)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.has_checker(name))
+    }
+
+    fn lookup_iface_array(&self, name: &str) -> Option<(String, Vec<i64>)> {
+        if let Some(a) = self.iface_arrays.get(name) {
+            return Some(a.clone());
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_iface_array(name))
+    }
+
+    fn lookup_iface_port_mp_members(&self, name: &str) -> Option<&HashSet<String>> {
+        if let Some(m) = self.iface_port_mp_members.get(name) {
+            return Some(m);
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_iface_port_mp_members(name))
+    }
+
+    fn lookup_iface_inst_params(&self, name: &str) -> Option<HashMap<String, (i64, Option<ConstBits>)>> {
+        if let Some(m) = self.iface_inst_params.get(name) {
+            return Some(m.clone());
+        }
+        self.parent
+            .as_deref()
+            .and_then(|p| p.lookup_iface_inst_params(name))
+    }
+}
+
+#[derive(Clone)]
+struct IfacePortInfo {
+    iface_name: String,
+    indices: Option<Vec<i64>>,
+    expanded: Vec<(Option<i64>, String, UhdmNodeId)>,
 }
 
 #[derive(Clone)]
@@ -1366,6 +1413,7 @@ struct ElaboratorImpl<'a> {
     pkg_prop_decls: HashMap<String, HashMap<String, std::rc::Rc<PropertyDeclarationSyntax>>>,
     pkg_seq_decls: HashMap<String, HashMap<String, std::rc::Rc<SequenceDeclarationSyntax>>>,
     pkg_let_decls: HashMap<String, HashMap<String, std::rc::Rc<LetDeclarationSyntax>>>,
+    pkg_checkers: HashMap<String, HashSet<String>>,
     mod_func_decls: HashMap<UhdmNodeId, HashMap<String, &'a FunctionDeclarationSyntax>>,
     mod_prop_decls: HashMap<UhdmNodeId, HashMap<String, std::rc::Rc<PropertyDeclarationSyntax>>>,
     mod_seq_decls: HashMap<UhdmNodeId, HashMap<String, std::rc::Rc<SequenceDeclarationSyntax>>>,
@@ -1373,7 +1421,8 @@ struct ElaboratorImpl<'a> {
     top_let_decls: HashMap<String, std::rc::Rc<LetDeclarationSyntax>>,
     let_arg_frames: Vec<HashMap<String, SyntaxNode>>,
     let_depth: usize,
-    iface_ports: HashMap<UhdmNodeId, HashMap<String, (String, Vec<(String, UhdmNodeId)>)>>,
+    iface_ports: HashMap<UhdmNodeId, HashMap<String, IfacePortInfo>>,
+    iface_inst_params_by_hier: HashMap<String, HashMap<String, (i64, Option<ConstBits>)>>,
     logical_ports: HashMap<UhdmNodeId, Vec<LogicalPort>>,
     packed_dims_by_ts: HashMap<UhdmNodeId, Vec<(i64, i64)>>,
     port_defaults: HashMap<UhdmNodeId, (&'a SyntaxNode, &'a SourceManager)>,
@@ -1419,6 +1468,7 @@ impl<'a> ElaboratorImpl<'a> {
             pkg_prop_decls: HashMap::new(),
             pkg_seq_decls: HashMap::new(),
             pkg_let_decls: HashMap::new(),
+            pkg_checkers: HashMap::new(),
             mod_func_decls: HashMap::new(),
             mod_prop_decls: HashMap::new(),
             mod_seq_decls: HashMap::new(),
@@ -1427,6 +1477,7 @@ impl<'a> ElaboratorImpl<'a> {
             let_arg_frames: Vec::new(),
             let_depth: 0,
             iface_ports: HashMap::new(),
+            iface_inst_params_by_hier: HashMap::new(),
             logical_ports: HashMap::new(),
             packed_dims_by_ts: HashMap::new(),
             port_defaults: HashMap::new(),
@@ -2354,7 +2405,7 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::MemberAccessExpression(ma) => {
                 let mut parts = Vec::new();
-                if Self::collect_dotted_parts(expr, &mut parts) && parts.len() >= 2 {
+                if self.collect_dotted_parts_eval(expr, scope, &mut parts) && parts.len() >= 2 {
                     let dotted = parts.join(".");
                     if let Some(wb) = scope.lookup_wide_param(&dotted) {
                         return Some(wb);
@@ -5568,6 +5619,7 @@ impl<'a> ElaboratorImpl<'a> {
                 let mut pseqs: HashMap<String, std::rc::Rc<SequenceDeclarationSyntax>> =
                     HashMap::new();
                 let mut plets: HashMap<String, std::rc::Rc<LetDeclarationSyntax>> = HashMap::new();
+                let mut pcheckers: HashSet<String> = HashSet::new();
                 let pnode = self.db.create(UhdmObjectType::Package);
                 self.db.node_mut(pnode).parent = Some(self.design_id);
                 self.db.node_mut(pnode).set_string("VpiName", pkg_name);
@@ -5705,6 +5757,12 @@ impl<'a> ElaboratorImpl<'a> {
                                 plets.insert(lname, std::rc::Rc::new(ld.as_ref().clone()));
                             }
                         }
+                        SyntaxNode::CheckerDeclaration(chk) => {
+                            let cname = chk.name.value_text().to_string();
+                            if !cname.is_empty() {
+                                pcheckers.insert(cname);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -5723,6 +5781,7 @@ impl<'a> ElaboratorImpl<'a> {
                 self.pkg_prop_decls.insert(pkg_name.to_string(), pprops);
                 self.pkg_seq_decls.insert(pkg_name.to_string(), pseqs);
                 self.pkg_let_decls.insert(pkg_name.to_string(), plets);
+                self.pkg_checkers.insert(pkg_name.to_string(), pcheckers);
                 for (k, v) in pscope.struct_members {
                     self.pkg_struct_members.insert(k, v);
                 }
@@ -5767,6 +5826,13 @@ impl<'a> ElaboratorImpl<'a> {
             for (k, &v) in m {
                 if all || k == item_name {
                     scope.enum_consts.insert(k.clone(), v);
+                }
+            }
+        }
+        if let Some(cs) = self.pkg_checkers.get(pkg_name) {
+            for c in cs {
+                if all || c == item_name {
+                    scope.checkers.insert(c.clone());
                 }
             }
         }
@@ -5966,15 +6032,17 @@ impl<'a> ElaboratorImpl<'a> {
         self.top_enum_consts = top_scope.enum_consts.clone();
         self.top_wide_params = top_scope.wide_params.clone();
 
-        // Collect portless bind-wrapper modules (*_bind_fpv, *_bind, or containing `bind`)
+        // Collect bind directives from all modules, and record portless bind-wrapper modules
         let mut bind_wrappers: Vec<String> = Vec::new();
-        if self.opts.auto_elaborate_bind_wrappers {
+        {
             let order = self.module_order.clone();
             for name in order {
                 if let Some(&mdef) = self.modules.get(&name) {
-                    if Self::is_portless_bind_wrapper(&name, mdef.decl) {
+                    self.collect_binds_in_members(&mdef.decl.members, mdef.sm);
+                    if self.opts.auto_elaborate_bind_wrappers
+                        && Self::is_portless_bind_wrapper(&name, mdef.decl)
+                    {
                         bind_wrappers.push(name);
-                        self.collect_binds_in_members(&mdef.decl.members, mdef.sm);
                     }
                 }
             }
@@ -5992,24 +6060,40 @@ impl<'a> ElaboratorImpl<'a> {
                 Vec::new()
             }
         } else {
-            let mut uninst: Vec<String> = self
+            let uninst: Vec<String> = self
                 .module_order
                 .iter()
                 .filter(|m| !self.instantiated_defs.contains(*m) && !bind_wrappers.contains(*m))
                 .cloned()
                 .collect();
-            if uninst.is_empty() {
-                if let Some(first) = self.module_order.first() {
-                    uninst.push(first.clone());
+            let filtered: Vec<String> = uninst
+                .iter()
+                .filter(|m| {
+                    self.modules
+                        .get(*m)
+                        .is_none_or(|md| !Self::has_required_param(md.decl))
+                })
+                .cloned()
+                .collect();
+            let mut chosen = if !filtered.is_empty() {
+                filtered
+            } else {
+                uninst
+            };
+            if chosen.is_empty() {
+                if let Some(last) = self.module_order.last() {
+                    chosen.push(last.clone());
                 }
             }
-            uninst
+            chosen
         };
 
         let top_overrides = self.opts.param_overrides.clone();
         let empty_str_ov: HashMap<String, String> = HashMap::new();
         let empty_bits_ov: HashMap<String, ConstBits> = HashMap::new();
         let empty_type_ov: HashMap<String, UhdmNodeId> = HashMap::new();
+        let empty_iface_ov: HashMap<String, HashMap<String, (i64, Option<ConstBits>)>> =
+            HashMap::new();
         for top_name in &tops {
             if let Some(&mdef) = self.modules.get(top_name) {
                 let mut root_scope = top_scope.clone();
@@ -6025,6 +6109,7 @@ impl<'a> ElaboratorImpl<'a> {
                     &[],
                     &empty_type_ov,
                     &[],
+                    &empty_iface_ov,
                     true,
                     self.design_id,
                     &mut root_scope,
@@ -6058,6 +6143,7 @@ impl<'a> ElaboratorImpl<'a> {
                     &[],
                     &empty_type_ov,
                     &[],
+                    &empty_iface_ov,
                     false,
                     self.design_id,
                     &mut root_scope,
@@ -6097,6 +6183,22 @@ impl<'a> ElaboratorImpl<'a> {
         false
     }
 
+    fn has_hierarchy_inst(members: &SyntaxList<SyntaxNode>) -> bool {
+        for m in members.iter() {
+            match m {
+                SyntaxNode::HierarchyInstantiation(_) => return true,
+                SyntaxNode::GenerateRegion(gr) if Self::has_hierarchy_inst(&gr.members) => {
+                    return true
+                }
+                SyntaxNode::GenerateBlock(gb) if Self::has_hierarchy_inst(&gb.members) => {
+                    return true
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn is_portless_bind_wrapper(name: &str, md: &ModuleDeclarationSyntax) -> bool {
         if !Self::is_portless_module(md) {
             return false;
@@ -6104,21 +6206,56 @@ impl<'a> ElaboratorImpl<'a> {
         if name.ends_with("_bind_fpv") || name.ends_with("_bind") {
             return true;
         }
-        Self::has_bind_directive(&md.members)
+        Self::has_bind_directive(&md.members) && !Self::has_hierarchy_inst(&md.members)
+    }
+
+    fn has_required_param(md: &ModuleDeclarationSyntax) -> bool {
+        let Some(plist) = &md.header.parameters else {
+            return false;
+        };
+        for pnode in plist.declarations.nodes() {
+            match pnode {
+                SyntaxNode::ParameterDeclaration(pd) => {
+                    if pd.keyword.kind == TokenKind::LocalParamKeyword {
+                        continue;
+                    }
+                    for decl in pd.declarators.nodes() {
+                        if decl.initializer.is_none() {
+                            return true;
+                        }
+                    }
+                }
+                SyntaxNode::TypeParameterDeclaration(tpd) => {
+                    if tpd.keyword.kind == TokenKind::LocalParamKeyword {
+                        continue;
+                    }
+                    for decl in tpd.declarators.nodes() {
+                        if decl.assignment.is_none() {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn collect_bind_directive(&mut self, bd: &'a BindDirectiveSyntax, sm: &'a SourceManager) {
         if let SyntaxNode::HierarchyInstantiation(hi) = bd.instantiation.as_ref() {
-            let mut tgt = match bd.target.as_ref() {
+            let raw = match bd.target.as_ref() {
                 SyntaxNode::IdentifierName(id) => id.identifier.value_text().to_string(),
                 other => other.to_source_string().trim().to_string(),
             };
-            if let Some((_, tail)) = tgt.rsplit_once('.') {
-                tgt = tail.to_string();
-            }
+            let tgt = if let Some((_, tail)) = raw.rsplit_once('.') {
+                tail.to_string()
+            } else {
+                raw.clone()
+            };
             if !tgt.is_empty() {
                 self.bind_entries.push(BindEntry {
                     target_module: tgt,
+                    raw_target: raw,
                     instantiation: hi,
                     sm,
                 });
@@ -6395,17 +6532,64 @@ impl<'a> ElaboratorImpl<'a> {
         dirs
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn elaborate_interface_ansi_port(
+    fn extract_iface_from_data_type(&self, dt: &SyntaxNode) -> Option<String> {
+        if let SyntaxNode::NamedType(nt) = dt {
+            if let SyntaxNode::IdentifierName(id) = nt.name.as_ref() {
+                let nm = id.identifier.value_text();
+                if self.interfaces.contains_key(nm) {
+                    return Some(nm.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn eval_unpacked_dim_indices(
+        &mut self,
+        dims: &SyntaxList<VariableDimensionSyntax>,
+        scope: &ScopeContext,
+    ) -> Option<Vec<i64>> {
+        let first = dims.iter().next()?;
+        let spec = first.specifier.as_ref()?;
+        let inner = match spec.as_ref() {
+            SyntaxNode::RangeDimensionSpecifier(rds) => rds.selector.as_ref(),
+            other => other,
+        };
+        let mut indices = Vec::new();
+        match inner {
+            SyntaxNode::RangeSelect(rs) => {
+                let lv = self.eval_const(&rs.left, scope)?;
+                let rv = self.eval_const(&rs.right, scope)?;
+                let count = (lv - rv).abs() + 1;
+                if count <= 0 || count > 4096 {
+                    return None;
+                }
+                let step = if lv <= rv { 1 } else { -1 };
+                let mut cur = lv;
+                for _ in 0..count {
+                    indices.push(cur);
+                    cur += step;
+                }
+            }
+            SyntaxNode::BitSelect(bs) => {
+                let sz = self.eval_const(&bs.expr, scope)?;
+                if sz <= 0 || sz > 4096 {
+                    return None;
+                }
+                for k in 0..sz {
+                    indices.push(k);
+                }
+            }
+            _ => return None,
+        }
+        Some(indices)
+    }
+
+    fn eval_iface_scope_params(
         &mut self,
         iface_def: ModuleDef<'a>,
-        modport_name: Option<&str>,
-        pname: &str,
-        loc_tok: &Token,
-        scope: &mut ScopeContext,
-        mod_id: UhdmNodeId,
-        sm: &SourceManager,
-    ) -> Vec<(String, UhdmNodeId)> {
+        port_param_ov: Option<&HashMap<String, (i64, Option<ConstBits>)>>,
+    ) -> ScopeContext {
         let mut iface_scope = ScopeContext {
             typedefs: self.top_typedefs.clone(),
             enum_consts: self.top_enum_consts.clone(),
@@ -6416,12 +6600,31 @@ impl<'a> ElaboratorImpl<'a> {
         if let Some(plist) = &iface_def.decl.header.parameters {
             for pnode in plist.declarations.nodes() {
                 if let SyntaxNode::ParameterDeclaration(pd) = pnode {
+                    let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
                     for decl in pd.declarators.nodes() {
+                        let k = decl.name.value_text().to_string();
+                        if !is_local {
+                            if let Some((v, wb_opt)) = port_param_ov.and_then(|m| m.get(&k)).copied()
+                            {
+                                iface_scope.params.insert(k.clone(), v);
+                                iface_scope.wide_params.insert(
+                                    k,
+                                    wb_opt.unwrap_or_else(|| ConstBits::from_i64(v, 32, true)),
+                                );
+                                continue;
+                            }
+                        }
                         if let Some(init) = &decl.initializer {
-                            if let Some(v) = self.eval_const(&init.expr, &iface_scope) {
+                            if let Some(wb) =
+                                self.eval_const_bits(&init.expr, &iface_scope, None, 0)
+                            {
+                                iface_scope.params.insert(k.clone(), wb.to_i64());
+                                iface_scope.wide_params.insert(k, wb);
+                            } else if let Some(v) = self.eval_const(&init.expr, &iface_scope) {
+                                iface_scope.params.insert(k.clone(), v);
                                 iface_scope
-                                    .params
-                                    .insert(decl.name.value_text().to_string(), v);
+                                    .wide_params
+                                    .insert(k, ConstBits::from_i64(v, 32, true));
                             }
                         }
                     }
@@ -6431,117 +6634,186 @@ impl<'a> ElaboratorImpl<'a> {
         for mem in iface_def.decl.members.iter() {
             if let SyntaxNode::ParameterDeclarationStatement(pds) = mem {
                 if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
+                    let is_local = pd.keyword.kind == TokenKind::LocalParamKeyword;
                     for decl in pd.declarators.nodes() {
+                        let k = decl.name.value_text().to_string();
+                        if !is_local {
+                            if let Some((v, wb_opt)) = port_param_ov.and_then(|m| m.get(&k)).copied()
+                            {
+                                iface_scope.params.insert(k.clone(), v);
+                                iface_scope.wide_params.insert(
+                                    k,
+                                    wb_opt.unwrap_or_else(|| ConstBits::from_i64(v, 32, true)),
+                                );
+                                continue;
+                            }
+                        }
                         if let Some(init) = &decl.initializer {
-                            if let Some(v) = self.eval_const(&init.expr, &iface_scope) {
+                            if let Some(wb) =
+                                self.eval_const_bits(&init.expr, &iface_scope, None, 0)
+                            {
+                                iface_scope.params.insert(k.clone(), wb.to_i64());
+                                iface_scope.wide_params.insert(k, wb);
+                            } else if let Some(v) = self.eval_const(&init.expr, &iface_scope) {
+                                iface_scope.params.insert(k.clone(), v);
                                 iface_scope
-                                    .params
-                                    .insert(decl.name.value_text().to_string(), v);
+                                    .wide_params
+                                    .insert(k, ConstBits::from_i64(v, 32, true));
                             }
                         }
                     }
                 }
             }
         }
+        iface_scope
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn elaborate_interface_ansi_port(
+        &mut self,
+        iface_name: &str,
+        iface_def: ModuleDef<'a>,
+        modport_name: Option<&str>,
+        pname: &str,
+        port_dims: &SyntaxList<VariableDimensionSyntax>,
+        loc_tok: &Token,
+        scope: &mut ScopeContext,
+        mod_id: UhdmNodeId,
+        sm: &SourceManager,
+        port_param_ov: Option<&HashMap<String, (i64, Option<ConstBits>)>>,
+    ) -> IfacePortInfo {
+        let mut iface_scope = self.eval_iface_scope_params(iface_def, port_param_ov);
+        for (k, &v) in &iface_scope.params {
+            scope.params.insert(format!("{pname}.{k}"), v);
+        }
+        for (k, &wb) in &iface_scope.wide_params {
+            scope.wide_params.insert(format!("{pname}.{k}"), wb);
+        }
         let mp_dirs = Self::extract_modport_dirs(iface_def, modport_name);
         let filter_by_mp = modport_name.is_some() && !mp_dirs.is_empty();
+        if filter_by_mp {
+            scope
+                .iface_port_mp_members
+                .insert(pname.to_string(), mp_dirs.keys().cloned().collect());
+        }
+        let indices = self.eval_unpacked_dim_indices(port_dims, scope);
+        if let Some(ref idxs) = indices {
+            scope
+                .iface_arrays
+                .insert(pname.to_string(), (iface_name.to_string(), idxs.clone()));
+        }
+
         let mut expanded = Vec::new();
-        for mem in iface_def.decl.members.iter() {
-            match mem {
-                SyntaxNode::DataDeclaration(dd) => {
-                    let ts = self.lower_typespec(
-                        Some(&dd.type_),
-                        &mut iface_scope,
-                        Some(mod_id),
-                        iface_def.sm,
-                        "",
-                    );
-                    for decl in dd.declarators.nodes() {
-                        let mname = decl.name.value_text().to_string();
-                        if filter_by_mp && !mp_dirs.contains_key(&mname) {
-                            continue;
-                        }
-                        let dir_tok = mp_dirs
-                            .get(&mname)
-                            .copied()
-                            .unwrap_or(TokenKind::InOutKeyword);
-                        let flat_name = format!("{pname}.{mname}");
-                        let sig = self.create_signal(
-                            &flat_name,
-                            ts,
-                            &decl.dimensions,
-                            false,
-                            scope,
-                            mod_id,
-                            Some(loc_tok),
-                            sm,
+        let prefixes: Vec<(Option<i64>, String)> = match &indices {
+            Some(idxs) => idxs
+                .iter()
+                .map(|&idx| (Some(idx), format!("{pname}[{idx}]")))
+                .collect(),
+            None => vec![(None, pname.to_string())],
+        };
+
+        for (opt_idx, pfx) in prefixes {
+            for mem in iface_def.decl.members.iter() {
+                match mem {
+                    SyntaxNode::DataDeclaration(dd) => {
+                        let ts = self.lower_typespec(
+                            Some(&dd.type_),
+                            &mut iface_scope,
+                            Some(mod_id),
+                            iface_def.sm,
+                            "",
                         );
-                        let port = self.db.create(UhdmObjectType::Port);
-                        self.db.node_mut(port).parent = Some(mod_id);
-                        self.set_loc_token(port, loc_tok, sm);
-                        let lc = self.db.create(UhdmObjectType::RefObj);
-                        self.db.node_mut(lc).parent = Some(port);
-                        self.db.node_mut(lc).set_string("VpiName", &flat_name);
-                        self.db.node_mut(lc).set_ref("Actual_group", sig);
-                        {
-                            let pn = self.db.node_mut(port);
-                            pn.set_string("VpiName", &flat_name);
-                            pn.set_int("VpiDirection", Self::vpi_direction(dir_tok) as i64);
-                            pn.set_ref("Low_conn", lc);
+                        for decl in dd.declarators.nodes() {
+                            let mname = decl.name.value_text().to_string();
+                            if filter_by_mp && !mp_dirs.contains_key(&mname) {
+                                continue;
+                            }
+                            let dir_tok = mp_dirs
+                                .get(&mname)
+                                .copied()
+                                .unwrap_or(TokenKind::InOutKeyword);
+                            let flat_name = format!("{pfx}.{mname}");
+                            let sig = self.create_signal(
+                                &flat_name,
+                                ts,
+                                &decl.dimensions,
+                                false,
+                                scope,
+                                mod_id,
+                                Some(loc_tok),
+                                sm,
+                            );
+                            let port = self.db.create(UhdmObjectType::Port);
+                            self.db.node_mut(port).parent = Some(mod_id);
+                            self.set_loc_token(port, loc_tok, sm);
+                            let lc = self.db.create(UhdmObjectType::RefObj);
+                            self.db.node_mut(lc).parent = Some(port);
+                            self.db.node_mut(lc).set_string("VpiName", &flat_name);
+                            self.db.node_mut(lc).set_ref("Actual_group", sig);
+                            {
+                                let pn = self.db.node_mut(port);
+                                pn.set_string("VpiName", &flat_name);
+                                pn.set_int("VpiDirection", Self::vpi_direction(dir_tok) as i64);
+                                pn.set_ref("Low_conn", lc);
+                            }
+                            self.db.node_mut(mod_id).add_list_ref("Ports", port);
+                            expanded.push((opt_idx, mname, port));
                         }
-                        self.db.node_mut(mod_id).add_list_ref("Ports", port);
-                        expanded.push((mname, port));
                     }
-                }
-                SyntaxNode::NetDeclaration(nd) => {
-                    let ts = self.lower_typespec(
-                        Some(&nd.type_),
-                        &mut iface_scope,
-                        Some(mod_id),
-                        iface_def.sm,
-                        "",
-                    );
-                    for decl in nd.declarators.nodes() {
-                        let mname = decl.name.value_text().to_string();
-                        if filter_by_mp && !mp_dirs.contains_key(&mname) {
-                            continue;
-                        }
-                        let dir_tok = mp_dirs
-                            .get(&mname)
-                            .copied()
-                            .unwrap_or(TokenKind::InOutKeyword);
-                        let flat_name = format!("{pname}.{mname}");
-                        let sig = self.create_signal(
-                            &flat_name,
-                            ts,
-                            &decl.dimensions,
-                            true,
-                            scope,
-                            mod_id,
-                            Some(loc_tok),
-                            sm,
+                    SyntaxNode::NetDeclaration(nd) => {
+                        let ts = self.lower_typespec(
+                            Some(&nd.type_),
+                            &mut iface_scope,
+                            Some(mod_id),
+                            iface_def.sm,
+                            "",
                         );
-                        let port = self.db.create(UhdmObjectType::Port);
-                        self.db.node_mut(port).parent = Some(mod_id);
-                        self.set_loc_token(port, loc_tok, sm);
-                        let lc = self.db.create(UhdmObjectType::RefObj);
-                        self.db.node_mut(lc).parent = Some(port);
-                        self.db.node_mut(lc).set_string("VpiName", &flat_name);
-                        self.db.node_mut(lc).set_ref("Actual_group", sig);
-                        {
-                            let pn = self.db.node_mut(port);
-                            pn.set_string("VpiName", &flat_name);
-                            pn.set_int("VpiDirection", Self::vpi_direction(dir_tok) as i64);
-                            pn.set_ref("Low_conn", lc);
+                        for decl in nd.declarators.nodes() {
+                            let mname = decl.name.value_text().to_string();
+                            if filter_by_mp && !mp_dirs.contains_key(&mname) {
+                                continue;
+                            }
+                            let dir_tok = mp_dirs
+                                .get(&mname)
+                                .copied()
+                                .unwrap_or(TokenKind::InOutKeyword);
+                            let flat_name = format!("{pfx}.{mname}");
+                            let sig = self.create_signal(
+                                &flat_name,
+                                ts,
+                                &decl.dimensions,
+                                true,
+                                scope,
+                                mod_id,
+                                Some(loc_tok),
+                                sm,
+                            );
+                            let port = self.db.create(UhdmObjectType::Port);
+                            self.db.node_mut(port).parent = Some(mod_id);
+                            self.set_loc_token(port, loc_tok, sm);
+                            let lc = self.db.create(UhdmObjectType::RefObj);
+                            self.db.node_mut(lc).parent = Some(port);
+                            self.db.node_mut(lc).set_string("VpiName", &flat_name);
+                            self.db.node_mut(lc).set_ref("Actual_group", sig);
+                            {
+                                let pn = self.db.node_mut(port);
+                                pn.set_string("VpiName", &flat_name);
+                                pn.set_int("VpiDirection", Self::vpi_direction(dir_tok) as i64);
+                                pn.set_ref("Low_conn", lc);
+                            }
+                            self.db.node_mut(mod_id).add_list_ref("Ports", port);
+                            expanded.push((opt_idx, mname, port));
                         }
-                        self.db.node_mut(mod_id).add_list_ref("Ports", port);
-                        expanded.push((mname, port));
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-        expanded
+        IfacePortInfo {
+            iface_name: iface_name.to_string(),
+            indices,
+            expanded,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6558,6 +6830,7 @@ impl<'a> ElaboratorImpl<'a> {
         pos_bits_overrides: &[Option<ConstBits>],
         named_type_overrides: &HashMap<String, UhdmNodeId>,
         pos_type_overrides: &[Option<UhdmNodeId>],
+        iface_param_overrides: &HashMap<String, HashMap<String, (i64, Option<ConstBits>)>>,
         is_top: bool,
         parent: UhdmNodeId,
         outer_scope: &mut ScopeContext,
@@ -6884,21 +7157,56 @@ impl<'a> ElaboratorImpl<'a> {
                                     .map(|dm| dm.member.value_text().to_string());
                                 let pname = iap.declarator.name.value_text().to_string();
                                 if let Some(&iface_def) = self.interfaces.get(&iface_name) {
-                                    let expanded = self.elaborate_interface_ansi_port(
+                                    let ov = iface_param_overrides.get(&pname);
+                                    let info = self.elaborate_interface_ansi_port(
+                                        &iface_name,
                                         iface_def,
                                         modport_name.as_deref(),
                                         &pname,
+                                        &iap.declarator.dimensions,
                                         &iap.declarator.name,
                                         &mut scope,
                                         mod_id,
                                         sm,
+                                        ov,
                                     );
                                     self.iface_ports
                                         .entry(mod_id)
                                         .or_default()
-                                        .insert(pname.clone(), (iface_name, expanded));
+                                        .insert(pname.clone(), info);
                                     mod_logical_ports.push(LogicalPort::Interface(pname));
                                     continue;
+                                }
+                            } else if let SyntaxNode::VariablePortHeader(vph) = iap.header.as_ref() {
+                                if vph.direction.kind == TokenKind::Unknown
+                                    && vph.var_keyword.kind == TokenKind::Unknown
+                                {
+                                    if let Some(iface_name) =
+                                        self.extract_iface_from_data_type(&vph.data_type)
+                                    {
+                                        if let Some(&iface_def) = self.interfaces.get(&iface_name) {
+                                            let pname = iap.declarator.name.value_text().to_string();
+                                            let ov = iface_param_overrides.get(&pname);
+                                            let info = self.elaborate_interface_ansi_port(
+                                                &iface_name,
+                                                iface_def,
+                                                None,
+                                                &pname,
+                                                &iap.declarator.dimensions,
+                                                &iap.declarator.name,
+                                                &mut scope,
+                                                mod_id,
+                                                sm,
+                                                ov,
+                                            );
+                                            self.iface_ports
+                                                .entry(mod_id)
+                                                .or_default()
+                                                .insert(pname.clone(), info);
+                                            mod_logical_ports.push(LogicalPort::Interface(pname));
+                                            continue;
+                                        }
+                                    }
                                 }
                             }
                             let (dir_tok, is_net, dt) = match iap.header.as_ref() {
@@ -6991,6 +7299,9 @@ impl<'a> ElaboratorImpl<'a> {
         }
 
         // 4. Declarations in source order (body parameters/localparams, port declarations, data declarations, net declarations)
+        let mut non_ansi_iface_ports: HashSet<String> = HashSet::new();
+        let non_ansi_name_set: HashSet<&str> =
+            non_ansi_port_names.iter().map(String::as_str).collect();
         let mut non_ansi_ports: HashMap<
             String,
             (
@@ -7147,6 +7458,37 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                 }
                 SyntaxNode::PortDeclaration(pd) => {
+                    if let SyntaxNode::InterfacePortHeader(iph) = pd.header.as_ref() {
+                        let iface_name = iph.name_or_keyword.value_text().to_string();
+                        let modport_name = iph
+                            .modport
+                            .as_ref()
+                            .map(|dm| dm.member.value_text().to_string());
+                        if let Some(&iface_def) = self.interfaces.get(&iface_name) {
+                            for decl in pd.declarators.nodes() {
+                                let pname = decl.name.value_text().to_string();
+                                let ov = iface_param_overrides.get(&pname);
+                                let info = self.elaborate_interface_ansi_port(
+                                    &iface_name,
+                                    iface_def,
+                                    modport_name.as_deref(),
+                                    &pname,
+                                    &decl.dimensions,
+                                    &decl.name,
+                                    &mut scope,
+                                    mod_id,
+                                    sm,
+                                    ov,
+                                );
+                                self.iface_ports
+                                    .entry(mod_id)
+                                    .or_default()
+                                    .insert(pname.clone(), info);
+                                non_ansi_iface_ports.insert(pname);
+                            }
+                            continue;
+                        }
+                    }
                     let (dir_tok, is_net, dt) = match pd.header.as_ref() {
                         SyntaxNode::VariablePortHeader(vph) => {
                             (vph.direction.kind, false, Some(vph.data_type.as_ref()))
@@ -7174,6 +7516,42 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                 }
                 SyntaxNode::DataDeclaration(dd) => {
+                    if !non_ansi_name_set.is_empty() {
+                        if let Some(iface_name) = self.extract_iface_from_data_type(&dd.type_) {
+                            if let Some(&iface_def) = self.interfaces.get(&iface_name) {
+                                let any_iface_port = dd
+                                    .declarators
+                                    .nodes()
+                                    .any(|d| non_ansi_name_set.contains(d.name.value_text()));
+                                if any_iface_port {
+                                    for decl in dd.declarators.nodes() {
+                                        let pname = decl.name.value_text().to_string();
+                                        if non_ansi_name_set.contains(pname.as_str()) {
+                                            let ov = iface_param_overrides.get(&pname);
+                                            let info = self.elaborate_interface_ansi_port(
+                                                &iface_name,
+                                                iface_def,
+                                                None,
+                                                &pname,
+                                                &decl.dimensions,
+                                                &decl.name,
+                                                &mut scope,
+                                                mod_id,
+                                                sm,
+                                                ov,
+                                            );
+                                            self.iface_ports
+                                                .entry(mod_id)
+                                                .or_default()
+                                                .insert(pname.clone(), info);
+                                            non_ansi_iface_ports.insert(pname);
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     self.elaborate_data_decl(dd, &mut scope, mod_id, sm);
                 }
                 SyntaxNode::NetDeclaration(nd) => {
@@ -7183,23 +7561,32 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
-        for pname in &non_ansi_port_names {
-            if let Some((dir_tok, sig, tok, pattrs)) = non_ansi_ports.get(pname) {
-                let port = self.db.create(UhdmObjectType::Port);
-                self.db.node_mut(port).parent = Some(mod_id);
-                self.set_loc_token(port, tok, sm);
-                let lc = self.db.create(UhdmObjectType::RefObj);
-                self.db.node_mut(lc).parent = Some(port);
-                self.db.node_mut(lc).set_string("VpiName", pname);
-                self.db.node_mut(lc).set_ref("Actual_group", *sig);
-                {
-                    let pn = self.db.node_mut(port);
-                    pn.set_string("VpiName", pname);
-                    pn.set_int("VpiDirection", Self::vpi_direction(*dir_tok) as i64);
-                    pn.set_ref("Low_conn", lc);
+        if !non_ansi_port_names.is_empty() {
+            let mut non_ansi_logical_ports = Vec::new();
+            for pname in &non_ansi_port_names {
+                if non_ansi_iface_ports.contains(pname) {
+                    non_ansi_logical_ports.push(LogicalPort::Interface(pname.clone()));
+                } else if let Some((dir_tok, sig, tok, pattrs)) = non_ansi_ports.get(pname) {
+                    let port = self.db.create(UhdmObjectType::Port);
+                    self.db.node_mut(port).parent = Some(mod_id);
+                    self.set_loc_token(port, tok, sm);
+                    let lc = self.db.create(UhdmObjectType::RefObj);
+                    self.db.node_mut(lc).parent = Some(port);
+                    self.db.node_mut(lc).set_string("VpiName", pname);
+                    self.db.node_mut(lc).set_ref("Actual_group", *sig);
+                    {
+                        let pn = self.db.node_mut(port);
+                        pn.set_string("VpiName", pname);
+                        pn.set_int("VpiDirection", Self::vpi_direction(*dir_tok) as i64);
+                        pn.set_ref("Low_conn", lc);
+                    }
+                    self.attach_attributes(port, pattrs, &scope, sm);
+                    self.db.node_mut(mod_id).add_list_ref("Ports", port);
+                    non_ansi_logical_ports.push(LogicalPort::Scalar(port));
                 }
-                self.attach_attributes(port, pattrs, &scope, sm);
-                self.db.node_mut(mod_id).add_list_ref("Ports", port);
+            }
+            if !non_ansi_logical_ports.is_empty() {
+                self.logical_ports.insert(mod_id, non_ansi_logical_ports);
             }
         }
 
@@ -7224,14 +7611,15 @@ impl<'a> ElaboratorImpl<'a> {
         self.elaborate_members(&md.members, &mut scope, mod_id, hier_path, sm, depth);
         self.flush_pending_net_inits(mod_id, &mut scope, sm);
 
-        // 7. Apply IEEE 1800 bind directives targeting this module definition
+        // 7. Apply IEEE 1800 bind directives targeting this module definition or instance path
         let matching_binds: Vec<BindEntry<'a>> = self
             .bind_entries
             .iter()
-            .filter(|be| be.target_module == def_name)
+            .filter(|be| be.target_module == def_name || be.raw_target == hier_path)
             .cloned()
             .collect();
         for be in matching_binds {
+            self.predeclare_implicit_port_nets_hi(be.instantiation, &mut scope, mod_id, be.sm);
             self.elaborate_hierarchy_inst(
                 be.instantiation,
                 &mut scope,
@@ -7242,6 +7630,19 @@ impl<'a> ElaboratorImpl<'a> {
             );
         }
         self.attach_attributes(mod_id, &md.attributes, &scope, sm);
+
+        if md.kind == SyntaxKind::InterfaceDeclaration {
+            let mut iparams: HashMap<String, (i64, Option<ConstBits>)> = HashMap::new();
+            for (k, &v) in &scope.params {
+                let wb = scope.wide_params.get(k).copied();
+                iparams.insert(k.clone(), (v, wb));
+            }
+            outer_scope
+                .iface_inst_params
+                .insert(inst_name.to_string(), iparams.clone());
+            self.iface_inst_params_by_hier
+                .insert(hier_path.to_string(), iparams);
+        }
 
         self.current_module_id = prev_mod;
         mod_id
@@ -7404,6 +7805,55 @@ impl<'a> ElaboratorImpl<'a> {
             || self.interfaces.contains_key(name)
     }
 
+    fn ensure_implicit_net_expr(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) {
+        if let SyntaxNode::IdentifierName(id) = expr {
+            let nm = id.identifier.value_text();
+            if !nm.is_empty() && !self.is_known_in_scope(nm, scope) {
+                let ts = self.db.create(UhdmObjectType::LogicTypespec);
+                self.db.node_mut(ts).parent = Some(parent);
+                let net = self.db.create(UhdmObjectType::LogicNet);
+                self.db.node_mut(net).parent = Some(parent);
+                self.set_loc_token(net, &id.identifier, sm);
+                self.db.node_mut(net).set_string("VpiName", nm);
+                self.db.node_mut(net).set_int("VpiNetType", VPI_WIRE as i64);
+                self.db.node_mut(net).set_ref("Typespec", ts);
+                self.db.node_mut(net).set_int("VpiSize", 1);
+                self.db.node_mut(parent).add_list_ref("Nets", net);
+                scope.decls.insert(nm.to_string(), net);
+                scope.var_typespecs.insert(nm.to_string(), ts);
+            }
+        }
+    }
+
+    fn predeclare_implicit_port_nets_hi(
+        &mut self,
+        hi: &HierarchyInstantiationSyntax,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) {
+        for inst in hi.instances.nodes() {
+            for conn in inst.connections.nodes() {
+                let port_expr = match conn {
+                    SyntaxNode::NamedPortConnection(nc) => {
+                        nc.expr.as_deref().and_then(Self::unwrap_prop_expr)
+                    }
+                    SyntaxNode::OrderedPortConnection(oc) => Self::unwrap_prop_expr(&oc.expr),
+                    _ => None,
+                };
+                if let Some(pe) = port_expr {
+                    self.ensure_implicit_net_expr(pe, scope, parent, sm);
+                }
+            }
+        }
+    }
+
     fn predeclare_implicit_port_nets(
         &mut self,
         members: &SyntaxList<SyntaxNode>,
@@ -7417,36 +7867,7 @@ impl<'a> ElaboratorImpl<'a> {
                     self.predeclare_implicit_port_nets(&gr.members, scope, parent, sm);
                 }
                 SyntaxNode::HierarchyInstantiation(hi) => {
-                    for inst in hi.instances.nodes() {
-                        for conn in inst.connections.nodes() {
-                            let port_expr = match conn {
-                                SyntaxNode::NamedPortConnection(nc) => {
-                                    nc.expr.as_deref().and_then(Self::unwrap_prop_expr)
-                                }
-                                SyntaxNode::OrderedPortConnection(oc) => {
-                                    Self::unwrap_prop_expr(&oc.expr)
-                                }
-                                _ => None,
-                            };
-                            if let Some(SyntaxNode::IdentifierName(id)) = port_expr {
-                                let nm = id.identifier.value_text();
-                                if !nm.is_empty() && !self.is_known_in_scope(nm, scope) {
-                                    let ts = self.db.create(UhdmObjectType::LogicTypespec);
-                                    self.db.node_mut(ts).parent = Some(parent);
-                                    let net = self.db.create(UhdmObjectType::LogicNet);
-                                    self.db.node_mut(net).parent = Some(parent);
-                                    self.set_loc_token(net, &id.identifier, sm);
-                                    self.db.node_mut(net).set_string("VpiName", nm);
-                                    self.db.node_mut(net).set_int("VpiNetType", VPI_WIRE as i64);
-                                    self.db.node_mut(net).set_ref("Typespec", ts);
-                                    self.db.node_mut(net).set_int("VpiSize", 1);
-                                    self.db.node_mut(parent).add_list_ref("Nets", net);
-                                    scope.decls.insert(nm.to_string(), net);
-                                    scope.var_typespecs.insert(nm.to_string(), ts);
-                                }
-                            }
-                        }
-                    }
+                    self.predeclare_implicit_port_nets_hi(hi, scope, parent, sm);
                 }
                 _ => {}
             }
@@ -7676,9 +8097,16 @@ impl<'a> ElaboratorImpl<'a> {
         depth: usize,
     ) {
         match mem {
+            SyntaxNode::CheckerDeclaration(chk) => {
+                let cname = chk.name.value_text().to_string();
+                if !cname.is_empty() {
+                    scope.checkers.insert(cname);
+                }
+            }
             SyntaxNode::ContinuousAssign(ca) => {
                 for expr in ca.assignments.nodes() {
                     if let SyntaxNode::BinaryExpression(b) = expr {
+                        self.ensure_implicit_net_expr(&b.left, scope, parent, sm);
                         let node = self.db.create(UhdmObjectType::ContAssign);
                         self.db.node_mut(node).parent = Some(parent);
                         self.set_loc(node, expr, sm);
@@ -7768,10 +8196,265 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(parent).add_list_ref("Process", proc);
     }
 
+    fn find_hi_inst_in_members(
+        members: &'a SyntaxList<SyntaxNode>,
+        target_name: &str,
+    ) -> Option<(&'a HierarchyInstantiationSyntax, &'a HierarchicalInstanceSyntax)> {
+        for mem in members.iter() {
+            match mem {
+                SyntaxNode::HierarchyInstantiation(hi) => {
+                    for inst in hi.instances.nodes() {
+                        if let Some(d) = &inst.decl {
+                            if d.name.value_text() == target_name {
+                                return Some((hi, inst));
+                            }
+                        }
+                    }
+                }
+                SyntaxNode::GenerateRegion(gr) => {
+                    if let Some(r) = Self::find_hi_inst_in_members(&gr.members, target_name) {
+                        return Some(r);
+                    }
+                }
+                SyntaxNode::GenerateBlock(gb) => {
+                    if let Some(r) = Self::find_hi_inst_in_members(&gb.members, target_name) {
+                        return Some(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn collect_target_iface_ports(&self, target_def: ModuleDef<'a>) -> Vec<(String, String)> {
+        let mut res = Vec::new();
+        let Some(ports_node) = &target_def.decl.header.ports else {
+            return res;
+        };
+        match ports_node.as_ref() {
+            SyntaxNode::AnsiPortList(apl) => {
+                for p in apl.ports.nodes() {
+                    if let SyntaxNode::ImplicitAnsiPort(iap) = p {
+                        if let SyntaxNode::InterfacePortHeader(iph) = iap.header.as_ref() {
+                            let iname = iph.name_or_keyword.value_text().to_string();
+                            if self.interfaces.contains_key(&iname) {
+                                res.push((iap.declarator.name.value_text().to_string(), iname));
+                            }
+                        } else if let SyntaxNode::VariablePortHeader(vph) = iap.header.as_ref() {
+                            if vph.direction.kind == TokenKind::Unknown
+                                && vph.var_keyword.kind == TokenKind::Unknown
+                            {
+                                if let Some(iname) =
+                                    self.extract_iface_from_data_type(&vph.data_type)
+                                {
+                                    res.push((iap.declarator.name.value_text().to_string(), iname));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SyntaxNode::NonAnsiPortList(napl) => {
+                let mut port_ifaces: HashMap<String, String> = HashMap::new();
+                for mem in target_def.decl.members.iter() {
+                    match mem {
+                        SyntaxNode::PortDeclaration(pd) => {
+                            if let SyntaxNode::InterfacePortHeader(iph) = pd.header.as_ref() {
+                                let iname = iph.name_or_keyword.value_text().to_string();
+                                if self.interfaces.contains_key(&iname) {
+                                    for decl in pd.declarators.nodes() {
+                                        port_ifaces.insert(
+                                            decl.name.value_text().to_string(),
+                                            iname.clone(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        SyntaxNode::DataDeclaration(dd) => {
+                            if let Some(iname) = self.extract_iface_from_data_type(&dd.type_) {
+                                for decl in dd.declarators.nodes() {
+                                    port_ifaces.insert(
+                                        decl.name.value_text().to_string(),
+                                        iname.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for p in napl.ports.nodes() {
+                    let pname = match p {
+                        SyntaxNode::ImplicitNonAnsiPort(inap) => {
+                            if let SyntaxNode::PortReference(pr) = inap.expr.as_ref() {
+                                pr.name.value_text().to_string()
+                            } else {
+                                continue;
+                            }
+                        }
+                        SyntaxNode::ExplicitNonAnsiPort(enap) => enap.name.value_text().to_string(),
+                        _ => continue,
+                    };
+                    if let Some(iname) = port_ifaces.get(&pname) {
+                        res.push((pname, iname.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        res
+    }
+
+    fn resolve_hi_param_map(
+        &mut self,
+        hi: &HierarchyInstantiationSyntax,
+        target_def: ModuleDef<'a>,
+        eval_scope: &ScopeContext,
+    ) -> HashMap<String, (i64, Option<ConstBits>)> {
+        let mut pos_vals: Vec<(i64, Option<ConstBits>)> = Vec::new();
+        let mut named_vals: HashMap<String, (i64, Option<ConstBits>)> = HashMap::new();
+        if let Some(pva) = &hi.parameters {
+            for pa in pva.parameters.nodes() {
+                match pa {
+                    SyntaxNode::OrderedParamAssignment(oa) => {
+                        if let Some(bv) = self.eval_const_bits(&oa.expr, eval_scope, None, 0) {
+                            pos_vals.push((bv.to_i64(), Some(bv)));
+                        } else if let Some(v) = self.eval_const(&oa.expr, eval_scope) {
+                            pos_vals.push((v, None));
+                        } else {
+                            pos_vals.push((0, None));
+                        }
+                    }
+                    SyntaxNode::NamedParamAssignment(na) => {
+                        if let Some(e) = &na.expr {
+                            let pn = na.name.value_text().to_string();
+                            if let Some(bv) = self.eval_const_bits(e, eval_scope, None, 0) {
+                                named_vals.insert(pn, (bv.to_i64(), Some(bv)));
+                            } else if let Some(v) = self.eval_const(e, eval_scope) {
+                                named_vals.insert(pn, (v, None));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut result = named_vals;
+        let mut pidx = 0usize;
+        if let Some(plist) = &target_def.decl.header.parameters {
+            for pnode in plist.declarations.nodes() {
+                if let SyntaxNode::ParameterDeclaration(pd) = pnode {
+                    if pd.keyword.kind == TokenKind::LocalParamKeyword {
+                        continue;
+                    }
+                    for decl in pd.declarators.nodes() {
+                        let pn = decl.name.value_text().to_string();
+                        if !result.contains_key(&pn) && pidx < pos_vals.len() {
+                            result.insert(pn, pos_vals[pidx]);
+                        }
+                        pidx += 1;
+                    }
+                }
+            }
+        }
+        for mem in target_def.decl.members.iter() {
+            if let SyntaxNode::ParameterDeclarationStatement(pds) = mem {
+                if let SyntaxNode::ParameterDeclaration(pd) = pds.parameter.as_ref() {
+                    if pd.keyword.kind == TokenKind::LocalParamKeyword {
+                        continue;
+                    }
+                    for decl in pd.declarators.nodes() {
+                        let pn = decl.name.value_text().to_string();
+                        if !result.contains_key(&pn) && pidx < pos_vals.len() {
+                            result.insert(pn, pos_vals[pidx]);
+                        }
+                        pidx += 1;
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    fn resolve_actual_iface_params(
+        &mut self,
+        actual_expr: &SyntaxNode,
+        iface_name: &str,
+        parent: UhdmNodeId,
+        hier_path: &str,
+        scope: &ScopeContext,
+    ) -> Option<HashMap<String, (i64, Option<ConstBits>)>> {
+        let mut parts = Vec::new();
+        if !self.collect_dotted_parts_eval(actual_expr, scope, &mut parts) || parts.is_empty() {
+            return None;
+        }
+        if parts.len() >= 2 {
+            if let Some(&idef) = self.interfaces.get(iface_name) {
+                let last = parts.last().map(|s| s.as_str()).unwrap_or("");
+                if Self::interface_has_modport(idef, last) {
+                    parts.pop();
+                }
+            }
+        }
+        if parts.len() == 1 {
+            if let Some(p) = scope.lookup_iface_inst_params(&parts[0]) {
+                return Some(p);
+            }
+        }
+        let full_hier = format!("{hier_path}.{}", parts.join("."));
+        if let Some(p) = self.iface_inst_params_by_hier.get(&full_hier) {
+            return Some(p.clone());
+        }
+        let parent_def_name = self
+            .db
+            .node(parent)
+            .get_string_field("VpiDefName")
+            .and_then(|s| s.strip_prefix("work@"))
+            .map(str::to_string)?;
+        let mut cur_def = *self.modules.get(&parent_def_name)?;
+        let mut cur_scope = scope.clone();
+        for (i, part) in parts.iter().enumerate() {
+            let base = part.split('[').next().unwrap_or(part);
+            let (hi, _) = Self::find_hi_inst_in_members(&cur_def.decl.members, base)?;
+            let sub_type = hi.type_.value_text();
+            if i + 1 == parts.len() {
+                let &idef = self.interfaces.get(sub_type)?;
+                let ov = self.resolve_hi_param_map(hi, idef, &cur_scope);
+                let iscope = self.eval_iface_scope_params(idef, Some(&ov));
+                let mut out = HashMap::new();
+                for (k, v) in iscope.params {
+                    let wb = iscope.wide_params.get(&k).copied();
+                    out.insert(k, (v, wb));
+                }
+                return Some(out);
+            }
+            let &mdef = self.modules.get(sub_type)?;
+            let ov = self.resolve_hi_param_map(hi, mdef, &cur_scope);
+            let mut next_scope = ScopeContext {
+                typedefs: self.top_typedefs.clone(),
+                enum_consts: self.top_enum_consts.clone(),
+                wide_params: self.top_wide_params.clone(),
+                struct_members: self.top_struct_members.clone(),
+                ..ScopeContext::default()
+            };
+            for (k, (v, wb_opt)) in ov {
+                next_scope.params.insert(k.clone(), v);
+                next_scope.wide_params.insert(
+                    k,
+                    wb_opt.unwrap_or_else(|| ConstBits::from_i64(v, 32, true)),
+                );
+            }
+            cur_def = mdef;
+            cur_scope = next_scope;
+        }
+        None
+    }
+
     fn wire_interface_port_conn(
         &mut self,
-        member_ports: &[(String, UhdmNodeId)],
-        iface_name: &str,
+        ifinfo: &IfacePortInfo,
         actual_expr: Option<&SyntaxNode>,
         fallback_name: &str,
         scope: &ScopeContext,
@@ -7780,18 +8463,10 @@ impl<'a> ElaboratorImpl<'a> {
         let mut base_parts: Vec<String> = Vec::new();
         if let Some(e) = actual_expr {
             if let Some(inner) = Self::unwrap_prop_expr(e) {
-                match inner {
-                    SyntaxNode::IdentifierName(id) => {
-                        base_parts.push(id.identifier.value_text().to_string());
-                    }
-                    SyntaxNode::MemberAccessExpression(_) | SyntaxNode::ScopedName(_) => {
-                        Self::collect_dotted_parts(inner, &mut base_parts);
-                    }
-                    _ => {
-                        let s = inner.to_source_string().trim().to_string();
-                        if !s.is_empty() {
-                            base_parts = s.split('.').map(|p| p.trim().to_string()).collect();
-                        }
+                if !self.collect_dotted_parts_eval(inner, scope, &mut base_parts) {
+                    let s = inner.to_source_string().trim().to_string();
+                    if !s.is_empty() {
+                        base_parts = s.split('.').map(|p| p.trim().to_string()).collect();
                     }
                 }
             }
@@ -7803,15 +8478,42 @@ impl<'a> ElaboratorImpl<'a> {
         }
         // Strip trailing modport qualifier (e.g. `u_tl.dev` -> `u_tl`) when it matches a modport on the interface
         if base_parts.len() >= 2 {
-            if let Some(&idef) = self.interfaces.get(iface_name) {
+            if let Some(&idef) = self.interfaces.get(&ifinfo.iface_name) {
                 let last = base_parts.last().map(|s| s.as_str()).unwrap_or("");
                 if Self::interface_has_modport(idef, last) {
                     base_parts.pop();
                 }
             }
         }
-        for (mname, pid) in member_ports {
+        let actual_array_idxs = if ifinfo.indices.is_some() && base_parts.len() == 1 {
+            scope.lookup_iface_array(&base_parts[0]).map(|(_, idxs)| idxs)
+        } else {
+            None
+        };
+        let allowed_mp_members = if base_parts.len() == 1 {
+            let base_root = base_parts[0].split('[').next().unwrap_or(&base_parts[0]);
+            scope.lookup_iface_port_mp_members(base_root)
+        } else {
+            None
+        };
+        for (opt_fidx, mname, pid) in &ifinfo.expanded {
+            if let Some(allowed) = allowed_mp_members {
+                if !allowed.contains(mname) {
+                    continue;
+                }
+            }
             let mut full_parts = base_parts.clone();
+            if let (Some(fidx), Some(fidxs), Some(aidxs)) =
+                (*opt_fidx, &ifinfo.indices, &actual_array_idxs)
+            {
+                if let Some(pos) = fidxs.iter().position(|&x| x == fidx) {
+                    if let Some(&aidx) = aidxs.get(pos) {
+                        if let Some(last) = full_parts.last_mut() {
+                            last.push_str(&format!("[{aidx}]"));
+                        }
+                    }
+                }
+            }
             full_parts.push(mname.clone());
             let hp = self.db.create(UhdmObjectType::HierPath);
             self.db.node_mut(hp).parent = Some(*pid);
@@ -7849,12 +8551,12 @@ impl<'a> ElaboratorImpl<'a> {
             return;
         }
         let target_name = hi.type_.value_text().to_string();
-        let target_def = if let Some(&d) = self.modules.get(&target_name) {
-            d
+        let (target_def, is_iface) = if let Some(&d) = self.modules.get(&target_name) {
+            (d, false)
         } else if let Some(&d) = self.interfaces.get(&target_name) {
-            d
+            (d, true)
         } else {
-            if !self.known_non_modules.contains(&target_name) {
+            if !self.known_non_modules.contains(&target_name) && !scope.has_checker(&target_name) {
                 self.db
                     .add_elaboration_error(format!("unknown module '{target_name}'"));
             }
@@ -7919,12 +8621,97 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
 
+        let target_iface_ports = if !is_iface {
+            self.collect_target_iface_ports(target_def)
+        } else {
+            Vec::new()
+        };
+
         for inst in hi.instances.nodes() {
             let iname = inst
                 .decl
                 .as_ref()
                 .map(|d| d.name.value_text().to_string())
                 .unwrap_or_else(|| target_name.clone());
+
+            if is_iface {
+                if let Some(arr_indices) = inst
+                    .decl
+                    .as_ref()
+                    .and_then(|d| self.eval_unpacked_dim_indices(&d.dimensions, scope))
+                {
+                    scope
+                        .iface_arrays
+                        .insert(iname.clone(), (target_name.clone(), arr_indices.clone()));
+                    let empty_iface_ov = HashMap::new();
+                    for idx in arr_indices {
+                        let elem_iname = format!("{iname}[{idx}]");
+                        let child_hier = format!("{hier_path}.{elem_iname}");
+                        let sub_mod = self.elaborate_module(
+                            target_def,
+                            &elem_iname,
+                            &child_hier,
+                            &named_ov,
+                            &pos_ov,
+                            &named_str_ov,
+                            &pos_str_ov,
+                            &named_bits_ov,
+                            &pos_bits_ov,
+                            &named_type_ov,
+                            &pos_type_ov,
+                            &empty_iface_ov,
+                            false,
+                            parent,
+                            scope,
+                            depth + 1,
+                        );
+                        self.db.node_mut(parent).add_list_ref("Modules", sub_mod);
+                    }
+                    continue;
+                }
+            }
+
+            let mut iface_port_param_ov: HashMap<String, HashMap<String, (i64, Option<ConstBits>)>> =
+                HashMap::new();
+            if !target_iface_ports.is_empty() {
+                let mut by_port: HashMap<&str, &str> = HashMap::new();
+                for (pn, itype) in &target_iface_ports {
+                    by_port.insert(pn.as_str(), itype.as_str());
+                }
+                let mut ord_iface_idx = 0usize;
+                for conn in inst.connections.nodes() {
+                    match conn {
+                        SyntaxNode::NamedPortConnection(nc) => {
+                            let pn = nc.name.value_text();
+                            if let Some(&itype) = by_port.get(pn) {
+                                if let Some(inner) =
+                                    nc.expr.as_deref().and_then(Self::unwrap_prop_expr)
+                                {
+                                    if let Some(p) = self.resolve_actual_iface_params(
+                                        inner, itype, parent, hier_path, scope,
+                                    ) {
+                                        iface_port_param_ov.insert(pn.to_string(), p);
+                                    }
+                                }
+                            }
+                        }
+                        SyntaxNode::OrderedPortConnection(oc) => {
+                            if let Some((pn, itype)) = target_iface_ports.get(ord_iface_idx) {
+                                if let Some(inner) = Self::unwrap_prop_expr(&oc.expr) {
+                                    if let Some(p) = self.resolve_actual_iface_params(
+                                        inner, itype, parent, hier_path, scope,
+                                    ) {
+                                        iface_port_param_ov.insert(pn.clone(), p);
+                                    }
+                                }
+                            }
+                            ord_iface_idx += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
             let child_hier = format!("{hier_path}.{iname}");
             let sub_mod = self.elaborate_module(
                 target_def,
@@ -7938,6 +8725,7 @@ impl<'a> ElaboratorImpl<'a> {
                 &pos_bits_ov,
                 &named_type_ov,
                 &pos_type_ov,
+                &iface_port_param_ov,
                 false,
                 parent,
                 scope,
@@ -7961,10 +8749,9 @@ impl<'a> ElaboratorImpl<'a> {
                 match conn {
                     SyntaxNode::NamedPortConnection(nc) => {
                         let pname = nc.name.value_text().to_string();
-                        if let Some((iface_name, member_ports)) = sub_iface_ports.get(&pname) {
+                        if let Some(ifinfo) = sub_iface_ports.get(&pname) {
                             self.wire_interface_port_conn(
-                                member_ports,
-                                iface_name,
+                                ifinfo,
                                 nc.expr.as_deref(),
                                 &pname,
                                 scope,
@@ -7996,12 +8783,9 @@ impl<'a> ElaboratorImpl<'a> {
                                         }
                                     }
                                     LogicalPort::Interface(pname) => {
-                                        if let Some((iface_name, member_ports)) =
-                                            sub_iface_ports.get(pname)
-                                        {
+                                        if let Some(ifinfo) = sub_iface_ports.get(pname) {
                                             self.wire_interface_port_conn(
-                                                member_ports,
-                                                iface_name,
+                                                ifinfo,
                                                 Some(&oc.expr),
                                                 pname,
                                                 scope,
@@ -8021,19 +8805,13 @@ impl<'a> ElaboratorImpl<'a> {
                         conn_idx += 1;
                     }
                     SyntaxNode::WildcardPortConnection(_) => {
-                        for (pname, (iface_name, member_ports)) in &sub_iface_ports {
-                            if member_ports
+                        for (pname, ifinfo) in &sub_iface_ports {
+                            if ifinfo
+                                .expanded
                                 .iter()
-                                .all(|(_, pid)| self.db.node(*pid).get_ref_field("High_conn").is_none())
+                                .all(|(_, _, pid)| self.db.node(*pid).get_ref_field("High_conn").is_none())
                             {
-                                self.wire_interface_port_conn(
-                                    member_ports,
-                                    iface_name,
-                                    None,
-                                    pname,
-                                    scope,
-                                    sm,
-                                );
+                                self.wire_interface_port_conn(ifinfo, None, pname, scope, sm);
                             }
                         }
                         for &pid in &sub_ports {
@@ -9609,6 +10387,23 @@ impl<'a> ElaboratorImpl<'a> {
                     let sig = self.lower_expr(&se.expr, scope, op, sm);
                     self.db.node_mut(op).add_list_ref("Operands", sig);
                     Some(op)
+                } else if se.edge.kind == TokenKind::EdgeKeyword {
+                    let or_op = self.db.create(UhdmObjectType::Operation);
+                    self.db.node_mut(or_op).parent = Some(parent);
+                    self.set_loc(or_op, ev, sm);
+                    self.db
+                        .node_mut(or_op)
+                        .set_int("VpiOpType", VPI_EVENT_OR_OP as i64);
+                    for ot in [VPI_POSEDGE_OP, VPI_NEGEDGE_OP] {
+                        let sub_op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(sub_op).parent = Some(or_op);
+                        self.set_loc(sub_op, ev, sm);
+                        self.db.node_mut(sub_op).set_int("VpiOpType", ot as i64);
+                        let sig = self.lower_expr(&se.expr, scope, sub_op, sm);
+                        self.db.node_mut(sub_op).add_list_ref("Operands", sig);
+                        self.db.node_mut(or_op).add_list_ref("Operands", sub_op);
+                    }
+                    Some(or_op)
                 } else {
                     Some(self.lower_expr(&se.expr, scope, parent, sm))
                 }
@@ -10783,6 +11578,70 @@ impl<'a> ElaboratorImpl<'a> {
         hp
     }
 
+    fn collect_dotted_parts_eval(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &ScopeContext,
+        out: &mut Vec<String>,
+    ) -> bool {
+        match expr {
+            SyntaxNode::IdentifierName(id) => {
+                out.push(id.identifier.value_text().to_string());
+                true
+            }
+            SyntaxNode::IdentifierSelectName(isn) => {
+                let bname = isn.identifier.value_text();
+                if scope.lookup_iface_array(bname).is_none() {
+                    return false;
+                }
+                let mut name = bname.to_string();
+                for sel in isn.selectors.iter() {
+                    if let Some(SyntaxNode::BitSelect(bs)) = sel.selector.as_deref() {
+                        if let Some(idx) = self.eval_const(&bs.expr, scope) {
+                            name.push_str(&format!("[{idx}]"));
+                            continue;
+                        }
+                    }
+                    return false;
+                }
+                out.push(name);
+                true
+            }
+            SyntaxNode::ElementSelectExpression(es) => {
+                if !self.collect_dotted_parts_eval(&es.left, scope, out) || out.is_empty() {
+                    return false;
+                }
+                let last_is_iface_arr = out
+                    .last()
+                    .is_some_and(|nm| scope.lookup_iface_array(nm).is_some());
+                if !last_is_iface_arr {
+                    return false;
+                }
+                if let Some(SyntaxNode::BitSelect(bs)) = es.select.selector.as_deref() {
+                    if let Some(idx) = self.eval_const(&bs.expr, scope) {
+                        if let Some(last) = out.last_mut() {
+                            last.push_str(&format!("[{idx}]"));
+                        }
+                        return true;
+                    }
+                }
+                false
+            }
+            SyntaxNode::MemberAccessExpression(ma) => {
+                if !self.collect_dotted_parts_eval(&ma.left, scope, out) {
+                    return false;
+                }
+                out.push(ma.name.value_text().to_string());
+                true
+            }
+            SyntaxNode::ScopedName(sn) if sn.separator.kind == TokenKind::Dot => {
+                self.collect_dotted_parts_eval(&sn.left, scope, out)
+                    && self.collect_dotted_parts_eval(&sn.right, scope, out)
+            }
+            _ => false,
+        }
+    }
+
     fn collect_dotted_parts(expr: &SyntaxNode, out: &mut Vec<String>) -> bool {
         match expr {
             SyntaxNode::IdentifierName(id) => {
@@ -11078,8 +11937,9 @@ impl<'a> ElaboratorImpl<'a> {
                 )
             }
             SyntaxNode::MemberAccessExpression(ma) => {
+                let field_name = ma.name.value_text();
                 let mut parts = Vec::new();
-                if Self::collect_dotted_parts(expr, &mut parts) && parts.len() >= 2 {
+                if self.collect_dotted_parts_eval(expr, scope, &mut parts) && parts.len() >= 2 {
                     let dotted = parts.join(".");
                     if let Some(wb) = scope.lookup_wide_param(&dotted) {
                         let c = if wb.width() != 32 || !wb.is_signed() {
@@ -11091,9 +11951,16 @@ impl<'a> ElaboratorImpl<'a> {
                         self.set_loc(c, expr, sm);
                         return c;
                     }
+                    if let Some(decl_id) = scope.lookup_decl(&dotted) {
+                        let ro = self.db.create(UhdmObjectType::RefObj);
+                        self.db.node_mut(ro).parent = Some(parent);
+                        self.db.node_mut(ro).set_string("VpiName", &dotted);
+                        self.db.node_mut(ro).set_ref("Actual_group", decl_id);
+                        self.set_loc(ro, expr, sm);
+                        return ro;
+                    }
                     return self.build_hier_path(&parts, expr, scope, parent, sm);
                 }
-                let field_name = ma.name.value_text();
                 if let Some(ts_id) = self.resolve_expr_struct_typespec(&ma.left, scope) {
                     if let Some((hi, lo, _)) = self.find_struct_member_range(ts_id, field_name) {
                         let ps = self.db.create(UhdmObjectType::PartSelect);

@@ -1084,8 +1084,27 @@ std::vector<Token> Preprocessor::expand_macro_body(
                     substituted.emplace_back(TokenKind::EmptyMacroArgument, std::string_view{},
                                              tok.location, tok.trivia);
                 } else {
-                    for (size_t j = 0; j < it->second.size(); j++)
-                        substituted.push_back(j == 0 ? it->second[j].with_trivia(tok.trivia) : it->second[j]);
+                    for (size_t j = 0; j < it->second.size(); j++) {
+                        if (j == 0) {
+                            substituted.push_back(it->second[j].with_trivia(tok.trivia));
+                        } else {
+                            bool has_eol = false;
+                            for (const auto& tr : it->second[j].trivia) {
+                                if (tr.kind == TriviaKind::EndOfLine) { has_eol = true; break; }
+                            }
+                            if (has_eol) {
+                                std::vector<Trivia> triv;
+                                triv.reserve(it->second[j].trivia.size());
+                                for (const auto& tr : it->second[j].trivia) {
+                                    triv.push_back(tr.kind == TriviaKind::EndOfLine
+                                        ? Trivia::from_text(TriviaKind::Whitespace, " ") : tr);
+                                }
+                                substituted.push_back(it->second[j].with_trivia(arena_.copy_vec(triv)));
+                            } else {
+                                substituted.push_back(it->second[j]);
+                            }
+                        }
+                    }
                 }
                 i++;
                 continue;
@@ -1104,6 +1123,29 @@ std::vector<Token> Preprocessor::expand_macro_body(
             while (k < substituted.size() && substituted[k].kind == TokenKind::EmptyMacroArgument) k++;
             if (k < substituted.size()) {
                 Token right = substituted[k++];
+                auto is_ident_char = [](char c) {
+                    auto u = static_cast<unsigned char>(c);
+                    return std::isalnum(u) || u == '_' || u == '$';
+                };
+                std::string combined_right;
+                while (k < substituted.size()) {
+                    const auto& next_t = substituted[k];
+                    if (!next_t.trivia.empty() || next_t.kind == TokenKind::MacroPaste ||
+                        next_t.kind == TokenKind::EmptyMacroArgument || next_t.kind == TokenKind::EndOfFile)
+                        break;
+                    std::string_view cur_sv = combined_right.empty() ? right.raw_text : std::string_view(combined_right);
+                    if (!cur_sv.empty() && !next_t.raw_text.empty() &&
+                        is_ident_char(cur_sv.back()) && is_ident_char(next_t.raw_text.front())) {
+                        if (combined_right.empty()) combined_right = std::string(right.raw_text);
+                        combined_right.append(next_t.raw_text);
+                        k++;
+                    } else {
+                        break;
+                    }
+                }
+                if (!combined_right.empty()) {
+                    right = Token(TokenKind::Identifier, arena_.copy_string(combined_right), right.location, right.trivia);
+                }
                 while (!pasted.empty() && pasted.back().kind == TokenKind::EmptyMacroArgument)
                     pasted.pop_back();
                 if (!pasted.empty()) {

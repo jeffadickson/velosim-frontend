@@ -1795,6 +1795,19 @@ impl<'a> Preprocessor<'a> {
                         let mut c = rt.clone();
                         if j == 0 {
                             c.trivia = tok.trivia.clone();
+                        } else if c.trivia().iter().any(|t| t.kind == TriviaKind::EndOfLine) {
+                            let new_triv: Vec<Trivia> = c
+                                .trivia()
+                                .iter()
+                                .map(|t| {
+                                    if t.kind == TriviaKind::EndOfLine {
+                                        Trivia::new_static_text(TriviaKind::Whitespace, " ")
+                                    } else {
+                                        t.clone()
+                                    }
+                                })
+                                .collect();
+                            c.set_trivia(new_triv);
                         }
                         substituted.push(c);
                     }
@@ -1816,8 +1829,46 @@ impl<'a> Preprocessor<'a> {
                     k += 1;
                 }
                 if k < substituted.len() {
-                    let right = substituted[k].clone();
+                    let mut right = substituted[k].clone();
                     k += 1;
+                    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+                    let mut combined_right: Option<String> = None;
+                    while k < substituted.len() {
+                        let next_t = &substituted[k];
+                        if !next_t.trivia().is_empty()
+                            || matches!(
+                                next_t.kind,
+                                TokenKind::MacroPaste
+                                    | TokenKind::EmptyMacroArgument
+                                    | TokenKind::EndOfFile
+                            )
+                        {
+                            break;
+                        }
+                        let cur_bytes = combined_right
+                            .as_deref()
+                            .unwrap_or(&right.raw_text)
+                            .as_bytes();
+                        let nxt_bytes = next_t.raw_text.as_bytes();
+                        if cur_bytes.last().copied().is_some_and(is_ident_char)
+                            && nxt_bytes.first().copied().is_some_and(is_ident_char)
+                        {
+                            let buf = combined_right
+                                .get_or_insert_with(|| right.raw_text.to_string());
+                            buf.push_str(&next_t.raw_text);
+                            k += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(buf) = combined_right {
+                        right = Token::new(
+                            TokenKind::Identifier,
+                            buf,
+                            right.location,
+                            right.trivia.clone(),
+                        );
+                    }
                     // Find non-empty left token
                     while pasted
                         .last()

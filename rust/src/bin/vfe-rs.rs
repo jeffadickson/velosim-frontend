@@ -409,13 +409,19 @@ fn main() {
         eopts.param_overrides = param_overrides;
         let tree_refs: Vec<&SyntaxTree> = trees.iter().collect();
         let db = UhdmElaborator::elaborate(&tree_refs, &eopts);
-        if uhdm_dump {
-            print!("{}", db.dump_summary());
+        for err in db.elaboration_errors() {
+            eprintln!("elaboration error: {err}");
+            had_errors = true;
         }
-        if let Some(out_path) = uhdm_out {
-            if let Err(e) = db.save(&out_path) {
-                eprintln!("error writing {out_path}: {e}");
-                process::exit(1);
+        if db.elaboration_errors().is_empty() {
+            if uhdm_dump {
+                print!("{}", db.dump_summary());
+            }
+            if let Some(out_path) = uhdm_out {
+                if let Err(e) = db.save(&out_path) {
+                    eprintln!("error writing {out_path}: {e}");
+                    process::exit(1);
+                }
             }
         }
     }

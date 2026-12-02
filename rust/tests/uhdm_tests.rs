@@ -2433,6 +2433,185 @@ endmodule
     }
 }
 
+#[test]
+fn uhdm_sv_tests_and_interface_array_regressions() {
+    // 1. #160 bind inside regular top + implicit net, #437 implicit cont assign, #673 @(edge clk),
+    //    #18/#22 package checker, #387 multi-token paste, #389 macro defining macro w/ newlines
+    let src_misc = r#"
+`define PASTE_M(ARG) \
+    if (1) begin: size``ARG \
+        assign var_``ARG = 1'b1; \
+    end
+`define DEF_M(x, y) \
+    `ifndef x \
+        `define x (y) \
+    `endif
+`DEF_M(BAZ_VAL,
+    1 ?
+        42 :
+        7)
+
+package chk_pkg;
+    checker my_chk(a);
+    endchecker
+endpackage
+
+module req_mod #(parameter int REQ_P);
+    logic x;
+endmodule
+
+module baz_mod(input q);
+endmodule
+
+module n_mod #(parameter int f);
+    logic thing;
+endmodule
+
+module misc_top;
+    import chk_pkg::*;
+    my_chk c1(1);
+
+    localparam int j = 42;
+    n_mod #(j + 5) n1();
+    bind n_mod baz_mod bz(.q(b_imp));
+
+    wire [3:0] aa = 4'd8, bb = 4'd5;
+    assign imp_c = |(aa | bb);
+
+    reg toggle = 0;
+    wire clk = 0;
+    always @(edge clk) toggle = ~toggle;
+
+    logic var_4K;
+    `PASTE_M(4K)
+    localparam int baz_lp = `BAZ_VAL;
+endmodule
+"#;
+    let t_misc = SyntaxTree::from_text(src_misc);
+    assert!(t_misc.diagnostics().is_empty(), "diagnostics: {:?}", t_misc.diagnostics());
+    let db_misc = UhdmElaborator::elaborate(&[&t_misc], &ElaborationOptions::new());
+    assert!(db_misc.elaboration_errors().is_empty(), "errors: {:?}", db_misc.elaboration_errors());
+
+    let top_mods: Vec<_> = db_misc.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_bool_field("VpiTopModule"))
+        .map(|n| n.get_string_field("VpiName").unwrap_or(""))
+        .collect();
+    assert_eq!(top_mods, vec!["misc_top"]);
+
+    let top = db_misc.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("misc_top"))
+        .expect("misc_top");
+    let has_imp_c = top.get_list_field("Nets").iter()
+        .any(|&id| db_misc.node(id).get_string_field("VpiName") == Some("imp_c"));
+    assert!(has_imp_c, "expected implicit net imp_c");
+    let baz_lp = top.get_list_field("Parameters").iter().map(|&id| db_misc.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("baz_lp"))
+        .expect("baz_lp");
+    assert_eq!(baz_lp.get_ref_field("Expr").and_then(|e| db_misc.node(e).get_string_field("VpiValue")), Some("INT:42"));
+
+    let has_dual_edge = db_misc.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::Operation
+            && n.get_int_field("VpiOpType") == Some(VPI_EVENT_OR_OP as i64)
+            && n.get_list_field("Operands").len() == 2
+    });
+    assert!(has_dual_edge, "expected always @(edge clk) to lower to EventOrOp(posedge, negedge)");
+
+    // 2. #280 hierarchical interface param (forward ref), #281 non-ANSI interface ports, #179 remapped interface array
+    let src_iface = r#"
+interface intf_t #(parameter int P = 0);
+    int val;
+    modport mod(input val);
+endinterface
+
+module sub_wrap(input logic d);
+    intf_t #(3) i1();
+endmodule
+
+module dut_hier(intf_t pi);
+    localparam int LP_P = pi.P;
+endmodule
+
+module dut_na(x, y);
+    intf_t x;
+    localparam int LP_X = x.P;
+    wire int w_y = y.val;
+    intf_t.mod y;
+endmodule
+
+module sub_arr(intf_t iface [3:2]);
+    assign iface[2].val = iface[3].val;
+endmodule
+
+interface mp_bus_if;
+    logic clk;
+    logic [7:0] data;
+    modport data_only(output data);
+endinterface
+
+module mp_child(mp_bus_if bus);
+    assign bus.data = 8'h55;
+endmodule
+
+module mp_parent(mp_bus_if.data_only bus);
+    mp_child u_c(.bus(bus));
+endmodule
+
+module iface_top;
+    dut_hier dh(sw.i1);
+    sub_wrap sw(.d(1'b0));
+    intf_t #(7) i_na();
+    dut_na dna(i_na, i_na);
+    intf_t arr_i[1:0]();
+    sub_arr sa(arr_i);
+    mp_bus_if mp_bus();
+    mp_parent u_mp(.bus(mp_bus.data_only));
+endmodule
+"#;
+    let t_if = SyntaxTree::from_text(src_iface);
+    assert!(t_if.diagnostics().is_empty(), "iface diags: {:?}", t_if.diagnostics());
+    let mut opts_if = ElaborationOptions::new();
+    opts_if.top_module = "iface_top".to_string();
+    let db_if = UhdmElaborator::elaborate(&[&t_if], &opts_if);
+    assert!(db_if.elaboration_errors().is_empty(), "iface errors: {:?}", db_if.elaboration_errors());
+
+    let dh = db_if.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("dh"))
+        .expect("dh");
+    let lp_p = dh.get_list_field("Parameters").iter().map(|&id| db_if.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("LP_P")).expect("LP_P");
+    assert_eq!(lp_p.get_ref_field("Expr").and_then(|e| db_if.node(e).get_string_field("VpiValue")), Some("INT:3"));
+
+    let dna = db_if.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("dna"))
+        .expect("dna");
+    let lp_x = dna.get_list_field("Parameters").iter().map(|&id| db_if.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("LP_X")).expect("LP_X");
+    assert_eq!(lp_x.get_ref_field("Expr").and_then(|e| db_if.node(e).get_string_field("VpiValue")), Some("INT:7"));
+
+    let sa = db_if.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("sa"))
+        .expect("sa");
+    let p3_high = sa.get_list_field("Ports").iter().map(|&id| db_if.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("iface[3].val"))
+        .and_then(|p| p.get_ref_field("High_conn"))
+        .and_then(|h| db_if.node(h).get_string_field("VpiFullName"));
+    assert_eq!(p3_high, Some("arr_i[1].val"));
+
+    let u_c = db_if.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("u_c"))
+        .expect("u_c");
+    let uc_data_high = u_c.get_list_field("Ports").iter().map(|&id| db_if.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("bus.data"))
+        .and_then(|p| p.get_ref_field("High_conn"))
+        .and_then(|h| db_if.node(h).get_string_field("VpiFullName"));
+    let uc_clk_high = u_c.get_list_field("Ports").iter().map(|&id| db_if.node(id))
+        .find(|p| p.get_string_field("VpiName") == Some("bus.clk"))
+        .and_then(|p| p.get_ref_field("High_conn"));
+    assert_eq!(uc_data_high, Some("bus.data"));
+    assert_eq!(uc_clk_high, None);
+}
+
+
 
 
 
