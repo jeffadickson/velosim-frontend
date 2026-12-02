@@ -8,16 +8,16 @@ option(VFE_ENABLE_NATIVE_SIMD "Enable native SIMD ISA (-march=native) for std::s
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Target C++26 (use CMAKE_CXX_STANDARD 26 on CMake >= 3.29, or explicit -std=c++26 on older CMake)
-if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
+# Target C++26 (use /std:c++latest on MSVC, CMAKE_CXX_STANDARD 26 on CMake >= 3.29, or explicit -std=c++26)
+if (MSVC)
+    set(VFE_CXX26_FLAG "/std:c++latest")
+elseif (CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
     set(CMAKE_CXX_STANDARD 26)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 else()
     check_cxx_compiler_flag("-std=c++26" COMPILER_SUPPORTS_CXX26)
     if (COMPILER_SUPPORTS_CXX26)
         set(VFE_CXX26_FLAG "-std=c++26")
-    elseif (MSVC)
-        set(VFE_CXX26_FLAG "/std:c++latest")
     else()
         message(FATAL_ERROR "A C++26-capable compiler (e.g., GCC 14+ or Clang 18+) is required for vfe_cpp.")
     endif()
@@ -100,7 +100,9 @@ add_executable(vfe-cpp
     src/cli/main.cpp
 )
 target_link_libraries(vfe-cpp PRIVATE vfe_cpp)
-if (NOT MSVC)
+if (MSVC)
+    target_link_options(vfe-cpp PRIVATE /STACK:16777216)
+else()
     target_compile_options(vfe-cpp PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
@@ -108,7 +110,9 @@ add_executable(vfe_cpp_tests
     tests/test_main.cpp
 )
 target_link_libraries(vfe_cpp_tests PRIVATE vfe_cpp)
-if (NOT MSVC)
+if (MSVC)
+    target_link_options(vfe_cpp_tests PRIVATE /STACK:16777216)
+else()
     target_compile_options(vfe_cpp_tests PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 

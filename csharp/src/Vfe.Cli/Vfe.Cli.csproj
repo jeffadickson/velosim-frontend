@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>vfe-cs</AssemblyName>
     <RootNamespace>Vfe.Cli</RootNamespace>
+    <PublishAot Condition="'$(EnableAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Vfe/Vfe.csproj" />

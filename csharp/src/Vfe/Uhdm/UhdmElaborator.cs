@@ -77,6 +77,7 @@ public sealed class UhdmElaborator
         public long Left;
         public long Right;
         public UhdmObjectType VarKind;
+        public UhdmNode? ElemStructTs;
         public (long Left, long Right)[]? PackedDims;
 
         public static TypeInfo Default => new() { Width = 1, VarKind = UhdmObjectType.LogicVar };
@@ -862,6 +863,7 @@ public sealed class UhdmElaborator
     {
         public readonly uint ElemWidth;
         public readonly bool IsSigned;
+        public readonly UhdmNode? ElemStructTs;
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
         public readonly long Dim0Left;
@@ -869,10 +871,11 @@ public sealed class UhdmElaborator
         public readonly long Dim0Lo;
         public readonly long Dim0Hi;
 
-        public LocalConstArray(uint elemWidth, bool isSigned, ArrayDim[] dims, ConstBits[] elems)
+        public LocalConstArray(uint elemWidth, bool isSigned, ArrayDim[] dims, ConstBits[] elems, UhdmNode? elemStructTs = null)
         {
             ElemWidth = elemWidth;
             IsSigned = isSigned;
+            ElemStructTs = elemStructTs;
             Dims = dims;
             Elems = elems;
             if (dims.Length == 1)
@@ -931,6 +934,14 @@ public sealed class UhdmElaborator
         public Dictionary<string, SequenceDeclarationSyntax> SeqDecls = [];
         public Dictionary<string, LetDeclarationSyntax> LetDecls = [];
         public Dictionary<string, ArrayDimInfo> ArrayDims = [];
+        public SyntaxNode? DefaultClockingEvent;
+        public ExpressionSyntax? DefaultDisableExpr;
+
+        public SyntaxNode? LookupDefaultClockingEvent() =>
+            DefaultClockingEvent ?? Parent?.LookupDefaultClockingEvent();
+
+        public ExpressionSyntax? LookupDefaultDisableExpr() =>
+            DefaultDisableExpr ?? Parent?.LookupDefaultDisableExpr();
 
         public long? LookupParam(string name)
         {
@@ -1025,6 +1036,8 @@ public sealed class UhdmElaborator
         private readonly List<PendingNetInit> pendingNetInits = [];
         private readonly List<BindEntry> bindEntries = [];
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, SourceManager Sm)> portDefaults = [];
+        private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
         private ulong genCounter;
         private UhdmNode? signedConstTs;
@@ -1113,13 +1126,31 @@ public sealed class UhdmElaborator
             design.AddListRef("Typespecs", unionCap);
 
             rootScope.ScopeNode = design;
+            List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> cuFuncs = [];
             foreach (var tree in trees)
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
                 var sm = tree.SourceManager;
                 foreach (var m in cu.Members.Items)
                 {
-                    if (m is TypedefDeclarationSyntax td)
+                    if (m is FunctionDeclarationSyntax fd)
+                    {
+                        string fname = ExtractNameText(fd.Prototype.Name);
+                        if (fname.Length > 0)
+                        {
+                            bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                            var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                            tf.Parent = design;
+                            SetLoc(tf, fd, sm);
+                            tf.SetString("VpiName", fname);
+                            tf.SetString("VpiFullName", fname);
+                            design.AddListRef("Task_funcs", tf);
+                            rootScope.Functions[fname] = tf;
+                            rootScope.FuncDecls[fname] = fd;
+                            cuFuncs.Add((fd, sm));
+                        }
+                    }
+                    else if (m is TypedefDeclarationSyntax td)
                     {
                         string tname = td.Name.ValueText;
                         var ti = ResolveDataType(td.Type, rootScope, design, sm);
@@ -1139,7 +1170,7 @@ public sealed class UhdmElaborator
                             string pname = decl.Name.ValueText;
                             if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                                 rootScope.ParamPackedDims[pname] = eti2.PackedDims;
-                            if (decl.Dimensions.Items.Length > 0 && EvalConstArrayParam(pd, decl, rootScope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, rootScope) is { } carr)
                             {
                                 rootScope.ConstArrays[pname] = carr;
                                 continue;
@@ -1179,6 +1210,8 @@ public sealed class UhdmElaborator
                     }
                 }
             }
+            foreach (var (cuFd, cuSm) in cuFuncs)
+                ElaborateFunctionBody(cuFd, rootScope, cuSm);
 
             List<string> tops = [];
             List<string> bindWrappers = [];
@@ -1667,6 +1700,7 @@ public sealed class UhdmElaborator
                 if (scope.LookupDeclType(nm) is TypeInfo dti) return dti.Width;
                 if (scope.LookupTypedef(nm) is TypeInfo tdi) return tdi.Width;
                 if (scope.LookupWideParam(nm) is ConstBits wb) return wb.Width;
+                if (scope.LookupParam(nm) is not null) return 32L;
                 return null;
             }
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
@@ -1674,8 +1708,11 @@ public sealed class UhdmElaborator
                 string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
                 EnsurePackageElaborated(pn);
                 if (pkgTypedefs.TryGetValue(pn, out var tm) && tm.TryGetValue(sn, out var td2)) return td2.Width;
+                if (pkgConstArrays.TryGetValue(pn, out var cm) && cm.TryGetValue(sn, out var ca2))
+                    return (long)ca2.ElemWidth * ca2.Elems.Length;
                 if (pkgWideParams.TryGetValue(pn, out var wm) && wm.TryGetValue(sn, out var wb2)) return wb2.Width;
-                return null;
+                if (pkgParams.TryGetValue(pn, out var pm) && pm.ContainsKey(sn)) return 32L;
+                return TryEvalConstBits(expr, scope, null, 0, out var scb) ? scb.Width : null;
             }
             if (expr is DataTypeSyntax dt)
             {
@@ -1683,7 +1720,7 @@ public sealed class UhdmElaborator
                 var ti = ResolveDataType(dt, tmpScope, null, new SourceManager());
                 return ti.Width;
             }
-            return null;
+            return TryEvalConstBits(expr, scope, null, 0, out var cb) ? cb.Width : null;
         }
 
         private string? EvalConstString(ExpressionSyntax? expr, ScopeContext scope) => expr switch
@@ -1773,11 +1810,23 @@ public sealed class UhdmElaborator
             ImplicitTypeSyntax imp => imp.Dimensions.Items.Length == 0
                 ? (1u, imp.Signing.Kind == TokenKind.SignedKeyword)
                 : ComputePackedDimsWidth(imp.Dimensions, imp.Signing.Kind == TokenKind.SignedKeyword, scope),
-            NamedTypeSyntax nt => scope.LookupTypedef(ExtractNameText(nt.Name)) is TypeInfo td
-                ? ((uint)Math.Max(1L, td.Width), td.IsSigned)
-                : (32u, false),
+            NamedTypeSyntax nt => ResolveNamedTypeWidthConst(nt, scope),
             _ => (32u, false),
         };
+
+        private (uint Width, bool IsSigned) ResolveNamedTypeWidthConst(NamedTypeSyntax nt, ScopeContext scope)
+        {
+            if (scope.LookupTypedef(ExtractNameText(nt.Name)) is TypeInfo td)
+                return ((uint)Math.Max(1L, td.Width), td.IsSigned);
+            if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
+            {
+                string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
+                EnsurePackageElaborated(pn);
+                if (pkgTypedefs.TryGetValue(pn, out var tm) && tm.TryGetValue(sn, out var ptd))
+                    return ((uint)Math.Max(1L, ptd.Width), ptd.IsSigned);
+            }
+            return (32u, false);
+        }
 
         private (uint Width, bool IsSigned) ComputePackedDimsWidth(SyntaxList<VariableDimensionSyntax> dims, bool isSigned, ScopeContext scope)
         {
@@ -1825,12 +1874,18 @@ public sealed class UhdmElaborator
             }
         }
 
-        private bool FillConstArrayPattern(ExpressionSyntax expr, uint elemW, bool elemS, ArrayDim[] dims,
+        private bool FillConstArrayPattern(ExpressionSyntax expr, uint elemW, bool elemS, UhdmNode? elemStructTs, ArrayDim[] dims,
             int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (dimIdx >= dims.Length)
             {
+                if (elemStructTs is not null && EvalConstStructByTs(elemStructTs, expr, scope, 0) is { } stVal)
+                {
+                    if (baseOff >= 0 && baseOff < elems.Length)
+                        elems[baseOff] = stVal.Full.Resize(elemW, elemS);
+                    return true;
+                }
                 if (EvalConstBits(expr, scope, null, 0) is ConstBits bv)
                 {
                     if (baseOff >= 0 && baseOff < elems.Length)
@@ -1850,7 +1905,7 @@ public sealed class UhdmElaborator
                     foreach (var item in sap.Items.Nodes)
                     {
                         if (i >= dimLen) break;
-                        if (!FillConstArrayPattern(item, elemW, elemS, dims, dimIdx + 1, baseOff + i * stride, elems, scope))
+                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope))
                             ok = false;
                         i++;
                     }
@@ -1869,7 +1924,7 @@ public sealed class UhdmElaborator
                         foreach (var item in items)
                         {
                             if (idx >= dimLen) break;
-                            if (!FillConstArrayPattern(item, elemW, elemS, dims, dimIdx + 1, baseOff + idx * stride, elems, scope))
+                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope))
                                 ok = false;
                             idx++;
                         }
@@ -1880,15 +1935,82 @@ public sealed class UhdmElaborator
             return false;
         }
 
+        private (UhdmNode StructTs, uint ElemW, bool ElemS, List<(long L, long R)> Dims)? ResolvePackedStructArrayInfo(
+            DataTypeSyntax? dt, ScopeContext scope)
+        {
+            if (dt is not NamedTypeSyntax nt) return null;
+            UhdmNode? baseTs = null;
+            SyntaxList<ElementSelectSyntax> sels = default;
+            bool hasSels = false;
+            if (nt.Name is IdentifierSelectNameSyntax isn)
+            {
+                if (scope.LookupTypedef(isn.Identifier.ValueText) is TypeInfo td)
+                {
+                    baseTs = td.Typespec;
+                    sels = isn.Selectors;
+                    hasSels = true;
+                }
+            }
+            else if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierSelectNameSyntax isn2 })
+            {
+                string pn = pkg.Identifier.ValueText, sn = isn2.Identifier.ValueText;
+                EnsurePackageElaborated(pn);
+                if (pkgTypedefs.TryGetValue(pn, out var tm) && tm.TryGetValue(sn, out var td2))
+                {
+                    baseTs = td2.Typespec;
+                    sels = isn2.Selectors;
+                    hasSels = true;
+                }
+            }
+            if (!hasSels || sels.Items.Length == 0 || UnwrapToStructTypespec(baseTs) is not { } sts) return null;
+            uint ew = (uint)Math.Clamp(TypespecWidth(sts), 1L, 65536L);
+            bool es = sts.GetFieldBool("VpiSigned");
+            var dims = new List<(long L, long R)>(sels.Items.Length);
+            foreach (var sel in sels.Items)
+            {
+                if (sel.Selector is RangeSelectSyntax rs)
+                {
+                    if (EvalConst(rs.Left, scope) is not long l || EvalConst(rs.Right, scope) is not long r) return null;
+                    dims.Add((l, r));
+                }
+                else if (sel.Selector is BitSelectSyntax bs)
+                {
+                    if (EvalConst(bs.Expr, scope) is not long sz) return null;
+                    dims.Add((0, Math.Max(0L, sz - 1)));
+                }
+                else return null;
+            }
+            return dims.Count > 0 ? (sts, ew, es, dims) : null;
+        }
+
         private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope)
         {
-            if (decl.Dimensions.Items.Length == 0 || decl.Initializer?.Expr is not { } initExpr) return null;
-            var (ew, es) = ResolveTypeWidthConst(pd.Type, scope);
-            var rngs = new List<(long L, long R)>(decl.Dimensions.Items.Length);
-            foreach (var dim in decl.Dimensions.Items)
+            if (decl.Initializer?.Expr is not { } initExpr) return null;
+            uint ew;
+            bool es;
+            UhdmNode? elemStructTs;
+            List<(long L, long R)> rngs;
+            if (decl.Dimensions.Items.Length > 0)
             {
-                if (EvalDimRange(dim, scope) is (long l, long r)) rngs.Add((l, r));
-                else return null;
+                (ew, es) = ResolveTypeWidthConst(pd.Type, scope);
+                elemStructTs = ResolveStructTypespecNode(pd.Type, scope);
+                rngs = new List<(long L, long R)>(decl.Dimensions.Items.Length);
+                foreach (var dim in decl.Dimensions.Items)
+                {
+                    if (EvalDimRange(dim, scope) is (long l, long r)) rngs.Add((l, r));
+                    else return null;
+                }
+            }
+            else if (ResolvePackedStructArrayInfo(pd.Type, scope) is { } psa)
+            {
+                elemStructTs = psa.StructTs;
+                ew = psa.ElemW;
+                es = psa.ElemS;
+                rngs = psa.Dims;
+            }
+            else
+            {
+                return null;
             }
             var dims = new ArrayDim[rngs.Count];
             long stride = 1;
@@ -1902,8 +2024,8 @@ public sealed class UhdmElaborator
             }
             var elems = new ConstBits[stride];
             Array.Fill(elems, ConstBits.Zero(ew, es));
-            var arr = new LocalConstArray(ew, es, dims, elems);
-            return FillConstArrayPattern(initExpr, ew, es, dims, 0, 0, arr.Elems, scope) ? arr : null;
+            var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs);
+            return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
 
         private (uint Width, bool IsSigned, (long Left, long Right)[] PackedDims)? ResolveExplicitParamType(DataTypeSyntax? dt, ScopeContext scope)
@@ -2026,17 +2148,24 @@ public sealed class UhdmElaborator
             }
         }
 
-        private static UhdmNode? UnwrapToStructTypespec(UhdmNode? ts)
+        private UhdmNode? UnwrapToStructTypespec(UhdmNode? ts)
         {
             for (int i = 0; i < 8 && ts is not null; i++)
             {
                 ts = UnwrapRefTypespec(ts);
                 if (ts is null) return null;
-                if (ts.ObjectType == UhdmObjectType.StructTypespec) return ts;
+                if (ts.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec) return ts;
                 if (ts.ObjectType == UhdmObjectType.ArrayTypespec)
-                    ts = ts.GetFieldRef("Elem_typespec");
-                else
-                    ts = ts.GetFieldRef("Base_typespec");
+                {
+                    if (ts.GetFieldRef("Elem_typespec") is { } et) { ts = et; continue; }
+                    return elemStructTsByTs.TryGetValue(ts, out var ests) ? ests : null;
+                }
+                if (ts.GetFieldRef("Base_typespec") is { } bt)
+                {
+                    ts = bt;
+                    continue;
+                }
+                return elemStructTsByTs.TryGetValue(ts, out var bsts) ? bsts : null;
             }
             return null;
         }
@@ -2082,7 +2211,7 @@ public sealed class UhdmElaborator
                 totalW += mw;
                 memInfo.Add((mname, mw, msg, mts));
             }
-            if (totalW == 0 || totalW > 4096) return null;
+            if (totalW == 0 || totalW > 65536) return null;
 
             var fields = new List<(string Field, ConstBits Value)>();
             if (curExpr is AssignmentPatternExpressionSyntax ap)
@@ -2145,16 +2274,56 @@ public sealed class UhdmElaborator
             if (EvalConstBits(curExpr, scope, null, 0) is not ConstBits raw) return null;
             var fullScalar = CoerceParamBits(curExpr, raw, (totalW, false));
             uint hiS = totalW;
-            foreach (var (mname, mw, msg, _) in memInfo)
+            foreach (var (mname, mw, msg, mts) in memInfo)
             {
                 uint lo = hiS - mw;
                 var mbits = ConstBits.Zero(mw, msg);
                 for (uint b = 0; b < mw; b++)
                     if (fullScalar.GetBit(lo + b)) mbits.SetBit(b, true);
-                if (mname.Length > 0) fields.Add((mname, mbits));
+                if (mname.Length > 0)
+                {
+                    if (UnwrapToStructTypespec(mts) is { } subTs)
+                        CollectStructSubfields(subTs, in mbits, mname, fields, depth + 1);
+                    fields.Add((mname, mbits));
+                }
                 hiS = lo;
             }
             return (fullScalar, fields);
+        }
+
+        private void CollectStructSubfields(UhdmNode tsNode, in ConstBits val, string prefix,
+            List<(string Field, ConstBits Value)> outFields, int depth)
+        {
+            if (depth > 8) return;
+            var members = tsNode.GetFieldList("Members");
+            var infos = new List<(string Name, uint Width, bool Signed, UhdmNode? Ts)>(members.Count);
+            uint totalW = 0;
+            foreach (var m in members)
+            {
+                string mname = m.GetFieldString("VpiName");
+                var mts = UnwrapRefTypespec(m.GetFieldRef("Typespec"));
+                uint mw = mts is not null ? (uint)Math.Clamp(TypespecWidth(mts), 1L, 65536L) : 1u;
+                bool msg = mts is not null && mts.GetFieldBool("VpiSigned");
+                totalW += mw;
+                infos.Add((mname, mw, msg, mts));
+            }
+            uint hi = totalW;
+            foreach (var (mname, mw, msg, mts) in infos)
+            {
+                if (hi < mw) break;
+                uint lo = hi - mw;
+                var mb = ConstBits.Zero(mw, msg);
+                for (uint b = 0; b < mw; b++)
+                    if (val.GetBit(lo + b)) mb.SetBit(b, true);
+                if (mname.Length > 0)
+                {
+                    string fullName = $"{prefix}.{mname}";
+                    if (UnwrapToStructTypespec(mts) is { } subTs)
+                        CollectStructSubfields(subTs, in mb, fullName, outFields, depth + 1);
+                    outFields.Add((fullName, mb));
+                }
+                hi = lo;
+            }
         }
 
         private (ConstBits Full, List<(string Field, ConstBits Value)> Fields)? EvalConstStructParam(
@@ -2324,6 +2493,8 @@ public sealed class UhdmElaborator
                     if (pkgParamPackedDims.TryGetValue(pn, out var pm) && pm.TryGetValue(snm, out var pd) && pd.Length >= 2)
                         packedDimsForBase = pd;
                 }
+                if (packedDimsForBase is null && ResolveExprPackedDims(baseExpr, scope) is { Length: >= 2 } rpd)
+                    packedDimsForBase = rpd;
                 if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
             }
 
@@ -2621,7 +2792,18 @@ public sealed class UhdmElaborator
                         string dotted = string.Join('.', parts);
                         if (scope.TryLookupWideParam(dotted, out result)) return true;
                     }
-                    return false;
+                    var ma = Unsafe.As<MemberAccessExpressionSyntax>(expr);
+                    if (!TryEvalConstBits(ma.Left, scope, frame, depth + 1, out var baseBits)) return false;
+                    if (ResolveExprStructTypespec(ma.Left, scope) is not { } sts) return false;
+                    if (FindStructMemberRange(sts, ma.Name.ValueText) is not (uint hi, uint lo, var mts)) return false;
+                    if (hi < lo) return false;
+                    uint mw = hi - lo + 1;
+                    bool msg = mts is not null && mts.GetFieldBool("VpiSigned");
+                    var mb = ConstBits.Zero(mw, msg);
+                    for (uint b = 0; b < mw; b++)
+                        if (baseBits.GetBit(lo + b)) mb.SetBit(b, true);
+                    result = mb;
+                    return true;
                 }
                 case SyntaxKind.ScopedName:
                 {
@@ -2835,6 +3017,20 @@ public sealed class UhdmElaborator
                                 result = ConstBits.FromU64(oh0v.PopCount() <= 1 ? 1UL : 0UL, 1, false);
                                 return true;
                             }
+                            if (sfn == "$bits")
+                            {
+                                if (EvalBitsOfExpr(inner0, scope) is long bw)
+                                {
+                                    result = ConstBits.FromI64(bw, 32, true);
+                                    return true;
+                                }
+                                if (TryEvalConstBits(inner0, scope, frame, depth + 1, out var bvBits))
+                                {
+                                    result = ConstBits.FromI64(bvBits.Width, 32, true);
+                                    return true;
+                                }
+                                return false;
+                            }
                         }
                     }
                     if (TryFoldConstCall(inv, scope, frame, depth + 1) is ConstBits folded) { result = folded; return true; }
@@ -2888,8 +3084,22 @@ public sealed class UhdmElaborator
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;
             bool hasChildScope = false;
+            void BindStructType(string nm, DataTypeSyntax? dt)
+            {
+                if (dt is null) return;
+                if (ResolveStructTypespecNode(dt, fscope) is { } ts)
+                {
+                    if (!hasChildScope)
+                    {
+                        fscope = new ScopeContext { Parent = outerScope };
+                        hasChildScope = true;
+                    }
+                    fscope.DeclTypes[nm] = new TypeInfo { Typespec = ts };
+                }
+            }
             var frame = new ConstEvalFrame();
             var (retW, retS) = ResolveTypeWidthConst(fd.Prototype.ReturnType, fscope);
+            BindStructType(fname, fd.Prototype.ReturnType);
             frame.Vars[fname] = ConstBits.Zero(retW, retS);
 
             int argIdx = 0;
@@ -2897,6 +3107,7 @@ public sealed class UhdmElaborator
             {
                 uint lastW = 32;
                 bool lastS = false;
+                DataTypeSyntax? lastDt = null;
                 foreach (var fpBase in fd.Prototype.PortList.Ports.Nodes)
                 {
                     if (fpBase is FunctionPortSyntax { Declarator: { } decl } fp)
@@ -2908,15 +3119,17 @@ public sealed class UhdmElaborator
                             (fp.DataType is ImplicitTypeSyntax imp && imp.Dimensions.Items.Length == 0 && imp.Signing.Kind == TokenKind.Unknown);
                         uint effW;
                         bool effS;
+                        DataTypeSyntax? effDt;
                         if (isPlainImplicit && argIdx > 0)
                         {
-                            effW = lastW; effS = lastS;
+                            effW = lastW; effS = lastS; effDt = lastDt;
                         }
                         else
                         {
-                            effW = lastW = pw; effS = lastS = ps;
+                            effW = lastW = pw; effS = lastS = ps; effDt = lastDt = fp.DataType;
                         }
                         string pname = decl.Name.ValueText;
+                        BindStructType(pname, effDt);
                         var val = ConstBits.Zero(effW, effS);
                         if (argIdx < args.Count) val = args[argIdx].Resize(effW, effS);
                         else if (decl.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits dv)
@@ -3033,6 +3246,112 @@ public sealed class UhdmElaborator
                 return true;
             }
 
+            bool ResolveConstStructLhs(ExpressionSyntax? expr, out string bname, out uint lo, out uint mw, out bool ms, out UhdmNode? tsOut)
+            {
+                bname = string.Empty;
+                lo = 0;
+                mw = 1;
+                ms = false;
+                tsOut = null;
+                while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+                if (expr is IdentifierNameSyntax id)
+                {
+                    string nm = id.Identifier.ValueText;
+                    ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, nm);
+                    if (Unsafe.IsNullRef(ref slot)) return false;
+                    bname = nm;
+                    mw = slot.Width;
+                    ms = slot.IsSigned;
+                    tsOut = fscope.LookupDeclType(nm)?.Typespec;
+                    return true;
+                }
+                if (expr is MemberAccessExpressionSyntax ma)
+                {
+                    if (!ResolveConstStructLhs(ma.Left, out bname, out uint blo, out _, out _, out var bts))
+                        return false;
+                    var tsId = UnwrapToStructTypespec(bts);
+                    if (tsId is null && bts is not null)
+                        elemStructTsByTs.TryGetValue(bts, out tsId);
+                    if (tsId is null) return false;
+                    if (FindStructMemberRange(tsId, ma.Name.ValueText) is not (uint mhi, uint mlo, var mts))
+                        return false;
+                    lo = blo + mlo;
+                    mw = mhi >= mlo ? (mhi - mlo + 1) : 1u;
+                    ms = mts is not null && mts.GetFieldBool("VpiSigned");
+                    tsOut = mts;
+                    return true;
+                }
+                if (expr is ElementSelectExpressionSyntax ese)
+                {
+                    if (!ResolveConstStructLhs(ese.Left, out bname, out uint blo, out uint bw, out _, out var bts))
+                        return false;
+                    var sel = ese.Select.Selector;
+                    if (sel is BitSelectSyntax bs)
+                    {
+                        if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
+                        long idx = iv.ToI64();
+                        if (bts is not null && packedDimsByTs.TryGetValue(bts, out var pdims) && pdims.Length > 0)
+                        {
+                            var (dl, dr) = pdims[0];
+                            uint elemW = 1;
+                            elemStructTsByTs.TryGetValue(bts, out var nextTs);
+                            if (pdims.Length > 1)
+                            {
+                                long w = 1;
+                                for (int di = 1; di < pdims.Length; di++) w *= Math.Abs(pdims[di].Left - pdims[di].Right) + 1;
+                                elemW = (uint)Math.Max(1L, w);
+                            }
+                            else if (nextTs is not null)
+                            {
+                                elemW = (uint)Math.Max(1L, TypespecWidth(nextTs));
+                            }
+                            long off = dl >= dr ? (idx - dr) : (dr - idx);
+                            long cnt = Math.Max(1L, Math.Abs(dl - dr) + 1);
+                            if (off < 0 || off >= cnt) return false;
+                            lo = blo + (uint)off * elemW;
+                            mw = elemW;
+                            ms = false;
+                            tsOut = nextTs;
+                            return true;
+                        }
+                        if (idx < 0 || (uint)idx >= bw) return false;
+                        lo = blo + (uint)idx;
+                        mw = 1;
+                        return true;
+                    }
+                    if (sel is RangeSelectSyntax rs)
+                    {
+                        if (!TryEvalConstBits(rs.Left, fscope, frame, depth + 1, out var lv) ||
+                            !TryEvalConstBits(rs.Right, fscope, frame, depth + 1, out var rrv)) return false;
+                        long l = lv.ToI64(), r = rrv.ToI64();
+                        long rhi, rlo;
+                        if (rs.Kind == SyntaxKind.SimpleRangeSelect) { rhi = Math.Max(l, r); rlo = Math.Min(l, r); }
+                        else if (rs.Kind == SyntaxKind.AscendingRangeSelect) { rlo = l; rhi = l + r - 1; }
+                        else { rhi = l; rlo = l - r + 1; }
+                        if (rlo < 0 || rhi < rlo || (uint)rhi >= bw) return false;
+                        lo = blo + (uint)rlo;
+                        mw = (uint)(rhi - rlo + 1);
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            bool ExecConstStructAssign(ExpressionSyntax lhs, SyntaxKind opKind, in ConstBits rv)
+            {
+                if (!ResolveConstStructLhs(lhs, out string bname, out uint lo, out uint mw, out bool ms, out _))
+                    return false;
+                ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
+                if (Unsafe.IsNullRef(ref slot)) return false;
+                uint hi = lo + (mw > 0 ? mw - 1 : 0);
+                var curSlice = slot.Slice(hi, lo).Resize(mw, ms);
+                var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
+                var resized = nv.Resize(mw, ms);
+                slot.SetSlice(hi, lo, in resized);
+                return true;
+            }
+
             [MethodImpl(MethodImplOptions.NoInlining)]
             bool ExecElementSelectAssign(ExpressionSyntax lhs, SyntaxKind opKind, in ConstBits rv)
             {
@@ -3053,7 +3372,8 @@ public sealed class UhdmElaborator
                     }
                     cur = ese.Left;
                 }
-                if (cur is null || cur.Kind != SyntaxKind.IdentifierName) return false;
+                if (cur is null || cur.Kind != SyntaxKind.IdentifierName)
+                    return ExecConstStructAssign(lhs, opKind, in rv);
                 string bname = Unsafe.As<IdentifierNameSyntax>(cur).Identifier.ValueText;
                 if (overflow is not null)
                 {
@@ -3140,6 +3460,10 @@ public sealed class UhdmElaborator
                         }
                         return ExecElementSelectAssign(bin.Left, ek, in rv);
                     }
+                    if (lk == SyntaxKind.MemberAccessExpression)
+                    {
+                        return ExecConstStructAssign(bin.Left, ek, in rv);
+                    }
                     if (lk == SyntaxKind.IdentifierSelectName)
                     {
                         var isn = Unsafe.As<IdentifierSelectNameSyntax>(bin.Left);
@@ -3199,8 +3523,10 @@ public sealed class UhdmElaborator
                         var (pw, ps) = ResolveTypeWidthConst(dt, fscope);
                         foreach (var d in pd.Declarators.Nodes)
                         {
+                            string pname = d.Name.ValueText;
+                            BindStructType(pname, dt);
                             var val = argIdx < args.Count ? args[argIdx].Resize(pw, ps) : ConstBits.Zero(pw, ps);
-                            frame.Vars[d.Name.ValueText] = val;
+                            frame.Vars[pname] = val;
                             argIdx++;
                         }
                         return ConstFlow.Normal;
@@ -3236,6 +3562,7 @@ public sealed class UhdmElaborator
                             }
                             else
                             {
+                                BindStructType(vname, dd.Type);
                                 var initV = ConstBits.Zero(vw, vs);
                                 if (d.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits iv)
                                     initV = iv.Resize(vw, vs);
@@ -3553,7 +3880,7 @@ public sealed class UhdmElaborator
             }
             else if (rds.Selector is BitSelectSyntax bs)
             {
-                if (EvalConst(bs.Expr, scope) is long sz && sz > 0) return (0, sz - 1);
+                if (EvalConst(bs.Expr, scope) is long sz && sz >= 0) return (0, Math.Max(0, sz - 1));
             }
             return null;
         }
@@ -3753,7 +4080,10 @@ public sealed class UhdmElaborator
                         info.Width = tw;
                         info.IsSigned = btd.IsSigned;
                         info.IsTwoState = btd.IsTwoState;
+                        info.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
                         info.PackedDims = [.. allDims];
+                        if (info.ElemStructTs is not null) elemStructTsByTs[pts] = info.ElemStructTs;
+                        if (info.PackedDims.Length >= 2) packedDimsByTs[pts] = info.PackedDims;
                         return info;
                     }
                     string tname = ExtractNameText(nt.Name);
@@ -3808,6 +4138,7 @@ public sealed class UhdmElaborator
                 info.Right = 0;
                 info.Width = totalWidth;
                 info.PackedDims = [.. dims];
+                packedDimsByTs[ts] = info.PackedDims;
                 ts.SetBool("VpiVector", true);
                 ts.AddListRef("Ranges", MakeRange(totalWidth - 1, 0, ts));
             }
@@ -3870,6 +4201,7 @@ public sealed class UhdmElaborator
                         break;
                     case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
                     {
+                        bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
                         var explicitTypeInfo = ResolveExplicitParamType(pd.Type, pscope);
                         (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                         foreach (var decl in pd.Declarators.Nodes)
@@ -3877,7 +4209,7 @@ public sealed class UhdmElaborator
                             string pname = decl.Name.ValueText;
                             if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                                 pscope.ParamPackedDims[pname] = eti2.PackedDims;
-                            if (decl.Dimensions.Items.Length > 0 && EvalConstArrayParam(pd, decl, pscope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, pscope) is { } carr)
                             {
                                 pscope.ConstArrays[pname] = carr;
                                 continue;
@@ -3891,8 +4223,7 @@ public sealed class UhdmElaborator
                                 }
                                 if (EvalConstStructParam(pd.Type, ie, pscope) is { } stVal)
                                 {
-                                    pscope.Params[pname] = stVal.Full.ToI64();
-                                    pscope.WideParams[pname] = stVal.Full;
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, false, def.Sm, stVal.Full);
                                     foreach (var (fname, fb) in stVal.Fields)
                                     {
                                         string fk = $"{pname}.{fname}";
@@ -3904,15 +4235,13 @@ public sealed class UhdmElaborator
                                 if (EvalConstBits(ie, pscope, null, 0) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
-                                    pscope.Params[pname] = cb.ToI64();
-                                    pscope.WideParams[pname] = cb;
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, cb.ToI64(), isLocal, false, def.Sm, cb);
                                     continue;
                                 }
                             }
                             long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? 0 : 0;
-                            pscope.Params[pname] = val;
-                            if (explicitWs is (uint ew, bool es))
-                                pscope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
+                            ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es) : null;
+                            EmitParameter(pscope, pnode, pd.Type, decl, pname, val, isLocal, false, def.Sm, cbOpt);
                         }
                         break;
                     }
@@ -4292,7 +4621,7 @@ public sealed class UhdmElaborator
                                     continue;
                                 }
                             }
-                            if (decl.Dimensions.Items.Length > 0 && EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
                                 continue;
@@ -4345,7 +4674,18 @@ public sealed class UhdmElaborator
                 }
             }
 
-            foreach (var m in mod.Members.Items)
+            static void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
+            {
+                foreach (var mem in mems)
+                {
+                    if (mem is GenerateRegionSyntax gr) FlattenGenRegions(gr.Members.Items, dst);
+                    else dst.Add(mem);
+                }
+            }
+            var flatMembers = new List<MemberSyntax>();
+            FlattenGenRegions(mod.Members.Items, flatMembers);
+
+            foreach (var m in flatMembers)
             {
                 if (m is PackageImportDeclarationSyntax imp)
                 {
@@ -4452,7 +4792,7 @@ public sealed class UhdmElaborator
             }
 
             bool hasTaskFuncs = false;
-            foreach (var m in mod.Members.Items)
+            foreach (var m in flatMembers)
             {
                 switch (m)
                 {
@@ -4499,7 +4839,7 @@ public sealed class UhdmElaborator
                                     continue;
                                 }
                             }
-                            if (decl.Dimensions.Items.Length > 0 && EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
                                 continue;
@@ -4658,9 +4998,58 @@ public sealed class UhdmElaborator
             return inst;
         }
 
+        private bool IsKnownInScope(string name, ScopeContext scope) =>
+            scope.LookupDecl(name) is not null ||
+            scope.LookupParam(name) is not null ||
+            scope.TryLookupWideParam(name, out _) ||
+            scope.LookupConstArray(name) is not null ||
+            scope.LookupEnum(name) is not null ||
+            scope.LookupFuncDecl(name) is not null ||
+            scope.LookupTypedef(name) is not null ||
+            scope.LookupStringParam(name) is not null ||
+            interfaces.ContainsKey(name);
+
+        private void PredeclareImplicitPortNets(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm)
+        {
+            foreach (var m in members)
+            {
+                if (m is GenerateRegionSyntax gr)
+                {
+                    PredeclareImplicitPortNets(gr.Members.Items, scope, scopeNode, sm);
+                }
+                else if (m is HierarchyInstantiationSyntax hi)
+                {
+                    foreach (var instSyn in hi.Instances.Nodes)
+                    {
+                        foreach (var conn in instSyn.Connections.Nodes)
+                        {
+                            ExpressionSyntax? portExpr = conn switch
+                            {
+                                NamedPortConnectionSyntax npc => UnwrapPropExpr(npc.Expr),
+                                OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
+                                _ => null,
+                            };
+                            if (portExpr is IdentifierNameSyntax id)
+                            {
+                                string nm = id.Identifier.ValueText;
+                                if (!string.IsNullOrEmpty(nm) && !IsKnownInScope(nm, scope))
+                                {
+                                    var ti = ResolveDataType(null, scope, scopeNode, sm);
+                                    var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
+                                    SetLoc(net, portExpr, sm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
             UhdmNode scopeNode, SourceManager sm, int depth)
         {
+            PredeclareImplicitPortNets(members, scope, scopeNode, sm);
             foreach (var m in members)
             {
                 if (m is LetDeclarationSyntax ld)
@@ -4737,6 +5126,16 @@ public sealed class UhdmElaborator
                             var anode = LowerConcurrentAssertion(cam.Statement, cam.Attributes, cam, scope, scopeNode, sm);
                             scopeNode.AddListRef("Assertions", anode);
                         }
+                        break;
+                    case ClockingDeclarationSyntax cd:
+                        if (cd.GlobalOrDefault.Kind == TokenKind.DefaultKeyword ||
+                            (cd.GlobalOrDefault.Kind == TokenKind.GlobalKeyword && scope.DefaultClockingEvent is null))
+                        {
+                            scope.DefaultClockingEvent = cd.Event;
+                        }
+                        break;
+                    case DefaultDisableDeclarationSyntax dd:
+                        scope.DefaultDisableExpr = dd.Expr;
                         break;
                     case ProceduralBlockSyntax pb:
                     {
@@ -4887,7 +5286,7 @@ public sealed class UhdmElaborator
                     string pname = d.Name.ValueText;
                     if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                         scope.ParamPackedDims[pname] = eti2.PackedDims;
-                    if (d.Dimensions.Items.Length > 0 && EvalConstArrayParam(pd, d, scope) is { } carr)
+                    if (EvalConstArrayParam(pd, d, scope) is { } carr)
                     {
                         scope.ConstArrays[pname] = carr;
                         continue;
@@ -5411,6 +5810,19 @@ public sealed class UhdmElaborator
             owner.AddListRef("Parameters", p);
             scope.DeclTypes[pname] = ti;
             scope.Decls[pname] = p;
+            if (wideVal is ConstBits swb && swb.Width > 0 && UnwrapToStructTypespec(ti.Typespec) is { } sts)
+            {
+                var subfields = new List<(string Field, ConstBits Value)>();
+                CollectStructSubfields(sts, in swb, pname, subfields, 0);
+                foreach (var (fk, sfb) in subfields)
+                {
+                    if (!scope.WideParams.ContainsKey(fk))
+                    {
+                        scope.Params[fk] = sfb.ToI64();
+                        scope.WideParams[fk] = sfb;
+                    }
+                }
+            }
         }
 
         private UhdmNode CreateVarNode(TypeInfo ti, string name, UhdmNode owner)
@@ -5443,7 +5855,7 @@ public sealed class UhdmElaborator
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 foreach (var dim in decl.Dimensions.Items)
-                    if (EvalDimRange(dim, scope) is (long l, long r)) evalRanges.Add((l, r));
+                    evalRanges.Add(EvalDimRange(dim, scope) ?? (0L, 0L));
 
                 if (evalRanges.Count > 0)
                 {
@@ -5529,7 +5941,15 @@ public sealed class UhdmElaborator
             var r = db.Create(UhdmObjectType.RefObj);
             r.Parent = parent;
             r.SetString("VpiName", name);
-            if (actual is not null) r.SetRef("Actual_group", actual);
+            if (actual is not null)
+            {
+                r.SetRef("Actual_group", actual);
+                if (actual.ObjectType == UhdmObjectType.Parameter)
+                {
+                    long sz = actual.GetFieldInt("VpiSize");
+                    if (sz > 0) r.SetInt("VpiSize", sz);
+                }
+            }
             return r;
         }
 
@@ -5894,6 +6314,49 @@ public sealed class UhdmElaborator
             }
         }
 
+        private bool UhdmHasClocking(UhdmNode? n)
+        {
+            if (n is null) return false;
+            switch (n.ObjectType)
+            {
+                case UhdmObjectType.PropertySpec:
+                    if (n.One(UhdmVpi.VpiClockingEvent) is not null) return true;
+                    return UhdmHasClocking(n.One(UhdmVpi.VpiPropertyExpr));
+                case UhdmObjectType.ClockedProperty:
+                    if (n.One(UhdmVpi.VpiClockingEvent) is not null) return true;
+                    return UhdmHasClocking(n.One(UhdmVpi.VpiPropertyExpr));
+                case UhdmObjectType.PropertyInst:
+                    return UhdmHasClocking(n.One(UhdmVpi.VpiPropertyDecl)?.One(UhdmVpi.VpiPropertySpec));
+                case UhdmObjectType.Operation:
+                    foreach (var op in n.Many(UhdmVpi.VpiOperand))
+                        if (UhdmHasClocking(op)) return true;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        private bool UhdmHasDisable(UhdmNode? n)
+        {
+            if (n is null) return false;
+            switch (n.ObjectType)
+            {
+                case UhdmObjectType.PropertySpec:
+                    if (n.One(UhdmVpi.VpiDisableCondition) is not null) return true;
+                    return UhdmHasDisable(n.One(UhdmVpi.VpiPropertyExpr));
+                case UhdmObjectType.ClockedProperty:
+                    return UhdmHasDisable(n.One(UhdmVpi.VpiPropertyExpr));
+                case UhdmObjectType.PropertyInst:
+                    return UhdmHasDisable(n.One(UhdmVpi.VpiPropertyDecl)?.One(UhdmVpi.VpiPropertySpec));
+                case UhdmObjectType.Operation:
+                    foreach (var op in n.Many(UhdmVpi.VpiOperand))
+                        if (UhdmHasDisable(op)) return true;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
         private UhdmNode LowerConcurrentAssertion(
             ConcurrentAssertionStatementSyntax cas,
             SyntaxList<AttributeInstanceSyntax>? outerAttrs,
@@ -5920,6 +6383,10 @@ public sealed class UhdmElaborator
             if (cas.PropertySpec is not null)
             {
                 var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
+                if (!UhdmHasDisable(pspec) && scope.LookupDefaultDisableExpr() is { } de)
+                    pspec.SetRef("VpiDisableCondition", LowerExpr(de, scope, pspec, sm));
+                if (!UhdmHasClocking(pspec) && scope.LookupDefaultClockingEvent() is { } ev)
+                    pspec.SetRef("VpiClockingEvent", LowerClockingEvent(ev, scope, pspec, sm));
                 node.SetRef("VpiProperty", pspec);
                 if (pspec.One(UhdmVpi.VpiClockingEvent) is { } ce)
                     node.SetRef("Clocking_event", ce);
@@ -6405,22 +6872,39 @@ public sealed class UhdmElaborator
                 {
                     SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
                     IdentifierNameSyntax id => id.Identifier.ValueText,
+                    ScopedNameSyntax sc => ExtractNameText(sc),
                     _ => string.Empty,
                 };
-                if (fn.StartsWith('$'))
+                if (fn.Length > 0)
                 {
-                    var stc = db.Create(UhdmObjectType.SysTaskCall);
-                    stc.Parent = parent;
-                    SetLoc(stc, inv, sm);
-                    stc.SetString("VpiName", fn);
+                    bool isSys = fn.StartsWith('$');
+                    var call = db.Create(isSys ? UhdmObjectType.SysTaskCall : UhdmObjectType.TaskCall);
+                    call.Parent = parent;
+                    SetLoc(call, inv, sm);
+                    call.SetString("VpiName", fn);
+                    if (!isSys && scope.LookupDecl(fn) is { } td)
+                        call.SetRef("Task", td);
                     if (inv.Arguments is not null)
+                    {
                         foreach (var a in inv.Arguments.Parameters.Nodes)
-                            if (a is OrderedArgumentSyntax oa && UnwrapPropExpr(oa.Expr) is { } e)
-                                stc.AddListRef("Tf_call_args", LowerExpr(e, scope, stc, sm));
-                    return stc;
+                        {
+                            ExpressionSyntax? e = a switch
+                            {
+                                OrderedArgumentSyntax oa => UnwrapPropExpr(oa.Expr),
+                                NamedArgumentSyntax na => UnwrapPropExpr(na.Expr),
+                                _ => null,
+                            };
+                            if (e is not null)
+                                call.AddListRef("Tf_call_args", LowerExpr(e, scope, call, sm));
+                        }
+                    }
+                    return call;
                 }
             }
-            return LowerExpr(expr, scope, parent, sm);
+            var nullStmt = db.Create(UhdmObjectType.NullStmt);
+            nullStmt.Parent = parent;
+            SetLoc(nullStmt, expr, sm);
+            return nullStmt;
         }
 
         private static long CompoundAssignOp(SyntaxKind k) => k switch
@@ -6607,6 +7091,8 @@ public sealed class UhdmElaborator
                     }
                     if (scope.TryLookupWideParam(name, out var wb))
                         return MakeWideOrIntConst(in wb, id, parent, sm);
+                    if (scope.LookupParam(name) is long pv)
+                        return MakeWideOrIntConst(ConstBits.FromI64(pv, 32, true), id, parent, sm);
                     if (scope.LookupStringParam(name) is string sv)
                     {
                         var cs = db.Create(UhdmObjectType.Constant);
@@ -6736,7 +7222,8 @@ public sealed class UhdmElaborator
                     {
                         baseActual = LowerExpr(cur, scope, parent, sm);
                     }
-                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm);
+                    var basePdims = baseName.Length == 0 ? ResolveExprPackedDims(cur, scope) : null;
+                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims);
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
@@ -7306,6 +7793,7 @@ public sealed class UhdmElaborator
 
         private static (uint Hi, uint Lo, UhdmNode? MemberTs)? FindStructMemberRange(UhdmNode tsNode, string field)
         {
+            bool isUnion = tsNode.ObjectType == UhdmObjectType.UnionTypespec;
             var members = tsNode.GetFieldList("Members");
             var widths = new List<(string Name, uint Width, UhdmNode? Ts)>(members.Count);
             uint total = 0;
@@ -7317,6 +7805,14 @@ public sealed class UhdmElaborator
                 total += mw;
                 widths.Add((mname, mw, mts));
             }
+            if (isUnion)
+            {
+                foreach (var (mname, mw, mts) in widths)
+                {
+                    if (mname == field) return (mw > 0 ? mw - 1 : 0u, 0u, mts);
+                }
+                return null;
+            }
             uint hi = total;
             foreach (var (mname, mw, mts) in widths)
             {
@@ -7327,20 +7823,60 @@ public sealed class UhdmElaborator
             return null;
         }
 
+        private (long Left, long Right)[]? ResolveExprPackedDims(ExpressionSyntax? expr, ScopeContext scope)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            if (expr is MemberAccessExpressionSyntax mae &&
+                ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
+                FindStructMemberRange(parentTs, mae.Name.ValueText) is (_, _, { } rawMts))
+            {
+                var mts = UnwrapRefTypespec(rawMts);
+                if (mts is not null && packedDimsByTs.TryGetValue(mts, out var pdims)) return pdims;
+            }
+            return null;
+        }
+
         private UhdmNode? ResolveExprStructTypespec(ExpressionSyntax? expr, ScopeContext scope)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
-                var ts = scope.LookupDeclType(nm)?.Typespec ?? scope.LookupDecl(nm)?.GetFieldRef("Typespec");
-                return UnwrapToStructTypespec(ts);
+                if (scope.LookupDeclType(nm) is { } dt)
+                {
+                    if (UnwrapToStructTypespec(dt.Typespec) is { } sts) return sts;
+                    if (UnwrapToStructTypespec(dt.ElemStructTs) is { } ests) return ests;
+                }
+                var ts = scope.LookupDecl(nm)?.GetFieldRef("Typespec");
+                return UnwrapToStructTypespec(ts) ?? scope.LookupConstArray(nm)?.ElemStructTs;
             }
             if (expr is IdentifierSelectNameSyntax isn)
             {
                 string nm = isn.Identifier.ValueText;
-                var ts = scope.LookupDeclType(nm)?.Typespec ?? scope.LookupDecl(nm)?.GetFieldRef("Typespec");
-                return UnwrapToStructTypespec(ts);
+                if (scope.LookupDeclType(nm) is { } dt)
+                {
+                    if (UnwrapToStructTypespec(dt.Typespec) is { } sts) return sts;
+                    if (UnwrapToStructTypespec(dt.ElemStructTs) is { } ests) return ests;
+                }
+                var ts = scope.LookupDecl(nm)?.GetFieldRef("Typespec");
+                return UnwrapToStructTypespec(ts) ?? scope.LookupConstArray(nm)?.ElemStructTs;
+            }
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg } sc)
+            {
+                string? sname = sc.Right switch
+                {
+                    IdentifierNameSyntax s => s.Identifier.ValueText,
+                    IdentifierSelectNameSyntax is2 => is2.Identifier.ValueText,
+                    _ => null,
+                };
+                if (sname is not null)
+                {
+                    string pn = pkg.Identifier.ValueText;
+                    EnsurePackageElaborated(pn);
+                    if (pkgConstArrays.TryGetValue(pn, out var cm) && cm.TryGetValue(sname, out var ca))
+                        return ca.ElemStructTs;
+                }
+                return null;
             }
             if (expr is ElementSelectExpressionSyntax ese)
                 return ResolveExprStructTypespec(ese.Left, scope);
@@ -7557,7 +8093,7 @@ public sealed class UhdmElaborator
 
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
-            UhdmNode parent, SourceManager sm)
+            UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -7581,102 +8117,168 @@ public sealed class UhdmElaborator
             }
             int idx = 0;
             UhdmNode? res = baseActual;
+            int unpackedNd = 0;
             if (baseName.Length > 0)
             {
-                if (options.FlattenMultidimArrays && scope.LookupArrayDims(baseName) is ArrayDimInfo adi)
+                var adiOpt = scope.LookupArrayDims(baseName);
+                if (adiOpt is ArrayDimInfo adiVal) unpackedNd = adiVal.Dims.Length;
+                if (options.FlattenMultidimArrays && adiOpt is ArrayDimInfo adi && unpackedNd >= 2 && sels.Count >= unpackedNd)
                 {
-                    int nd = adi.Dims.Length;
-                    if (nd >= 2 && sels.Count >= nd)
+                    bool allBit = true;
+                    for (int i = 0; i < unpackedNd; i++)
                     {
-                        bool allBit = true;
-                        for (int i = 0; i < nd; i++)
-                        {
-                            if (sels[i].Selector is not BitSelectSyntax) { allBit = false; break; }
-                        }
-                        if (allBit)
-                        {
-                            var node = db.Create(UhdmObjectType.BitSelect);
-                            node.Parent = parent;
-                            SetLoc(node, locSyn, sm);
-                            node.SetString("VpiName", baseName);
-                            if (baseActual is not null) node.SetRef("Actual_group", baseActual);
-                            node.SetRef("VpiIndex", LowerFlattenedArrayIndex(adi, sels, scope, node, sm));
-                            res = node;
-                            idx = nd;
-                        }
+                        if (sels[i].Selector is not BitSelectSyntax) { allBit = false; break; }
+                    }
+                    if (allBit)
+                    {
+                        var node = db.Create(UhdmObjectType.BitSelect);
+                        node.Parent = parent;
+                        SetLoc(node, locSyn, sm);
+                        node.SetString("VpiName", baseName);
+                        if (baseActual is not null) node.SetRef("Actual_group", baseActual);
+                        node.SetRef("VpiIndex", LowerFlattenedArrayIndex(adi, sels, scope, node, sm));
+                        res = node;
+                        idx = unpackedNd;
                     }
                 }
-                if (idx == 0 && sels.Count > 0 && sels[0].Selector is BitSelectSyntax bs0 &&
-                    scope.LookupDeclType(baseName) is TypeInfo dt && dt.PackedDims is { Length: >= 2 } pdims)
+                else if (idx == 0 && unpackedNd >= 1 && sels.Count >= unpackedNd)
                 {
-                    long elemW = 1;
-                    for (int d = 1; d < pdims.Length; d++)
-                        elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
-                    long l0 = pdims[0].Left, r0 = pdims[0].Right;
-                    if (EvalConst(bs0.Expr, scope) is long iv)
+                    bool allBit = true;
+                    for (int i = 0; i < unpackedNd; i++)
                     {
-                        long idxFromLsb = l0 >= r0 ? (iv - r0) : (r0 - iv);
-                        long lo = idxFromLsb * elemW;
-                        long hi = lo + elemW - 1;
-                        var ps = db.Create(UhdmObjectType.PartSelect);
-                        ps.Parent = parent;
-                        SetLoc(ps, locSyn, sm);
-                        ps.SetString("VpiName", baseName);
-                        if (baseActual is not null) ps.SetRef("Actual_group", baseActual);
-                        ps.SetBool("VpiConstantSelect", true);
-                        var lc = MakeUIntConst(hi); lc.Parent = ps;
-                        var rc = MakeUIntConst(lo); rc.Parent = ps;
-                        ps.SetRef("Left_range", lc);
-                        ps.SetRef("Right_range", rc);
-                        res = ps;
-                        idx = 1;
+                        if (sels[i].Selector is not BitSelectSyntax) { allBit = false; break; }
                     }
-                    else
+                    if (allBit)
                     {
-                        var ips = db.Create(UhdmObjectType.IndexedPartSelect);
-                        ips.Parent = parent;
-                        SetLoc(ips, locSyn, sm);
-                        ips.SetString("VpiName", baseName);
-                        if (baseActual is not null) ips.SetRef("Actual_group", baseActual);
-                        ips.SetInt("VpiIndexedPartSelectType", UhdmVpi.VpiPosIndexed);
-                        var idxExpr = LowerExpr(bs0.Expr, scope, ips, sm);
-                        if (l0 < r0)
-                        {
-                            var sub = db.Create(UhdmObjectType.Operation);
-                            sub.Parent = ips;
-                            sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
-                            idxExpr.Parent = sub;
-                            var r0c = MakeUIntConst(r0); r0c.Parent = sub;
-                            sub.AddListRef("Operands", r0c);
-                            sub.AddListRef("Operands", idxExpr);
-                            idxExpr = sub;
-                        }
-                        else if (r0 != 0)
-                        {
-                            var sub = db.Create(UhdmObjectType.Operation);
-                            sub.Parent = ips;
-                            sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
-                            idxExpr.Parent = sub;
-                            var r0c = MakeUIntConst(r0); r0c.Parent = sub;
-                            sub.AddListRef("Operands", idxExpr);
-                            sub.AddListRef("Operands", r0c);
-                            idxExpr = sub;
-                        }
-                        var mul = db.Create(UhdmObjectType.Operation);
-                        mul.Parent = ips;
-                        mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
-                        idxExpr.Parent = mul;
-                        mul.AddListRef("Operands", idxExpr);
-                        var ew = MakeUIntConst(elemW); ew.Parent = mul;
-                        mul.AddListRef("Operands", ew);
-                        ips.SetRef("Base_expr", mul);
-                        var wc = MakeUIntConst(elemW); wc.Parent = ips;
-                        ips.SetRef("Width_expr", wc);
-                        res = ips;
-                        idx = 1;
+                        for (int i = 0; i < unpackedNd; i++)
+                            res = LowerSelectorOn(i == 0 ? baseName : string.Empty, res, sels[i], locSyn, scope, parent, sm);
+                        idx = unpackedNd;
                     }
                 }
             }
+            var multiPdims = baseName.Length > 0
+                ? (scope.LookupDeclType(baseName) is TypeInfo dt && dt.PackedDims is { Length: >= 2 } ? dt.PackedDims : null)
+                : (basePdims is { Length: >= 2 } ? basePdims : null);
+            if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
+            {
+                    int pdimIdx = 0;
+                    while (pdimIdx + 1 < pdims.Length && idx < sels.Count)
+                    {
+                        long elemW = 1;
+                        for (int d = pdimIdx + 1; d < pdims.Length; d++)
+                            elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
+                        long l0 = pdims[pdimIdx].Left, r0 = pdims[pdimIdx].Right;
+                        if (sels[idx].Selector is RangeSelectSyntax rs0)
+                        {
+                            long Norm(long iv) => l0 >= r0 ? (iv - r0) : (r0 - iv);
+                            (long LoIdx, long HiIdx)? bounds = null;
+                            if (EvalConst(rs0.Left, scope) is long lv && EvalConst(rs0.Right, scope) is long rv)
+                            {
+                                if (rs0.Kind == SyntaxKind.SimpleRangeSelect)
+                                {
+                                    long a = Norm(lv), b = Norm(rv);
+                                    bounds = (Math.Min(a, b), Math.Max(a, b));
+                                }
+                                else if (rs0.Kind == SyntaxKind.AscendingRangeSelect && rv > 0)
+                                {
+                                    long a = Norm(lv), b = Norm(lv + rv - 1);
+                                    bounds = (Math.Min(a, b), Math.Max(a, b));
+                                }
+                                else if (rs0.Kind == SyntaxKind.DescendingRangeSelect && rv > 0)
+                                {
+                                    long a = Norm(lv), b = Norm(lv - rv + 1);
+                                    bounds = (Math.Min(a, b), Math.Max(a, b));
+                                }
+                            }
+                            if (bounds is var (loIdx, hiIdx))
+                            {
+                                long lo = loIdx * elemW;
+                                long hi = (hiIdx + 1) * elemW - 1;
+                                var ps = db.Create(UhdmObjectType.PartSelect);
+                                ps.Parent = parent;
+                                SetLoc(ps, locSyn, sm);
+                                if (idx == 0) ps.SetString("VpiName", baseName);
+                                if (res is not null) ps.SetRef("Actual_group", res);
+                                ps.SetBool("VpiConstantSelect", true);
+                                var lc = MakeUIntConst(hi); lc.Parent = ps;
+                                var rc = MakeUIntConst(lo); rc.Parent = ps;
+                                ps.SetRef("Left_range", lc);
+                                ps.SetRef("Right_range", rc);
+                                res = ps;
+                                idx++;
+                            }
+                            break;
+                        }
+                        if (sels[idx].Selector is not BitSelectSyntax bs0)
+                            break;
+                        if (EvalConst(bs0.Expr, scope) is long iv)
+                        {
+                            long idxFromLsb = l0 >= r0 ? (iv - r0) : (r0 - iv);
+                            long lo = idxFromLsb * elemW;
+                            long hi = lo + elemW - 1;
+                            var ps = db.Create(UhdmObjectType.PartSelect);
+                            ps.Parent = parent;
+                            SetLoc(ps, locSyn, sm);
+                            if (idx == 0) ps.SetString("VpiName", baseName);
+                            if (res is not null) ps.SetRef("Actual_group", res);
+                            ps.SetBool("VpiConstantSelect", true);
+                            var lc = MakeUIntConst(hi); lc.Parent = ps;
+                            var rc = MakeUIntConst(lo); rc.Parent = ps;
+                            ps.SetRef("Left_range", lc);
+                            ps.SetRef("Right_range", rc);
+                            res = ps;
+                        }
+                        else
+                        {
+                            var ips = db.Create(UhdmObjectType.IndexedPartSelect);
+                            ips.Parent = parent;
+                            SetLoc(ips, locSyn, sm);
+                            if (idx == 0) ips.SetString("VpiName", baseName);
+                            if (res is not null) ips.SetRef("Actual_group", res);
+                            ips.SetInt("VpiIndexedPartSelectType", UhdmVpi.VpiPosIndexed);
+                            var idxExpr = LowerExpr(bs0.Expr, scope, ips, sm);
+                            if (l0 < r0)
+                            {
+                                var sub = db.Create(UhdmObjectType.Operation);
+                                sub.Parent = ips;
+                                sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                                idxExpr.Parent = sub;
+                                var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                sub.AddListRef("Operands", r0c);
+                                sub.AddListRef("Operands", idxExpr);
+                                idxExpr = sub;
+                            }
+                            else if (r0 != 0)
+                            {
+                                var sub = db.Create(UhdmObjectType.Operation);
+                                sub.Parent = ips;
+                                sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                                idxExpr.Parent = sub;
+                                var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                sub.AddListRef("Operands", idxExpr);
+                                sub.AddListRef("Operands", r0c);
+                                idxExpr = sub;
+                            }
+                            if (elemW != 1)
+                            {
+                                var mul = db.Create(UhdmObjectType.Operation);
+                                mul.Parent = ips;
+                                mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
+                                idxExpr.Parent = mul;
+                                mul.AddListRef("Operands", idxExpr);
+                                var ew = MakeUIntConst(elemW); ew.Parent = mul;
+                                mul.AddListRef("Operands", ew);
+                                idxExpr = mul;
+                            }
+                            ips.SetRef("Base_expr", idxExpr);
+                            var wc = MakeUIntConst(elemW); wc.Parent = ips;
+                            ips.SetRef("Width_expr", wc);
+                            res = ips;
+                        }
+                        idx++;
+                        pdimIdx++;
+                    }
+                }
             for (; idx < sels.Count; idx++)
                 res = LowerSelectorOn(idx == 0 ? baseName : string.Empty, res, sels[idx], locSyn, scope, parent, sm);
             return res ?? MakeRefObj(baseName, null, parent);
@@ -7716,7 +8318,15 @@ public sealed class UhdmElaborator
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
                 node.SetInt("VpiIndexedPartSelectType", irs.Kind == SyntaxKind.AscendingRangeSelect ? UhdmVpi.VpiPosIndexed : UhdmVpi.VpiNegIndexed);
-                node.SetRef("Base_expr", LowerExpr(irs.Left, scope, node, sm));
+                if (EvalConst(irs.Left, scope) is long bvBase)
+                {
+                    node.SetBool("VpiConstantSelect", true);
+                    node.SetRef("Base_expr", MakeUIntConst(bvBase));
+                }
+                else
+                {
+                    node.SetRef("Base_expr", LowerExpr(irs.Left, scope, node, sm));
+                }
                 node.SetRef("Width_expr", EvalConst(irs.Right, scope) is long wv ? MakeUIntConst(wv) : LowerExpr(irs.Right, scope, node, sm));
                 return node;
             }
@@ -7807,6 +8417,8 @@ public sealed class UhdmElaborator
             SyntaxKind.BinaryXnorExpression => UhdmVpi.VpiBitXNorOp,
             SyntaxKind.LogicalAndExpression => UhdmVpi.VpiLogAndOp,
             SyntaxKind.LogicalOrExpression => UhdmVpi.VpiLogOrOp,
+            SyntaxKind.LogicalImplicationExpression => UhdmVpi.VpiImplyOp,
+            SyntaxKind.LogicalEquivalenceExpression => UhdmVpi.VpiIffOp,
             SyntaxKind.EqualityExpression => UhdmVpi.VpiEqOp,
             SyntaxKind.InequalityExpression => UhdmVpi.VpiNeqOp,
             SyntaxKind.CaseEqualityExpression => UhdmVpi.VpiCaseEqOp,

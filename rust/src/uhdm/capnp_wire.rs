@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-pub const DEFAULT_MAX_UNPACKED_BYTES: usize = 128 * 1024 * 1024;
+pub const DEFAULT_MAX_UNPACKED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 4096;
 const MAX_TRAVERSAL_WORDS: i64 = 64 * 1024 * 1024;
 const MAX_NESTING_DEPTH: usize = 128;

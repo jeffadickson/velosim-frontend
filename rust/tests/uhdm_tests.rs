@@ -1710,5 +1710,661 @@ endmodule
     );
 }
 
+#[test]
+fn uhdm_packed_struct_array_large_struct_and_bits_indexed_select() {
+    let src = r#"
+package parity_pkg;
+    typedef struct packed {
+        int unsigned exp_bits;
+        int unsigned man_bits;
+    } enc_t;
+
+    localparam enc_t [0:1] ENCS = '{ '{8, 23}, '{11, 52} };
+
+    function automatic int unsigned enc_w(input int unsigned idx);
+        return ENCS[idx].exp_bits + ENCS[idx].man_bits + 1;
+    endfunction
+
+    typedef struct packed {
+        logic [63:0][63:0] big_arr; // 4096 bits
+        bit                en_flag;
+        int unsigned       hi_idx;
+        int unsigned       lo_idx;
+    } big_cfg_t;
+
+    localparam big_cfg_t BIG_ZERO = big_cfg_t'(0);
+endpackage
+
+module parity_top #(
+    parameter parity_pkg::big_cfg_t CFG = parity_pkg::BIG_ZERO,
+    parameter int PAT = 8'b0000_0101,
+    localparam int WIDTH = parity_pkg::enc_w(1),
+    localparam int PBITS = $bits(PAT),
+    localparam int SLICE_BITS = $bits(PAT[2:0])
+) (
+    input  logic [WIDTH-1:0]  fp_in,
+    input  logic [31:0]       bus_in,
+    output logic [PBITS-1:0]  pat_out,
+    output logic              flag_out,
+    output logic [7:0]        slice_out
+);
+    localparam logic [15:0] IND = 16'h0201;
+    assign pat_out = PBITS'(SLICE_BITS);
+    always_comb begin
+        if (CFG.en_flag)
+            flag_out = 1'b1;
+        else
+            flag_out = 1'b0;
+    end
+    assign slice_out = bus_in[IND[0*8 +: 8]*8 +: 8];
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        tree.diagnostics()
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "parity_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "unexpected elaboration errors: {:?}",
+        db.elaboration_errors()
+    );
+    let top_id = db.node(db.designs()[0]).many(UHDM_TOP_MODULES)[0];
+    let top = db.node(top_id);
+
+    let mut params = std::collections::HashMap::new();
+    for &paid in top.get_list_field("Param_assigns") {
+        let pan = db.node(paid);
+        if let (Some(l), Some(r)) = (pan.get_ref_field("Lhs"), pan.get_ref_field("Rhs")) {
+            if let (Some(k), Some(v)) = (
+                db.node(l).get_string_field("VpiName"),
+                db.node(r).get_string_field("VpiValue"),
+            ) {
+                params.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    assert_eq!(params.get("WIDTH").map(String::as_str), Some("INT:64"));
+    assert_eq!(params.get("PBITS").map(String::as_str), Some("INT:32"));
+    assert_eq!(params.get("SLICE_BITS").map(String::as_str), Some("INT:3"));
+
+    let mut fp_w = None;
+    for &vid in top.get_list_field("Variables") {
+        let vn = db.node(vid);
+        if vn.get_string_field("VpiName") == Some("fp_in") {
+            fp_w = vn.get_int_field("VpiSize");
+        }
+    }
+    assert_eq!(fp_w, Some(64), "expected fp_in to have width 64 from ENCS[1]");
+
+    let ips_nodes: Vec<_> = db
+        .all_nodes()
+        .iter()
+        .filter(|n| n.object_type() == UhdmObjectType::IndexedPartSelect)
+        .collect();
+    assert!(!ips_nodes.is_empty(), "expected IndexedPartSelect node");
+    let base_node = ips_nodes[0].get_ref_field("Base_expr").expect("Base_expr");
+    assert_eq!(
+        db.node(base_node).object_type(),
+        UhdmObjectType::Constant,
+        "expected constant-folded IndexedPartSelect Base_expr"
+    );
+}
+
+#[test]
+fn uhdm_typedef_cast_width_and_default_clocking_disable() {
+    let src = r#"
+package cast_pkg;
+    typedef enum logic [11:0] { CSR_MSTATUS = 12'h300 } csr_e;
+endpackage
+
+module sva_cast_top (
+    input logic clk,
+    input logic rstn,
+    input logic [31:0] instr,
+    input logic req,
+    input logic gnt,
+    output logic [6:0] op_out,
+    output logic [11:0] csr_out
+);
+    typedef enum logic [6:0] { OP_LUI = 7'h37 } op_e;
+    assign op_out = op_e'(instr[6:0]);
+    assign csr_out = cast_pkg::csr_e'(instr[31:20]);
+
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rstn);
+
+    a_inherit: assert property (req |-> gnt);
+    a_override: assert property (@(negedge clk) disable iff (0) !rstn |=> !req);
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        tree.diagnostics()
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "sva_cast_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "unexpected elaboration errors: {:?}",
+        db.elaboration_errors()
+    );
+
+    let mut cast_sizes: Vec<i64> = db
+        .all_nodes()
+        .iter()
+        .filter(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(VPI_CAST_OP as i64)
+        })
+        .filter_map(|n| n.get_int_field("VpiSize"))
+        .collect();
+    cast_sizes.sort();
+    assert_eq!(cast_sizes, vec![7, 12]);
+
+    let top_id = db.node(db.designs()[0]).many(UHDM_TOP_MODULES)[0];
+    let assertions = db.node(top_id).get_list_field("Assertions");
+    assert_eq!(assertions.len(), 2);
+    let mut checked_inherit = false;
+    let mut checked_override = false;
+    for &aid in assertions {
+        let an = db.node(aid);
+        let pspec_id = an.get_ref_field("VpiProperty").expect("VpiProperty");
+        let ps = db.node(pspec_id);
+        let clk_ev = ps.get_ref_field("VpiClockingEvent").expect("VpiClockingEvent");
+        let dis_cond = ps.get_ref_field("VpiDisableCondition").expect("VpiDisableCondition");
+        let cond_node = db.node(clk_ev).get_ref_field("VpiCondition").expect("VpiCondition");
+        let edge_op = db.node(cond_node).get_int_field("VpiOpType");
+        match an.get_string_field("VpiName") {
+            Some("a_inherit") => {
+                assert_eq!(edge_op, Some(VPI_POSEDGE_OP as i64));
+                assert_ne!(db.node(dis_cond).object_type(), UhdmObjectType::Constant);
+                checked_inherit = true;
+            }
+            Some("a_override") => {
+                assert_eq!(edge_op, Some(VPI_NEGEDGE_OP as i64));
+                assert_eq!(db.node(dis_cond).object_type(), UhdmObjectType::Constant);
+                checked_override = true;
+            }
+            other => panic!("unexpected assertion {other:?}"),
+        }
+    }
+    assert!(checked_inherit && checked_override);
+}
+
+#[test]
+fn uhdm_sva_parameterized_delay_bound_and_disable() {
+    let src = r#"
+package sva_param_pkg;
+    property max_stall_p(valid, ready, max_stall);
+        valid |-> ##[0:max_stall] ready;
+    endproperty
+endpackage
+
+module sva_param_top #(parameter int MAX_S = 4) (
+    input logic clk,
+    input logic rstn,
+    input logic valid,
+    input logic ready
+);
+    import sva_param_pkg::*;
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rstn);
+    a_stall: assert property (max_stall_p(valid, ready, MAX_S));
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        tree.diagnostics()
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "sva_param_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "unexpected elaboration errors: {:?}",
+        db.elaboration_errors()
+    );
+
+    let top_id = db.node(db.designs()[0]).many(UHDM_TOP_MODULES)[0];
+    let assertions = db.node(top_id).get_list_field("Assertions");
+    assert_eq!(assertions.len(), 1);
+    let ps_id = db.node(assertions[0]).get_ref_field("VpiProperty").expect("VpiProperty");
+    let ps = db.node(ps_id);
+    assert!(ps.get_ref_field("VpiClockingEvent").is_some(), "VpiClockingEvent");
+    assert!(ps.get_ref_field("VpiDisableCondition").is_some(), "VpiDisableCondition");
+
+    let mut found_max_s = false;
+    for node in db.all_nodes() {
+        if node.object_type() == UhdmObjectType::Range {
+            if let Some(right_id) = node.get_ref_field("Right_expr") {
+                let rn = db.node(right_id);
+                if rn.object_type() == UhdmObjectType::RefObj
+                    && rn.get_string_field("VpiName") == Some("MAX_S")
+                {
+                    let ag_id = rn.get_ref_field("Actual_group").expect("Actual_group");
+                    let ag = db.node(ag_id);
+                    assert_eq!(ag.object_type(), UhdmObjectType::Parameter);
+                    assert_eq!(ag.get_string_field("VpiName"), Some("MAX_S"));
+                    let expr_id = ag.get_ref_field("Expr").expect("Parameter Expr");
+                    assert_eq!(db.node(expr_id).get_string_field("VpiValue"), Some("INT:4"));
+                    found_max_s = true;
+                }
+            }
+        }
+    }
+    assert!(found_max_s, "expected Range Right_expr RefObj MAX_S -> Parameter INT:4");
+}
+
+#[test]
+fn uhdm_corpus_400_parity_regressions() {
+    let src = r#"
+typedef struct packed {
+    logic select;
+    logic [3:0] tag;
+} pkt_t;
+
+typedef struct packed {
+    bit BUILD_AHB_LITE;
+    int VAL;
+} cfg_t;
+
+typedef union packed {
+    logic [11:0] address;
+    logic [11:0] raw;
+} csr_u_t;
+
+typedef struct packed {
+    pkt_t [3:0] pkts_q;
+} csr_probe_t;
+
+typedef struct packed {
+    int unsigned w;
+} sub_cfg_t;
+
+typedef struct packed {
+    int unsigned XLEN;
+    sub_cfg_t    sub;
+} full_cfg_t;
+
+function automatic full_cfg_t build_cfg(cfg_t u);
+    full_cfg_t cfg;
+    cfg.XLEN = u.VAL;
+    cfg.sub.w = u.BUILD_AHB_LITE ? 16 : 8;
+    return cfg;
+endfunction
+
+function automatic logic [2:0] f_Enc8to3;
+    input logic [7:0] Dec_value;
+    logic [2:0] Enc_value;
+    Enc_value[0] = Dec_value[1] | Dec_value[3] | Dec_value[5] | Dec_value[7];
+    Enc_value[1] = Dec_value[2] | Dec_value[3] | Dec_value[6] | Dec_value[7];
+    Enc_value[2] = Dec_value[4] | Dec_value[5] | Dec_value[6] | Dec_value[7];
+    return Enc_value[2:0];
+endfunction
+
+module child_cfg #(
+    parameter cfg_t cfg = '{BUILD_AHB_LITE: 1'b0, VAL: 1}
+) (
+    output logic ahb_en
+);
+    assign ahb_en = cfg.BUILD_AHB_LITE;
+endmodule
+
+module child_gen (
+    output logic [3:0] o
+);
+    assign o = 4'hA;
+endmodule
+
+module parity400_top #(
+    parameter int N_ZERO = 0,
+    parameter cfg_t USER_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 64},
+    parameter full_cfg_t BUILT_CFG = build_cfg(USER_CFG)
+) (
+    input  pkt_t [1:0] pkts,
+    input  csr_u_t     csr_addr,
+    input  csr_probe_t csr_probe,
+    input  logic [7:0] dec_in,
+    input  logic       sel,
+    output logic       sel0_out,
+    output logic [3:0] tag1_out,
+    output logic [11:0] csr_addr_out,
+    output logic [3:0] probe_tag_out,
+    output logic [BUILT_CFG.XLEN-1:0] cfg_xlen_out,
+    output logic [BUILT_CFG.sub.w-1:0] cfg_sub_out,
+    output logic [7:0] mem_out,
+    output logic [7:0] mem2_out,
+    output logic       ahb_out,
+    output logic [2:0] enc_out,
+    output logic [3:0] gen_reg_out
+);
+    logic [1:0][7:0] mem_read[N_ZERO];
+    logic [1:0][7:0] mem2[2];
+    assign mem_out  = mem_read[sel][0];
+    assign mem2_out = mem2[sel][sel];
+    assign sel0_out = pkts[0].select;
+    assign tag1_out = pkts[1].tag;
+    assign csr_addr_out = csr_addr.address;
+    assign probe_tag_out = csr_probe.pkts_q[2].tag;
+    assign cfg_xlen_out = BUILT_CFG.XLEN;
+    assign cfg_sub_out  = BUILT_CFG.sub.w;
+    assign enc_out  = f_Enc8to3(dec_in);
+
+    localparam cfg_t PARENT_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 7};
+    child_cfg #(.cfg(PARENT_CFG)) u_child (.ahb_en(ahb_out));
+
+    generate
+        wire [3:0] gen_reg_w;
+        if (1) begin
+            child_gen u_gen (.o(gen_reg_w));
+        end
+    endgenerate
+    logic [3:0][70:0] wb_dout_way_pre;
+    always_comb begin
+        wb_dout_way_pre[3:0] = '0;
+        wb_dout_way_pre[2][70:0] |= 71'h5;
+    end
+    assign gen_reg_out = gen_reg_w;
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(
+        tree.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        tree.diagnostics()
+    );
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "parity400_top".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(
+        db.elaboration_errors().is_empty(),
+        "unexpected elaboration errors: {:?}",
+        db.elaboration_errors()
+    );
+    let design = db.node(db.designs()[0]);
+
+    // 4. Compilation-unit $unit function on Design.Task_funcs & bound on FuncCall
+    let cu_funcs = design.get_list_field("Task_funcs");
+    assert!(
+        cu_funcs
+            .iter()
+            .any(|&fid| db.node(fid).get_string_field("VpiName") == Some("f_Enc8to3")),
+        "expected $unit function f_Enc8to3 in Design.Task_funcs"
+    );
+    let enc_call = db
+        .all_nodes()
+        .iter()
+        .find(|n| {
+            n.object_type() == UhdmObjectType::FuncCall
+                && n.get_string_field("VpiName") == Some("f_Enc8to3")
+        })
+        .expect("expected FuncCall f_Enc8to3");
+    assert!(
+        enc_call.get_ref_field("Function").is_some(),
+        "expected f_Enc8to3 FuncCall.Function reference to be bound"
+    );
+
+    // 1. Zero-bound unpacked ArrayVar mem_read has non-empty Ranges [0:0]
+    let mem_read = db
+        .all_nodes()
+        .iter()
+        .find(|n| {
+            n.object_type() == UhdmObjectType::ArrayVar
+                && n.get_string_field("VpiName") == Some("mem_read")
+        })
+        .expect("expected ArrayVar mem_read");
+    assert!(
+        !mem_read.get_list_field("Ranges").is_empty(),
+        "expected zero-bound ArrayVar mem_read to have Ranges"
+    );
+
+    // 1b. Unpacked array + 2D packed slice (const -> PartSelect(BitSelect(mem_read)), dynamic -> IndexedPartSelect(BitSelect(mem2)))
+    assert!(
+        db.all_nodes().iter().any(|n| {
+            n.object_type() == UhdmObjectType::PartSelect
+                && n.get_ref_field("Actual_group").is_some_and(|ag| {
+                    let bs = db.node(ag);
+                    bs.object_type() == UhdmObjectType::BitSelect
+                        && bs.get_string_field("VpiName") == Some("mem_read")
+                })
+        }),
+        "expected mem_read[sel][0] to lower to PartSelect wrapping BitSelect(mem_read)"
+    );
+    assert!(
+        db.all_nodes().iter().any(|n| {
+            n.object_type() == UhdmObjectType::IndexedPartSelect
+                && n.get_ref_field("Actual_group").is_some_and(|ag| {
+                    let bs = db.node(ag);
+                    bs.object_type() == UhdmObjectType::BitSelect
+                        && bs.get_string_field("VpiName") == Some("mem2")
+                })
+        }),
+        "expected mem2[sel][sel] to lower to IndexedPartSelect wrapping BitSelect(mem2)"
+    );
+
+    // 2. Packed-array-of-struct member access resolves to PartSelect (not bare RefObj "select" / "")
+    for n in db.all_nodes() {
+        if n.object_type() == UhdmObjectType::RefObj {
+            let nm = n.get_string_field("VpiName").unwrap_or("");
+            assert_ne!(nm, "", "unexpected empty VpiName RefObj");
+            assert_ne!(nm, "select", "pkts[0].select should lower to PartSelect, not RefObj");
+            assert_ne!(nm, "tag", "pkts[1].tag and pkts_q[2].tag should lower to PartSelect, not RefObj");
+        }
+        if n.object_type() == UhdmObjectType::HierPath {
+            let nm = n.get_string_field("VpiName").unwrap_or("");
+            assert_ne!(nm, "cfg.BUILD_AHB_LITE", "expected overridden cfg.BUILD_AHB_LITE to fold to constant");
+        }
+    }
+    let has_probe_elem2_ps = db.all_nodes().iter().any(|n| {
+        if n.object_type() != UhdmObjectType::PartSelect {
+            return false;
+        }
+        let lr = n.get_ref_field("Left_range").and_then(|r| db.node(r).get_string_field("VpiValue"));
+        let rr = n.get_ref_field("Right_range").and_then(|r| db.node(r).get_string_field("VpiValue"));
+        lr == Some("UINT:14") && rr == Some("UINT:10")
+    });
+    assert!(has_probe_elem2_ps, "expected csr_probe.pkts_q[2] to slice [14:10] PartSelect");
+    let has_union_addr_hp = db.all_nodes().iter().any(|n| {
+        if n.object_type() != UhdmObjectType::HierPath {
+            return false;
+        }
+        let elems = n.get_list_field("Path_elems");
+        elems.len() == 2
+            && db.node(elems[0]).get_string_field("VpiName") == Some("csr_addr")
+            && db.node(elems[1]).get_string_field("VpiName") == Some("address")
+            && db.node(elems[1]).get_ref_field("Actual_group").is_some()
+    });
+    assert!(has_union_addr_hp, "expected csr_addr.address packed union HierPath with bound member TypespecMember");
+
+    // 5. Declarations directly inside GenerateRegion (generate ... endgenerate) belong to enclosing module
+    let top_mod = db.node(design.get_list_field("TopModules")[0]);
+    let has_gen_net = top_mod.get_list_field("Nets").iter().any(|&nid| {
+        let nn = db.node(nid);
+        nn.get_string_field("VpiName") == Some("gen_reg_w")
+            && nn.get_int_field("VpiSize") == Some(4)
+    });
+    assert!(has_gen_net, "expected GenerateRegion net gen_reg_w on top module Nets with size 4");
+    for n in db.all_nodes() {
+        if n.object_type() == UhdmObjectType::RefObj
+            && n.get_string_field("VpiName") == Some("gen_reg_w")
+        {
+            assert!(n.get_ref_field("Actual_group").is_some(), "expected gen_reg_w RefObj bound");
+        }
+    }
+    let has_cfg_xlen_port = top_mod.get_list_field("Ports").iter().any(|&pid| {
+        let pn = db.node(pid);
+        pn.get_string_field("VpiName") == Some("cfg_xlen_out")
+            && pn.get_ref_field("Typespec").map(|ts| db.node(ts).get_int_field("VpiSize")).flatten() == Some(64)
+            || (pn.get_string_field("VpiName") == Some("cfg_xlen_out")
+                && top_mod.get_list_field("Variables").iter().any(|&vid| {
+                    db.node(vid).get_string_field("VpiName") == Some("cfg_xlen_out")
+                        && db.node(vid).get_int_field("VpiSize") == Some(64)
+                }))
+    });
+    let cfg_xlen_var_ok = db.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::LogicVar
+            && n.get_string_field("VpiName") == Some("cfg_xlen_out")
+            && n.get_int_field("VpiSize") == Some(64)
+    });
+    let cfg_sub_var_ok = db.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::LogicVar
+            && n.get_string_field("VpiName") == Some("cfg_sub_out")
+            && n.get_int_field("VpiSize") == Some(16)
+    });
+    assert!(has_cfg_xlen_port && cfg_xlen_var_ok, "expected BUILT_CFG.XLEN == 64 on cfg_xlen_out");
+    assert!(cfg_sub_var_ok, "expected BUILT_CFG.sub.w == 16 on cfg_sub_out");
+    let has_wb_scaled_ps = db.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::PartSelect
+            && n.get_string_field("VpiName") == Some("wb_dout_way_pre")
+            && n.get_ref_field("Left_range").and_then(|r| db.node(r).get_string_field("VpiValue")) == Some("UINT:283")
+            && n.get_ref_field("Right_range").and_then(|r| db.node(r).get_string_field("VpiValue")) == Some("UINT:0")
+    });
+    assert!(has_wb_scaled_ps, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
+}
+
+#[test]
+fn uhdm_integration_suite_parity_regressions() {
+    let src = r#"
+package parity_util_pkg;
+    parameter logic [3:0] MUBI_TRUE = 4'b1010;
+    function automatic int unsigned idx_width(input int unsigned n);
+        if (n > 32'd1) begin
+            return unsigned'($clog2(n));
+        end else begin
+            return 32'd1;
+        end
+    endfunction
+endpackage
+
+module parity_imp_sub (
+    input  logic a,
+    output logic g
+);
+    assign g = a;
+endmodule
+
+module parity_int_top #(
+    parameter int unsigned Width = 2,
+    localparam int unsigned CntW = parity_util_pkg::idx_width(Width)
+) (
+    input  logic clk,
+    input  logic a,
+    input  logic b,
+    output logic [CntW-1:0] cnt_o,
+    output logic            imp_o,
+    output logic            sel_out
+);
+    wire forward_sel = a & grant_valid;
+    assign sel_out = forward_sel;
+
+    parity_imp_sub u_sub (.a(a), .g(grant_valid));
+
+    task empty_statement;
+    endtask
+
+    always @(posedge clk) begin
+        empty_statement;
+    end
+
+    assign cnt_o = '0;
+    assign imp_o = (a -> b) && (a <-> b);
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(tree.diagnostics().is_empty(), "diagnostics: {:?}", tree.diagnostics());
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "parity_int_top".to_string();
+    opts.param_overrides.insert("Width".to_string(), 16);
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(db.elaboration_errors().is_empty(), "elab errors: {:?}", db.elaboration_errors());
+
+    let top = db.node(db.node(db.designs()[0]).get_list_field("TopModules")[0]);
+    let cnt_port = top
+        .get_list_field("Ports")
+        .iter()
+        .copied()
+        .find(|&p| db.node(p).get_string_field("VpiName") == Some("cnt_o"))
+        .expect("cnt_o port");
+    let lc = db.node(cnt_port).get_ref_field("Low_conn").expect("cnt_o Low_conn");
+    let cnt_sig = db.node(lc).get_ref_field("Actual_group").unwrap_or(lc);
+    assert_eq!(
+        db.node(cnt_sig).get_int_field("VpiSize"),
+        Some(4),
+        "expected cnt_o width 4 for Width=16"
+    );
+
+    let has_imply = db.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::Operation
+            && n.get_int_field("VpiOpType") == Some(VPI_IMPLY_OP as i64)
+    });
+    let has_iff = db.all_nodes().iter().any(|n| {
+        n.object_type() == UhdmObjectType::Operation
+            && n.get_int_field("VpiOpType") == Some(VPI_IFF_OP as i64)
+    });
+    assert!(has_imply, "expected VPI_IMPLY_OP for (a -> b)");
+    assert!(has_iff, "expected VPI_IFF_OP for (a <-> b)");
+
+    assert!(
+        top.get_list_field("Nets")
+            .iter()
+            .any(|&nid| db.node(nid).get_string_field("VpiName") == Some("grant_valid")),
+        "expected implicit port net grant_valid in Nets"
+    );
+    let forward_ca = top
+        .get_list_field("Cont_assigns")
+        .iter()
+        .map(|&cid| db.node(cid))
+        .find(|ca| {
+            ca.get_ref_field("Lhs")
+                .is_some_and(|l| db.node(l).get_string_field("VpiName") == Some("forward_sel"))
+        })
+        .expect("ContAssign for forward_sel");
+    let rhs = db.node(forward_ca.get_ref_field("Rhs").expect("forward_sel Rhs"));
+    assert!(
+        rhs.get_list_field("Operands").iter().any(|&op| {
+            let on = db.node(op);
+            on.object_type() == UhdmObjectType::RefObj
+                && on.get_string_field("VpiName") == Some("grant_valid")
+                && on.get_ref_field("Actual_group").is_some()
+        }),
+        "expected grant_valid RefObj in forward_sel Rhs to bind Actual_group"
+    );
+
+    for n in db.all_nodes() {
+        if n.object_type() == UhdmObjectType::Begin {
+            for &sid in n.get_list_field("Stmts") {
+                assert_ne!(
+                    db.node(sid).object_type(),
+                    UhdmObjectType::RefObj,
+                    "zero-arg task enable must not lower to bare RefObj stmt"
+                );
+            }
+        }
+    }
+
+    let design = db.node(db.designs()[0]);
+    let has_pkg_param = design.get_list_field("AllPackages").iter().any(|&pid| {
+        db.node(pid).get_list_field("Parameters").iter().any(|&p| {
+            let pn = db.node(p);
+            pn.get_string_field("VpiName") == Some("MUBI_TRUE")
+                && pn.get_int_field("VpiSize") == Some(4)
+        })
+    });
+    assert!(has_pkg_param, "expected MUBI_TRUE Parameter (size 4) on Package node");
+}
+
+
+
+
 
 

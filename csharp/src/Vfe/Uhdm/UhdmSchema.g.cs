@@ -86,7 +86,7 @@ internal static class UhdmSchema
 
         for (int i = 0; i < lines.Length; i++)
         {
-            var parts = lines[i].Split('|');
+            var parts = lines[i].TrimEnd('\r').Split('|');
             int id = i + 1;
             int baseId = int.Parse(parts[1], CultureInfo.InvariantCulture);
             uint uhdmType = uint.Parse(parts[2], CultureInfo.InvariantCulture);

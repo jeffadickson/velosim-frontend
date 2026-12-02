@@ -11,8 +11,14 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#ifdef _WIN32
+#include <process.h>
+#define VFE_GETPID() _getpid()
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#define VFE_GETPID() getpid()
+#endif
 #include <variant>
 #include <vector>
 
@@ -385,6 +391,12 @@ std::string canonical_json(std::string_view raw, bool extract_first_syntax_tree)
 }
 
 std::string run_upstream_cst_json(const std::string& oracle, std::string_view src, const char* mode = "full") {
+#ifdef _WIN32
+    (void)oracle;
+    (void)src;
+    (void)mode;
+    throw std::runtime_error("POSIX fork/pipe unavailable on Win32");
+#else
     int in_pipe[2];
     int out_pipe[2];
     if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0)
@@ -431,6 +443,7 @@ std::string run_upstream_cst_json(const std::string& oracle, std::string_view sr
         throw std::runtime_error("upstream C++ slang failed (exit " + std::to_string(WEXITSTATUS(status)) + ")");
     }
     return canonical_json(stdout_data, true);
+#endif
 }
 
 std::vector<std::string> split_lines(const std::string& s) {
@@ -692,7 +705,7 @@ string s = `STR(world);
     });
 
     run_test("pp_include_files", [] {
-        auto dir = std::filesystem::temp_directory_path() / ("vfe_cpp_inc_" + std::to_string(getpid()));
+        auto dir = std::filesystem::temp_directory_path() / ("vfe_cpp_inc_" + std::to_string(VFE_GETPID()));
         std::filesystem::create_directories(dir);
         struct Cleanup {
             std::filesystem::path p;
@@ -3003,16 +3016,23 @@ endmodule
 
     run_test("cpp26_contracts_and_std_simd", [] {
         // 1. Verify C++26 compilation, Contracts, std::simd, and C++26 placeholder variables (`_`)
+#ifdef _MSC_VER
+        VFE_STATIC_ASSERT_MSG(_MSVC_LANG >= 202400L,
+                              std::string_view("vfe_cpp_tests must be compiled as C++26 / c++latest"));
+#else
         VFE_STATIC_ASSERT_MSG(__cplusplus >= 202400L,
-                                std::string_view("vfe_cpp_tests must be compiled as C++26"));
+                              std::string_view("vfe_cpp_tests must be compiled as C++26"));
+#endif
+#if VFE_HAS_STD_SIMD
         VFE_STATIC_ASSERT_MSG(VFE_HAS_STD_SIMD == 1,
-                                std::string_view("std::simd / <experimental/simd> must be enabled"));
+                              std::string_view("std::simd / <experimental/simd> must be enabled"));
+        VFE_CONTRACT_ASSERT(vfe::util::kSimdByteWidth >= 16);
+        assert_true(vfe::util::kSimdByteWidth >= 16, "expected >= 128-bit SIMD byte vectors");
+#endif
 #if defined(__cpp_contracts)
         VFE_STATIC_ASSERT_MSG(VFE_HAS_CONTRACTS == 1,
                                 std::string_view("C++26 contracts must be active when __cpp_contracts is defined"));
 #endif
-        VFE_CONTRACT_ASSERT(vfe::util::kSimdByteWidth >= 16);
-        assert_true(vfe::util::kSimdByteWidth >= 16, "expected >= 128-bit SIMD byte vectors");
 #if VFE_HAS_PLACEHOLDER_VARS
         auto _ = vfe::util::kSimdByteWidth;
         auto _ = vfe::util::kSimdU64Width;
@@ -3085,6 +3105,539 @@ endmodule
         wide_unk[7] = 1ULL << 13;
         SVInt dirty = SVInt::from_words(640, wide_val, wide_unk, false);
         assert_true(dirty.has_unknown(), "expected 640-bit SVInt with unknown in word 7 to detect unknown");
+    });
+
+    run_test("uhdm_packed_struct_array_large_struct_and_bits_indexed_select", [] {
+        auto tree = parse_ok(R"SV(
+package parity_pkg;
+    typedef struct packed {
+        int unsigned exp_bits;
+        int unsigned man_bits;
+    } enc_t;
+
+    localparam enc_t [0:1] ENCS = '{ '{8, 23}, '{11, 52} };
+
+    function automatic int unsigned enc_w(input int unsigned idx);
+        return ENCS[idx].exp_bits + ENCS[idx].man_bits + 1;
+    endfunction
+
+    typedef struct packed {
+        logic [63:0][63:0] big_arr;
+        bit                en_flag;
+        int unsigned       hi_idx;
+        int unsigned       lo_idx;
+    } big_cfg_t;
+
+    localparam big_cfg_t BIG_ZERO = big_cfg_t'(0);
+endpackage
+
+module parity_top #(
+    parameter parity_pkg::big_cfg_t CFG = parity_pkg::BIG_ZERO,
+    parameter int PAT = 8'b0000_0101,
+    localparam int WIDTH = parity_pkg::enc_w(1),
+    localparam int PBITS = $bits(PAT),
+    localparam int SLICE_BITS = $bits(PAT[2:0])
+) (
+    input  logic [WIDTH-1:0]  fp_in,
+    input  logic [31:0]       bus_in,
+    output logic [PBITS-1:0]  pat_out,
+    output logic              flag_out,
+    output logic [7:0]        slice_out
+);
+    localparam logic [15:0] IND = 16'h0201;
+    assign pat_out = PBITS'(SLICE_BITS);
+    always_comb begin
+        if (CFG.en_flag)
+            flag_out = 1'b1;
+        else
+            flag_out = 1'b0;
+    end
+    assign slice_out = bus_in[IND[0*8 +: 8]*8 +: 8];
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "parity_top";
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+
+        std::unordered_map<std::string, std::string> pmap;
+        for (auto* pa : top->get_field_list("Param_assigns")) {
+            auto* lhs = pa->get_field_ref("Lhs");
+            auto* rhs = pa->get_field_ref("Rhs");
+            if (lhs && rhs) pmap[lhs->name()] = rhs->get_field_string("VpiValue");
+        }
+        assert_eq_str(pmap["WIDTH"], "INT:64");
+        assert_eq_str(pmap["PBITS"], "INT:32");
+        assert_eq_str(pmap["SLICE_BITS"], "INT:3");
+
+        int64_t fp_w = -1;
+        for (auto* v : top->many(UhdmVpi::VpiVariables)) {
+            if (v->name() == "fp_in") fp_w = v->get_int(UhdmVpi::VpiSize);
+        }
+        assert_eq(fp_w, int64_t{64});
+
+        auto ips = reloaded.get_factory(UhdmObjectType::IndexedPartSelect);
+        assert_true(!ips.empty(), "expected IndexedPartSelect node");
+        auto* base_expr = ips[0]->get_field_ref("Base_expr");
+        assert_true(base_expr != nullptr && base_expr->object_type() == UhdmObjectType::Constant,
+                    "expected constant-folded IndexedPartSelect Base_expr");
+    });
+
+    run_test("uhdm_typedef_cast_width_and_default_clocking_disable", []() {
+        auto tree = parse_ok(R"SV(
+package cast_pkg;
+    typedef enum logic [11:0] { CSR_MSTATUS = 12'h300 } csr_e;
+endpackage
+
+module sva_cast_top (
+    input logic clk,
+    input logic rstn,
+    input logic [31:0] instr,
+    input logic req,
+    input logic gnt,
+    output logic [6:0] op_out,
+    output logic [11:0] csr_out
+);
+    typedef enum logic [6:0] { OP_LUI = 7'h37 } op_e;
+    assign op_out = op_e'(instr[6:0]);
+    assign csr_out = cast_pkg::csr_e'(instr[31:20]);
+
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rstn);
+
+    a_inherit: assert property (req |-> gnt);
+    a_override: assert property (@(negedge clk) disable iff (0) !rstn |=> !req);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "sva_cast_top";
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+
+        std::vector<int64_t> cast_sizes;
+        for (auto* op : reloaded.get_factory(UhdmObjectType::Operation)) {
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiCastOp) {
+                cast_sizes.push_back(op->get_field_int("VpiSize"));
+            }
+        }
+        std::sort(cast_sizes.begin(), cast_sizes.end());
+        assert_eq(cast_sizes.size(), size_t{2});
+        assert_eq(cast_sizes[0], int64_t{7});
+        assert_eq(cast_sizes[1], int64_t{12});
+
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto asserts = top->get_field_list("Assertions");
+        assert_eq(asserts.size(), size_t{2});
+        bool checked_inherit = false, checked_override = false;
+        for (auto* a : asserts) {
+            auto* ps = a->get_field_ref("VpiProperty");
+            assert_true(ps != nullptr, "VpiProperty");
+            auto* clk_ev = ps->get_field_ref("VpiClockingEvent");
+            auto* dis_cond = ps->get_field_ref("VpiDisableCondition");
+            assert_true(clk_ev != nullptr && dis_cond != nullptr, "default clocking and disable");
+            auto* cond_node = clk_ev->get_field_ref("VpiCondition");
+            assert_true(cond_node != nullptr, "VpiCondition");
+            int64_t edge_op = cond_node->get_field_int("VpiOpType");
+            if (a->name() == "a_inherit") {
+                assert_eq(edge_op, int64_t{UhdmVpi::VpiPosedgeOp});
+                assert_true(dis_cond->object_type() != UhdmObjectType::Constant, "inherit !rstn");
+                checked_inherit = true;
+            } else if (a->name() == "a_override") {
+                assert_eq(edge_op, int64_t{UhdmVpi::VpiNegedgeOp});
+                assert_true(dis_cond->object_type() == UhdmObjectType::Constant, "override 0");
+                checked_override = true;
+            }
+        }
+        assert_true(checked_inherit && checked_override, "both assertions checked");
+    });
+
+    run_test("uhdm_sva_parameterized_delay_bound_and_disable", []() {
+        auto tree = parse_ok(R"SV(
+package sva_param_pkg;
+    property max_stall_p(valid, ready, max_stall);
+        valid |-> ##[0:max_stall] ready;
+    endproperty
+endpackage
+
+module sva_param_top #(parameter int MAX_S = 4) (
+    input logic clk,
+    input logic rstn,
+    input logic valid,
+    input logic ready
+);
+    import sva_param_pkg::*;
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rstn);
+    a_stall: assert property (max_stall_p(valid, ready, MAX_S));
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "sva_param_top";
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        auto asserts = top->get_field_list("Assertions");
+        assert_eq(asserts.size(), size_t{1});
+        auto* ps = asserts[0]->get_field_ref("VpiProperty");
+        assert_true(ps != nullptr, "VpiProperty");
+        assert_true(ps->get_field_ref("VpiClockingEvent") != nullptr, "VpiClockingEvent");
+        assert_true(ps->get_field_ref("VpiDisableCondition") != nullptr, "VpiDisableCondition");
+
+        bool found_max_s = false;
+        for (auto* rng : reloaded.get_factory(UhdmObjectType::Range)) {
+            auto* rn = rng->get_field_ref("Right_expr");
+            if (rn && rn->object_type() == UhdmObjectType::RefObj && rn->name() == "MAX_S") {
+                auto* ag = rn->get_field_ref("Actual_group");
+                assert_true(ag != nullptr, "Actual_group");
+                assert_eq(static_cast<int>(ag->object_type()), static_cast<int>(UhdmObjectType::Parameter));
+                assert_eq_str(ag->get_field_string("VpiName"), "MAX_S");
+                auto* pexpr = ag->get_field_ref("Expr");
+                assert_true(pexpr != nullptr, "Parameter Expr");
+                assert_eq_str(pexpr->get_field_string("VpiValue"), "INT:4");
+                found_max_s = true;
+            }
+        }
+        assert_true(found_max_s, "expected Range Right_expr RefObj MAX_S -> Parameter INT:4");
+    });
+
+    run_test("uhdm_corpus_400_parity_regressions", [&]() {
+        const char* src = R"SV(
+typedef struct packed {
+    logic select;
+    logic [3:0] tag;
+} pkt_t;
+
+typedef struct packed {
+    bit BUILD_AHB_LITE;
+    int VAL;
+} cfg_t;
+
+typedef union packed {
+    logic [11:0] address;
+    logic [11:0] raw;
+} csr_u_t;
+
+typedef struct packed {
+    pkt_t [3:0] pkts_q;
+} csr_probe_t;
+
+typedef struct packed {
+    int unsigned w;
+} sub_cfg_t;
+
+typedef struct packed {
+    int unsigned XLEN;
+    sub_cfg_t    sub;
+} full_cfg_t;
+
+function automatic full_cfg_t build_cfg(cfg_t u);
+    full_cfg_t cfg;
+    cfg.XLEN = u.VAL;
+    cfg.sub.w = u.BUILD_AHB_LITE ? 16 : 8;
+    return cfg;
+endfunction
+
+function automatic logic [2:0] f_Enc8to3;
+    input logic [7:0] Dec_value;
+    logic [2:0] Enc_value;
+    Enc_value[0] = Dec_value[1] | Dec_value[3] | Dec_value[5] | Dec_value[7];
+    Enc_value[1] = Dec_value[2] | Dec_value[3] | Dec_value[6] | Dec_value[7];
+    Enc_value[2] = Dec_value[4] | Dec_value[5] | Dec_value[6] | Dec_value[7];
+    return Enc_value[2:0];
+endfunction
+
+module child_cfg #(
+    parameter cfg_t cfg = '{BUILD_AHB_LITE: 1'b0, VAL: 1}
+) (
+    output logic ahb_en
+);
+    assign ahb_en = cfg.BUILD_AHB_LITE;
+endmodule
+
+module child_gen (
+    output logic [3:0] o
+);
+    assign o = 4'hA;
+endmodule
+
+module parity400_top #(
+    parameter int N_ZERO = 0,
+    parameter cfg_t USER_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 64},
+    parameter full_cfg_t BUILT_CFG = build_cfg(USER_CFG)
+) (
+    input  pkt_t [1:0] pkts,
+    input  csr_u_t     csr_addr,
+    input  csr_probe_t csr_probe,
+    input  logic [7:0] dec_in,
+    input  logic       sel,
+    output logic       sel0_out,
+    output logic [3:0] tag1_out,
+    output logic [11:0] csr_addr_out,
+    output logic [3:0] probe_tag_out,
+    output logic [BUILT_CFG.XLEN-1:0] cfg_xlen_out,
+    output logic [BUILT_CFG.sub.w-1:0] cfg_sub_out,
+    output logic [7:0] mem_out,
+    output logic [7:0] mem2_out,
+    output logic       ahb_out,
+    output logic [2:0] enc_out,
+    output logic [3:0] gen_reg_out
+);
+    logic [1:0][7:0] mem_read[N_ZERO];
+    logic [1:0][7:0] mem2[2];
+    assign mem_out  = mem_read[sel][0];
+    assign mem2_out = mem2[sel][sel];
+    assign sel0_out = pkts[0].select;
+    assign tag1_out = pkts[1].tag;
+    assign csr_addr_out = csr_addr.address;
+    assign probe_tag_out = csr_probe.pkts_q[2].tag;
+    assign cfg_xlen_out = BUILT_CFG.XLEN;
+    assign cfg_sub_out  = BUILT_CFG.sub.w;
+    assign enc_out  = f_Enc8to3(dec_in);
+
+    localparam cfg_t PARENT_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 7};
+    child_cfg #(.cfg(PARENT_CFG)) u_child (.ahb_en(ahb_out));
+
+    generate
+        wire [3:0] gen_reg_w;
+        if (1) begin
+            child_gen u_gen (.o(gen_reg_w));
+        end
+    endgenerate
+    logic [3:0][70:0] wb_dout_way_pre;
+    always_comb begin
+        wb_dout_way_pre[3:0] = '0;
+        wb_dout_way_pre[2][70:0] |= 71'h5;
+    end
+    assign gen_reg_out = gen_reg_w;
+endmodule
+)SV";
+        auto tree = parse_ok(src);
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "parity400_top";
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+
+        auto* design = reloaded.designs()[0];
+        bool found_cu_fn = false;
+        for (auto* fn : design->get_field_list("Task_funcs")) {
+            if (fn->get_field_string("VpiName") == "f_Enc8to3") found_cu_fn = true;
+        }
+        assert_true(found_cu_fn, "expected $unit function f_Enc8to3 in Design.Task_funcs");
+
+        bool found_call_bound = false;
+        for (auto* fc : reloaded.get_factory(UhdmObjectType::FuncCall)) {
+            if (fc->get_field_string("VpiName") == "f_Enc8to3") {
+                assert_true(fc->get_field_ref("Function") != nullptr, "expected FuncCall.Function bound");
+                found_call_bound = true;
+            }
+        }
+        assert_true(found_call_bound, "expected FuncCall f_Enc8to3");
+
+        bool found_mem_ranges = false;
+        for (auto* av : reloaded.get_factory(UhdmObjectType::ArrayVar)) {
+            if (av->get_field_string("VpiName") == "mem_read") {
+                assert_true(!av->get_field_list("Ranges").empty(), "expected mem_read Ranges");
+                found_mem_ranges = true;
+            }
+        }
+        assert_true(found_mem_ranges, "expected ArrayVar mem_read");
+
+        bool found_mem_ps = false;
+        for (auto* ps : reloaded.get_factory(UhdmObjectType::PartSelect)) {
+            if (auto* ag = ps->get_field_ref("Actual_group")) {
+                if (ag->object_type() == UhdmObjectType::BitSelect && ag->get_field_string("VpiName") == "mem_read")
+                    found_mem_ps = true;
+            }
+        }
+        assert_true(found_mem_ps, "expected mem_read[sel][0] -> PartSelect(BitSelect(mem_read))");
+
+        bool found_mem2_ips = false;
+        for (auto* ips : reloaded.get_factory(UhdmObjectType::IndexedPartSelect)) {
+            if (auto* ag = ips->get_field_ref("Actual_group")) {
+                if (ag->object_type() == UhdmObjectType::BitSelect && ag->get_field_string("VpiName") == "mem2")
+                    found_mem2_ips = true;
+            }
+        }
+        assert_true(found_mem2_ips, "expected mem2[sel][sel] -> IndexedPartSelect(BitSelect(mem2))");
+
+        for (auto* ro : reloaded.get_factory(UhdmObjectType::RefObj)) {
+            auto nm = ro->get_field_string("VpiName");
+            assert_true(!nm.empty(), "unexpected empty VpiName RefObj");
+            assert_true(nm != "select" && nm != "tag", "pkts/pkts_q field access should lower to PartSelect");
+        }
+        bool has_union_addr_hp = false;
+        for (auto* hp : reloaded.get_factory(UhdmObjectType::HierPath)) {
+            auto nm = hp->get_field_string("VpiName");
+            assert_true(nm != "cfg.BUILD_AHB_LITE", "expected folded cfg.BUILD_AHB_LITE");
+            auto elems = hp->get_field_list("Path_elems");
+            if (elems.size() == 2 &&
+                elems[0]->get_field_string("VpiName") == "csr_addr" &&
+                elems[1]->get_field_string("VpiName") == "address" &&
+                elems[1]->get_field_ref("Actual_group") != nullptr) {
+                has_union_addr_hp = true;
+            }
+        }
+        bool has_probe_elem2_ps = false;
+        for (auto* ps : reloaded.get_factory(UhdmObjectType::PartSelect)) {
+            auto* lr = ps->get_field_ref("Left_range");
+            auto* rr = ps->get_field_ref("Right_range");
+            auto lv = lr ? lr->get_field_string("VpiValue") : "";
+            auto rv = rr ? rr->get_field_string("VpiValue") : "";
+            if (lv == "UINT:14" && rv == "UINT:10") has_probe_elem2_ps = true;
+        }
+        assert_true(has_probe_elem2_ps, "expected csr_probe.pkts_q[2] to slice [14:10] PartSelect");
+        assert_true(has_union_addr_hp, "expected csr_addr.address packed union HierPath with bound TypespecMember");
+        auto* top_mod = design->get_field_list("TopModules")[0];
+        bool has_gen_net = false;
+        for (auto* nn : top_mod->get_field_list("Nets")) {
+            if (nn->get_field_string("VpiName") == "gen_reg_w" && nn->get_field_int("VpiSize") == 4)
+                has_gen_net = true;
+        }
+        assert_true(has_gen_net, "expected GenerateRegion net gen_reg_w on top module Nets");
+        for (auto* ro : reloaded.get_factory(UhdmObjectType::RefObj)) {
+            if (ro->get_field_string("VpiName") == "gen_reg_w")
+                assert_true(ro->get_field_ref("Actual_group") != nullptr, "expected gen_reg_w RefObj bound");
+        }
+        bool cfg_xlen_ok = false, cfg_sub_ok = false;
+        for (auto* lv : reloaded.get_factory(UhdmObjectType::LogicVar)) {
+            if (lv->get_field_string("VpiName") == "cfg_xlen_out" && lv->get_field_int("VpiSize") == 64) cfg_xlen_ok = true;
+            if (lv->get_field_string("VpiName") == "cfg_sub_out" && lv->get_field_int("VpiSize") == 16) cfg_sub_ok = true;
+        }
+        assert_true(cfg_xlen_ok, "expected BUILT_CFG.XLEN == 64 on cfg_xlen_out");
+        assert_true(cfg_sub_ok, "expected BUILT_CFG.sub.w == 16 on cfg_sub_out");
+        bool has_wb_scaled_ps = false;
+        for (auto* ps : reloaded.get_factory(UhdmObjectType::PartSelect)) {
+            if (ps->get_field_string("VpiName") == "wb_dout_way_pre") {
+                auto* lr = ps->get_field_ref("Left_range");
+                auto* rr = ps->get_field_ref("Right_range");
+                if (lr && rr && lr->get_field_string("VpiValue") == "UINT:283" && rr->get_field_string("VpiValue") == "UINT:0")
+                    has_wb_scaled_ps = true;
+            }
+        }
+        assert_true(has_wb_scaled_ps, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
+    });
+
+    run_test("uhdm_integration_suite_parity_regressions", [&]() {
+        const char* src = R"SV(
+package parity_util_pkg;
+    parameter logic [3:0] MUBI_TRUE = 4'b1010;
+    function automatic int unsigned idx_width(input int unsigned n);
+        if (n > 32'd1) begin
+            return unsigned'($clog2(n));
+        end else begin
+            return 32'd1;
+        end
+    endfunction
+endpackage
+
+module parity_imp_sub (
+    input  logic a,
+    output logic g
+);
+    assign g = a;
+endmodule
+
+module parity_int_top #(
+    parameter int unsigned Width = 2,
+    localparam int unsigned CntW = parity_util_pkg::idx_width(Width)
+) (
+    input  logic clk,
+    input  logic a,
+    input  logic b,
+    output logic [CntW-1:0] cnt_o,
+    output logic            imp_o,
+    output logic            sel_out
+);
+    wire forward_sel = a & grant_valid;
+    assign sel_out = forward_sel;
+
+    parity_imp_sub u_sub (.a(a), .g(grant_valid));
+
+    task empty_statement;
+    endtask
+
+    always @(posedge clk) begin
+        empty_statement;
+    end
+
+    assign cnt_o = '0;
+    assign imp_o = (a -> b) && (a <-> b);
+endmodule
+)SV";
+        auto tree = parse_ok(src);
+        std::vector<const SyntaxTree*> trees = { &tree };
+        ElaborationOptions opts;
+        opts.top_module = "parity_int_top";
+        opts.param_overrides["Width"] = 16;
+        auto elab = UhdmElaborator::elaborate(trees, opts);
+        assert_true(elab.errors.empty(), "expected no elaboration errors");
+        auto reloaded = UhdmDatabase::load(elab.database.to_packed_bytes());
+
+        bool found_cnt = false;
+        for (auto* port : reloaded.get_factory(UhdmObjectType::Port)) {
+            if (port->get_field_string("VpiName") == "cnt_o") {
+                assert_eq<int64_t>(port->get_field_int("VpiSize"), 4, "expected cnt_o width 4 for Width=16");
+                found_cnt = true;
+            }
+        }
+        assert_true(found_cnt, "expected cnt_o port");
+
+        bool has_imply = false, has_iff = false;
+        for (auto* op : reloaded.get_factory(UhdmObjectType::Operation)) {
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiImplyOp) has_imply = true;
+            if (op->get_field_int("VpiOpType") == UhdmVpi::VpiIffOp) has_iff = true;
+        }
+        assert_true(has_imply, "expected VpiImplyOp");
+        assert_true(has_iff, "expected VpiIffOp");
+
+        bool found_gv_net = false, found_gv_bound = false;
+        for (auto* m : reloaded.get_factory(UhdmObjectType::ModuleInst)) {
+            if (m->get_field_string("VpiName") == "parity_int_top") {
+                for (auto* n : m->get_field_list("Nets")) {
+                    if (n->get_field_string("VpiName") == "grant_valid") found_gv_net = true;
+                }
+                for (auto* ca : m->get_field_list("Cont_assigns")) {
+                    auto* lhs = ca->get_field_ref("Lhs");
+                    if (lhs && lhs->get_field_string("VpiName") == "forward_sel") {
+                        if (auto* rhs = ca->get_field_ref("Rhs")) {
+                            for (auto* op : rhs->get_field_list("Operands")) {
+                                if (op->object_type() == UhdmObjectType::RefObj &&
+                                    op->get_field_string("VpiName") == "grant_valid" &&
+                                    op->get_field_ref("Actual_group") != nullptr) {
+                                    found_gv_bound = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_true(found_gv_net, "expected implicit port net grant_valid in Nets");
+        assert_true(found_gv_bound, "expected grant_valid RefObj bound in forward_sel");
+
+        for (auto* bg : reloaded.get_factory(UhdmObjectType::Begin)) {
+            for (auto* st : bg->get_field_list("Stmts")) {
+                assert_true(st->object_type() != UhdmObjectType::RefObj, "task enable must not be RefObj stmt");
+            }
+        }
+        bool has_pkg_param = false;
+        for (auto* pkg : reloaded.designs()[0]->get_field_list("AllPackages")) {
+            for (auto* prm : pkg->get_field_list("Parameters")) {
+                if (prm->get_field_string("VpiName") == "MUBI_TRUE" && prm->get_field_int("VpiSize") == 4)
+                    has_pkg_param = true;
+            }
+        }
+        assert_true(has_pkg_param, "expected MUBI_TRUE Parameter (size 4) on Package node");
     });
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";

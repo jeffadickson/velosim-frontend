@@ -2744,5 +2744,541 @@ RunTest("uhdm_static_audit_fixes_regressions", () =>
     AssertTrue(sawUnsizedOne, "expected '1 to emit SCAL:1 with VpiSize = -1");
 });
 
+RunTest("uhdm_packed_struct_array_large_struct_and_bits_indexed_select", () =>
+{
+    var tree = ParseOk("""
+        package parity_pkg;
+            typedef struct packed {
+                int unsigned exp_bits;
+                int unsigned man_bits;
+            } enc_t;
+
+            localparam enc_t [0:1] ENCS = '{ '{8, 23}, '{11, 52} };
+
+            function automatic int unsigned enc_w(input int unsigned idx);
+                return ENCS[idx].exp_bits + ENCS[idx].man_bits + 1;
+            endfunction
+
+            typedef struct packed {
+                logic [63:0][63:0] big_arr;
+                bit                en_flag;
+                int unsigned       hi_idx;
+                int unsigned       lo_idx;
+            } big_cfg_t;
+
+            localparam big_cfg_t BIG_ZERO = big_cfg_t'(0);
+        endpackage
+
+        module parity_top #(
+            parameter parity_pkg::big_cfg_t CFG = parity_pkg::BIG_ZERO,
+            parameter int PAT = 8'b0000_0101,
+            localparam int WIDTH = parity_pkg::enc_w(1),
+            localparam int PBITS = $bits(PAT),
+            localparam int SLICE_BITS = $bits(PAT[2:0])
+        ) (
+            input  logic [WIDTH-1:0]  fp_in,
+            input  logic [31:0]       bus_in,
+            output logic [PBITS-1:0]  pat_out,
+            output logic              flag_out,
+            output logic [7:0]        slice_out
+        );
+            localparam logic [15:0] IND = 16'h0201;
+            assign pat_out = PBITS'(SLICE_BITS);
+            always_comb begin
+                if (CFG.en_flag)
+                    flag_out = 1'b1;
+                else
+                    flag_out = 1'b0;
+            end
+            assign slice_out = bus_in[IND[0*8 +: 8]*8 +: 8];
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "parity_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    var top = db!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+
+    var pmap = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var pa in top.GetFieldList("Param_assigns"))
+    {
+        if (pa.GetFieldRef("Lhs")?.Name is string k &&
+            pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue") is string v)
+            pmap[k] = v;
+    }
+    AssertEq(pmap.GetValueOrDefault("WIDTH"), "INT:64");
+    AssertEq(pmap.GetValueOrDefault("PBITS"), "INT:32");
+    AssertEq(pmap.GetValueOrDefault("SLICE_BITS"), "INT:3");
+
+    long? fpW = null;
+    foreach (var v in top.Many(UhdmVpi.VpiVariables))
+        if (v.Name == "fp_in") fpW = v.GetFieldInt("VpiSize");
+    AssertEq(fpW, 64L);
+
+    var ipsNodes = db.GetFactory(UhdmObjectType.IndexedPartSelect);
+    AssertTrue(ipsNodes.Count > 0, "expected IndexedPartSelect node");
+    var baseExpr = ipsNodes[0].GetFieldRef("Base_expr");
+    AssertEq(baseExpr?.ObjectType, UhdmObjectType.Constant);
+});
+
+RunTest("uhdm_typedef_cast_width_and_default_clocking_disable", () =>
+{
+    var tree = ParseOk("""
+        package cast_pkg;
+            typedef enum logic [11:0] { CSR_MSTATUS = 12'h300 } csr_e;
+        endpackage
+
+        module sva_cast_top (
+            input logic clk,
+            input logic rstn,
+            input logic [31:0] instr,
+            input logic req,
+            input logic gnt,
+            output logic [6:0] op_out,
+            output logic [11:0] csr_out
+        );
+            typedef enum logic [6:0] { OP_LUI = 7'h37 } op_e;
+            assign op_out = op_e'(instr[6:0]);
+            assign csr_out = cast_pkg::csr_e'(instr[31:20]);
+
+            default clocking cb @(posedge clk); endclocking
+            default disable iff (!rstn);
+
+            a_inherit: assert property (req |-> gnt);
+            a_override: assert property (@(negedge clk) disable iff (0) !rstn |=> !req);
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "sva_cast_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+
+    var castSizes = db!.GetFactory(UhdmObjectType.Operation)
+        .Where(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp)
+        .Select(op => op.GetFieldInt("VpiSize"))
+        .OrderBy(x => x)
+        .ToList();
+    AssertEq(castSizes.Count, 2);
+    AssertEq(castSizes[0], 7L);
+    AssertEq(castSizes[1], 12L);
+
+    var top = db.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var asserts = top.GetFieldList("Assertions");
+    AssertEq(asserts.Count, 2);
+    bool checkedInherit = false, checkedOverride = false;
+    foreach (var a in asserts)
+    {
+        var ps = a.GetFieldRef("VpiProperty")!;
+        var clkEv = ps.GetFieldRef("VpiClockingEvent");
+        var disCond = ps.GetFieldRef("VpiDisableCondition");
+        AssertTrue(clkEv is not null && disCond is not null, "default clocking and disable");
+        var condNode = clkEv!.GetFieldRef("VpiCondition")!;
+        long edgeOp = condNode.GetFieldInt("VpiOpType");
+        if (a.Name == "a_inherit")
+        {
+            AssertEq(edgeOp, (long)UhdmVpi.VpiPosedgeOp);
+            AssertTrue(disCond!.ObjectType != UhdmObjectType.Constant, "inherit !rstn");
+            checkedInherit = true;
+        }
+        else if (a.Name == "a_override")
+        {
+            AssertEq(edgeOp, (long)UhdmVpi.VpiNegedgeOp);
+            AssertEq(disCond!.ObjectType, UhdmObjectType.Constant);
+            checkedOverride = true;
+        }
+    }
+    AssertTrue(checkedInherit && checkedOverride, "both assertions checked");
+});
+
+RunTest("uhdm_sva_parameterized_delay_bound_and_disable", () =>
+{
+    var tree = ParseOk("""
+        package sva_param_pkg;
+            property max_stall_p(valid, ready, max_stall);
+                valid |-> ##[0:max_stall] ready;
+            endproperty
+        endpackage
+
+        module sva_param_top #(parameter int MAX_S = 4) (
+            input logic clk,
+            input logic rstn,
+            input logic valid,
+            input logic ready
+        );
+            import sva_param_pkg::*;
+            default clocking cb @(posedge clk); endclocking
+            default disable iff (!rstn);
+            a_stall: assert property (max_stall_p(valid, ready, MAX_S));
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "sva_param_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+
+    var top = db!.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var asserts = top.GetFieldList("Assertions");
+    AssertEq(asserts.Count, 1);
+    var ps = asserts[0].GetFieldRef("VpiProperty")!;
+    AssertTrue(ps.GetFieldRef("VpiClockingEvent") is not null, "VpiClockingEvent");
+    AssertTrue(ps.GetFieldRef("VpiDisableCondition") is not null, "VpiDisableCondition");
+
+    bool foundMaxS = false;
+    foreach (var rng in db.GetFactory(UhdmObjectType.Range))
+    {
+        var rn = rng.GetFieldRef("Right_expr");
+        if (rn is not null && rn.ObjectType == UhdmObjectType.RefObj && rn.Name == "MAX_S")
+        {
+            var ag = rn.GetFieldRef("Actual_group");
+            AssertTrue(ag is not null, "Actual_group");
+            AssertEq(ag!.ObjectType, UhdmObjectType.Parameter);
+            AssertEq(ag.GetFieldString("VpiName"), "MAX_S");
+            var pexpr = ag.GetFieldRef("Expr");
+            AssertTrue(pexpr is not null, "Parameter Expr");
+            AssertEq(pexpr!.GetFieldString("VpiValue"), "INT:4");
+            foundMaxS = true;
+        }
+    }
+    AssertTrue(foundMaxS, "expected Range Right_expr RefObj MAX_S -> Parameter INT:4");
+});
+
+RunTest("uhdm_corpus_400_parity_regressions", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        typedef struct packed {
+            logic select;
+            logic [3:0] tag;
+        } pkt_t;
+
+        typedef struct packed {
+            bit BUILD_AHB_LITE;
+            int VAL;
+        } cfg_t;
+
+        typedef union packed {
+            logic [11:0] address;
+            logic [11:0] raw;
+        } csr_u_t;
+
+        typedef struct packed {
+            pkt_t [3:0] pkts_q;
+        } csr_probe_t;
+
+        typedef struct packed {
+            int unsigned w;
+        } sub_cfg_t;
+
+        typedef struct packed {
+            int unsigned XLEN;
+            sub_cfg_t    sub;
+        } full_cfg_t;
+
+        function automatic full_cfg_t build_cfg(cfg_t u);
+            full_cfg_t cfg;
+            cfg.XLEN = u.VAL;
+            cfg.sub.w = u.BUILD_AHB_LITE ? 16 : 8;
+            return cfg;
+        endfunction
+
+        function automatic logic [2:0] f_Enc8to3;
+            input logic [7:0] Dec_value;
+            logic [2:0] Enc_value;
+            Enc_value[0] = Dec_value[1] | Dec_value[3] | Dec_value[5] | Dec_value[7];
+            Enc_value[1] = Dec_value[2] | Dec_value[3] | Dec_value[6] | Dec_value[7];
+            Enc_value[2] = Dec_value[4] | Dec_value[5] | Dec_value[6] | Dec_value[7];
+            return Enc_value[2:0];
+        endfunction
+
+        module child_cfg #(
+            parameter cfg_t cfg = '{BUILD_AHB_LITE: 1'b0, VAL: 1}
+        ) (
+            output logic ahb_en
+        );
+            assign ahb_en = cfg.BUILD_AHB_LITE;
+        endmodule
+
+        module child_gen (
+            output logic [3:0] o
+        );
+            assign o = 4'hA;
+        endmodule
+
+        module parity400_top #(
+            parameter int N_ZERO = 0,
+            parameter cfg_t USER_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 64},
+            parameter full_cfg_t BUILT_CFG = build_cfg(USER_CFG)
+        ) (
+            input  pkt_t [1:0] pkts,
+            input  csr_u_t     csr_addr,
+            input  csr_probe_t csr_probe,
+            input  logic [7:0] dec_in,
+            input  logic       sel,
+            output logic       sel0_out,
+            output logic [3:0] tag1_out,
+            output logic [11:0] csr_addr_out,
+            output logic [3:0] probe_tag_out,
+            output logic [BUILT_CFG.XLEN-1:0] cfg_xlen_out,
+            output logic [BUILT_CFG.sub.w-1:0] cfg_sub_out,
+            output logic [7:0] mem_out,
+            output logic [7:0] mem2_out,
+            output logic       ahb_out,
+            output logic [2:0] enc_out,
+            output logic [3:0] gen_reg_out
+        );
+            logic [1:0][7:0] mem_read[N_ZERO];
+            logic [1:0][7:0] mem2[2];
+            assign mem_out  = mem_read[sel][0];
+            assign mem2_out = mem2[sel][sel];
+            assign sel0_out = pkts[0].select;
+            assign tag1_out = pkts[1].tag;
+            assign csr_addr_out = csr_addr.address;
+            assign probe_tag_out = csr_probe.pkts_q[2].tag;
+            assign cfg_xlen_out = BUILT_CFG.XLEN;
+            assign cfg_sub_out  = BUILT_CFG.sub.w;
+            assign enc_out  = f_Enc8to3(dec_in);
+
+            localparam cfg_t PARENT_CFG = '{BUILD_AHB_LITE: 1'b1, VAL: 7};
+            child_cfg #(.cfg(PARENT_CFG)) u_child (.ahb_en(ahb_out));
+
+            generate
+                wire [3:0] gen_reg_w;
+                if (1) begin
+                    child_gen u_gen (.o(gen_reg_w));
+                end
+            endgenerate
+            logic [3:0][70:0] wb_dout_way_pre;
+            always_comb begin
+                wb_dout_way_pre[3:0] = '0;
+                wb_dout_way_pre[2][70:0] |= 71'h5;
+            end
+            assign gen_reg_out = gen_reg_w;
+        endmodule
+        """);
+
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "parity400_top" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+
+    var design = db!.Designs[0];
+    bool foundCuFn = false;
+    foreach (var fn in design.GetFieldList("Task_funcs"))
+        if (fn.GetFieldString("VpiName") == "f_Enc8to3") foundCuFn = true;
+    AssertTrue(foundCuFn, "expected $unit function f_Enc8to3 in Design.Task_funcs");
+
+    bool foundCallBound = false;
+    foreach (var fc in db.GetFactory(UhdmObjectType.FuncCall))
+    {
+        if (fc.GetFieldString("VpiName") == "f_Enc8to3")
+        {
+            AssertTrue(fc.GetFieldRef("Function") is not null, "expected FuncCall.Function bound");
+            foundCallBound = true;
+        }
+    }
+    AssertTrue(foundCallBound, "expected FuncCall f_Enc8to3");
+
+    bool foundMemRanges = false;
+    foreach (var av in db.GetFactory(UhdmObjectType.ArrayVar))
+    {
+        if (av.GetFieldString("VpiName") == "mem_read")
+        {
+            AssertTrue(av.GetFieldList("Ranges").Count > 0, "expected mem_read Ranges");
+            foundMemRanges = true;
+        }
+    }
+    AssertTrue(foundMemRanges, "expected ArrayVar mem_read");
+
+    bool foundMemPs = false;
+    foreach (var ps in db.GetFactory(UhdmObjectType.PartSelect))
+    {
+        if (ps.GetFieldRef("Actual_group") is { } ag &&
+            ag.ObjectType == UhdmObjectType.BitSelect &&
+            ag.GetFieldString("VpiName") == "mem_read")
+        {
+            foundMemPs = true;
+        }
+    }
+    AssertTrue(foundMemPs, "expected mem_read[sel][0] -> PartSelect(BitSelect(mem_read))");
+
+    bool foundMem2Ips = false;
+    foreach (var ips in db.GetFactory(UhdmObjectType.IndexedPartSelect))
+    {
+        if (ips.GetFieldRef("Actual_group") is { } ag &&
+            ag.ObjectType == UhdmObjectType.BitSelect &&
+            ag.GetFieldString("VpiName") == "mem2")
+        {
+            foundMem2Ips = true;
+        }
+    }
+    AssertTrue(foundMem2Ips, "expected mem2[sel][sel] -> IndexedPartSelect(BitSelect(mem2))");
+
+    foreach (var ro in db.GetFactory(UhdmObjectType.RefObj))
+    {
+        string nm = ro.GetFieldString("VpiName");
+        AssertTrue(nm.Length > 0, "unexpected empty VpiName RefObj");
+        AssertTrue(nm != "select" && nm != "tag", "pkts/pkts_q field access should lower to PartSelect");
+    }
+    bool hasUnionAddrHp = false;
+    foreach (var hp in db.GetFactory(UhdmObjectType.HierPath))
+    {
+        AssertTrue(hp.GetFieldString("VpiName") != "cfg.BUILD_AHB_LITE", "expected folded cfg.BUILD_AHB_LITE");
+        var elems = hp.GetFieldList("Path_elems");
+        if (elems.Count == 2 &&
+            elems[0].GetFieldString("VpiName") == "csr_addr" &&
+            elems[1].GetFieldString("VpiName") == "address" &&
+            elems[1].GetFieldRef("Actual_group") is not null)
+        {
+            hasUnionAddrHp = true;
+        }
+    }
+    bool hasProbeElem2Ps = false;
+    foreach (var ps in db.GetFactory(UhdmObjectType.PartSelect))
+    {
+        var lv = ps.GetFieldRef("Left_range")?.GetFieldString("VpiValue");
+        var rv = ps.GetFieldRef("Right_range")?.GetFieldString("VpiValue");
+        if (lv == "UINT:14" && rv == "UINT:10") hasProbeElem2Ps = true;
+    }
+    AssertTrue(hasProbeElem2Ps, "expected csr_probe.pkts_q[2] to slice [14:10] PartSelect");
+    AssertTrue(hasUnionAddrHp, "expected csr_addr.address packed union HierPath with bound TypespecMember");
+
+    var topMod = design.GetFieldList("TopModules")[0];
+    bool hasGenNet = false;
+    foreach (var nn in topMod.GetFieldList("Nets"))
+        if (nn.GetFieldString("VpiName") == "gen_reg_w" && nn.GetFieldInt("VpiSize") == 4) hasGenNet = true;
+    AssertTrue(hasGenNet, "expected GenerateRegion net gen_reg_w on top module Nets");
+    foreach (var ro in db.GetFactory(UhdmObjectType.RefObj))
+        if (ro.GetFieldString("VpiName") == "gen_reg_w")
+            AssertTrue(ro.GetFieldRef("Actual_group") is not null, "expected gen_reg_w RefObj bound");
+    bool cfgXlenOk = false, cfgSubOk = false;
+    foreach (var lv in db.GetFactory(UhdmObjectType.LogicVar))
+    {
+        if (lv.GetFieldString("VpiName") == "cfg_xlen_out" && lv.GetFieldInt("VpiSize") == 64) cfgXlenOk = true;
+        if (lv.GetFieldString("VpiName") == "cfg_sub_out" && lv.GetFieldInt("VpiSize") == 16) cfgSubOk = true;
+    }
+    AssertTrue(cfgXlenOk, "expected BUILT_CFG.XLEN == 64 on cfg_xlen_out");
+    AssertTrue(cfgSubOk, "expected BUILT_CFG.sub.w == 16 on cfg_sub_out");
+    bool hasWbScaledPs = false;
+    foreach (var ps in db.GetFactory(UhdmObjectType.PartSelect))
+    {
+        if (ps.GetFieldString("VpiName") == "wb_dout_way_pre")
+        {
+            var lv = ps.GetFieldRef("Left_range")?.GetFieldString("VpiValue");
+            var rv = ps.GetFieldRef("Right_range")?.GetFieldString("VpiValue");
+            if (lv == "UINT:283" && rv == "UINT:0") hasWbScaledPs = true;
+        }
+    }
+    AssertTrue(hasWbScaledPs, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
+});
+
+RunTest("uhdm_integration_suite_parity_regressions", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        package parity_util_pkg;
+            parameter logic [3:0] MUBI_TRUE = 4'b1010;
+            function automatic int unsigned idx_width(input int unsigned n);
+                if (n > 32'd1) begin
+                    return unsigned'($clog2(n));
+                end else begin
+                    return 32'd1;
+                end
+            endfunction
+        endpackage
+
+        module parity_imp_sub (
+            input  logic a,
+            output logic g
+        );
+            assign g = a;
+        endmodule
+
+        module parity_int_top #(
+            parameter int unsigned Width = 2,
+            localparam int unsigned CntW = parity_util_pkg::idx_width(Width)
+        ) (
+            input  logic clk,
+            input  logic a,
+            input  logic b,
+            output logic [CntW-1:0] cnt_o,
+            output logic            imp_o,
+            output logic            sel_out
+        );
+            wire forward_sel = a & grant_valid;
+            assign sel_out = forward_sel;
+
+            parity_imp_sub u_sub (.a(a), .g(grant_valid));
+
+            task empty_statement;
+            endtask
+
+            always @(posedge clk) begin
+                empty_statement;
+            end
+
+            assign cnt_o = '0;
+            assign imp_o = (a -> b) && (a <-> b);
+        endmodule
+        """);
+
+    var opts = new ElaborationOptions
+    {
+        TopModule = "parity_int_top",
+        ParamOverrides = new Dictionary<string, long> { ["Width"] = 16 },
+    };
+    var res = UhdmElaborator.ElaborateResult([tree], opts);
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+
+    bool foundCnt = false;
+    foreach (var port in db!.GetFactory(UhdmObjectType.Port))
+    {
+        if (port.GetFieldString("VpiName") == "cnt_o")
+        {
+            AssertEq(port.GetFieldInt("VpiSize"), 4L);
+            foundCnt = true;
+        }
+    }
+    AssertTrue(foundCnt, "expected cnt_o port");
+
+    bool hasImply = false, hasIff = false;
+    foreach (var op in db.GetFactory(UhdmObjectType.Operation))
+    {
+        if (op.GetFieldInt("VpiOpType") == UhdmVpi.VpiImplyOp) hasImply = true;
+        if (op.GetFieldInt("VpiOpType") == UhdmVpi.VpiIffOp) hasIff = true;
+    }
+    AssertTrue(hasImply, "expected VpiImplyOp");
+    AssertTrue(hasIff, "expected VpiIffOp");
+
+    bool foundGvNet = false, foundGvBound = false;
+    foreach (var m in db.GetFactory(UhdmObjectType.ModuleInst))
+    {
+        if (m.GetFieldString("VpiName") == "parity_int_top")
+        {
+            foreach (var n in m.GetFieldList("Nets"))
+                if (n.GetFieldString("VpiName") == "grant_valid") foundGvNet = true;
+            foreach (var ca in m.GetFieldList("Cont_assigns"))
+            {
+                if (ca.GetFieldRef("Lhs")?.GetFieldString("VpiName") == "forward_sel" &&
+                    ca.GetFieldRef("Rhs") is { } rhs)
+                {
+                    foreach (var op in rhs.GetFieldList("Operands"))
+                    {
+                        if (op.ObjectType == UhdmObjectType.RefObj &&
+                            op.GetFieldString("VpiName") == "grant_valid" &&
+                            op.GetFieldRef("Actual_group") is not null)
+                            foundGvBound = true;
+                    }
+                }
+            }
+        }
+    }
+    AssertTrue(foundGvNet, "expected implicit port net grant_valid in Nets");
+    AssertTrue(foundGvBound, "expected grant_valid RefObj bound in forward_sel");
+
+    foreach (var bg in db.GetFactory(UhdmObjectType.Begin))
+        foreach (var st in bg.GetFieldList("Stmts"))
+            AssertTrue(st.ObjectType != UhdmObjectType.RefObj, "task enable must not be RefObj stmt");
+
+    bool hasPkgParam = false;
+    foreach (var pkg in db.Designs[0].GetFieldList("AllPackages"))
+        foreach (var prm in pkg.GetFieldList("Parameters"))
+            if (prm.GetFieldString("VpiName") == "MUBI_TRUE" && prm.GetFieldInt("VpiSize") == 4)
+                hasPkgParam = true;
+    AssertTrue(hasPkgParam, "expected MUBI_TRUE Parameter (size 4) on Package node");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

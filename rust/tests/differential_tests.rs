@@ -36,8 +36,9 @@ fn run_upstream_cst_json(oracle: &str, src: &str, mode: &str) -> String {
     );
 
     let full = String::from_utf8(output.stdout).unwrap();
-    // Normalize using python3 json.dumps(obj["syntaxTrees"][0], indent=2)
-    let mut py = Command::new("python3")
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
+    // Normalize using python json.dumps(obj["syntaxTrees"][0], indent=2)
+    let mut py = Command::new(py_bin)
         .args([
             "-c",
             "import sys, json; print(json.dumps(json.load(sys.stdin)['syntaxTrees'][0], indent=2))",
@@ -61,7 +62,8 @@ fn run_rust_cst_json(src: &str, mode: CSTJsonMode) -> String {
     );
     assert_eq!(tree.to_source_string(), src, "lossless roundtrip failed");
     let raw = tree.to_cst_json(mode, false);
-    let mut py = Command::new("python3")
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
+    let mut py = Command::new(py_bin)
         .args(["-c", "import sys, json; print(json.dumps(json.load(sys.stdin), indent=2))"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

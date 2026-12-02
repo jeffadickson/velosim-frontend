@@ -821,6 +821,7 @@ static_assert(sizeof(ConstBits) == 16 && std::is_trivially_copyable_v<ConstBits>
 struct LocalConstArray {
     uint32_t elem_width = 32;
     bool is_signed = false;
+    UhdmNode* elem_struct_ts = nullptr;
     int64_t dim0_left = 0;
     int64_t dim0_right = -1;
     int64_t dim0_lo = 0;
@@ -878,6 +879,18 @@ struct ScopeContext {
     std::unordered_map<std::string, const FunctionDeclarationSyntax*> func_decls; // for IEEE 1800 §13.4 const func eval
     std::unordered_map<std::string, UhdmNode*> struct_members; // "struct_ptr_key::member" -> typespec_member
     std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
+    const SyntaxNode* default_clocking_event = nullptr;
+    const ExpressionSyntax* default_disable_expr = nullptr;
+
+    const SyntaxNode* lookup_default_clocking_event() const noexcept {
+        if (default_clocking_event) return default_clocking_event;
+        return parent ? parent->lookup_default_clocking_event() : nullptr;
+    }
+
+    const ExpressionSyntax* lookup_default_disable_expr() const noexcept {
+        if (default_disable_expr) return default_disable_expr;
+        return parent ? parent->lookup_default_disable_expr() : nullptr;
+    }
 
     const LocalConstArray* lookup_const_array(std::string_view name) const noexcept {
         if (!const_arrays.empty()) {
@@ -1056,8 +1069,9 @@ public:
         union_cap->parent = design;
         design->add_list_ref("Typespecs", union_cap);
 
-        // Collect compilation-unit typedefs and parameters into root_scope_.
+        // Collect compilation-unit typedefs, parameters, and $unit functions into root_scope_.
         root_scope_.scope_node = design;
+        std::vector<std::pair<const FunctionDeclarationSyntax*, const text::SourceManager*>> cu_funcs;
         for (const auto* tree : trees_) {
             if (!tree) continue;
             const auto& root = tree->root();
@@ -1065,7 +1079,23 @@ public:
             const auto& cu = static_cast<const CompilationUnitSyntax&>(root);
             const auto* sm = &tree->source_manager();
             for (const auto* member : cu.members) {
-                if (member->kind == SyntaxKind::TypedefDeclaration) {
+                if (member->kind == SyntaxKind::FunctionDeclaration ||
+                    member->kind == SyntaxKind::TaskDeclaration) {
+                    const auto* fd = static_cast<const FunctionDeclarationSyntax*>(member);
+                    std::string fname = fd->prototype ? extract_name_text(fd->prototype->name) : std::string();
+                    if (!fname.empty()) {
+                        bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
+                        UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                        tf->parent = design;
+                        set_loc(tf, fd, sm);
+                        tf->set_string("VpiName", fname);
+                        tf->set_string("VpiFullName", fname);
+                        design->add_list_ref("Task_funcs", tf);
+                        root_scope_.functions[fname] = tf;
+                        root_scope_.func_decls[fname] = fd;
+                        cu_funcs.emplace_back(fd, sm);
+                    }
+                } else if (member->kind == SyntaxKind::TypedefDeclaration) {
                     const auto* td = static_cast<const TypedefDeclarationSyntax*>(member);
                     std::string tname(td->name.value_text());
                     TypeInfo ti = resolve_data_type(td->type, root_scope_, design, sm);
@@ -1085,11 +1115,9 @@ public:
                             std::string pname(decl->name.value_text());
                             if (explicit_info && explicit_info->packed_dims.size() >= 2)
                                 root_scope_.param_packed_dims[pname] = explicit_info->packed_dims;
-                            if (!decl->dimensions.empty()) {
-                                if (auto carr = eval_const_array_param(pd, decl, root_scope_)) {
-                                    root_scope_.const_arrays[pname] = std::move(*carr);
-                                    continue;
-                                }
+                            if (auto carr = eval_const_array_param(pd, decl, root_scope_)) {
+                                root_scope_.const_arrays[pname] = std::move(*carr);
+                                continue;
                             }
                             if (decl->initializer && decl->initializer->expr) {
                                 if (auto sv = eval_const_string(decl->initializer->expr, root_scope_)) {
@@ -1123,6 +1151,9 @@ public:
                     }
                 }
             }
+        }
+        for (const auto& [cu_fd, cu_sm] : cu_funcs) {
+            elaborate_function_body(cu_fd, root_scope_, cu_sm);
         }
 
         // 3. Determine top module(s) and portless bind-wrapper modules (*_bind_fpv, *_bind, or containing `bind`).
@@ -1787,6 +1818,7 @@ private:
             if (auto* dt = scope.lookup_decl_type(nm)) return dt->width;
             if (auto* td = scope.lookup_typedef(nm)) return td->width;
             if (auto wb = scope.lookup_wide_param(nm)) return static_cast<int64_t>(wb->width);
+            if (scope.lookup_param(nm)) return int64_t{32};
             return std::nullopt;
         }
         if (expr->kind == SyntaxKind::ScopedName) {
@@ -1798,7 +1830,14 @@ private:
                 ScopeContext tmp;
                 import_package_into(pn, "*", tmp);
                 if (auto* td = tmp.lookup_typedef(tn)) return td->width;
+                if (auto* ca = tmp.lookup_const_array(tn))
+                    return static_cast<int64_t>(ca->elem_width) * static_cast<int64_t>(ca->elems.size());
+                if (auto wb = tmp.lookup_wide_param(tn)) return static_cast<int64_t>(wb->width);
+                if (tmp.lookup_param(tn)) return int64_t{32};
             }
+            ConstBits sb;
+            if (try_eval_const_bits(expr, scope, nullptr, 0, sb))
+                return static_cast<int64_t>(sb.width);
             return std::nullopt;
         }
         if (is_data_type_kind(expr->kind)) {
@@ -1806,6 +1845,9 @@ private:
             TypeInfo ti = resolve_data_type(static_cast<const DataTypeSyntax*>(expr), tmp, nullptr, nullptr);
             return ti.width;
         }
+        ConstBits cb;
+        if (try_eval_const_bits(expr, scope, nullptr, 0, cb))
+            return static_cast<int64_t>(cb.width);
         return std::nullopt;
     }
 
@@ -1933,6 +1975,19 @@ private:
                 std::string nm = extract_name_text(nt->name);
                 if (auto* td = scope.lookup_typedef(nm))
                     return {static_cast<uint32_t>(std::max<int64_t>(1, td->width)), td->is_signed};
+                if (nt->name && nt->name->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                        ensure_package_elaborated(pn);
+                        if (auto pit = pkg_typedefs_.find(pn); pit != pkg_typedefs_.end()) {
+                            if (auto tit = pit->second.find(tn); tit != pit->second.end())
+                                return {static_cast<uint32_t>(std::max<int64_t>(1, tit->second.width)), tit->second.is_signed};
+                        }
+                    }
+                }
                 return {32u, false};
             }
             default:
@@ -2177,6 +2232,10 @@ private:
                     }
                 }
             }
+            if (!packed_dims_for_base) {
+                if (auto rpd = resolve_expr_packed_dims(cur, scope); rpd && rpd->size() >= 2)
+                    packed_dims_for_base = std::move(rpd);
+            }
             if (!try_eval_const_bits(cur, scope, frame, depth + 1, val)) return false;
         }
 
@@ -2307,7 +2366,23 @@ private:
                     std::string dotted = join_dotted(parts);
                     if (scope.try_lookup_wide_param(dotted, out)) return true;
                 }
-                return false;
+                const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+                ConstBits base_bits;
+                if (!try_eval_const_bits(ma->left, scope, frame, depth + 1, base_bits)) return false;
+                UhdmNode* ts = resolve_expr_struct_typespec(ma->left, scope);
+                if (!ts) return false;
+                auto rng = find_struct_member_range(ts, ma->name.value_text());
+                if (!rng) return false;
+                auto [hi, lo, mts] = *rng;
+                if (hi < lo) return false;
+                uint32_t mw = hi - lo + 1;
+                bool msg = mts ? typespec_is_signed(mts) : false;
+                ConstBits mb = ConstBits::zero(mw, msg);
+                for (uint32_t b = 0; b < mw; ++b) {
+                    if (base_bits.get_bit(lo + b)) mb.set_bit(b, true);
+                }
+                out = mb;
+                return true;
             }
             case SyntaxKind::ScopedName: {
                 const auto* sn = static_cast<const ScopedNameSyntax*>(expr);
@@ -2536,6 +2611,61 @@ private:
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (inv->left && inv->left->kind == SyntaxKind::SystemName) {
+                    std::string_view sfn = static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text();
+                    auto* arg0 = inv->arguments ? inv->arguments->parameters.first_node() : nullptr;
+                    const ExpressionSyntax* inner0 = (arg0 && arg0->kind == SyntaxKind::OrderedArgument)
+                        ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg0)->expr)
+                        : nullptr;
+                    if (inner0) {
+                        if (sfn == "$signed" || sfn == "$unsigned") {
+                            ConstBits sv;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, sv)) {
+                                sv.is_signed = (sfn == "$signed") ? 1 : 0;
+                                out = sv;
+                                return true;
+                            }
+                        } else if (sfn == "$clog2") {
+                            ConstBits cv;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, cv)) {
+                                out = ConstBits::from_i64(eval_clog2(cv.to_i64()), 32, true);
+                                return true;
+                            }
+                        } else if (sfn == "$countones") {
+                            ConstBits cov;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, cov)) {
+                                out = ConstBits::from_i64(static_cast<int64_t>(cov.popcount()), 32, true);
+                                return true;
+                            }
+                        } else if (sfn == "$onehot") {
+                            ConstBits ohv;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, ohv)) {
+                                out = ConstBits::from_u64(ohv.popcount() == 1 ? 1ULL : 0ULL, 1, false);
+                                return true;
+                            }
+                        } else if (sfn == "$onehot0") {
+                            ConstBits oh0v;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, oh0v)) {
+                                out = ConstBits::from_u64(oh0v.popcount() <= 1 ? 1ULL : 0ULL, 1, false);
+                                return true;
+                            }
+                        } else if (sfn == "$bits") {
+                            if (auto bw = eval_bits_of_expr(inner0, scope)) {
+                                out = ConstBits::from_i64(*bw, 32, true);
+                                return true;
+                            }
+                            ConstBits iv;
+                            if (try_eval_const_bits(inner0, scope, frame, depth + 1, iv)) {
+                                out = ConstBits::from_i64(static_cast<int64_t>(iv.width), 32, true);
+                                return true;
+                            }
+                        }
+                    }
+                    if (sfn == "$bits" || sfn == "$clog2" || sfn == "$countones" ||
+                        sfn == "$onehot" || sfn == "$onehot0") {
+                        return false;
+                    }
+                }
                 if (auto folded = try_fold_const_call(inv, scope, frame, depth + 1)) { out = *folded; return true; }
                 if (auto v = eval_const(expr, scope)) { out = ConstBits::from_i64(*v, 32, true); return true; }
                 return false;
@@ -2616,7 +2746,17 @@ private:
         };
         ConstEvalFrame frame;
 
+        auto bind_struct_type = [&](std::string_view nm, const DataTypeSyntax* dt) {
+            if (!dt) return;
+            if (UhdmNode* ts = resolve_struct_typespec_id(dt, active_scope())) {
+                TypeInfo ti{};
+                ti.typespec = ts;
+                ensure_local_scope().decl_types[std::string(nm)] = ti;
+            }
+        };
+
         auto [ret_w, ret_s] = resolve_type_width_const(fd->prototype->returnType, active_scope());
+        bind_struct_type(fname, fd->prototype->returnType);
         frame.vars[fname] = ConstBits::zero(ret_w, ret_s);
 
         size_t arg_idx = 0;
@@ -2634,6 +2774,7 @@ private:
                     }
                     if (fp->declarator) {
                         std::string_view pname = fp->declarator->name.value_text();
+                        bind_struct_type(pname, eff_type);
                         auto [pw, ps] = resolve_type_width_const(eff_type, active_scope());
                         ConstBits val = ConstBits::zero(pw, ps);
                         if (arg_idx < args.size()) {
@@ -2689,6 +2830,105 @@ private:
             }
         };
 
+        struct ConstStructLhs {
+            std::string base;
+            uint32_t lo = 0;
+            uint32_t width = 1;
+            bool is_signed = false;
+            UhdmNode* ts = nullptr;
+        };
+        auto resolve_struct_lhs = [&](auto&& self_lhs, const ExpressionSyntax* expr) -> std::optional<ConstStructLhs> {
+            if (!expr) return std::nullopt;
+            if (expr->kind == SyntaxKind::ParenthesizedExpression)
+                return self_lhs(self_lhs, static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression);
+            if (expr->kind == SyntaxKind::IdentifierName) {
+                std::string_view nm = static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text();
+                ConstBits* slot = frame.vars.find(nm);
+                if (!slot) return std::nullopt;
+                UhdmNode* ts = nullptr;
+                std::string key(nm);
+                if (const auto* dt = active_scope().lookup_decl_type(key)) ts = dt->typespec;
+                return ConstStructLhs{std::move(key), 0u, slot->width, slot->is_signed != 0, ts};
+            }
+            if (expr->kind == SyntaxKind::MemberAccessExpression) {
+                const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+                auto base = self_lhs(self_lhs, ma->left);
+                if (!base) return std::nullopt;
+                UhdmNode* ts_id = unwrap_to_struct_typespec(base->ts);
+                if (!ts_id && base->ts) {
+                    if (auto eit = elem_struct_ts_by_ts_.find(base->ts); eit != elem_struct_ts_by_ts_.end())
+                        ts_id = eit->second;
+                }
+                if (!ts_id) return std::nullopt;
+                auto rng = find_struct_member_range(ts_id, ma->name.value_text());
+                if (!rng) return std::nullopt;
+                auto [hi, lo, mts] = *rng;
+                uint32_t mw = hi >= lo ? (hi - lo + 1) : 1u;
+                bool ms = mts && mts->get_field_bool("VpiSigned");
+                return ConstStructLhs{std::move(base->base), base->lo + lo, mw, ms, mts};
+            }
+            if (expr->kind == SyntaxKind::ElementSelectExpression) {
+                const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(expr);
+                auto base = self_lhs(self_lhs, ese->left);
+                if (!base || !ese->select || !ese->select->selector) return std::nullopt;
+                const SyntaxNode* sel = ese->select->selector;
+                if (sel->kind == SyntaxKind::BitSelect) {
+                    ConstBits iv;
+                    if (!try_eval_const_bits(static_cast<const BitSelectSyntax*>(sel)->expr, active_scope(), &frame, depth + 1, iv))
+                        return std::nullopt;
+                    int64_t idx = iv.to_i64();
+                    if (base->ts) {
+                        if (auto pit = packed_dims_by_ts_.find(base->ts); pit != packed_dims_by_ts_.end() && !pit->second.empty()) {
+                            const auto& pdims = pit->second;
+                            auto [dl, dr] = pdims[0];
+                            uint32_t elem_w = 1;
+                            UhdmNode* next_ts = nullptr;
+                            if (auto eit = elem_struct_ts_by_ts_.find(base->ts); eit != elem_struct_ts_by_ts_.end())
+                                next_ts = eit->second;
+                            if (pdims.size() > 1) {
+                                int64_t w = 1;
+                                for (size_t di = 1; di < pdims.size(); ++di) w *= std::abs(pdims[di].first - pdims[di].second) + 1;
+                                elem_w = static_cast<uint32_t>(std::max<int64_t>(1, w));
+                            } else if (next_ts) {
+                                elem_w = static_cast<uint32_t>(std::max<int64_t>(1, typespec_width(next_ts)));
+                            }
+                            int64_t off = (dl >= dr) ? (idx - dr) : (dr - idx);
+                            int64_t cnt = std::max<int64_t>(1, std::abs(dl - dr) + 1);
+                            if (off < 0 || off >= cnt) return std::nullopt;
+                            return ConstStructLhs{std::move(base->base), base->lo + static_cast<uint32_t>(off) * elem_w, elem_w, false, next_ts};
+                        }
+                    }
+                    if (idx < 0 || static_cast<uint32_t>(idx) >= base->width) return std::nullopt;
+                    return ConstStructLhs{std::move(base->base), base->lo + static_cast<uint32_t>(idx), 1u, false, nullptr};
+                }
+                if (sel->kind == SyntaxKind::SimpleRangeSelect || sel->kind == SyntaxKind::AscendingRangeSelect || sel->kind == SyntaxKind::DescendingRangeSelect) {
+                    const auto* rs = static_cast<const RangeSelectSyntax*>(sel);
+                    ConstBits lv, rrv;
+                    if (!try_eval_const_bits(rs->left, active_scope(), &frame, depth + 1, lv) ||
+                        !try_eval_const_bits(rs->right, active_scope(), &frame, depth + 1, rrv)) return std::nullopt;
+                    int64_t l = lv.to_i64(), r = rrv.to_i64();
+                    int64_t hi, lo;
+                    if (sel->kind == SyntaxKind::SimpleRangeSelect) { hi = std::max(l, r); lo = std::min(l, r); }
+                    else if (sel->kind == SyntaxKind::AscendingRangeSelect) { lo = l; hi = l + r - 1; }
+                    else { hi = l; lo = l - r + 1; }
+                    if (lo < 0 || hi < lo || static_cast<uint32_t>(hi) >= base->width) return std::nullopt;
+                    return ConstStructLhs{std::move(base->base), base->lo + static_cast<uint32_t>(lo), static_cast<uint32_t>(hi - lo + 1), false, nullptr};
+                }
+            }
+            return std::nullopt;
+        };
+        auto exec_struct_assign = [&](const ExpressionSyntax* lhs, SyntaxKind ek, const ConstBits& rv) -> bool {
+            auto info = resolve_struct_lhs(resolve_struct_lhs, lhs);
+            if (!info) return false;
+            ConstBits* target = frame.vars.find(info->base);
+            if (!target) return false;
+            uint32_t hi = info->lo + (info->width > 0 ? info->width - 1 : 0);
+            ConstBits cur_slice = target->slice(hi, info->lo).resize(info->width, info->is_signed);
+            ConstBits nv = (ek == SyntaxKind::AssignmentExpression) ? rv : apply_compound(ek, cur_slice, rv);
+            target->set_slice(hi, info->lo, nv.resize(info->width, info->is_signed));
+            return true;
+        };
+
         auto exec_assign_expr = [&](const ExpressionSyntax* e) -> bool {
             if (!e) return true;
             SyntaxKind ek = e->kind;
@@ -2738,6 +2978,9 @@ private:
                         }
                     }
                 }
+                if (lk == SyntaxKind::MemberAccessExpression) {
+                    return exec_struct_assign(bin->left, ek, rv);
+                }
                 if (lk == SyntaxKind::IdentifierSelectName || lk == SyntaxKind::ElementSelectExpression) {
                     const ElementSelectSyntax* sel_stk[8];
                     std::vector<const ElementSelectSyntax*> sel_vec;
@@ -2766,7 +3009,8 @@ private:
                             cur = ese->left;
                         }
                         std::reverse(sels, sels + sel_count);
-                        if (!cur || cur->kind != SyntaxKind::IdentifierName) return false;
+                        if (!cur || cur->kind != SyntaxKind::IdentifierName)
+                            return exec_struct_assign(bin->left, ek, rv);
                         bname = static_cast<const IdentifierNameSyntax*>(cur)->identifier.value_text();
                     }
                     ConstBits* target = nullptr;
@@ -2892,6 +3136,7 @@ private:
                     auto [pw, ps] = resolve_type_width_const(dt, active_scope());
                     for (const auto* d : pd->declarators) {
                         std::string_view pname = d->name.value_text();
+                        bind_struct_type(pname, dt);
                         ConstBits val = ConstBits::zero(pw, ps);
                         if (arg_idx < args.size()) val = args[arg_idx].resize(pw, ps);
                         frame.vars[pname] = val;
@@ -2926,6 +3171,7 @@ private:
                             arr.elems.assign(static_cast<size_t>(stride), ConstBits::zero(vw, vs));
                             frame.arrays[vname] = std::move(arr);
                         } else {
+                            bind_struct_type(vname, dd->type);
                             ConstBits init_v = ConstBits::zero(vw, vs);
                             if (d->initializer && d->initializer->expr) {
                                 ConstBits iv;
@@ -3299,6 +3545,7 @@ private:
         const ExpressionSyntax* expr,
         uint32_t elem_w,
         bool elem_s,
+        UhdmNode* elem_struct_ts,
         const std::vector<ArrayDimInfo::Dim>& dims,
         size_t dim_idx,
         size_t base_off,
@@ -3310,6 +3557,13 @@ private:
             if (!expr) return false;
         }
         if (dim_idx >= dims.size()) {
+            if (elem_struct_ts) {
+                if (auto st = eval_const_struct_by_ts(elem_struct_ts, expr, scope, 0)) {
+                    if (base_off < elems.size())
+                        elems[base_off] = st->first.resize(elem_w, elem_s);
+                    return true;
+                }
+            }
             if (auto bv = eval_const_bits(expr, scope, nullptr, 0)) {
                 if (base_off < elems.size())
                     elems[base_off] = bv->resize(elem_w, elem_s);
@@ -3328,7 +3582,7 @@ private:
             size_t i = 0;
             for (const auto* item : sap->items) {
                 if (i >= dim_len) break;
-                if (!fill_const_array_pattern(item, elem_w, elem_s, dims, dim_idx + 1, base_off + i * stride, elems, scope))
+                if (!fill_const_array_pattern(item, elem_w, elem_s, elem_struct_ts, dims, dim_idx + 1, base_off + i * stride, elems, scope))
                     ok = false;
                 ++i;
             }
@@ -3345,7 +3599,7 @@ private:
             for (int64_t r = 0; r < cnt && idx < dim_len; ++r) {
                 for (const auto* item : items) {
                     if (idx >= dim_len) break;
-                    if (!fill_const_array_pattern(item, elem_w, elem_s, dims, dim_idx + 1, base_off + idx * stride, elems, scope))
+                    if (!fill_const_array_pattern(item, elem_w, elem_s, elem_struct_ts, dims, dim_idx + 1, base_off + idx * stride, elems, scope))
                         ok = false;
                     ++idx;
                 }
@@ -3355,23 +3609,98 @@ private:
         return false;
     }
 
+    bool resolve_packed_struct_array_info(
+        const DataTypeSyntax* dt,
+        const ScopeContext& scope,
+        UhdmNode*& out_sts,
+        uint32_t& out_ew,
+        bool& out_es,
+        std::vector<std::pair<int64_t, int64_t>>& out_dims) {
+        if (!dt || dt->kind != SyntaxKind::NamedType) return false;
+        const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+        if (!nt->name) return false;
+        UhdmNode* base_ts = nullptr;
+        const SyntaxList<ElementSelectSyntax>* sels = nullptr;
+        if (nt->name->kind == SyntaxKind::IdentifierSelectName) {
+            const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(nt->name);
+            std::string nm(isn->identifier.value_text());
+            if (const auto* td = scope.lookup_typedef(nm)) {
+                base_ts = td->typespec;
+                sels = &isn->selectors;
+            }
+        } else if (nt->name->kind == SyntaxKind::ScopedName) {
+            const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
+            if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName) {
+                std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(sc->right);
+                std::string snm(isn->identifier.value_text());
+                ensure_package_elaborated(pn);
+                if (auto pit = pkg_typedefs_.find(pn); pit != pkg_typedefs_.end()) {
+                    if (auto tit = pit->second.find(snm); tit != pit->second.end()) {
+                        base_ts = tit->second.typespec;
+                        sels = &isn->selectors;
+                    }
+                }
+            }
+        }
+        if (!base_ts || !sels || sels->empty()) return false;
+        out_sts = unwrap_to_struct_typespec(base_ts);
+        if (!out_sts) return false;
+        out_ew = static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(out_sts), 1, 65536));
+        out_es = typespec_is_signed(out_sts);
+        out_dims.clear();
+        for (const auto* sel : *sels) {
+            if (!sel || !sel->selector) return false;
+            if (sel->selector->kind == SyntaxKind::SimpleRangeSelect ||
+                sel->selector->kind == SyntaxKind::AscendingRangeSelect ||
+                sel->selector->kind == SyntaxKind::DescendingRangeSelect) {
+                const auto* rs = static_cast<const RangeSelectSyntax*>(sel->selector);
+                auto l = eval_const(rs->left, scope);
+                auto r = eval_const(rs->right, scope);
+                if (!l || !r) return false;
+                out_dims.emplace_back(*l, *r);
+            } else if (sel->selector->kind == SyntaxKind::BitSelect) {
+                const auto* bs = static_cast<const BitSelectSyntax*>(sel->selector);
+                auto sz = eval_const(bs->expr, scope);
+                if (!sz) return false;
+                out_dims.emplace_back(0, std::max<int64_t>(0, *sz - 1));
+            } else {
+                return false;
+            }
+        }
+        return !out_dims.empty();
+    }
+
     std::optional<LocalConstArray> eval_const_array_param(
         const ParameterDeclarationSyntax* pd,
         const DeclaratorSyntax* decl,
         const ScopeContext& scope) {
-        if (!pd || !decl || decl->dimensions.empty() || !decl->initializer || !decl->initializer->expr)
+        if (!pd || !decl || !decl->initializer || !decl->initializer->expr)
             return std::nullopt;
-        auto [ew, es] = resolve_type_width_const(pd->type, scope);
+        uint32_t ew = 32;
+        bool es = false;
+        UhdmNode* elem_struct_ts = nullptr;
         std::vector<std::pair<int64_t, int64_t>> raw_dims;
-        for (const auto* dim : decl->dimensions) {
-            if (auto rng = eval_dim_range(dim, scope))
-                raw_dims.push_back(*rng);
-            else
-                raw_dims.emplace_back(0, 0);
+        if (!decl->dimensions.empty()) {
+            auto ws = resolve_type_width_const(pd->type, scope);
+            ew = ws.first;
+            es = ws.second;
+            elem_struct_ts = resolve_struct_typespec_id(pd->type, scope);
+            for (const auto* dim : decl->dimensions) {
+                if (auto rng = eval_dim_range(dim, scope))
+                    raw_dims.push_back(*rng);
+                else
+                    raw_dims.emplace_back(0, 0);
+            }
+        } else {
+            if (!resolve_packed_struct_array_info(pd->type, scope, elem_struct_ts, ew, es, raw_dims))
+                return std::nullopt;
         }
         LocalConstArray arr;
         arr.elem_width = ew;
         arr.is_signed = es;
+        arr.elem_struct_ts = elem_struct_ts;
         arr.dims.resize(raw_dims.size());
         int64_t stride = 1;
         for (size_t i = raw_dims.size(); i-- > 0;) {
@@ -3383,7 +3712,7 @@ private:
         }
         arr.init_dim0_bounds();
         arr.elems.assign(static_cast<size_t>(stride), ConstBits::zero(ew, es));
-        if (fill_const_array_pattern(decl->initializer->expr, ew, es, arr.dims, 0, 0, arr.elems, scope))
+        if (fill_const_array_pattern(decl->initializer->expr, ew, es, elem_struct_ts, arr.dims, 0, 0, arr.elems, scope))
             return arr;
         return std::nullopt;
     }
@@ -3511,7 +3840,7 @@ private:
             total_w += mw;
             mem_info.push_back({std::move(mname), mw, msg, mts});
         }
-        if (total_w == 0 || total_w > 4096) return std::nullopt;
+        if (total_w == 0 || total_w > 65536) return std::nullopt;
 
         std::vector<std::pair<std::string, ConstBits>> fields;
         if (cur_expr->kind == SyntaxKind::AssignmentPatternExpression) {
@@ -3582,10 +3911,53 @@ private:
             for (uint32_t b = 0; b < mi.width; ++b) {
                 if (full.get_bit(lo + b)) mbits.set_bit(b, true);
             }
-            if (!mi.name.empty()) fields.emplace_back(mi.name, mbits);
+            if (!mi.name.empty()) {
+                if (UhdmNode* sub_ts = unwrap_to_struct_typespec(mi.ts)) {
+                    collect_struct_subfields(sub_ts, mbits, mi.name, fields, depth + 1);
+                }
+                fields.emplace_back(mi.name, mbits);
+            }
             hi = lo;
         }
         return std::make_pair(full, std::move(fields));
+    }
+
+    void collect_struct_subfields(UhdmNode* ts_node,
+                                  const ConstBits& val,
+                                  const std::string& prefix,
+                                  std::vector<std::pair<std::string, ConstBits>>& out,
+                                  int depth) {
+        if (!ts_node || depth > 8) return;
+        auto members = ts_node->get_field_list("Members");
+        struct Info { std::string name; uint32_t w; bool s; UhdmNode* mts; };
+        std::vector<Info> infos;
+        infos.reserve(members.size());
+        uint32_t total_w = 0;
+        for (UhdmNode* mid : members) {
+            std::string mname = mid->get_field_string("VpiName");
+            UhdmNode* mts = unwrap_ref_typespec(mid->get_field_ref("Typespec"));
+            uint32_t mw = mts ? static_cast<uint32_t>(std::clamp<int64_t>(typespec_width(mts), 1, 65536)) : 1u;
+            bool msg = mts ? typespec_is_signed(mts) : false;
+            total_w += mw;
+            infos.push_back({std::move(mname), mw, msg, mts});
+        }
+        uint32_t hi = total_w;
+        for (const auto& mi : infos) {
+            if (hi < mi.w) break;
+            uint32_t lo = hi - mi.w;
+            ConstBits mb = ConstBits::zero(mi.w, mi.s);
+            for (uint32_t b = 0; b < mi.w; ++b) {
+                if (val.get_bit(lo + b)) mb.set_bit(b, true);
+            }
+            if (!mi.name.empty()) {
+                std::string full_name = prefix + "." + mi.name;
+                if (UhdmNode* sub_ts = unwrap_to_struct_typespec(mi.mts)) {
+                    collect_struct_subfields(sub_ts, mb, full_name, out, depth + 1);
+                }
+                out.emplace_back(std::move(full_name), mb);
+            }
+            hi = lo;
+        }
     }
 
     std::optional<std::pair<ConstBits, std::vector<std::pair<std::string, ConstBits>>>>
@@ -3595,16 +3967,30 @@ private:
         return eval_const_struct_by_ts(ts, init_expr, scope, 0);
     }
 
-    static UhdmNode* unwrap_to_struct_typespec(UhdmNode* ts) {
+    UhdmNode* unwrap_to_struct_typespec(UhdmNode* ts) const {
         for (int i = 0; i < 8 && ts; ++i) {
             ts = unwrap_ref_typespec(ts);
             if (!ts) return nullptr;
-            if (ts->object_type() == UhdmObjectType::StructTypespec) return ts;
+            if (ts->object_type() == UhdmObjectType::StructTypespec ||
+                ts->object_type() == UhdmObjectType::UnionTypespec) {
+                return ts;
+            }
             if (ts->object_type() == UhdmObjectType::ArrayTypespec) {
-                ts = ts->get_field_ref("Elem_typespec");
+                if (UhdmNode* et = ts->get_field_ref("Elem_typespec")) {
+                    ts = et;
+                    continue;
+                }
+                if (auto it = elem_struct_ts_by_ts_.find(ts); it != elem_struct_ts_by_ts_.end())
+                    return it->second;
+                return nullptr;
+            }
+            if (UhdmNode* bt = ts->get_field_ref("Base_typespec")) {
+                ts = bt;
                 continue;
             }
-            ts = ts->get_field_ref("Base_typespec");
+            if (auto it = elem_struct_ts_by_ts_.find(ts); it != elem_struct_ts_by_ts_.end())
+                return it->second;
+            return nullptr;
         }
         return nullptr;
     }
@@ -3612,6 +3998,7 @@ private:
     static std::optional<std::tuple<uint32_t, uint32_t, UhdmNode*>>
     find_struct_member_range(UhdmNode* ts, std::string_view field) {
         if (!ts) return std::nullopt;
+        bool is_union = (ts->object_type() == UhdmObjectType::UnionTypespec);
         auto members = ts->get_field_list("Members");
         struct Info { std::string name; uint32_t w; UhdmNode* mts; };
         std::vector<Info> infos;
@@ -3623,11 +4010,37 @@ private:
             total += mw;
             infos.push_back({std::move(mname), mw, mts});
         }
+        if (is_union) {
+            for (const auto& mi : infos) {
+                if (mi.name == field)
+                    return std::make_tuple(mi.w > 0 ? mi.w - 1 : 0u, 0u, mi.mts);
+            }
+            return std::nullopt;
+        }
         uint32_t hi = total;
         for (const auto& mi : infos) {
             uint32_t lo = hi - mi.w;
             if (mi.name == field) return std::make_tuple(hi - 1, lo, mi.mts);
             hi = lo;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::vector<std::pair<int64_t, int64_t>>>
+    resolve_expr_packed_dims(const ExpressionSyntax* expr, const ScopeContext& scope) {
+        if (!expr) return std::nullopt;
+        if (expr->kind == SyntaxKind::ParenthesizedExpression) {
+            return resolve_expr_packed_dims(
+                static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope);
+        }
+        if (expr->kind == SyntaxKind::MemberAccessExpression) {
+            const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+            UhdmNode* parent_ts = resolve_expr_struct_typespec(ma->left, scope);
+            if (!parent_ts) return std::nullopt;
+            auto rng = find_struct_member_range(parent_ts, ma->name.value_text());
+            if (!rng || !std::get<2>(*rng)) return std::nullopt;
+            if (auto it = packed_dims_by_ts_.find(std::get<2>(*rng)); it != packed_dims_by_ts_.end())
+                return it->second;
         }
         return std::nullopt;
     }
@@ -3643,6 +4056,8 @@ private:
                     if (UhdmNode* sts = unwrap_to_struct_typespec(dt->typespec)) return sts;
                     return unwrap_to_struct_typespec(dt->elem_struct_ts);
                 }
+                if (const auto* carr = scope.lookup_const_array(nm))
+                    return carr->elem_struct_ts;
                 return nullptr;
             }
             case SyntaxKind::IdentifierSelectName: {
@@ -3650,6 +4065,27 @@ private:
                 if (const auto* dt = scope.lookup_decl_type(nm)) {
                     if (UhdmNode* sts = unwrap_to_struct_typespec(dt->typespec)) return sts;
                     return unwrap_to_struct_typespec(dt->elem_struct_ts);
+                }
+                if (const auto* carr = scope.lookup_const_array(nm))
+                    return carr->elem_struct_ts;
+                return nullptr;
+            }
+            case SyntaxKind::ScopedName: {
+                const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
+                if (sc->left && sc->left->kind == SyntaxKind::IdentifierName) {
+                    std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                    std::string sname;
+                    if (sc->right && sc->right->kind == SyntaxKind::IdentifierName)
+                        sname = std::string(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                    else if (sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName)
+                        sname = std::string(static_cast<const IdentifierSelectNameSyntax*>(sc->right)->identifier.value_text());
+                    if (!sname.empty()) {
+                        ensure_package_elaborated(pn);
+                        if (auto cit = pkg_const_arrays_.find(pn); cit != pkg_const_arrays_.end()) {
+                            if (auto ait = cit->second.find(sname); ait != cit->second.end())
+                                return ait->second.elem_struct_ts;
+                        }
+                    }
                 }
                 return nullptr;
             }
@@ -4034,8 +4470,8 @@ private:
             if (l && r) return std::make_pair(*l, *r);
         } else if (rds->selector->kind == SyntaxKind::BitSelect) {
             const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
-            if (auto sz = eval_const(bs->expr, scope); sz && *sz > 0)
-                return std::make_pair(int64_t{0}, *sz - 1);
+            if (auto sz = eval_const(bs->expr, scope); sz && *sz >= 0)
+                return std::make_pair(int64_t{0}, std::max<int64_t>(0, *sz - 1));
         }
         return std::nullopt;
     }
@@ -4247,6 +4683,8 @@ private:
                     info.packed_dims = std::move(all_dims);
                     info.elem_struct_ts = unwrap_to_struct_typespec(btd_sel->typespec);
                     if (!info.elem_struct_ts) info.elem_struct_ts = btd_sel->elem_struct_ts;
+                    if (info.elem_struct_ts) elem_struct_ts_by_ts_[pts] = info.elem_struct_ts;
+                    if (info.packed_dims.size() >= 2) packed_dims_by_ts_[pts] = info.packed_dims;
                     return info;
                 }
                 std::string tname = extract_name_text(nt->name);
@@ -4302,6 +4740,7 @@ private:
             info.right = 0;
             info.width = total_width;
             info.packed_dims = std::move(dims);
+            packed_dims_by_ts_[ts] = info.packed_dims;
             ts->set_bool("VpiVector", true);
             ts->add_list_ref("Ranges", make_range(total_width - 1, 0, ts));
         }
@@ -4381,6 +4820,7 @@ private:
                 const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
                 if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
                     const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pds->parameter);
+                    bool is_local = (pd->keyword.kind == TokenKind::LocalParamKeyword);
                     auto explicit_info = resolve_explicit_param_type(pd->type, pkg_scope);
                     std::optional<std::pair<uint32_t, bool>> explicit_ws;
                     if (explicit_info) explicit_ws = {explicit_info->width, explicit_info->is_signed};
@@ -4388,11 +4828,9 @@ private:
                         std::string pname(d->name.value_text());
                         if (explicit_info && explicit_info->packed_dims.size() >= 2)
                             pkg_scope.param_packed_dims[pname] = explicit_info->packed_dims;
-                        if (!d->dimensions.empty()) {
-                            if (auto carr = eval_const_array_param(pd, d, pkg_scope)) {
-                                pkg_scope.const_arrays[pname] = std::move(*carr);
-                                continue;
-                            }
+                        if (auto carr = eval_const_array_param(pd, d, pkg_scope)) {
+                            pkg_scope.const_arrays[pname] = std::move(*carr);
+                            continue;
                         }
                         if (d->initializer && d->initializer->expr) {
                             if (auto sv = eval_const_string(d->initializer->expr, pkg_scope)) {
@@ -4400,8 +4838,8 @@ private:
                                 continue;
                             }
                             if (auto st = eval_const_struct_param(pd->type, d->initializer->expr, pkg_scope)) {
-                                pkg_scope.params[pname] = st->first.to_i64();
-                                pkg_scope.wide_params[pname] = st->first;
+                                emit_parameter(pkg_scope, pnode, pd->type, d, pname,
+                                               st->first.to_i64(), is_local, false, def.sm, &st->first);
                                 for (const auto& [fname, fb] : st->second) {
                                     std::string fk = pname + "." + fname;
                                     pkg_scope.params[fk] = fb.to_i64();
@@ -4411,17 +4849,19 @@ private:
                             }
                             if (auto bv = eval_const_bits(d->initializer->expr, pkg_scope, nullptr, 0)) {
                                 ConstBits cb = coerce_param_bits(d->initializer->expr, *bv, explicit_ws);
-                                pkg_scope.params[pname] = cb.to_i64();
-                                pkg_scope.wide_params[pname] = cb;
+                                emit_parameter(pkg_scope, pnode, pd->type, d, pname,
+                                               cb.to_i64(), is_local, false, def.sm, &cb);
                                 continue;
                             }
                         }
                         int64_t val = 0;
                         if (d->initializer && d->initializer->expr)
                             if (auto v = eval_const(d->initializer->expr, pkg_scope)) val = *v;
-                        pkg_scope.params[pname] = val;
+                        std::optional<ConstBits> cb_opt;
                         if (explicit_ws)
-                            pkg_scope.wide_params[pname] = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
+                            cb_opt = ConstBits::from_i64(val, explicit_ws->first, explicit_ws->second);
+                        emit_parameter(pkg_scope, pnode, pd->type, d, pname, val,
+                                       is_local, false, def.sm, cb_opt ? &*cb_opt : nullptr);
                     }
                 }
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
@@ -4666,7 +5106,7 @@ private:
                             ++param_pos;
                         }
                         if (skip_emit) continue;
-                        if (!overridden && !decl->dimensions.empty()) {
+                        if (!overridden) {
                             if (auto carr = eval_const_array_param(pd, decl, scope)) {
                                 scope.const_arrays[pname] = std::move(*carr);
                                 continue;
@@ -4725,8 +5165,23 @@ private:
             }
         }
 
+        std::vector<const MemberSyntax*> flat_members;
+        flat_members.reserve(mod->members.size());
+        auto flatten_gen_regions = [](auto& self, SyntaxList<MemberSyntax> mems,
+                                      std::vector<const MemberSyntax*>& out) -> void {
+            for (const auto* m : mems) {
+                if (!m) continue;
+                if (m->kind == SyntaxKind::GenerateRegion) {
+                    self(self, static_cast<const GenerateRegionSyntax*>(m)->members, out);
+                } else {
+                    out.push_back(m);
+                }
+            }
+        };
+        flatten_gen_regions(flatten_gen_regions, mod->members, flat_members);
+
         // 3a. Pre-register body imports, typedefs, function ASTs, and let declarations
-        for (const auto* m : mod->members) {
+        for (const auto* m : flat_members) {
             if (m->kind == SyntaxKind::PackageImportDeclaration) {
                 const auto* imp = static_cast<const PackageImportDeclarationSyntax*>(m);
                 for (const auto* item : imp->items)
@@ -4840,7 +5295,7 @@ private:
 
         // 5. Pass 2 on body members in source order: body parameters/localparams, port declarations, nets, variables, functions/tasks
         bool has_task_funcs = false;
-        for (const auto* m : mod->members) {
+        for (const auto* m : flat_members) {
             switch (m->kind) {
                 case SyntaxKind::ParameterDeclarationStatement: {
                     const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
@@ -4889,7 +5344,7 @@ private:
                                 ++param_pos;
                             }
                             if (skip_emit) continue;
-                            if (!overridden && !decl->dimensions.empty()) {
+                            if (!overridden) {
                                 if (auto carr = eval_const_array_param(pd, decl, scope)) {
                                     scope.const_arrays[pname] = std::move(*carr);
                                     continue;
@@ -5061,8 +5516,53 @@ private:
         return inst;
     }
 
+    bool is_known_in_scope(const std::string& name, const ScopeContext& scope) const {
+        return scope.lookup_decl(name) != nullptr ||
+               scope.lookup_param(name).has_value() ||
+               scope.lookup_wide_param(name).has_value() ||
+               scope.lookup_const_array(name) != nullptr ||
+               scope.lookup_enum(name) != nullptr ||
+               scope.lookup_func_decl(name) != nullptr ||
+               scope.lookup_typedef(name) != nullptr ||
+               scope.lookup_string_param(name).has_value() ||
+               interfaces_.contains(name);
+    }
+
+    void predeclare_implicit_port_nets(SyntaxList<MemberSyntax> members, ScopeContext& scope,
+                                       UhdmNode* scope_node, const text::SourceManager* sm) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::GenerateRegion) {
+                predeclare_implicit_port_nets(
+                    static_cast<const GenerateRegionSyntax*>(m)->members, scope, scope_node, sm);
+            } else if (m->kind == SyntaxKind::HierarchyInstantiation) {
+                const auto* hi = static_cast<const HierarchyInstantiationSyntax*>(m);
+                for (const auto* inst_syn : hi->instances) {
+                    if (!inst_syn) continue;
+                    for (const auto* conn : inst_syn->connections) {
+                        const ExpressionSyntax* port_expr = nullptr;
+                        if (conn->kind == SyntaxKind::NamedPortConnection) {
+                            port_expr = unwrap_prop_expr(static_cast<const NamedPortConnectionSyntax*>(conn)->expr);
+                        } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
+                            port_expr = unwrap_prop_expr(static_cast<const OrderedPortConnectionSyntax*>(conn)->expr);
+                        }
+                        if (port_expr && port_expr->kind == SyntaxKind::IdentifierName) {
+                            std::string nm(static_cast<const IdentifierNameSyntax*>(port_expr)->identifier.value_text());
+                            if (!nm.empty() && !is_known_in_scope(nm, scope)) {
+                                TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
+                                UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
+                                set_loc(net, port_expr, sm);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     void elaborate_scope_behavior(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                   UhdmNode* scope_node, const text::SourceManager* sm, int32_t depth) {
+        predeclare_implicit_port_nets(members, scope, scope_node, sm);
         for (const auto* m : members) {
             if (!m || m->kind != SyntaxKind::LetDeclaration) continue;
             const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
@@ -5131,6 +5631,22 @@ private:
                         UhdmNode* anode = lower_concurrent_assertion(
                             cam->statement, &cam->attributes, cam, scope, scope_node, sm);
                         scope_node->add_list_ref("Assertions", anode);
+                    }
+                    break;
+                }
+                case SyntaxKind::ClockingDeclaration: {
+                    const auto* cd = static_cast<const ClockingDeclarationSyntax*>(m);
+                    if (cd->event &&
+                        (cd->globalOrDefault.kind == TokenKind::DefaultKeyword ||
+                         (cd->globalOrDefault.kind == TokenKind::GlobalKeyword && !scope.default_clocking_event))) {
+                        scope.default_clocking_event = cd->event;
+                    }
+                    break;
+                }
+                case SyntaxKind::DefaultDisableDeclaration: {
+                    const auto* dd = static_cast<const DefaultDisableDeclarationSyntax*>(m);
+                    if (dd->expr) {
+                        scope.default_disable_expr = dd->expr;
                     }
                     break;
                 }
@@ -5328,11 +5844,9 @@ private:
                         std::string pname(d->name.value_text());
                         if (explicit_info && explicit_info->packed_dims.size() >= 2)
                             scope.param_packed_dims[pname] = explicit_info->packed_dims;
-                        if (!d->dimensions.empty()) {
-                            if (auto carr = eval_const_array_param(pd, d, scope)) {
-                                scope.const_arrays[pname] = std::move(*carr);
-                                continue;
-                            }
+                        if (auto carr = eval_const_array_param(pd, d, scope)) {
+                            scope.const_arrays[pname] = std::move(*carr);
+                            continue;
                         }
                         if (d->initializer && d->initializer->expr) {
                             if (auto sv = eval_const_string(d->initializer->expr, scope)) {
@@ -5851,6 +6365,18 @@ private:
         owner->add_list_ref("Parameters", p);
         scope.decls[pname] = p;
         scope.decl_types[pname] = ti;
+        if (cb.width > 0) {
+            if (UhdmNode* sub_ts = unwrap_to_struct_typespec(ti.typespec)) {
+                std::vector<std::pair<std::string, ConstBits>> subfields;
+                collect_struct_subfields(sub_ts, cb, pname, subfields, 0);
+                for (const auto& [fk, sfb] : subfields) {
+                    if (scope.wide_params.find(fk) == scope.wide_params.end()) {
+                        scope.params[fk] = sfb.to_i64();
+                        scope.wide_params[fk] = sfb;
+                    }
+                }
+            }
+        }
     }
 
     UhdmNode* create_var_node(const TypeInfo& ti, const std::string& name, UhdmNode* owner, const text::SourceManager* sm) {
@@ -5882,8 +6408,7 @@ private:
 
             std::vector<std::pair<int64_t, int64_t>> eval_ranges;
             for (const auto* dim : decl->dimensions) {
-                if (auto rng = eval_dim_range(dim, scope))
-                    eval_ranges.push_back(*rng);
+                eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
             }
             if (!eval_ranges.empty()) {
                 ArrayDimInfo adi;
@@ -5965,7 +6490,13 @@ private:
         UhdmNode* r = db_.create(UhdmObjectType::RefObj);
         r->parent = parent;
         r->set_string("VpiName", name);
-        if (actual) r->set_ref("Actual_group", actual);
+        if (actual) {
+            r->set_ref("Actual_group", actual);
+            if (actual->object_type() == UhdmObjectType::Parameter) {
+                int64_t sz = actual->get_field_int("VpiSize");
+                if (sz > 0) r->set_int("VpiSize", sz);
+            }
+        }
         return r;
     }
 
@@ -6361,6 +6892,49 @@ private:
         }
     }
 
+    bool uhdm_has_clocking(UhdmNode* n) const noexcept {
+        if (!n) return false;
+        switch (n->object_type()) {
+            case UhdmObjectType::PropertySpec:
+                if (n->get_field_ref("VpiClockingEvent")) return true;
+                return uhdm_has_clocking(n->get_field_ref("VpiPropertyExpr"));
+            case UhdmObjectType::ClockedProperty:
+                if (n->get_field_ref("VpiClockingEvent")) return true;
+                return uhdm_has_clocking(n->get_field_ref("VpiPropertyExpr"));
+            case UhdmObjectType::PropertyInst:
+                if (UhdmNode* pd = n->get_field_ref("Property_decl"))
+                    return uhdm_has_clocking(pd->get_field_ref("Property_spec"));
+                return false;
+            case UhdmObjectType::Operation:
+                for (UhdmNode* op : n->get_field_list("Operands"))
+                    if (uhdm_has_clocking(op)) return true;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    bool uhdm_has_disable(UhdmNode* n) const noexcept {
+        if (!n) return false;
+        switch (n->object_type()) {
+            case UhdmObjectType::PropertySpec:
+                if (n->get_field_ref("VpiDisableCondition")) return true;
+                return uhdm_has_disable(n->get_field_ref("VpiPropertyExpr"));
+            case UhdmObjectType::ClockedProperty:
+                return uhdm_has_disable(n->get_field_ref("VpiPropertyExpr"));
+            case UhdmObjectType::PropertyInst:
+                if (UhdmNode* pd = n->get_field_ref("Property_decl"))
+                    return uhdm_has_disable(pd->get_field_ref("Property_spec"));
+                return false;
+            case UhdmObjectType::Operation:
+                for (UhdmNode* op : n->get_field_list("Operands"))
+                    if (uhdm_has_disable(op)) return true;
+                return false;
+            default:
+                return false;
+        }
+    }
+
     UhdmNode* lower_concurrent_assertion(
         const ConcurrentAssertionStatementSyntax* cas,
         const SyntaxList<AttributeInstanceSyntax>* outer_attrs,
@@ -6382,6 +6956,14 @@ private:
         attach_attributes(node, cas->attributes, scope, sm);
         if (cas->propertySpec) {
             UhdmNode* pspec = lower_property_spec(cas->propertySpec, scope, node, sm);
+            if (!uhdm_has_disable(pspec)) {
+                if (const auto* de = scope.lookup_default_disable_expr())
+                    pspec->set_ref("VpiDisableCondition", lower_expr(de, scope, pspec, sm));
+            }
+            if (!uhdm_has_clocking(pspec)) {
+                if (const auto* ev = scope.lookup_default_clocking_event())
+                    pspec->set_ref("VpiClockingEvent", lower_clocking_event(ev, scope, pspec, sm));
+            }
             node->set_ref("VpiProperty", pspec);
             if (UhdmNode* ce = pspec->get_field_ref("VpiClockingEvent"))
                 node->set_ref("Clocking_event", ce);
@@ -6845,30 +7427,52 @@ private:
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
                 std::string fn;
-                if (inv->left && inv->left->kind == SyntaxKind::SystemName)
+                bool is_sys = false;
+                if (inv->left && inv->left->kind == SyntaxKind::SystemName) {
                     fn = std::string(static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text());
-                else if (inv->left && inv->left->kind == SyntaxKind::IdentifierName)
+                    is_sys = !fn.empty() && fn[0] == '$';
+                } else if (inv->left && inv->left->kind == SyntaxKind::IdentifierName) {
                     fn = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
-                if (!fn.empty() && fn[0] == '$') {
-                    UhdmNode* stc = db_.create(UhdmObjectType::SysTaskCall);
-                    stc->parent = parent;
-                    set_loc(stc, inv, sm);
-                    stc->set_string("VpiName", fn);
+                    is_sys = !fn.empty() && fn[0] == '$';
+                } else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
+                    fn = extract_name_text(static_cast<const NameSyntax*>(inv->left));
+                }
+                if (!fn.empty()) {
+                    UhdmNode* call = db_.create(is_sys ? UhdmObjectType::SysTaskCall : UhdmObjectType::TaskCall);
+                    call->parent = parent;
+                    set_loc(call, inv, sm);
+                    call->set_string("VpiName", fn);
+                    if (!is_sys) {
+                        if (UhdmNode* td = scope.lookup_decl(fn)) {
+                            call->set_ref("Task", td);
+                        }
+                    }
                     if (inv->arguments) {
                         for (const auto* a : inv->arguments->parameters) {
+                            const ExpressionSyntax* e = nullptr;
                             if (a->kind == SyntaxKind::OrderedArgument) {
-                                auto* oa = static_cast<const OrderedArgumentSyntax*>(a);
-                                if (const auto* e = unwrap_prop_expr(oa->expr))
-                                    stc->add_list_ref("Tf_call_args", lower_expr(e, scope, stc, sm));
+                                e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                            } else if (a->kind == SyntaxKind::NamedArgument) {
+                                e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                            }
+                            if (e) {
+                                call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
                             }
                         }
                     }
-                    return stc;
+                    return call;
                 }
-                return lower_expr(expr, scope, parent, sm);
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
             }
-            default:
-                return lower_expr(expr, scope, parent, sm);
+            default: {
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
+            }
         }
     }
 
@@ -7030,7 +7634,7 @@ private:
                     return out;
                 }
                 UhdmNode* actual = scope.lookup_decl(name);
-                if (actual && actual->object_type() != UhdmObjectType::Parameter) {
+                if (actual) {
                     UhdmNode* r = make_ref_obj(name, actual, parent);
                     set_loc(r, id, sm);
                     return r;
@@ -7582,7 +8186,12 @@ private:
             node->set_ref("Actual_group", base_actual);
             node->set_int("VpiIndexedPartSelectType",
                 sel->kind == SyntaxKind::AscendingRangeSelect ? UhdmVpi::VpiPosIndexed : UhdmVpi::VpiNegIndexed);
-            node->set_ref("Base_expr", lower_expr(rs->left, scope, node, sm));
+            if (auto bv = eval_const(rs->left, scope)) {
+                node->set_bool("VpiConstantSelect", true);
+                node->set_ref("Base_expr", make_uint_const(*bv));
+            } else {
+                node->set_ref("Base_expr", lower_expr(rs->left, scope, node, sm));
+            }
             if (auto wv = eval_const(rs->right, scope))
                 node->set_ref("Width_expr", make_uint_const(*wv));
             else
@@ -7950,7 +8559,8 @@ private:
     UhdmNode* lower_selectors_on_decl(const std::string& base_name, UhdmNode* base_actual,
                                       std::span<const ElementSelectSyntax* const> sels,
                                       const SyntaxNode* loc_syn, ScopeContext& scope,
-                                      UhdmNode* parent, const text::SourceManager* sm) {
+                                      UhdmNode* parent, const text::SourceManager* sm,
+                                      const std::vector<std::pair<int64_t, int64_t>>* base_pdims = nullptr) {
         if (!base_name.empty() && !sels.empty()) {
             // Multi-dimensional packed parameter constant selects (static fold or dynamic mux)
             if (const auto* pdims = scope.lookup_param_packed_dims(base_name); pdims && pdims->size() >= 2) {
@@ -7979,109 +8589,177 @@ private:
         }
         size_t idx = 0;
         UhdmNode* res = base_actual;
+        size_t unpacked_nd = 0;
         if (!base_name.empty()) {
-            if (options_.flatten_multidim_arrays) {
-                if (const ArrayDimInfo* adi = scope.lookup_array_dims(base_name)) {
-                    size_t nd = adi->dims.size();
-                    if (nd >= 2 && sels.size() >= nd) {
-                        bool all_bit = true;
-                        for (size_t i = 0; i < nd; ++i) {
-                            if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
-                                all_bit = false;
-                                break;
-                            }
-                        }
-                        if (all_bit) {
-                            UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
-                            node->parent = parent;
-                            set_loc(node, loc_syn, sm);
-                            node->set_string("VpiName", base_name);
-                            node->set_ref("Actual_group", base_actual);
-                            UhdmNode* flat_idx = lower_flattened_array_index(*adi, sels.first(nd), scope, node, sm);
-                            node->set_ref("VpiIndex", flat_idx);
-                            res = node;
-                            idx = nd;
-                        }
+            if (const ArrayDimInfo* adi = scope.lookup_array_dims(base_name)) {
+                unpacked_nd = adi->dims.size();
+            }
+            if (options_.flatten_multidim_arrays && unpacked_nd >= 2 && sels.size() >= unpacked_nd) {
+                const ArrayDimInfo* adi = scope.lookup_array_dims(base_name);
+                bool all_bit = true;
+                for (size_t i = 0; i < unpacked_nd; ++i) {
+                    if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
+                        all_bit = false;
+                        break;
                     }
                 }
-            }
-            // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16]; logic [0:3][7:0] a; a[0] -> a[31:24])
-            if (idx == 0 && !sels.empty() && sels[0] && sels[0]->selector &&
-                sels[0]->selector->kind == SyntaxKind::BitSelect) {
-                if (const TypeInfo* dt = scope.lookup_decl_type(base_name); dt && dt->packed_dims.size() >= 2) {
-                    int64_t elem_w = 1;
-                    for (size_t d = 1; d < dt->packed_dims.size(); ++d)
-                        elem_w *= (std::abs(dt->packed_dims[d].first - dt->packed_dims[d].second) + 1);
-                    auto [l0, r0] = dt->packed_dims[0];
-                    const auto* bs0 = static_cast<const BitSelectSyntax*>(sels[0]->selector);
-                    if (auto iv = eval_const(bs0->expr, scope)) {
-                        int64_t idx_from_lsb = (l0 >= r0) ? (*iv - r0) : (r0 - *iv);
-                        int64_t lo = idx_from_lsb * elem_w;
-                        int64_t hi = lo + elem_w - 1;
-                        UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
-                        ps->parent = parent;
-                        set_loc(ps, loc_syn, sm);
-                        ps->set_string("VpiName", base_name);
-                        ps->set_ref("Actual_group", base_actual);
-                        ps->set_bool("VpiConstantSelect", true);
-                        UhdmNode* lc = make_uint_const(hi);
-                        lc->parent = ps;
-                        UhdmNode* rc = make_uint_const(lo);
-                        rc->parent = ps;
-                        ps->set_ref("Left_range", lc);
-                        ps->set_ref("Right_range", rc);
-                        res = ps;
-                        idx = 1;
-                    } else {
-                        UhdmNode* ips = db_.create(UhdmObjectType::IndexedPartSelect);
-                        ips->parent = parent;
-                        set_loc(ips, loc_syn, sm);
-                        ips->set_string("VpiName", base_name);
-                        ips->set_ref("Actual_group", base_actual);
-                        ips->set_int("VpiIndexedPartSelectType", UhdmVpi::VpiPosIndexed);
-                        UhdmNode* idx_expr = lower_expr(bs0->expr, scope, ips, sm);
-                        if (l0 < r0) {
-                            UhdmNode* sub = db_.create(UhdmObjectType::Operation);
-                            sub->parent = ips;
-                            sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
-                            idx_expr->parent = sub;
-                            UhdmNode* r0c = make_uint_const(r0);
-                            r0c->parent = sub;
-                            sub->add_list_ref("Operands", r0c);
-                            sub->add_list_ref("Operands", idx_expr);
-                            idx_expr = sub;
-                        } else if (r0 != 0) {
-                            UhdmNode* sub = db_.create(UhdmObjectType::Operation);
-                            sub->parent = ips;
-                            sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
-                            idx_expr->parent = sub;
-                            sub->add_list_ref("Operands", idx_expr);
-                            UhdmNode* r0c = make_uint_const(r0);
-                            r0c->parent = sub;
-                            sub->add_list_ref("Operands", r0c);
-                            idx_expr = sub;
-                        }
-                        if (elem_w != 1) {
-                            UhdmNode* mul = db_.create(UhdmObjectType::Operation);
-                            mul->parent = ips;
-                            mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
-                            idx_expr->parent = mul;
-                            mul->add_list_ref("Operands", idx_expr);
-                            UhdmNode* ew = make_uint_const(elem_w);
-                            ew->parent = mul;
-                            mul->add_list_ref("Operands", ew);
-                            idx_expr = mul;
-                        }
-                        ips->set_ref("Base_expr", idx_expr);
-                        UhdmNode* wc = make_uint_const(elem_w);
-                        wc->parent = ips;
-                        ips->set_ref("Width_expr", wc);
-                        res = ips;
-                        idx = 1;
+                if (all_bit && adi) {
+                    UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
+                    node->parent = parent;
+                    set_loc(node, loc_syn, sm);
+                    node->set_string("VpiName", base_name);
+                    node->set_ref("Actual_group", base_actual);
+                    UhdmNode* flat_idx = lower_flattened_array_index(*adi, sels.first(unpacked_nd), scope, node, sm);
+                    node->set_ref("VpiIndex", flat_idx);
+                    res = node;
+                    idx = unpacked_nd;
+                }
+            } else if (idx == 0 && unpacked_nd >= 1 && sels.size() >= unpacked_nd) {
+                bool all_bit = true;
+                for (size_t i = 0; i < unpacked_nd; ++i) {
+                    if (!sels[i] || !sels[i]->selector || sels[i]->selector->kind != SyntaxKind::BitSelect) {
+                        all_bit = false;
+                        break;
                     }
+                }
+                if (all_bit) {
+                    for (size_t i = 0; i < unpacked_nd; ++i) {
+                        res = lower_selector_on(i == 0 ? base_name : std::string{}, res, sels[i], loc_syn, scope, parent, sm);
+                    }
+                    idx = unpacked_nd;
                 }
             }
         }
+            // IEEE 1800 §7.4.1 multi-dimensional packed array slicing (e.g. logic [3:0][7:0] p; p[2] -> p[23:16]; logic [0:3][7:0] a; a[0] -> a[31:24])
+            if (idx == unpacked_nd) {
+                const std::vector<std::pair<int64_t, int64_t>>* pdims_ptr = nullptr;
+                if (!base_name.empty()) {
+                    if (const TypeInfo* dt = scope.lookup_decl_type(base_name); dt && dt->packed_dims.size() >= 2)
+                        pdims_ptr = &dt->packed_dims;
+                } else if (base_pdims && base_pdims->size() >= 2) {
+                    pdims_ptr = base_pdims;
+                }
+                if (pdims_ptr) {
+                    const auto& pdims = *pdims_ptr;
+                    size_t pdim_idx = 0;
+                    while (pdim_idx + 1 < pdims.size() && idx < sels.size() &&
+                           sels[idx] && sels[idx]->selector) {
+                        int64_t elem_w = 1;
+                        for (size_t d = pdim_idx + 1; d < pdims.size(); ++d)
+                            elem_w *= (std::abs(pdims[d].first - pdims[d].second) + 1);
+                        auto [l0, r0] = pdims[pdim_idx];
+                        const auto* sel_syn = sels[idx]->selector;
+                        if (sel_syn->kind == SyntaxKind::SimpleRangeSelect ||
+                            sel_syn->kind == SyntaxKind::AscendingRangeSelect ||
+                            sel_syn->kind == SyntaxKind::DescendingRangeSelect) {
+                            const auto* rs0 = static_cast<const RangeSelectSyntax*>(sel_syn);
+                            auto norm = [l0, r0](int64_t iv) { return (l0 >= r0) ? (iv - r0) : (r0 - iv); };
+                            auto lv = eval_const(rs0->left, scope);
+                            auto rv = eval_const(rs0->right, scope);
+                            std::optional<std::pair<int64_t, int64_t>> bounds;
+                            if (lv && rv) {
+                                if (sel_syn->kind == SyntaxKind::SimpleRangeSelect) {
+                                    int64_t a = norm(*lv), b = norm(*rv);
+                                    bounds = {std::min(a, b), std::max(a, b)};
+                                } else if (sel_syn->kind == SyntaxKind::AscendingRangeSelect && *rv > 0) {
+                                    int64_t a = norm(*lv), b = norm(*lv + *rv - 1);
+                                    bounds = {std::min(a, b), std::max(a, b)};
+                                } else if (sel_syn->kind == SyntaxKind::DescendingRangeSelect && *rv > 0) {
+                                    int64_t a = norm(*lv), b = norm(*lv - *rv + 1);
+                                    bounds = {std::min(a, b), std::max(a, b)};
+                                }
+                            }
+                            if (bounds) {
+                                int64_t lo = bounds->first * elem_w;
+                                int64_t hi = (bounds->second + 1) * elem_w - 1;
+                                UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
+                                ps->parent = parent;
+                                set_loc(ps, loc_syn, sm);
+                                if (idx == 0) ps->set_string("VpiName", base_name);
+                                ps->set_ref("Actual_group", res);
+                                ps->set_bool("VpiConstantSelect", true);
+                                UhdmNode* lc = make_uint_const(hi);
+                                lc->parent = ps;
+                                UhdmNode* rc = make_uint_const(lo);
+                                rc->parent = ps;
+                                ps->set_ref("Left_range", lc);
+                                ps->set_ref("Right_range", rc);
+                                res = ps;
+                                ++idx;
+                            }
+                            break;
+                        }
+                        if (sel_syn->kind != SyntaxKind::BitSelect)
+                            break;
+                        const auto* bs0 = static_cast<const BitSelectSyntax*>(sel_syn);
+                        if (auto iv = eval_const(bs0->expr, scope)) {
+                            int64_t idx_from_lsb = (l0 >= r0) ? (*iv - r0) : (r0 - *iv);
+                            int64_t lo = idx_from_lsb * elem_w;
+                            int64_t hi = lo + elem_w - 1;
+                            UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
+                            ps->parent = parent;
+                            set_loc(ps, loc_syn, sm);
+                            if (idx == 0) ps->set_string("VpiName", base_name);
+                            ps->set_ref("Actual_group", res);
+                            ps->set_bool("VpiConstantSelect", true);
+                            UhdmNode* lc = make_uint_const(hi);
+                            lc->parent = ps;
+                            UhdmNode* rc = make_uint_const(lo);
+                            rc->parent = ps;
+                            ps->set_ref("Left_range", lc);
+                            ps->set_ref("Right_range", rc);
+                            res = ps;
+                        } else {
+                            UhdmNode* ips = db_.create(UhdmObjectType::IndexedPartSelect);
+                            ips->parent = parent;
+                            set_loc(ips, loc_syn, sm);
+                            if (idx == 0) ips->set_string("VpiName", base_name);
+                            ips->set_ref("Actual_group", res);
+                            ips->set_int("VpiIndexedPartSelectType", UhdmVpi::VpiPosIndexed);
+                            UhdmNode* idx_expr = lower_expr(bs0->expr, scope, ips, sm);
+                            if (l0 < r0) {
+                                UhdmNode* sub = db_.create(UhdmObjectType::Operation);
+                                sub->parent = ips;
+                                sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                                idx_expr->parent = sub;
+                                UhdmNode* r0c = make_uint_const(r0);
+                                r0c->parent = sub;
+                                sub->add_list_ref("Operands", r0c);
+                                sub->add_list_ref("Operands", idx_expr);
+                                idx_expr = sub;
+                            } else if (r0 != 0) {
+                                UhdmNode* sub = db_.create(UhdmObjectType::Operation);
+                                sub->parent = ips;
+                                sub->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                                idx_expr->parent = sub;
+                                sub->add_list_ref("Operands", idx_expr);
+                                UhdmNode* r0c = make_uint_const(r0);
+                                r0c->parent = sub;
+                                sub->add_list_ref("Operands", r0c);
+                                idx_expr = sub;
+                            }
+                            if (elem_w != 1) {
+                                UhdmNode* mul = db_.create(UhdmObjectType::Operation);
+                                mul->parent = ips;
+                                mul->set_int("VpiOpType", UhdmVpi::VpiMultOp);
+                                idx_expr->parent = mul;
+                                mul->add_list_ref("Operands", idx_expr);
+                                UhdmNode* ew = make_uint_const(elem_w);
+                                ew->parent = mul;
+                                mul->add_list_ref("Operands", ew);
+                                idx_expr = mul;
+                            }
+                            ips->set_ref("Base_expr", idx_expr);
+                            UhdmNode* wc = make_uint_const(elem_w);
+                            wc->parent = ips;
+                            ips->set_ref("Width_expr", wc);
+                            res = ips;
+                        }
+                        ++idx;
+                        ++pdim_idx;
+                    }
+                }
+            }
         for (; idx < sels.size(); ++idx) {
             res = lower_selector_on(idx == 0 ? base_name : std::string{}, res, sels[idx], loc_syn, scope, parent, sm);
         }
@@ -8270,7 +8948,11 @@ private:
         } else {
             base_actual = lower_expr(cur, scope, parent, sm);
         }
-        return lower_selectors_on_decl(base_name, base_actual, sels, ese, scope, parent, sm);
+        std::optional<std::vector<std::pair<int64_t, int64_t>>> base_pdims;
+        if (base_name.empty()) base_pdims = resolve_expr_packed_dims(cur, scope);
+        return lower_selectors_on_decl(
+            base_name, base_actual, sels, ese, scope, parent, sm,
+            base_pdims ? &*base_pdims : nullptr);
     }
 
     UhdmNode* lower_member_access(const MemberAccessExpressionSyntax* mae, ScopeContext& scope,
@@ -8409,6 +9091,8 @@ private:
     std::vector<PendingNetInit> pending_net_inits_;
     std::vector<BindEntry> bind_entries_;
     std::unordered_map<UhdmNode*, std::pair<const ExpressionSyntax*, const text::SourceManager*>> port_defaults_;
+    std::unordered_map<const UhdmNode*, UhdmNode*> elem_struct_ts_by_ts_;
+    std::unordered_map<const UhdmNode*, std::vector<std::pair<int64_t, int64_t>>> packed_dims_by_ts_;
     ScopeContext root_scope_;
     uint64_t gen_counter_ = 0;
 };
