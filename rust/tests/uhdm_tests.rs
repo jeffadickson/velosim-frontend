@@ -2609,6 +2609,69 @@ endmodule
         .and_then(|p| p.get_ref_field("High_conn"));
     assert_eq!(uc_data_high, Some("bus.data"));
     assert_eq!(uc_clk_high, None);
+
+    let src_fuzz_bugs = r#"
+typedef struct packed { logic [3:0] hi; logic [3:0] lo; } fz_pair_t;
+interface fz_if;
+    logic [3:0] fwd;
+    logic [3:0] rev;
+endinterface
+module fz_if_sub(fz_if bus [1:0]);
+    assign bus[0].rev = bus[0].fwd;
+    assign bus[1].rev = ~bus[1].fwd;
+endmodule
+module fz_leaf #(parameter int LW = 4, parameter int BIAS = 1) (
+    input logic [LW-1:0] d_in,
+    output logic [LW-1:0] d_out
+);
+    logic [LW-1:0] acc;
+    always_comb begin
+        acc = d_in;
+        for (int i = 0; i < 2; i++) begin
+            acc = acc ^ LW'(i + BIAS);
+        end
+        d_out = acc;
+    end
+endmodule
+module fz_top(input logic [7:0] a, output logic [7:0] y, output logic [3:0] sy, output logic [3:0] iy);
+    fz_pair_t ps_w;
+    assign ps_w = a;
+    assign sy = {<<{ps_w.hi}};
+    for (genvar i = 0; i < 2; i++) begin : g
+        fz_leaf #(.LW(4), .BIAS(i + 1)) u_leaf (.d_in(a[i*4 +: 4]), .d_out(y[i*4 +: 4]));
+    end
+    fz_if arr [1:0] ();
+    assign arr[0].fwd = a[3:0];
+    assign arr[1].fwd = a[7:4];
+    fz_if_sub u_sub(.bus(arr));
+    assign iy = arr[0].rev ^ arr[1].rev;
+endmodule
+"#;
+    let t_fz = SyntaxTree::from_text(src_fuzz_bugs);
+    assert!(t_fz.diagnostics().is_empty(), "fz diags: {:?}", t_fz.diagnostics());
+    let mut opts_fz = ElaborationOptions::new();
+    opts_fz.top_module = "fz_top".to_string();
+    let db_fz = UhdmElaborator::elaborate(&[&t_fz], &opts_fz);
+    assert!(db_fz.elaboration_errors().is_empty(), "fz errs: {:?}", db_fz.elaboration_errors());
+
+    let fz_top = db_fz.all_nodes().iter()
+        .find(|n| n.object_type() == UhdmObjectType::ModuleInst && n.get_string_field("VpiName") == Some("fz_top"))
+        .expect("fz_top");
+    assert!(
+        !fz_top.get_list_field("Nets").iter().any(|&id| db_fz.node(id).get_string_field("VpiName") == Some("arr")),
+        "interface array port connection must not create implicit 1-bit net 'arr'"
+    );
+    let sy_ca = fz_top.get_list_field("Cont_assigns").iter().map(|&id| db_fz.node(id))
+        .find(|ca| ca.get_ref_field("Lhs").and_then(|l| db_fz.node(l).get_string_field("VpiName")) == Some("sy"))
+        .expect("sy cont_assign");
+    let sy_rhs = db_fz.node(sy_ca.get_ref_field("Rhs").expect("sy rhs"));
+    assert_eq!(sy_rhs.object_type(), UhdmObjectType::Operation);
+    assert_eq!(sy_rhs.get_list_field("Operands").len(), 4, "streaming {{<<{{ps_w.hi}}}} should expand to 4 1-bit slices");
+
+    let has_loop_var_ref = db_fz.all_nodes().iter()
+        .any(|n| n.object_type() == UhdmObjectType::RefObj && n.get_string_field("VpiName") == Some("i")
+             && n.get_ref_field("Actual_group").is_some_and(|a| db_fz.node(a).object_type() == UhdmObjectType::IntVar));
+    assert!(has_loop_var_ref, "expected child procedural for-loop variable 'i' not folded to outer genvar");
 }
 
 

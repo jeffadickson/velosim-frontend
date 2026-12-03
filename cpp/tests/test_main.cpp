@@ -3903,6 +3903,79 @@ endmodule
         }
         assert_eq<std::string>(uc_data_high, "bus.data", "uc_data_high");
         assert_true(!uc_clk_has_high, "uc_clk should not have High_conn");
+
+        auto t_fz = SyntaxTree::from_text(R"SV(
+typedef struct packed { logic [3:0] hi; logic [3:0] lo; } fz_pair_t;
+interface fz_if;
+    logic [3:0] fwd;
+    logic [3:0] rev;
+endinterface
+module fz_if_sub(fz_if bus [1:0]);
+    assign bus[0].rev = bus[0].fwd;
+    assign bus[1].rev = ~bus[1].fwd;
+endmodule
+module fz_leaf #(parameter int LW = 4, parameter int BIAS = 1) (
+    input logic [LW-1:0] d_in,
+    output logic [LW-1:0] d_out
+);
+    logic [LW-1:0] acc;
+    always_comb begin
+        acc = d_in;
+        for (int i = 0; i < 2; i++) begin
+            acc = acc ^ LW'(i + BIAS);
+        end
+        d_out = acc;
+    end
+endmodule
+module fz_top(input logic [7:0] a, output logic [7:0] y, output logic [3:0] sy, output logic [3:0] iy);
+    fz_pair_t ps_w;
+    assign ps_w = a;
+    assign sy = {<<{ps_w.hi}};
+    for (genvar i = 0; i < 2; i++) begin : g
+        fz_leaf #(.LW(4), .BIAS(i + 1)) u_leaf (.d_in(a[i*4 +: 4]), .d_out(y[i*4 +: 4]));
+    end
+    fz_if arr [1:0] ();
+    assign arr[0].fwd = a[3:0];
+    assign arr[1].fwd = a[7:4];
+    fz_if_sub u_sub(.bus(arr));
+    assign iy = arr[0].rev ^ arr[1].rev;
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> ts_fz = { &t_fz };
+        ElaborationOptions opts_fz;
+        opts_fz.top_module = "fz_top";
+        auto elab_fz = UhdmElaborator::elaborate(ts_fz, opts_fz);
+        assert_true(elab_fz.errors.empty(), "expected no fz elaboration errors");
+        auto db_fz = UhdmDatabase::load(elab_fz.database.to_packed_bytes());
+
+        UhdmNode* fz_top = nullptr;
+        for (auto* m : db_fz.get_factory(UhdmObjectType::ModuleInst)) {
+            if (m->get_field_string("VpiName") == "fz_top") fz_top = m;
+        }
+        assert_true(fz_top != nullptr, "expected fz_top");
+        bool has_arr_net = false;
+        for (auto* n : fz_top->get_field_list("Nets")) {
+            if (n->get_field_string("VpiName") == "arr") has_arr_net = true;
+        }
+        assert_true(!has_arr_net, "expected no implicit net 'arr'");
+
+        UhdmNode* sy_rhs = nullptr;
+        for (auto* ca : fz_top->get_field_list("Cont_assigns")) {
+            auto* lhs = ca->get_field_ref("Lhs");
+            if (lhs && lhs->get_field_string("VpiName") == "sy")
+                sy_rhs = ca->get_field_ref("Rhs");
+        }
+        assert_true(sy_rhs && sy_rhs->object_type() == UhdmObjectType::Operation &&
+                    sy_rhs->get_field_list("Operands").size() == 4,
+                    "expected streaming {<<{ps_w.hi}} to expand to 4 operands");
+
+        bool has_loop_var_ref = false;
+        for (auto* ro : db_fz.get_factory(UhdmObjectType::RefObj)) {
+            auto* ag = ro->get_field_ref("Actual_group");
+            if (ro->get_field_string("VpiName") == "i" && ag && ag->object_type() == UhdmObjectType::IntVar)
+                has_loop_var_ref = true;
+        }
+        assert_true(has_loop_var_ref, "expected child for-loop var 'i' not folded to outer genvar");
     });
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";

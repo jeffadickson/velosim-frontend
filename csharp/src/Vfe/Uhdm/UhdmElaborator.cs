@@ -1544,6 +1544,8 @@ public sealed class UhdmElaborator
                         RestoreLetArgFrames(tail);
                         return outV;
                     }
+                    if (scope.LookupDecl(nm) is { } decl && decl.ObjectType != UhdmObjectType.Parameter)
+                        return null;
                     return scope.LookupParam(nm);
                 }
                 case ElementSelectExpressionSyntax:
@@ -1800,6 +1802,29 @@ public sealed class UhdmElaborator
                 var tmpScope = new ScopeContext { Parent = scope };
                 var ti = ResolveDataType(dt, tmpScope, null, new SourceManager());
                 return ti.Width;
+            }
+            if (expr is ParenthesizedExpressionSyntax pe)
+                return EvalBitsOfExpr(pe.Expression, scope);
+            if (expr is CastExpressionSyntax ce)
+            {
+                if (EvalConst(ce.Left, scope) is long cw && cw > 0) return cw;
+                return EvalBitsOfExpr(ce.Left, scope);
+            }
+            if (expr is MemberAccessExpressionSyntax ma)
+            {
+                var parts = new List<string>();
+                if (CollectDottedPartsEval(expr, scope, parts) && parts.Count >= 2)
+                {
+                    string dotted = string.Join('.', parts);
+                    if (scope.LookupDeclType(dotted) is TypeInfo dti) return dti.Width;
+                    if (scope.TryLookupWideParam(dotted, out var wb)) return wb.Width;
+                }
+                if (ResolveExprStructTypespec(ma.Left, scope) is { } ts &&
+                    FindStructMemberRange(ts, ma.Name.ValueText) is (uint hi, uint lo, _))
+                {
+                    return (long)(hi - lo + 1);
+                }
+                return null;
             }
             return TryEvalConstBits(expr, scope, null, 0, out var cb) ? cb.Width : null;
         }
@@ -2759,6 +2784,11 @@ public sealed class UhdmElaborator
                         return ok;
                     }
                     if (frame is not null && frame.Vars.TryGetValue(nm, out result)) return true;
+                    if (frame is null && scope.LookupDecl(nm) is { } decl && decl.ObjectType != UhdmObjectType.Parameter)
+                    {
+                        result = default;
+                        return false;
+                    }
                     if (scope.WideParams.TryGetValue(nm, out result)) return true;
                     if (scope.LookupStringParam(nm) is string sv) { result = StringToConstBits(sv); return true; }
                     return scope.TryLookupWideParam(nm, out result);
@@ -5395,6 +5425,7 @@ public sealed class UhdmElaborator
             scope.LookupFuncDecl(name) is not null ||
             scope.LookupTypedef(name) is not null ||
             scope.LookupStringParam(name) is not null ||
+            scope.LookupIfaceArray(name) is not null ||
             interfaces.ContainsKey(name);
 
         private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
@@ -5403,7 +5434,12 @@ public sealed class UhdmElaborator
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
-                if (!string.IsNullOrEmpty(nm) && !IsKnownInScope(nm, scope))
+                bool isChildMod = false;
+                foreach (var child in scopeNode.Many(UhdmVpi.VpiModule))
+                {
+                    if (child.Name == nm) { isChildMod = true; break; }
+                }
+                if (!string.IsNullOrEmpty(nm) && !isChildMod && !IsKnownInScope(nm, scope))
                 {
                     var ti = ResolveDataType(null, scope, scopeNode, sm);
                     var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
@@ -5412,8 +5448,27 @@ public sealed class UhdmElaborator
             }
         }
 
+        private static void CollectHierInstNames(IReadOnlyList<MemberSyntax> members, HashSet<string> outNames)
+        {
+            foreach (var m in members)
+            {
+                if (m is GenerateRegionSyntax gr)
+                {
+                    CollectHierInstNames(gr.Members.Items, outNames);
+                }
+                else if (m is HierarchyInstantiationSyntax hi)
+                {
+                    foreach (var instSyn in hi.Instances.Nodes)
+                    {
+                        if (instSyn.Decl is { } decl)
+                            outNames.Add(decl.Name.ValueText);
+                    }
+                }
+            }
+        }
+
         private void PredeclareImplicitPortNetsHi(HierarchyInstantiationSyntax hi, ScopeContext scope,
-            UhdmNode scopeNode, SourceManager sm)
+            UhdmNode scopeNode, SourceManager sm, HashSet<string>? instNames = null)
         {
             foreach (var instSyn in hi.Instances.Nodes)
             {
@@ -5425,7 +5480,25 @@ public sealed class UhdmElaborator
                         OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
                         _ => null,
                     };
+                    if (instNames is not null && portExpr is IdentifierNameSyntax id && instNames.Contains(id.Identifier.ValueText))
+                        continue;
                     EnsureImplicitNetExpr(portExpr, scope, scopeNode, sm);
+                }
+            }
+        }
+
+        private void PredeclareImplicitPortNetsInner(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm, HashSet<string> instNames)
+        {
+            foreach (var m in members)
+            {
+                if (m is GenerateRegionSyntax gr)
+                {
+                    PredeclareImplicitPortNetsInner(gr.Members.Items, scope, scopeNode, sm, instNames);
+                }
+                else if (m is HierarchyInstantiationSyntax hi)
+                {
+                    PredeclareImplicitPortNetsHi(hi, scope, scopeNode, sm, instNames);
                 }
             }
         }
@@ -5433,17 +5506,9 @@ public sealed class UhdmElaborator
         private void PredeclareImplicitPortNets(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
             UhdmNode scopeNode, SourceManager sm)
         {
-            foreach (var m in members)
-            {
-                if (m is GenerateRegionSyntax gr)
-                {
-                    PredeclareImplicitPortNets(gr.Members.Items, scope, scopeNode, sm);
-                }
-                else if (m is HierarchyInstantiationSyntax hi)
-                {
-                    PredeclareImplicitPortNetsHi(hi, scope, scopeNode, sm);
-                }
-            }
+            var instNames = new HashSet<string>(StringComparer.Ordinal);
+            CollectHierInstNames(members, instNames);
+            PredeclareImplicitPortNetsInner(members, scope, scopeNode, sm, instNames);
         }
 
         private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,

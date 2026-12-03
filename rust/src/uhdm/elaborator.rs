@@ -1428,7 +1428,9 @@ struct ElaboratorImpl<'a> {
     port_defaults: HashMap<UhdmNodeId, (&'a SyntaxNode, &'a SourceManager)>,
     top_typedefs: HashMap<String, UhdmNodeId>,
     top_enum_consts: FxHashMap<String, i64>,
+    top_params: FxHashMap<String, i64>,
     top_wide_params: FxHashMap<String, ConstBits>,
+    top_string_params: FxHashMap<String, String>,
     top_struct_members: HashMap<UhdmNodeId, HashMap<String, UhdmNodeId>>,
     top_func_decls: HashMap<String, &'a FunctionDeclarationSyntax>,
     top_funcs: HashMap<String, UhdmNodeId>,
@@ -1483,7 +1485,9 @@ impl<'a> ElaboratorImpl<'a> {
             port_defaults: HashMap::new(),
             top_typedefs: HashMap::new(),
             top_enum_consts: FxHashMap::default(),
+            top_params: FxHashMap::default(),
             top_wide_params: FxHashMap::default(),
+            top_string_params: FxHashMap::default(),
             top_struct_members: HashMap::new(),
             top_func_decls: HashMap::new(),
             top_funcs: HashMap::new(),
@@ -1792,6 +1796,11 @@ impl<'a> ElaboratorImpl<'a> {
                     self.let_depth -= 1;
                     self.restore_let_arg_frames(tail);
                     return out;
+                }
+                if let Some(did) = scope.lookup_decl(nm) {
+                    if self.db.node(did).object_type() != UhdmObjectType::Parameter {
+                        return None;
+                    }
                 }
                 scope.lookup_param(nm)
             }
@@ -2201,6 +2210,35 @@ impl<'a> ElaboratorImpl<'a> {
                 let ts = self.lower_typespec(Some(dt), &mut tmp, None, &dummy_sm, "");
                 Some(self.typespec_width(ts))
             }
+            SyntaxNode::ParenthesizedExpression(pe) => self.eval_bits_of_expr(&pe.expression, scope),
+            SyntaxNode::CastExpression(ce) => {
+                if let Some(w) = self.eval_const(&ce.left, scope) {
+                    if w > 0 {
+                        return Some(w);
+                    }
+                }
+                self.eval_bits_of_expr(&ce.left, scope)
+            }
+            SyntaxNode::MemberAccessExpression(ma) => {
+                let mut parts = Vec::new();
+                if self.collect_dotted_parts_eval(expr, scope, &mut parts) && parts.len() >= 2 {
+                    let dotted = parts.join(".");
+                    if let Some(ts) = scope.lookup_var_typespec(&dotted) {
+                        return Some(self.typespec_width(ts));
+                    }
+                    if let Some(wb) = scope.lookup_wide_param(&dotted) {
+                        return Some(wb.width() as i64);
+                    }
+                }
+                if let Some(ts_id) = self.resolve_expr_struct_typespec(&ma.left, scope) {
+                    if let Some((hi, lo, _)) =
+                        self.find_struct_member_range(ts_id, ma.name.value_text())
+                    {
+                        return Some((hi - lo + 1).max(1) as i64);
+                    }
+                }
+                None
+            }
             _ => self
                 .eval_const_bits(expr, scope, None, 0)
                 .map(|b| b.width() as i64),
@@ -2384,6 +2422,11 @@ impl<'a> ElaboratorImpl<'a> {
                         return Some(cb);
                     }
                     return None;
+                }
+                if let Some(did) = scope.lookup_decl(nm) {
+                    if self.db.node(did).object_type() != UhdmObjectType::Parameter {
+                        return None;
+                    }
                 }
                 if let Some(wb) = scope.lookup_wide_param(nm) {
                     return Some(wb);
@@ -6030,7 +6073,9 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
         self.top_enum_consts = top_scope.enum_consts.clone();
+        self.top_params = top_scope.params.clone();
         self.top_wide_params = top_scope.wide_params.clone();
+        self.top_string_params = top_scope.string_params.clone();
 
         // Collect bind directives from all modules, and record portless bind-wrapper modules
         let mut bind_wrappers: Vec<String> = Vec::new();
@@ -6856,14 +6901,10 @@ impl<'a> ElaboratorImpl<'a> {
         let prev_mod = self.current_module_id;
         self.current_module_id = Some(mod_id);
 
-        let mut wide_params = self.top_wide_params.clone();
-        for (k, &v) in &outer_scope.wide_params {
-            wide_params.insert(k.clone(), v);
-        }
         let mut scope = ScopeContext {
-            params: outer_scope.params.clone(),
-            wide_params,
-            string_params: outer_scope.string_params.clone(),
+            params: self.top_params.clone(),
+            wide_params: self.top_wide_params.clone(),
+            string_params: self.top_string_params.clone(),
             typedefs: self.top_typedefs.clone(),
             enum_consts: self.top_enum_consts.clone(),
             struct_members: self.top_struct_members.clone(),
@@ -7619,7 +7660,8 @@ impl<'a> ElaboratorImpl<'a> {
             .cloned()
             .collect();
         for be in matching_binds {
-            self.predeclare_implicit_port_nets_hi(be.instantiation, &mut scope, mod_id, be.sm);
+            let empty = HashSet::new();
+            self.predeclare_implicit_port_nets_hi(be.instantiation, &mut scope, mod_id, be.sm, &empty);
             self.elaborate_hierarchy_inst(
                 be.instantiation,
                 &mut scope,
@@ -7802,6 +7844,7 @@ impl<'a> ElaboratorImpl<'a> {
             || self.top_func_decls.contains_key(name)
             || scope.lookup_typedef(name).is_some()
             || scope.lookup_string_param(name).is_some()
+            || scope.lookup_iface_array(name).is_some()
             || self.interfaces.contains_key(name)
     }
 
@@ -7814,7 +7857,13 @@ impl<'a> ElaboratorImpl<'a> {
     ) {
         if let SyntaxNode::IdentifierName(id) = expr {
             let nm = id.identifier.value_text();
-            if !nm.is_empty() && !self.is_known_in_scope(nm, scope) {
+            let is_child_mod = self
+                .db
+                .node(parent)
+                .get_list_field("Modules")
+                .iter()
+                .any(|&cid| self.db.node(cid).get_string_field("VpiName") == Some(nm));
+            if !nm.is_empty() && !is_child_mod && !self.is_known_in_scope(nm, scope) {
                 let ts = self.db.create(UhdmObjectType::LogicTypespec);
                 self.db.node_mut(ts).parent = Some(parent);
                 let net = self.db.create(UhdmObjectType::LogicNet);
@@ -7831,12 +7880,31 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    fn collect_hier_inst_names(members: &SyntaxList<SyntaxNode>, out: &mut HashSet<String>) {
+        for mem in members.iter() {
+            match mem {
+                SyntaxNode::GenerateRegion(gr) => {
+                    Self::collect_hier_inst_names(&gr.members, out);
+                }
+                SyntaxNode::HierarchyInstantiation(hi) => {
+                    for inst in hi.instances.nodes() {
+                        if let Some(decl) = &inst.decl {
+                            out.insert(decl.name.value_text().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn predeclare_implicit_port_nets_hi(
         &mut self,
         hi: &HierarchyInstantiationSyntax,
         scope: &mut ScopeContext,
         parent: UhdmNodeId,
         sm: &SourceManager,
+        inst_names: &HashSet<String>,
     ) {
         for inst in hi.instances.nodes() {
             for conn in inst.connections.nodes() {
@@ -7848,8 +7916,40 @@ impl<'a> ElaboratorImpl<'a> {
                     _ => None,
                 };
                 if let Some(pe) = port_expr {
+                    if let SyntaxNode::IdentifierName(id) = pe {
+                        if inst_names.contains(id.identifier.value_text()) {
+                            continue;
+                        }
+                    }
                     self.ensure_implicit_net_expr(pe, scope, parent, sm);
                 }
+            }
+        }
+    }
+
+    fn predeclare_implicit_port_nets_inner(
+        &mut self,
+        members: &SyntaxList<SyntaxNode>,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+        inst_names: &HashSet<String>,
+    ) {
+        for mem in members.iter() {
+            match mem {
+                SyntaxNode::GenerateRegion(gr) => {
+                    self.predeclare_implicit_port_nets_inner(
+                        &gr.members,
+                        scope,
+                        parent,
+                        sm,
+                        inst_names,
+                    );
+                }
+                SyntaxNode::HierarchyInstantiation(hi) => {
+                    self.predeclare_implicit_port_nets_hi(hi, scope, parent, sm, inst_names);
+                }
+                _ => {}
             }
         }
     }
@@ -7861,17 +7961,9 @@ impl<'a> ElaboratorImpl<'a> {
         parent: UhdmNodeId,
         sm: &SourceManager,
     ) {
-        for mem in members.iter() {
-            match mem {
-                SyntaxNode::GenerateRegion(gr) => {
-                    self.predeclare_implicit_port_nets(&gr.members, scope, parent, sm);
-                }
-                SyntaxNode::HierarchyInstantiation(hi) => {
-                    self.predeclare_implicit_port_nets_hi(hi, scope, parent, sm);
-                }
-                _ => {}
-            }
-        }
+        let mut inst_names = HashSet::new();
+        Self::collect_hier_inst_names(members, &mut inst_names);
+        self.predeclare_implicit_port_nets_inner(members, scope, parent, sm, &inst_names);
     }
 
     fn elaborate_func_task(

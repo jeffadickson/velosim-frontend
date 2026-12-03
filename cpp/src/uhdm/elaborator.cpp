@@ -1550,6 +1550,10 @@ private:
                     restore_let_arg_frames(std::move(subst->second));
                     return out;
                 }
+                if (const UhdmNode* did = scope.lookup_decl(std::string(nm))) {
+                    if (did->object_type() != UhdmObjectType::Parameter)
+                        return std::nullopt;
+                }
                 return scope.lookup_param(nm);
             }
             case SyntaxKind::ElementSelectExpression:
@@ -1932,6 +1936,30 @@ private:
             TypeInfo ti = resolve_data_type(static_cast<const DataTypeSyntax*>(expr), tmp, nullptr, nullptr);
             return ti.width;
         }
+        if (expr->kind == SyntaxKind::ParenthesizedExpression) {
+            return eval_bits_of_expr(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope);
+        }
+        if (expr->kind == SyntaxKind::CastExpression) {
+            const auto* ce = static_cast<const CastExpressionSyntax*>(expr);
+            if (auto w = eval_const(ce->left, scope); w && *w > 0) return w;
+            return eval_bits_of_expr(ce->left, scope);
+        }
+        if (expr->kind == SyntaxKind::MemberAccessExpression) {
+            std::vector<std::string> parts;
+            if (collect_dotted_parts_eval(expr, scope, parts) && parts.size() >= 2) {
+                std::string dotted = join_dotted(parts);
+                if (const auto* dt = scope.lookup_decl_type(dotted)) return dt->width;
+                if (auto wb = scope.lookup_wide_param(dotted)) return static_cast<int64_t>(wb->width);
+            }
+            const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
+            if (UhdmNode* ts = resolve_expr_struct_typespec(ma->left, scope)) {
+                if (auto rng = find_struct_member_range(ts, ma->name.value_text())) {
+                    auto [hi, lo, _mts] = *rng;
+                    return static_cast<int64_t>(hi - lo + 1);
+                }
+            }
+            return std::nullopt;
+        }
         ConstBits cb;
         if (try_eval_const_bits(expr, scope, nullptr, 0, cb))
             return static_cast<int64_t>(cb.width);
@@ -2123,6 +2151,10 @@ private:
                         return true;
                     }
                     return false;
+                }
+                if (const UhdmNode* did = scope.lookup_decl(std::string(nm))) {
+                    if (did->object_type() != UhdmObjectType::Parameter)
+                        return false;
                 }
                 if (scope.try_lookup_wide_param(nm, out)) return true;
                 if (auto sv = scope.lookup_string_param(nm)) {
@@ -5906,7 +5938,8 @@ private:
         for (const auto& be : bind_entries_) {
             if ((be.target_module == def_name || be.raw_target == hier_path) && be.instantiation) {
                 const text::SourceManager* bsm = be.sm ? be.sm : sm;
-                predeclare_implicit_port_nets_hi(be.instantiation, scope, inst, bsm);
+                std::unordered_set<std::string> empty;
+                predeclare_implicit_port_nets_hi(be.instantiation, scope, inst, bsm, empty);
                 elaborate_instantiation(be.instantiation, scope, inst, bsm, depth + 1);
             }
         }
@@ -5936,6 +5969,7 @@ private:
                scope.lookup_func_decl(name) != nullptr ||
                scope.lookup_typedef(name) != nullptr ||
                scope.lookup_string_param(name).has_value() ||
+               scope.lookup_iface_array(name).has_value() ||
                interfaces_.contains(name);
     }
 
@@ -5943,7 +5977,13 @@ private:
                                   UhdmNode* scope_node, const text::SourceManager* sm) {
         if (expr && expr->kind == SyntaxKind::IdentifierName) {
             std::string nm(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
-            if (!nm.empty() && !is_known_in_scope(nm, scope)) {
+            bool is_child_mod = false;
+            if (scope_node) {
+                for (auto* child : scope_node->many(UhdmVpi::VpiModule)) {
+                    if (child && child->name() == nm) { is_child_mod = true; break; }
+                }
+            }
+            if (!nm.empty() && !is_child_mod && !is_known_in_scope(nm, scope)) {
                 TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
                 UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
                 set_loc(net, expr, sm);
@@ -5951,8 +5991,23 @@ private:
         }
     }
 
+    static void collect_hier_inst_names(SyntaxList<MemberSyntax> members, std::unordered_set<std::string>& out) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::GenerateRegion) {
+                collect_hier_inst_names(static_cast<const GenerateRegionSyntax*>(m)->members, out);
+            } else if (m->kind == SyntaxKind::HierarchyInstantiation) {
+                for (const auto* inst_syn : static_cast<const HierarchyInstantiationSyntax*>(m)->instances) {
+                    if (inst_syn && inst_syn->decl)
+                        out.insert(std::string(inst_syn->decl->name.value_text()));
+                }
+            }
+        }
+    }
+
     void predeclare_implicit_port_nets_hi(const HierarchyInstantiationSyntax* hi, ScopeContext& scope,
-                                          UhdmNode* scope_node, const text::SourceManager* sm) {
+                                          UhdmNode* scope_node, const text::SourceManager* sm,
+                                          const std::unordered_set<std::string>& inst_names) {
         for (const auto* inst_syn : hi->instances) {
             if (!inst_syn) continue;
             for (const auto* conn : inst_syn->connections) {
@@ -5962,23 +6017,35 @@ private:
                 } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
                     port_expr = unwrap_prop_expr(static_cast<const OrderedPortConnectionSyntax*>(conn)->expr);
                 }
+                if (port_expr && port_expr->kind == SyntaxKind::IdentifierName) {
+                    std::string nm(static_cast<const IdentifierNameSyntax*>(port_expr)->identifier.value_text());
+                    if (inst_names.contains(nm)) continue;
+                }
                 ensure_implicit_net_expr(port_expr, scope, scope_node, sm);
+            }
+        }
+    }
+
+    void predeclare_implicit_port_nets_inner(SyntaxList<MemberSyntax> members, ScopeContext& scope,
+                                             UhdmNode* scope_node, const text::SourceManager* sm,
+                                             const std::unordered_set<std::string>& inst_names) {
+        for (const auto* m : members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::GenerateRegion) {
+                predeclare_implicit_port_nets_inner(
+                    static_cast<const GenerateRegionSyntax*>(m)->members, scope, scope_node, sm, inst_names);
+            } else if (m->kind == SyntaxKind::HierarchyInstantiation) {
+                predeclare_implicit_port_nets_hi(
+                    static_cast<const HierarchyInstantiationSyntax*>(m), scope, scope_node, sm, inst_names);
             }
         }
     }
 
     void predeclare_implicit_port_nets(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                        UhdmNode* scope_node, const text::SourceManager* sm) {
-        for (const auto* m : members) {
-            if (!m) continue;
-            if (m->kind == SyntaxKind::GenerateRegion) {
-                predeclare_implicit_port_nets(
-                    static_cast<const GenerateRegionSyntax*>(m)->members, scope, scope_node, sm);
-            } else if (m->kind == SyntaxKind::HierarchyInstantiation) {
-                predeclare_implicit_port_nets_hi(
-                    static_cast<const HierarchyInstantiationSyntax*>(m), scope, scope_node, sm);
-            }
-        }
+        std::unordered_set<std::string> inst_names;
+        collect_hier_inst_names(members, inst_names);
+        predeclare_implicit_port_nets_inner(members, scope, scope_node, sm, inst_names);
     }
 
     void elaborate_scope_behavior(SyntaxList<MemberSyntax> members, ScopeContext& scope,

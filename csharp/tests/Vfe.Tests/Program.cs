@@ -3504,6 +3504,56 @@ RunTest("uhdm_sv_tests_and_interface_array_regressions", () =>
     var ucClkHigh = u_c!.GetFieldList("Ports").First(p => p.GetFieldString("VpiName") == "bus.clk").GetFieldRef("High_conn");
     AssertEq(ucDataHigh, "bus.data");
     AssertTrue(ucClkHigh is null, "u_c bus.clk should not have High_conn");
+
+    var tFz = ParseOk("""
+        typedef struct packed { logic [3:0] hi; logic [3:0] lo; } fz_pair_t;
+        interface fz_if;
+            logic [3:0] fwd;
+            logic [3:0] rev;
+        endinterface
+        module fz_if_sub(fz_if bus [1:0]);
+            assign bus[0].rev = bus[0].fwd;
+            assign bus[1].rev = ~bus[1].fwd;
+        endmodule
+        module fz_leaf #(parameter int LW = 4, parameter int BIAS = 1) (
+            input logic [LW-1:0] d_in,
+            output logic [LW-1:0] d_out
+        );
+            logic [LW-1:0] acc;
+            always_comb begin
+                acc = d_in;
+                for (int i = 0; i < 2; i++) begin
+                    acc = acc ^ LW'(i + BIAS);
+                end
+                d_out = acc;
+            end
+        endmodule
+        module fz_top(input logic [7:0] a, output logic [7:0] y, output logic [3:0] sy, output logic [3:0] iy);
+            fz_pair_t ps_w;
+            assign ps_w = a;
+            assign sy = {<<{ps_w.hi}};
+            for (genvar i = 0; i < 2; i++) begin : g
+                fz_leaf #(.LW(4), .BIAS(i + 1)) u_leaf (.d_in(a[i*4 +: 4]), .d_out(y[i*4 +: 4]));
+            end
+            fz_if arr [1:0] ();
+            assign arr[0].fwd = a[3:0];
+            assign arr[1].fwd = a[7:4];
+            fz_if_sub u_sub(.bus(arr));
+            assign iy = arr[0].rev ^ arr[1].rev;
+        endmodule
+        """);
+    var rFz = UhdmElaborator.ElaborateResult([tFz], new ElaborationOptions { TopModule = "fz_top" });
+    AssertTrue(rFz.TryGetValue(out var dbFz, out var errFz), $"fz error: {errFz?.Message}");
+    var fzTop = dbFz!.GetFactory(UhdmObjectType.ModuleInst).First(m => m.GetFieldString("VpiName") == "fz_top");
+    AssertTrue(!fzTop.GetFieldList("Nets").Any(n => n.GetFieldString("VpiName") == "arr"), "must not create implicit net 'arr'");
+    var syRhs = fzTop.GetFieldList("Cont_assigns")
+        .First(ca => ca.GetFieldRef("Lhs")?.GetFieldString("VpiName") == "sy")
+        .GetFieldRef("Rhs");
+    AssertTrue(syRhs is not null && syRhs.ObjectType == UhdmObjectType.Operation && syRhs.GetFieldList("Operands").Count == 4,
+        "streaming {<<{ps_w.hi}} should expand to 4 operands");
+    bool hasLoopVarRef = dbFz.GetFactory(UhdmObjectType.RefObj)
+        .Any(ro => ro.GetFieldString("VpiName") == "i" && ro.GetFieldRef("Actual_group")?.ObjectType == UhdmObjectType.IntVar);
+    AssertTrue(hasLoopVarRef, "expected child for-loop var 'i' not folded to outer genvar");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
