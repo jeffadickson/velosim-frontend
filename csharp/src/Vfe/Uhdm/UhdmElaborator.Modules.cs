@@ -1,0 +1,1821 @@
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using RailwayForge;
+using Vfe.Diagnostics;
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
+            UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long> orderedOverrides, int depth,
+            IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
+            IReadOnlyDictionary<string, string>? namedStrOverrides = null, List<string?>? orderedStrOverrides = null,
+            IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null,
+            IReadOnlyDictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifaceParamOverrides = null,
+            ScopeContext? callerScope = null)
+        {
+            if (depth > options.MaxDepth)
+            {
+                AddError("module instantiation depth exceeded at " + hierPath);
+                return null;
+            }
+
+            var mod = def.Syntax;
+            var sm = def.Sm;
+            string defName = mod.Header.Name.ValueText;
+
+            var inst = db.Create(UhdmObjectType.ModuleInst);
+            inst.Parent = parentNode;
+            SetLoc(inst, mod, sm);
+            inst.SetString("VpiDefName", "work@" + defName);
+            inst.SetString("VpiName", instName);
+            inst.SetString("VpiFullName", hierPath);
+            inst.SetBool("VpiTopModule", isTop);
+
+            var scope = new ScopeContext { ScopeNode = inst, Parent = rootScope, HierPath = hierPath };
+
+            foreach (var imp in mod.Header.Imports.Items)
+                foreach (var item in imp.Items.Nodes)
+                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+
+            int paramPos = 0;
+            if (mod.Header.Parameters is not null)
+            {
+                foreach (var pbase in mod.Header.Parameters.Declarations.Nodes)
+                {
+                    if (pbase is ParameterDeclarationSyntax pd)
+                    {
+                        bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
+                        (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                        foreach (var decl in pd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                                scope.ParamPackedDims[pname] = eti2.PackedDims;
+                            int curPos = paramPos;
+                            if (!isLocal) paramPos++;
+
+                            bool overridden = false;
+                            if (!isLocal)
+                            {
+                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
+                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
+                                if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
+                                {
+                                    var cb = CoerceParamBits(null, bov, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
+                                    continue;
+                                }
+                                if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
+                                {
+                                    var cb = CoerceParamBits(null, obov, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
+                                    continue;
+                                }
+                                if (namedOverrides.TryGetValue(pname, out long ov))
+                                {
+                                    ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov, ew, es) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, ov, isLocal, true, sm, cbOpt);
+                                    continue;
+                                }
+                                if (curPos < orderedOverrides.Count)
+                                {
+                                    long ov2 = orderedOverrides[curPos];
+                                    ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov2, ew, es) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, ov2, isLocal, true, sm, cbOpt);
+                                    continue;
+                                }
+                            }
+                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            {
+                                scope.ConstArrays[pname] = carr;
+                                continue;
+                            }
+                            if (decl.Initializer?.Expr is { } ie)
+                            {
+                                if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
+                                {
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, overridden, sm, stVal.Full);
+                                    foreach (var (fname, fb) in stVal.Fields)
+                                    {
+                                        string fk = $"{pname}.{fname}";
+                                        scope.Params[fk] = fb.ToI64();
+                                        scope.WideParams[fk] = fb;
+                                    }
+                                    continue;
+                                }
+                                if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                                {
+                                    var cb = CoerceParamBits(ie, bv, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, overridden, sm, cb);
+                                    continue;
+                                }
+                            }
+                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                            ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2) : null;
+                            EmitParameter(scope, inst, pd.Type, decl, pname, val, isLocal, overridden, sm, fbOpt);
+                        }
+                    }
+                    else if (pbase is TypeParameterDeclarationSyntax tpd)
+                    {
+                        bool isLocal = tpd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        foreach (var decl in tpd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            var ti = TypeInfo.Default;
+                            bool overridden = false;
+                            if (!isLocal)
+                            {
+                                if (namedTypeOverrides is not null && namedTypeOverrides.TryGetValue(pname, out var ov)) { ti = ov; overridden = true; }
+                                else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
+                                paramPos++;
+                            }
+                            if (!overridden && decl.Assignment?.Type is { } dt)
+                                ti = ResolveDataType(dt, scope, inst, sm);
+                            EmitTypeParameter(scope, inst, decl, pname, ti, isLocal, sm);
+                        }
+                    }
+                }
+            }
+
+            static void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
+            {
+                foreach (var mem in mems)
+                {
+                    if (mem is GenerateRegionSyntax gr) FlattenGenRegions(gr.Members.Items, dst);
+                    else dst.Add(mem);
+                }
+            }
+            var flatMembers = new List<MemberSyntax>();
+            FlattenGenRegions(mod.Members.Items, flatMembers);
+
+            foreach (var m in flatMembers)
+            {
+                if (m is PackageImportDeclarationSyntax imp)
+                {
+                    foreach (var item in imp.Items.Nodes) ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                }
+                else if (m is TypedefDeclarationSyntax td)
+                {
+                    string tname = td.Name.ValueText;
+                    var ti = ResolveDataType(td.Type, scope, inst, sm);
+                    if (ti.Typespec is not null)
+                    {
+                        ti.Typespec.SetString("VpiName", tname);
+                        inst.AddListRef("Typespecs", ti.Typespec);
+                    }
+                    scope.Typedefs[tname] = ti;
+                }
+                else if (m is FunctionDeclarationSyntax fd)
+                {
+                    string fname = ExtractNameText(fd.Prototype.Name);
+                    if (fname.Length > 0) scope.FuncDecls[fname] = fd;
+                }
+                else if (m is LetDeclarationSyntax ld)
+                {
+                    string lname = ld.Identifier.ValueText;
+                    if (lname.Length > 0) scope.LetDecls[lname] = ld;
+                }
+            }
+
+            var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
+            var modLogicalPorts = new List<LogicalPort>();
+            var nonAnsiPortNames = new List<string>();
+            var nonAnsiPortSet = new HashSet<string>(StringComparer.Ordinal);
+            long nonAnsiIfacePortIdx = 0;
+            if (mod.Header.Ports is AnsiPortListSyntax apl)
+            {
+                long curDir = UhdmVpi.VpiInput;
+                bool curIsNet = false;
+                var curTi = TypeInfo.Default;
+                long portIdx = 0;
+                foreach (var pm in apl.Ports.Nodes)
+                {
+                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
+                    if (iap.Header is InterfacePortHeaderSyntax iph)
+                    {
+                        string ifaceName = iph.NameOrKeyword.ValueText;
+                        string? modportName = iph.Modport?.Member.ValueText;
+                        string ipname = iap.Declarator.Name.ValueText;
+                        if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                        {
+                            Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                            ifaceParamOverrides?.TryGetValue(ipname, out pov);
+                            var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, ipname,
+                                iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
+                            if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                            ifMap[ipname] = info;
+                            modLogicalPorts.Add(new LogicalPort(null, ipname));
+                            continue;
+                        }
+                    }
+                    else if (iap.Header is VariablePortHeaderSyntax vphIf && vphIf.Direction.IsEmpty && vphIf.VarKeyword.IsEmpty)
+                    {
+                        if (ExtractIfaceFromDataType(vphIf.DataType) is { } ifaceName && interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                        {
+                            string ipname = iap.Declarator.Name.ValueText;
+                            Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                            ifaceParamOverrides?.TryGetValue(ipname, out pov);
+                            var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, null, ipname,
+                                iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
+                            if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                            ifMap[ipname] = info;
+                            modLogicalPorts.Add(new LogicalPort(null, ipname));
+                            continue;
+                        }
+                    }
+                    DataTypeSyntax? dt = null;
+                    if (iap.Header is VariablePortHeaderSyntax vph)
+                    {
+                        bool isEmptyImplicit = vph.DataType is ImplicitTypeSyntax imp
+                            && imp.Signing.IsEmpty && imp.Dimensions.Count == 0;
+                        if (!(vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty && isEmptyImplicit))
+                        {
+                            if (!vph.Direction.IsEmpty) curDir = TokenToVpiDir(vph.Direction.Kind);
+                            curIsNet = false;
+                            dt = vph.DataType;
+                        }
+                    }
+                    else if (iap.Header is NetPortHeaderSyntax nph)
+                    {
+                        if (!nph.Direction.IsEmpty) curDir = TokenToVpiDir(nph.Direction.Kind);
+                        curIsNet = true;
+                        dt = nph.DataType;
+                    }
+                    if (dt is not null) curTi = ResolveDataType(dt, scope, inst, sm);
+                    string pname = iap.Declarator.Name.ValueText;
+                    var sig = EmitSignalDecl(scope, inst, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm);
+                    AttachAttributes(sig, iap.Attributes, scope, sm, out _, out _);
+                    var port = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
+                    AttachAttributes(port, iap.Attributes, scope, sm, out _, out _);
+                    if (iap.Declarator.Initializer?.Expr is { } defExpr)
+                        portDefaults[port] = (defExpr, sm);
+                    portMap[pname] = port;
+                    modLogicalPorts.Add(new LogicalPort(port, null));
+                }
+                if (modLogicalPorts.Count > 0)
+                    logicalPorts[inst] = modLogicalPorts;
+            }
+            else if (mod.Header.Ports is NonAnsiPortListSyntax napl)
+            {
+                foreach (var np in napl.Ports.Nodes)
+                {
+                    string pname = np switch
+                    {
+                        ImplicitNonAnsiPortSyntax { Expr: PortReferenceSyntax pr } => pr.Name.ValueText,
+                        ExplicitNonAnsiPortSyntax enap => enap.Name.ValueText,
+                        _ => string.Empty,
+                    };
+                    if (pname.Length == 0) continue;
+                    nonAnsiPortNames.Add(pname);
+                    nonAnsiPortSet.Add(pname);
+                    var port = db.Create(UhdmObjectType.Port);
+                    port.Parent = inst;
+                    SetLoc(port, np, sm);
+                    port.SetString("VpiName", pname);
+                    portMap[pname] = port;
+                }
+            }
+
+            var nonAnsiIfacePorts = new HashSet<string>(StringComparer.Ordinal);
+
+            bool hasTaskFuncs = false;
+            foreach (var m in flatMembers)
+            {
+                switch (m)
+                {
+                    case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
+                    {
+                        bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
+                        (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                        foreach (var decl in pd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                                scope.ParamPackedDims[pname] = eti2.PackedDims;
+                            int curPos = paramPos;
+                            if (!isLocal) paramPos++;
+
+                            if (!isLocal)
+                            {
+                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
+                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
+                                if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
+                                {
+                                    var cb = CoerceParamBits(null, bov, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
+                                    continue;
+                                }
+                                if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
+                                {
+                                    var cb = CoerceParamBits(null, obov, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
+                                    continue;
+                                }
+                                if (namedOverrides.TryGetValue(pname, out long ov))
+                                {
+                                    ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov, ew, es) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, ov, isLocal, true, sm, cbOpt);
+                                    continue;
+                                }
+                                if (curPos < orderedOverrides.Count)
+                                {
+                                    long ov2 = orderedOverrides[curPos];
+                                    ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov2, ew, es) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, ov2, isLocal, true, sm, cbOpt);
+                                    continue;
+                                }
+                            }
+                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            {
+                                scope.ConstArrays[pname] = carr;
+                                continue;
+                            }
+                            if (decl.Initializer?.Expr is { } ie)
+                            {
+                                if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
+                                {
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);
+                                    foreach (var (fname, fb) in stVal.Fields)
+                                    {
+                                        string fk = $"{pname}.{fname}";
+                                        scope.Params[fk] = fb.ToI64();
+                                        scope.WideParams[fk] = fb;
+                                    }
+                                    continue;
+                                }
+                                if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                                {
+                                    var cb = CoerceParamBits(ie, bv, explicitWs);
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, false, sm, cb);
+                                    continue;
+                                }
+                            }
+                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                            ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2) : null;
+                            EmitParameter(scope, inst, pd.Type, decl, pname, val, isLocal, false, sm, fbOpt);
+                        }
+                        break;
+                    }
+                    case ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd }:
+                    {
+                        bool isLocal = tpd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        foreach (var decl in tpd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            var ti = TypeInfo.Default;
+                            bool overridden = false;
+                            if (!isLocal)
+                            {
+                                if (namedTypeOverrides is not null && namedTypeOverrides.TryGetValue(pname, out var ov)) { ti = ov; overridden = true; }
+                                else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
+                                paramPos++;
+                            }
+                            if (!overridden && decl.Assignment?.Type is { } dt)
+                                ti = ResolveDataType(dt, scope, inst, sm);
+                            EmitTypeParameter(scope, inst, decl, pname, ti, isLocal, sm);
+                        }
+                        break;
+                    }
+                    case PortDeclarationSyntax pd:
+                    {
+                        if (pd.Header is InterfacePortHeaderSyntax iph)
+                        {
+                            string ifaceName = iph.NameOrKeyword.ValueText;
+                            string? modportName = iph.Modport?.Member.ValueText;
+                            if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                            {
+                                foreach (var decl in pd.Declarators.Nodes)
+                                {
+                                    string pname = decl.Name.ValueText;
+                                    Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                                    ifaceParamOverrides?.TryGetValue(pname, out pov);
+                                    var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, pname,
+                                        decl.Dimensions, pd, scope, inst, ref nonAnsiIfacePortIdx, sm, pov);
+                                    if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                        ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                                    ifMap[pname] = info;
+                                    nonAnsiIfacePorts.Add(pname);
+                                }
+                                break;
+                            }
+                        }
+                        long dir = UhdmVpi.VpiInput;
+                        bool isNet = true;
+                        DataTypeSyntax? dt = null;
+                        if (pd.Header is VariablePortHeaderSyntax vph)
+                        {
+                            dir = TokenToVpiDir(vph.Direction.Kind);
+                            isNet = vph.VarKeyword.IsEmpty && vph.DataType is ImplicitTypeSyntax;
+                            dt = vph.DataType;
+                        }
+                        else if (pd.Header is NetPortHeaderSyntax nph)
+                        {
+                            dir = TokenToVpiDir(nph.Direction.Kind);
+                            isNet = true;
+                            dt = nph.DataType;
+                        }
+                        var ti = ResolveDataType(dt, scope, inst, sm);
+                        foreach (var decl in pd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            var sig = EmitSignalDecl(scope, inst, pname, ti, isNet, decl, isPort: true, sm);
+                            AttachAttributes(sig, pd.Attributes, scope, sm, out _, out _);
+                            if (portMap.TryGetValue(pname, out var port))
+                            {
+                                port.SetInt("VpiDirection", dir);
+                                port.SetInt("VpiSize", ti.Width);
+                                port.SetRef("Low_conn", MakeRefObj(pname, sig, port));
+                                AttachAttributes(port, pd.Attributes, scope, sm, out _, out _);
+                            }
+                        }
+                        break;
+                    }
+                    case NetDeclarationSyntax nd:
+                    {
+                        var ti = ResolveDataType(nd.Type, scope, inst, sm);
+                        foreach (var decl in nd.Declarators.Nodes)
+                        {
+                            string name = decl.Name.ValueText;
+                            var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm);
+                            AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
+                            if (decl.Initializer?.Expr is { } ie)
+                                pendingNetInits.Add(new PendingNetInit(inst, net, name, ie, sm));
+                        }
+                        break;
+                    }
+                    case DataDeclarationSyntax dd:
+                    {
+                        if (nonAnsiPortSet.Count > 0 && ExtractIfaceFromDataType(dd.Type) is { } ifaceName &&
+                            interfaces.TryGetValue(ifaceName, out var ifaceDef))
+                        {
+                            bool anyPort = false;
+                            foreach (var decl in dd.Declarators.Nodes)
+                                if (nonAnsiPortSet.Contains(decl.Name.ValueText)) { anyPort = true; break; }
+                            if (anyPort)
+                            {
+                                foreach (var decl in dd.Declarators.Nodes)
+                                {
+                                    string pname = decl.Name.ValueText;
+                                    if (!nonAnsiPortSet.Contains(pname)) continue;
+                                    Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
+                                    ifaceParamOverrides?.TryGetValue(pname, out pov);
+                                    var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, null, pname,
+                                        decl.Dimensions, dd, scope, inst, ref nonAnsiIfacePortIdx, sm, pov);
+                                    if (!ifacePorts.TryGetValue(inst, out var ifMap))
+                                        ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
+                                    ifMap[pname] = info;
+                                    nonAnsiIfacePorts.Add(pname);
+                                }
+                                break;
+                            }
+                        }
+                        var ti = ResolveDataType(dd.Type, scope, inst, sm);
+                        foreach (var decl in dd.Declarators.Nodes)
+                        {
+                            var v = EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
+                        }
+                        break;
+                    }
+                    case FunctionDeclarationSyntax fd:
+                    {
+                        string fname = ExtractNameText(fd.Prototype.Name);
+                        bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                        var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                        tf.Parent = inst;
+                        SetLoc(tf, fd, sm);
+                        tf.SetString("VpiName", fname);
+                        tf.SetString("VpiFullName", hierPath + "." + fname);
+                        inst.AddListRef("Task_funcs", tf);
+                        scope.Functions[fname] = tf;
+                        hasTaskFuncs = true;
+                        break;
+                    }
+                }
+            }
+
+            if (nonAnsiPortNames.Count > 0)
+            {
+                var naLports = new List<LogicalPort>(nonAnsiPortNames.Count);
+                long sidx = 0;
+                foreach (var pname in nonAnsiPortNames)
+                {
+                    if (nonAnsiIfacePorts.Contains(pname))
+                        naLports.Add(new LogicalPort(null, pname));
+                    else if (portMap.TryGetValue(pname, out var port))
+                    {
+                        port.SetInt("VpiPortIndex", sidx++);
+                        inst.AddListRef("Ports", port);
+                        naLports.Add(new LogicalPort(port, null));
+                    }
+                }
+                if (naLports.Count > 0) logicalPorts[inst] = naLports;
+            }
+
+            if (hasTaskFuncs)
+            {
+                var attr = db.Create(UhdmObjectType.Attribute);
+                attr.Parent = inst;
+                attr.SetString("VpiName", "velosim frontend argument slots v4");
+                inst.AddListRef("Attributes", attr);
+            }
+
+            ElaborateScopeBehavior(mod.Members.Items, scope, inst, sm, depth);
+
+            for (int i = 0; i < pendingNetInits.Count; i++)
+            {
+                var pni = pendingNetInits[i];
+                if (!ReferenceEquals(pni.ScopeNode, inst)) continue;
+                var ca = db.Create(UhdmObjectType.ContAssign);
+                ca.Parent = inst;
+                ca.SetBool("VpiNetDeclAssign", true);
+                SetLoc(ca, pni.RhsExpr, pni.Sm);
+                ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
+                ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, scope, ca, pni.Sm));
+                inst.AddListRef("Cont_assigns", ca);
+            }
+            pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, inst));
+
+            foreach (var be in bindEntries)
+            {
+                if (be.TargetModule == defName || be.RawTarget == hierPath)
+                {
+                    PredeclareImplicitPortNetsHi(be.Instantiation, scope, inst, be.Sm);
+                    ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
+                }
+            }
+            AttachAttributes(inst, mod.Attributes, scope, sm, out _, out _);
+
+            if (mod.Kind == SyntaxKind.InterfaceDeclaration)
+            {
+                var iparams = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+                foreach (var (k, v) in scope.Params)
+                {
+                    scope.WideParams.TryGetValue(k, out var wb);
+                    iparams[k] = (v, scope.WideParams.ContainsKey(k) ? wb : null);
+                }
+                if (callerScope is not null) callerScope.IfaceInstParams[instName] = iparams;
+                ifaceInstParamsByHier[hierPath] = iparams;
+            }
+
+            return inst;
+        }
+
+        private bool IsKnownInScope(string name, ScopeContext scope) =>
+            scope.LookupDecl(name) is not null ||
+            scope.LookupParam(name) is not null ||
+            scope.TryLookupWideParam(name, out _) ||
+            scope.LookupConstArray(name) is not null ||
+            scope.LookupEnum(name) is not null ||
+            scope.LookupFuncDecl(name) is not null ||
+            scope.LookupTypedef(name) is not null ||
+            scope.LookupStringParam(name) is not null ||
+            scope.LookupIfaceArray(name) is not null ||
+            interfaces.ContainsKey(name);
+
+        private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm)
+        {
+            if (expr is IdentifierNameSyntax id)
+            {
+                string nm = id.Identifier.ValueText;
+                bool isChildMod = false;
+                foreach (var child in scopeNode.Many(UhdmVpi.VpiModule))
+                {
+                    if (child.Name == nm) { isChildMod = true; break; }
+                }
+                if (!string.IsNullOrEmpty(nm) && !isChildMod && !IsKnownInScope(nm, scope))
+                {
+                    var ti = ResolveDataType(null, scope, scopeNode, sm);
+                    var net = EmitSignalDecl(scope, scopeNode, nm, ti, isNet: true, decl: null, isPort: false, sm);
+                    SetLoc(net, expr, sm);
+                }
+            }
+        }
+
+        private static void CollectHierInstNames(IReadOnlyList<MemberSyntax> members, HashSet<string> outNames)
+        {
+            foreach (var m in members)
+            {
+                if (m is GenerateRegionSyntax gr)
+                {
+                    CollectHierInstNames(gr.Members.Items, outNames);
+                }
+                else if (m is HierarchyInstantiationSyntax hi)
+                {
+                    foreach (var instSyn in hi.Instances.Nodes)
+                    {
+                        if (instSyn.Decl is { } decl)
+                            outNames.Add(decl.Name.ValueText);
+                    }
+                }
+            }
+        }
+
+        private void PredeclareImplicitPortNetsHi(HierarchyInstantiationSyntax hi, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm, HashSet<string>? instNames = null)
+        {
+            foreach (var instSyn in hi.Instances.Nodes)
+            {
+                foreach (var conn in instSyn.Connections.Nodes)
+                {
+                    ExpressionSyntax? portExpr = conn switch
+                    {
+                        NamedPortConnectionSyntax npc => UnwrapPropExpr(npc.Expr),
+                        OrderedPortConnectionSyntax opc => UnwrapPropExpr(opc.Expr),
+                        _ => null,
+                    };
+                    if (instNames is not null && portExpr is IdentifierNameSyntax id && instNames.Contains(id.Identifier.ValueText))
+                        continue;
+                    EnsureImplicitNetExpr(portExpr, scope, scopeNode, sm);
+                }
+            }
+        }
+
+        private void PredeclareImplicitPortNetsInner(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm, HashSet<string> instNames)
+        {
+            foreach (var m in members)
+            {
+                if (m is GenerateRegionSyntax gr)
+                {
+                    PredeclareImplicitPortNetsInner(gr.Members.Items, scope, scopeNode, sm, instNames);
+                }
+                else if (m is HierarchyInstantiationSyntax hi)
+                {
+                    PredeclareImplicitPortNetsHi(hi, scope, scopeNode, sm, instNames);
+                }
+            }
+        }
+
+        private void PredeclareImplicitPortNets(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm)
+        {
+            var instNames = new HashSet<string>(StringComparer.Ordinal);
+            CollectHierInstNames(members, instNames);
+            PredeclareImplicitPortNetsInner(members, scope, scopeNode, sm, instNames);
+        }
+
+        private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm, int depth)
+        {
+            PredeclareImplicitPortNets(members, scope, scopeNode, sm);
+            foreach (var m in members)
+            {
+                if (m is LetDeclarationSyntax ld)
+                {
+                    string name = ld.Identifier.ValueText;
+                    if (!string.IsNullOrEmpty(name)) scope.LetDecls[name] = ld;
+                }
+            }
+            foreach (var m in members)
+            {
+                if (m is SequenceDeclarationSyntax sd)
+                {
+                    string name = sd.Name.ValueText;
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        scope.SeqDecls[name] = sd;
+                        if (sd.PortList is not null) continue;
+                        var sdecl = db.Create(UhdmObjectType.SequenceDecl);
+                        sdecl.Parent = scopeNode;
+                        SetLoc(sdecl, sd, sm);
+                        sdecl.SetString("VpiName", name);
+                        sdecl.SetString("VpiFullName", name);
+                        AttachAttributes(sdecl, sd.Attributes, scope, sm, out _, out _);
+                        if (sd.SeqExpr is not null)
+                            sdecl.SetRef("Sequence_expr_multiclock_group", LowerPropertyExpr(sd.SeqExpr, scope, sdecl, sm));
+                        scopeNode.AddListRef("Sequence_decls", sdecl);
+                        scope.Decls[name] = sdecl;
+                    }
+                }
+            }
+            foreach (var m in members)
+            {
+                if (m is PropertyDeclarationSyntax pd)
+                {
+                    string name = pd.Name.ValueText;
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        scope.PropDecls[name] = pd;
+                        if (pd.PortList is not null) continue;
+                        var pdecl = db.Create(UhdmObjectType.PropertyDecl);
+                        pdecl.Parent = scopeNode;
+                        SetLoc(pdecl, pd, sm);
+                        pdecl.SetString("VpiName", name);
+                        pdecl.SetString("VpiFullName", name);
+                        AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+                        if (pd.PropertySpec is not null)
+                            pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, scope, pdecl, sm));
+                        scopeNode.AddListRef("Property_decls", pdecl);
+                        scope.Decls[name] = pdecl;
+                    }
+                }
+            }
+            foreach (var m in members)
+            {
+                switch (m)
+                {
+                    case CheckerDeclarationSyntax chkDecl:
+                        if (!string.IsNullOrEmpty(chkDecl.Name.ValueText))
+                            scope.Checkers.Add(chkDecl.Name.ValueText);
+                        break;
+                    case SpecifyBlockSyntax sb:
+                        foreach (var sbItem in sb.Items.Items)
+                        {
+                            if (sbItem is not SystemTimingCheckSyntax stc) continue;
+                            string tcName = stc.Name.ValueText;
+                            if (tcName is not ("$setuphold" or "$recrem")) continue;
+                            var tcArgs = stc.Args.Nodes.ToList();
+                            for (int ai = 7; ai <= 8 && ai < tcArgs.Count; ai++)
+                            {
+                                if (tcArgs[ai] is ExpressionTimingCheckArgSyntax { Expr: IdentifierNameSyntax dnm } dArg)
+                                    EnsureImplicitNetExpr(dnm, scope, scopeNode, sm);
+                            }
+                        }
+                        break;
+                    case ContinuousAssignSyntax caSyn:
+                        foreach (var expr in caSyn.Assignments.Nodes)
+                        {
+                            if (expr is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
+                            {
+                                EnsureImplicitNetExpr(bin.Left, scope, scopeNode, sm);
+                                var ca = db.Create(UhdmObjectType.ContAssign);
+                                ca.Parent = scopeNode;
+                                SetLoc(ca, caSyn, sm);
+                                ca.SetRef("Lhs", LowerExpr(bin.Left, scope, ca, sm));
+                                ca.SetRef("Rhs", LowerExpr(bin.Right, scope, ca, sm));
+                                scopeNode.AddListRef("Cont_assigns", ca);
+                            }
+                        }
+                        break;
+                    case ConcurrentAssertionMemberSyntax cam:
+                        if (cam.Statement is not null)
+                        {
+                            var anode = LowerConcurrentAssertion(cam.Statement, cam.Attributes, cam, scope, scopeNode, sm);
+                            scopeNode.AddListRef("Assertions", anode);
+                        }
+                        break;
+                    case ClockingDeclarationSyntax cd:
+                        if (cd.GlobalOrDefault.Kind == TokenKind.DefaultKeyword ||
+                            (cd.GlobalOrDefault.Kind == TokenKind.GlobalKeyword && scope.DefaultClockingEvent is null))
+                        {
+                            scope.DefaultClockingEvent = cd.Event;
+                        }
+                        break;
+                    case DefaultDisableDeclarationSyntax dd:
+                        scope.DefaultDisableExpr = dd.Expr;
+                        break;
+                    case ProceduralBlockSyntax pb:
+                    {
+                        UhdmNode proc;
+                        if (pb.Kind == SyntaxKind.InitialBlock) proc = db.Create(UhdmObjectType.Initial);
+                        else if (pb.Kind == SyntaxKind.FinalBlock) proc = db.Create(UhdmObjectType.FinalStmt);
+                        else
+                        {
+                            proc = db.Create(UhdmObjectType.Always);
+                            long atype = pb.Kind switch
+                            {
+                                SyntaxKind.AlwaysCombBlock => UhdmVpi.VpiAlwaysComb,
+                                SyntaxKind.AlwaysFFBlock => UhdmVpi.VpiAlwaysFF,
+                                SyntaxKind.AlwaysLatchBlock => UhdmVpi.VpiAlwaysLatch,
+                                _ => UhdmVpi.VpiAlways,
+                            };
+                            proc.SetInt("VpiAlwaysType", atype);
+                        }
+                        proc.Parent = scopeNode;
+                        SetLoc(proc, pb, sm);
+                        AttachAttributes(proc, pb.Attributes, scope, sm, out _, out _);
+                        if (LowerStmt(pb.Statement, scope, proc, sm) is { } stmt) proc.SetRef("Stmt", stmt);
+                        scopeNode.AddListRef("Process", proc);
+                        break;
+                    }
+                    case FunctionDeclarationSyntax fd:
+                        ElaborateFunctionBody(fd, scope, sm);
+                        break;
+                    case HierarchyInstantiationSyntax hi:
+                        ElaborateInstantiation(hi, scope, scopeNode, sm, depth);
+                        break;
+                    case GenerateRegionSyntax gr:
+                        ElaborateScopeBehavior(gr.Members.Items, scope, scopeNode, sm, depth);
+                        break;
+                    case GenerateBlockSyntax gb:
+                        ElaborateGenerateBlock(gb, scope, scopeNode, string.Empty, null, sm, depth);
+                        break;
+                    case LoopGenerateSyntax lg:
+                        ElaborateLoopGenerate(lg, scope, scopeNode, sm, depth);
+                        break;
+                    case IfGenerateSyntax ig:
+                        ElaborateIfGenerate(ig, scope, scopeNode, sm, depth);
+                        break;
+                    case CaseGenerateSyntax cg:
+                        ElaborateCaseGenerate(cg, scope, scopeNode, sm, depth);
+                        break;
+                }
+            }
+        }
+
+        private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
+        {
+            string fname = ExtractNameText(fd.Prototype.Name);
+            var tf = parentScope.LookupFunction(fname);
+            if (tf is null) return;
+
+            var fnScope = new ScopeContext { ScopeNode = tf, Parent = parentScope, HierPath = parentScope.HierPath + "." + fname };
+            if (fd.Kind == SyntaxKind.FunctionDeclaration)
+            {
+                var rti = ResolveDataType(fd.Prototype.ReturnType, fnScope, tf, sm);
+                tf.SetInt("VpiSize", rti.Width);
+                tf.SetBool("VpiSigned", rti.IsSigned);
+                var retVar = CreateVarNode(rti, fname, tf);
+                tf.SetRef("Return", retVar);
+                fnScope.Decls[fname] = retVar;
+                fnScope.DeclTypes[fname] = rti;
+            }
+            if (fd.Prototype.PortList is not null)
+            {
+                foreach (var pb in fd.Prototype.PortList.Ports.Nodes)
+                {
+                    if (pb is not FunctionPortSyntax fp) continue;
+                    long dir = fp.Direction.IsEmpty ? UhdmVpi.VpiInput : TokenToVpiDir(fp.Direction.Kind);
+                    var pti = ResolveDataType(fp.DataType, fnScope, tf, sm);
+                    string pname = fp.Declarator.Name.ValueText;
+                    var io = db.Create(UhdmObjectType.IoDecl);
+                    io.Parent = tf;
+                    SetLoc(io, fp, sm);
+                    io.SetString("VpiName", pname);
+                    io.SetInt("VpiDirection", dir);
+                    io.SetInt("VpiSize", pti.Width);
+                    io.SetBool("VpiSigned", pti.IsSigned);
+                    io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                    tf.AddListRef("Io_decls", io);
+                    fnScope.Decls[pname] = io;
+                    fnScope.DeclTypes[pname] = pti;
+                }
+            }
+            var bodyBlk = db.Create(UhdmObjectType.Begin);
+            bodyBlk.Parent = tf;
+            SetLoc(bodyBlk, fd, sm);
+            foreach (var item in fd.Items.Items)
+            {
+                if (item is DataDeclarationSyntax dd)
+                {
+                    var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
+                    foreach (var decl in dd.Declarators.Nodes)
+                        EmitSignalDecl(fnScope, tf, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                }
+                else if (item is PortDeclarationSyntax pd)
+                {
+                    long dir = UhdmVpi.VpiInput;
+                    DataTypeSyntax? dt = null;
+                    if (pd.Header is VariablePortHeaderSyntax vph)
+                    {
+                        dir = TokenToVpiDir(vph.Direction.Kind);
+                        dt = vph.DataType;
+                    }
+                    else if (pd.Header is NetPortHeaderSyntax nph)
+                    {
+                        dir = TokenToVpiDir(nph.Direction.Kind);
+                        dt = nph.DataType;
+                    }
+                    var pti = ResolveDataType(dt, fnScope, tf, sm);
+                    foreach (var decl in pd.Declarators.Nodes)
+                    {
+                        string pname = decl.Name.ValueText;
+                        var io = db.Create(UhdmObjectType.IoDecl);
+                        io.Parent = tf;
+                        SetLoc(io, decl, sm);
+                        io.SetString("VpiName", pname);
+                        io.SetInt("VpiDirection", dir);
+                        io.SetInt("VpiSize", pti.Width);
+                        io.SetBool("VpiSigned", pti.IsSigned);
+                        io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                        tf.AddListRef("Io_decls", io);
+                        fnScope.Decls[pname] = io;
+                        fnScope.DeclTypes[pname] = pti;
+                    }
+                }
+                else if (item is StatementSyntax st && LowerStmt(st, fnScope, bodyBlk, sm) is { } lowered)
+                {
+                    bodyBlk.AddListRef("Stmts", lowered);
+                }
+            }
+            tf.SetRef("Stmt", bodyBlk);
+        }
+
+        private void ElaborateGenerateMember(MemberSyntax mem, ScopeContext scope, UhdmNode gs, SourceManager sm, int depth)
+        {
+            void ElaborateGenParam(ParameterDeclarationSyntax pd)
+            {
+                bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                var explicitTypeInfo = ResolveExplicitParamType(pd.Type, scope);
+                (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                foreach (var d in pd.Declarators.Nodes)
+                {
+                    string pname = d.Name.ValueText;
+                    if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                        scope.ParamPackedDims[pname] = eti2.PackedDims;
+                    if (EvalConstArrayParam(pd, d, scope) is { } carr)
+                    {
+                        scope.ConstArrays[pname] = carr;
+                        continue;
+                    }
+                    if (d.Initializer?.Expr is { } ie)
+                    {
+                        if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                        if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
+                        {
+                            EmitParameter(scope, gs, pd.Type, d, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);
+                            foreach (var (fname, fb) in stVal.Fields)
+                            {
+                                string fk = $"{pname}.{fname}";
+                                scope.Params[fk] = fb.ToI64();
+                                scope.WideParams[fk] = fb;
+                            }
+                            continue;
+                        }
+                        if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                        {
+                            var cb = CoerceParamBits(ie, bv, explicitWs);
+                            EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
+                            continue;
+                        }
+                    }
+                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                    ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es) : null;
+                    EmitParameter(scope, gs, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);
+                }
+            }
+
+            if (mem is GenerateBlockSyntax gb)
+            {
+                foreach (var m in gb.Members.Items)
+                {
+                    if (m is TypedefDeclarationSyntax td)
+                    {
+                        string tname = td.Name.ValueText;
+                        var ti = ResolveDataType(td.Type, scope, gs, sm);
+                        if (ti.Typespec is not null)
+                        {
+                            ti.Typespec.SetString("VpiName", tname);
+                            gs.AddListRef("Typespecs", ti.Typespec);
+                        }
+                        scope.Typedefs[tname] = ti;
+                    }
+                    else if (m is LetDeclarationSyntax ld)
+                    {
+                        string lname = ld.Identifier.ValueText;
+                        if (lname.Length > 0) scope.LetDecls[lname] = ld;
+                    }
+                    else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
+                    {
+                        ElaborateGenParam(pd);
+                    }
+                    else if (m is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd })
+                    {
+                        bool isLocal = tpd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        foreach (var decl in tpd.Declarators.Nodes)
+                        {
+                            var ti = decl.Assignment?.Type is { } dt ? ResolveDataType(dt, scope, gs, sm) : TypeInfo.Default;
+                            EmitTypeParameter(scope, gs, decl, decl.Name.ValueText, ti, isLocal, sm);
+                        }
+                    }
+                    else if (m is NetDeclarationSyntax nd)
+                    {
+                        var ti = ResolveDataType(nd.Type, scope, gs, sm);
+                        foreach (var d in nd.Declarators.Nodes)
+                        {
+                            string n = d.Name.ValueText;
+                            var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm);
+                            if (d.Initializer?.Expr is { } ie)
+                            {
+                                var ca = db.Create(UhdmObjectType.ContAssign);
+                                ca.Parent = gs;
+                                ca.SetBool("VpiNetDeclAssign", true);
+                                ca.SetRef("Lhs", MakeRefObj(n, net, ca));
+                                ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
+                                gs.AddListRef("Cont_assigns", ca);
+                            }
+                        }
+                    }
+                    else if (m is DataDeclarationSyntax dd)
+                    {
+                        var ti = ResolveDataType(dd.Type, scope, gs, sm);
+                        foreach (var d in dd.Declarators.Nodes)
+                            EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm);
+                    }
+                }
+                ElaborateScopeBehavior(gb.Members.Items, scope, gs, sm, depth);
+            }
+            else if (mem is TypedefDeclarationSyntax td)
+            {
+                string tname = td.Name.ValueText;
+                var ti = ResolveDataType(td.Type, scope, gs, sm);
+                if (ti.Typespec is not null)
+                {
+                    ti.Typespec.SetString("VpiName", tname);
+                    gs.AddListRef("Typespecs", ti.Typespec);
+                }
+                scope.Typedefs[tname] = ti;
+            }
+            else if (mem is LetDeclarationSyntax ld)
+            {
+                string lname = ld.Identifier.ValueText;
+                if (lname.Length > 0) scope.LetDecls[lname] = ld;
+            }
+            else if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
+            {
+                ElaborateGenParam(pd);
+            }
+            else if (mem is NetDeclarationSyntax nd)
+            {
+                var ti = ResolveDataType(nd.Type, scope, gs, sm);
+                foreach (var d in nd.Declarators.Nodes) EmitSignalDecl(scope, gs, d.Name.ValueText, ti, true, d, false, sm);
+            }
+            else if (mem is DataDeclarationSyntax dd)
+            {
+                var ti = ResolveDataType(dd.Type, scope, gs, sm);
+                foreach (var d in dd.Declarators.Nodes) EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm);
+            }
+            else
+            {
+                ElaborateScopeBehavior([mem], scope, gs, sm, depth);
+            }
+        }
+
+        private static string GetGenBlockName(MemberSyntax? mem, string fallback)
+        {
+            if (mem is GenerateBlockSyntax gb)
+            {
+                if (gb.BeginName is not null && !gb.BeginName.Name.IsEmpty) return gb.BeginName.Name.ValueText;
+                if (gb.Label is not null && !gb.Label.Name.IsEmpty) return gb.Label.Name.ValueText;
+            }
+            return fallback;
+        }
+
+        private void ElaborateGenerateBlock(GenerateBlockSyntax gb, ScopeContext parent, UhdmNode parentNode,
+            string explicitName, long? index, SourceManager sm, int depth)
+        {
+            string bname = explicitName.Length > 0 ? explicitName : GetGenBlockName(gb, "genblk" + (++genCounter));
+            var gsa = db.Create(UhdmObjectType.GenScopeArray);
+            gsa.Parent = parentNode;
+            SetLoc(gsa, gb, sm);
+            gsa.SetString("VpiName", bname);
+            gsa.SetString("VpiFullName", parent.HierPath + "." + bname);
+            parentNode.AddListRef("Gen_scope_arrays", gsa);
+
+            var gs = db.Create(UhdmObjectType.GenScope);
+            gs.Parent = gsa;
+            SetLoc(gs, gb, sm);
+            gs.SetString("VpiName", bname);
+            gs.SetString("VpiFullName", parent.HierPath + "." + bname);
+            if (index is long idx) gs.SetRef("VpiIndex", MakeUIntConst(idx));
+            gsa.AddListRef("Gen_scopes", gs);
+
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
+        }
+
+        private void ElaborateLoopGenerate(LoopGenerateSyntax lg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
+        {
+            string varName = lg.Identifier.ValueText;
+            if (EvalConst(lg.InitialExpr, parent) is not long initV) return;
+
+            string arrName = GetGenBlockName(lg.Block, "genblk" + (++genCounter));
+            var gsa = db.Create(UhdmObjectType.GenScopeArray);
+            gsa.Parent = parentNode;
+            SetLoc(gsa, lg, sm);
+            gsa.SetString("VpiName", arrName);
+            gsa.SetString("VpiFullName", parent.HierPath + "." + arrName);
+            parentNode.AddListRef("Gen_scope_arrays", gsa);
+
+            long cur = initV;
+            for (int iter = 0; iter < options.MaxGenerateIterations; iter++)
+            {
+                var iterScope = new ScopeContext { Parent = parent };
+                iterScope.Params[varName] = cur;
+                if (EvalConst(lg.StopExpr, iterScope) is not long cond || cond == 0) break;
+
+                string scName = $"{arrName}[{cur}]";
+                var gs = db.Create(UhdmObjectType.GenScope);
+                gs.Parent = gsa;
+                SetLoc(gs, (SyntaxNode?)lg.Block ?? lg, sm);
+                gs.SetString("VpiName", scName);
+                gs.SetString("VpiFullName", parent.HierPath + "." + scName);
+                gs.SetBool("VpiArrayMember", true);
+                gs.SetRef("VpiIndex", MakeUIntConst(cur));
+                gsa.AddListRef("Gen_scopes", gs);
+
+                iterScope.ScopeNode = gs;
+                iterScope.HierPath = parent.HierPath + "." + scName;
+
+                var p = db.Create(UhdmObjectType.Parameter);
+                p.Parent = gs;
+                SetLoc(p, lg.Identifier, sm);
+                p.SetString("VpiName", varName);
+                p.SetBool("VpiLocalParam", true);
+                var pa = db.Create(UhdmObjectType.ParamAssign);
+                pa.Parent = gs;
+                SetLoc(pa, lg.Identifier, sm);
+                pa.SetRef("Lhs", p);
+                pa.SetRef("Rhs", MakeUIntConst(cur));
+                gs.AddListRef("Param_assigns", pa);
+                iterScope.Decls[varName] = p;
+
+                if (lg.Block is not null)
+                    ElaborateGenerateMember(lg.Block, iterScope, gs, sm, depth + 1);
+
+                long? next = lg.IterationExpr switch
+                {
+                    BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } b => EvalConst(b.Right, iterScope),
+                    BinaryExpressionSyntax { Kind: SyntaxKind.AddAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur + r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.SubtractAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur - r : null,
+                    { Kind: SyntaxKind.PostincrementExpression or SyntaxKind.UnaryPreincrementExpression } => cur + 1,
+                    { Kind: SyntaxKind.PostdecrementExpression or SyntaxKind.UnaryPredecrementExpression } => cur - 1,
+                    _ => null,
+                };
+                if (next is not long nv) break;
+                cur = nv;
+            }
+        }
+
+        private void ElaborateIfGenerate(IfGenerateSyntax ig, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
+        {
+            if (EvalConst(ig.Condition, parent) is not long cond) return;
+            MemberSyntax? branch = cond != 0 ? ig.Block : ig.ElseClause?.Clause as MemberSyntax;
+            if (branch is null) return;
+            if (branch is IfGenerateSyntax nested) { ElaborateIfGenerate(nested, parent, parentNode, sm, depth); return; }
+
+            string bname = GetGenBlockName(branch, "genblk" + (++genCounter));
+            var gsa = db.Create(UhdmObjectType.GenScopeArray);
+            gsa.Parent = parentNode;
+            SetLoc(gsa, ig, sm);
+            gsa.SetString("VpiName", bname);
+            gsa.SetString("VpiFullName", parent.HierPath + "." + bname);
+            parentNode.AddListRef("Gen_scope_arrays", gsa);
+
+            var gs = db.Create(UhdmObjectType.GenScope);
+            gs.Parent = gsa;
+            SetLoc(gs, branch, sm);
+            gs.SetString("VpiName", bname);
+            gs.SetString("VpiFullName", parent.HierPath + "." + bname);
+            gsa.AddListRef("Gen_scopes", gs);
+
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
+        }
+
+        private void ElaborateCaseGenerate(CaseGenerateSyntax cg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
+        {
+            if (EvalConst(cg.Condition, parent) is not long sel) return;
+            MemberSyntax? matched = null, defBranch = null;
+            foreach (var item in cg.Items.Items)
+            {
+                if (item is DefaultCaseItemSyntax dci) defBranch = dci.Clause as MemberSyntax;
+                else if (item is StandardCaseItemSyntax sci)
+                {
+                    foreach (var e in sci.Expressions.Nodes)
+                        if (EvalConst(e, parent) is long v && v == sel) { matched = sci.Clause as MemberSyntax; break; }
+                    if (matched is not null) break;
+                }
+            }
+            var branch = matched ?? defBranch;
+            if (branch is null) return;
+
+            string bname = GetGenBlockName(branch, "genblk" + (++genCounter));
+            var gsa = db.Create(UhdmObjectType.GenScopeArray);
+            gsa.Parent = parentNode;
+            SetLoc(gsa, cg, sm);
+            gsa.SetString("VpiName", bname);
+            gsa.SetString("VpiFullName", parent.HierPath + "." + bname);
+            parentNode.AddListRef("Gen_scope_arrays", gsa);
+
+            var gs = db.Create(UhdmObjectType.GenScope);
+            gs.Parent = gsa;
+            SetLoc(gs, branch, sm);
+            gs.SetString("VpiName", bname);
+            gs.SetString("VpiFullName", parent.HierPath + "." + bname);
+            gsa.AddListRef("Gen_scopes", gs);
+
+            var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
+        }
+
+        private static (HierarchyInstantiationSyntax? Hi, HierarchicalInstanceSyntax? Inst) FindHiInstInMembers(
+            IReadOnlyList<MemberSyntax> members, string targetName)
+        {
+            foreach (var mem in members)
+            {
+                if (mem is HierarchyInstantiationSyntax hi)
+                {
+                    foreach (var inst in hi.Instances.Nodes)
+                        if (inst.Decl?.Name.ValueText == targetName) return (hi, inst);
+                }
+                else if (mem is GenerateRegionSyntax gr)
+                {
+                    var r = FindHiInstInMembers(gr.Members.Items, targetName);
+                    if (r.Hi is not null) return r;
+                }
+                else if (mem is GenerateBlockSyntax gb)
+                {
+                    var r = FindHiInstInMembers(gb.Members.Items, targetName);
+                    if (r.Hi is not null) return r;
+                }
+            }
+            return (null, null);
+        }
+
+        private List<(string PortName, string IfaceName)> CollectTargetIfacePorts(ModuleDef targetDef)
+        {
+            var res = new List<(string, string)>();
+            if (targetDef.Syntax.Header.Ports is AnsiPortListSyntax apl)
+            {
+                foreach (var pm in apl.Ports.Nodes)
+                {
+                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
+                    if (iap.Header is InterfacePortHeaderSyntax iph)
+                    {
+                        string iname = iph.NameOrKeyword.ValueText;
+                        if (interfaces.ContainsKey(iname)) res.Add((iap.Declarator.Name.ValueText, iname));
+                    }
+                    else if (iap.Header is VariablePortHeaderSyntax vph && vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty)
+                    {
+                        if (ExtractIfaceFromDataType(vph.DataType) is { } iname)
+                            res.Add((iap.Declarator.Name.ValueText, iname));
+                    }
+                }
+            }
+            else if (targetDef.Syntax.Header.Ports is NonAnsiPortListSyntax napl)
+            {
+                var portIfaces = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var mem in targetDef.Syntax.Members.Items)
+                {
+                    if (mem is PortDeclarationSyntax { Header: InterfacePortHeaderSyntax iph } pd)
+                    {
+                        string iname = iph.NameOrKeyword.ValueText;
+                        if (interfaces.ContainsKey(iname))
+                            foreach (var d in pd.Declarators.Nodes) portIfaces[d.Name.ValueText] = iname;
+                    }
+                    else if (mem is DataDeclarationSyntax dd && ExtractIfaceFromDataType(dd.Type) is { } iname)
+                    {
+                        foreach (var d in dd.Declarators.Nodes) portIfaces[d.Name.ValueText] = iname;
+                    }
+                }
+                foreach (var np in napl.Ports.Nodes)
+                {
+                    string pname = np switch
+                    {
+                        ImplicitNonAnsiPortSyntax { Expr: PortReferenceSyntax pr } => pr.Name.ValueText,
+                        ExplicitNonAnsiPortSyntax enap => enap.Name.ValueText,
+                        _ => string.Empty,
+                    };
+                    if (portIfaces.TryGetValue(pname, out var iname)) res.Add((pname, iname));
+                }
+            }
+            return res;
+        }
+
+        private Dictionary<string, (long Val, ConstBits? Bits)> ResolveHiParamMap(
+            HierarchyInstantiationSyntax hi, ModuleDef targetDef, ScopeContext evalScope)
+        {
+            var posVals = new List<(long Val, ConstBits? Bits)>();
+            var namedVals = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+            if (hi.Parameters is not null)
+            {
+                foreach (var pa in hi.Parameters.Parameters.Nodes)
+                {
+                    if (pa is OrderedParamAssignmentSyntax oa)
+                    {
+                        if (EvalConstBits(oa.Expr, evalScope, null, 0) is ConstBits bv) posVals.Add((bv.ToI64(), bv));
+                        else if (EvalConst(oa.Expr, evalScope) is long v) posVals.Add((v, null));
+                        else posVals.Add((0, null));
+                    }
+                    else if (pa is NamedParamAssignmentSyntax { Expr: { } e } na)
+                    {
+                        string pn = na.Name.ValueText;
+                        if (EvalConstBits(e, evalScope, null, 0) is ConstBits bv) namedVals[pn] = (bv.ToI64(), bv);
+                        else if (EvalConst(e, evalScope) is long v) namedVals[pn] = (v, null);
+                    }
+                }
+            }
+            int pidx = 0;
+            void FillPd(ParameterDeclarationSyntax pd)
+            {
+                if (pd.Keyword.Kind == TokenKind.LocalParamKeyword) return;
+                foreach (var d in pd.Declarators.Nodes)
+                {
+                    string pn = d.Name.ValueText;
+                    if (!namedVals.ContainsKey(pn) && pidx < posVals.Count) namedVals[pn] = posVals[pidx];
+                    pidx++;
+                }
+            }
+            if (targetDef.Syntax.Header.Parameters is not null)
+                foreach (var pnode in targetDef.Syntax.Header.Parameters.Declarations.Nodes)
+                    if (pnode is ParameterDeclarationSyntax pd) FillPd(pd);
+            foreach (var mem in targetDef.Syntax.Members.Items)
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) FillPd(pd);
+            return namedVals;
+        }
+
+        private Dictionary<string, (long Val, ConstBits? Bits)>? ResolveActualIfaceParams(
+            ExpressionSyntax actualExpr, string ifaceName, UhdmNode parentNode, string hierPath, ScopeContext scope)
+        {
+            var parts = new List<string>();
+            if (!CollectDottedPartsEval(actualExpr, scope, parts) || parts.Count == 0) return null;
+            if (parts.Count >= 2 && interfaces.TryGetValue(ifaceName, out var idef) && InterfaceHasModport(idef, parts[^1]))
+                parts.RemoveAt(parts.Count - 1);
+            if (parts.Count == 1 && scope.LookupIfaceInstParams(parts[0]) is { } lp) return lp;
+            string fullHier = hierPath + "." + string.Join('.', parts);
+            if (ifaceInstParamsByHier.TryGetValue(fullHier, out var hp)) return hp;
+
+            string? parentDefName = parentNode.GetFieldString("VpiDefName");
+            if (parentDefName is null) return null;
+            if (parentDefName.StartsWith("work@", StringComparison.Ordinal)) parentDefName = parentDefName[5..];
+            if (!modules.TryGetValue(parentDefName, out var curDef)) return null;
+            var curScope = scope;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                string part = parts[i];
+                int br = part.IndexOf('[');
+                if (br >= 0) part = part[..br];
+                var (hi, _) = FindHiInstInMembers(curDef.Syntax.Members.Items, part);
+                if (hi is null) return null;
+                string subType = hi.Type.ValueText;
+                if (i + 1 == parts.Count)
+                {
+                    if (!interfaces.TryGetValue(subType, out var subIfaceDef)) return null;
+                    var ov = ResolveHiParamMap(hi, subIfaceDef, curScope);
+                    var iscope = EvalIfaceScopeParams(subIfaceDef, ov);
+                    var outP = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+                    foreach (var (k, v) in iscope.Params)
+                    {
+                        iscope.WideParams.TryGetValue(k, out var wb);
+                        outP[k] = (v, iscope.WideParams.ContainsKey(k) ? wb : null);
+                    }
+                    return outP;
+                }
+                if (!modules.TryGetValue(subType, out var nextDef)) return null;
+                var nov = ResolveHiParamMap(hi, nextDef, curScope);
+                var nextScope = new ScopeContext { Parent = rootScope };
+                foreach (var (k, pr) in nov)
+                {
+                    nextScope.Params[k] = pr.Val;
+                    nextScope.WideParams[k] = pr.Bits ?? ConstBits.FromI64(pr.Val, 32, true);
+                }
+                curDef = nextDef;
+                curScope = nextScope;
+            }
+            return null;
+        }
+
+        private void ElaborateInstantiation(HierarchyInstantiationSyntax hi, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
+        {
+            string modType = hi.Type.ValueText;
+            ModuleDef def;
+            bool isIface = false;
+            if (modules.TryGetValue(modType, out var mdef))
+            {
+                def = mdef;
+            }
+            else if (interfaces.TryGetValue(modType, out var idef))
+            {
+                def = idef;
+                isIface = true;
+            }
+            else
+            {
+                if (!knownNonModules.Contains(modType) && !parent.HasChecker(modType))
+                    AddError($"unknown module '{modType}'");
+                return;
+            }
+
+            var namedOverrides = new Dictionary<string, long>(StringComparer.Ordinal);
+            var orderedOverrides = new List<long>();
+            var namedTypeOverrides = new Dictionary<string, TypeInfo>(StringComparer.Ordinal);
+            var orderedTypeOverrides = new List<TypeInfo?>();
+            var namedStrOverrides = new Dictionary<string, string>(StringComparer.Ordinal);
+            var orderedStrOverrides = new List<string?>();
+            var namedBitsOverrides = new Dictionary<string, ConstBits>(StringComparer.Ordinal);
+            var orderedBitsOverrides = new List<ConstBits?>();
+            if (hi.Parameters is not null)
+            {
+                foreach (var pa in hi.Parameters.Parameters.Nodes)
+                {
+                    if (pa is NamedParamAssignmentSyntax npa)
+                    {
+                        string pname = npa.Name.ValueText;
+                        if (EvalConstString(npa.Expr, parent) is string sv)
+                            namedStrOverrides[pname] = sv;
+                        else if (EvalConstBits(npa.Expr, parent, null, 0) is ConstBits bv)
+                        {
+                            namedBitsOverrides[pname] = bv;
+                            namedOverrides[pname] = bv.ToI64();
+                        }
+                        else if (EvalConst(npa.Expr, parent) is long nv)
+                            namedOverrides[pname] = nv;
+                        else if (TryResolveTypeExpr(npa.Expr, parent, parentNode, sm) is TypeInfo ti)
+                            namedTypeOverrides[pname] = ti;
+                    }
+                    else if (pa is OrderedParamAssignmentSyntax opa)
+                    {
+                        if (EvalConstString(opa.Expr, parent) is string sv)
+                        {
+                            orderedOverrides.Add(0);
+                            orderedTypeOverrides.Add(null);
+                            orderedStrOverrides.Add(sv);
+                            orderedBitsOverrides.Add(null);
+                        }
+                        else if (EvalConstBits(opa.Expr, parent, null, 0) is ConstBits bv)
+                        {
+                            orderedOverrides.Add(bv.ToI64());
+                            orderedTypeOverrides.Add(null);
+                            orderedStrOverrides.Add(null);
+                            orderedBitsOverrides.Add(bv);
+                        }
+                        else if (EvalConst(opa.Expr, parent) is long ov)
+                        {
+                            orderedOverrides.Add(ov);
+                            orderedTypeOverrides.Add(null);
+                            orderedStrOverrides.Add(null);
+                            orderedBitsOverrides.Add(null);
+                        }
+                        else if (TryResolveTypeExpr(opa.Expr, parent, parentNode, sm) is TypeInfo ti)
+                        {
+                            orderedOverrides.Add(0);
+                            orderedTypeOverrides.Add(ti);
+                            orderedStrOverrides.Add(null);
+                            orderedBitsOverrides.Add(null);
+                        }
+                    }
+                }
+            }
+
+            var targetIfacePorts = !isIface ? CollectTargetIfacePorts(def) : [];
+
+            foreach (var instSyn in hi.Instances.Nodes)
+            {
+                string instName = instSyn.Decl?.Name.ValueText ?? modType;
+                if (isIface && instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent) is { } arrIndices)
+                {
+                    parent.IfaceArrays[instName] = (modType, arrIndices);
+                    foreach (long idx in arrIndices)
+                    {
+                        string elemName = $"{instName}[{idx}]";
+                        string ePath = parent.HierPath + "." + elemName;
+                        var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
+                            namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
+                            namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
+                            null, parent);
+                        if (subMod is not null) parentNode.AddListRef("Modules", subMod);
+                    }
+                    continue;
+                }
+
+                Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
+                if (targetIfacePorts.Count > 0)
+                {
+                    var byPort = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var (pn, itype) in targetIfacePorts) byPort[pn] = itype;
+                    int ordIfIdx = 0;
+                    foreach (var conn in instSyn.Connections.Nodes)
+                    {
+                        if (conn is NamedPortConnectionSyntax npc && byPort.TryGetValue(npc.Name.ValueText, out var itype))
+                        {
+                            if (UnwrapPropExpr(npc.Expr) is { } inner &&
+                                ResolveActualIfaceParams(inner, itype, parentNode, parent.HierPath, parent) is { } p)
+                            {
+                                ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
+                                ifacePortParamOv[npc.Name.ValueText] = p;
+                            }
+                        }
+                        else if (conn is OrderedPortConnectionSyntax opc)
+                        {
+                            if (ordIfIdx < targetIfacePorts.Count)
+                            {
+                                var (pn, it2) = targetIfacePorts[ordIfIdx];
+                                if (UnwrapPropExpr(opc.Expr) is { } inner &&
+                                    ResolveActualIfaceParams(inner, it2, parentNode, parent.HierPath, parent) is { } p)
+                                {
+                                    ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
+                                    ifacePortParamOv[pn] = p;
+                                }
+                            }
+                            ordIfIdx++;
+                        }
+                    }
+                }
+
+                string childPath = parent.HierPath + "." + instName;
+                var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
+                    namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
+                    namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
+                    ifacePortParamOv, parent);
+                if (child is null) continue;
+                parentNode.AddListRef("Modules", child);
+
+                var childPorts = child.Many(UhdmVpi.VpiPort);
+                var childPortMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
+                foreach (var p in childPorts) childPortMap[p.Name] = p;
+                ifacePorts.TryGetValue(child, out var subIfacePorts);
+                logicalPorts.TryGetValue(child, out var subLogicalPorts);
+
+                int ordIdx = 0;
+                foreach (var conn in instSyn.Connections.Nodes)
+                {
+                    if (conn is NamedPortConnectionSyntax npc)
+                    {
+                        string pname = npc.Name.ValueText;
+                        if (subIfacePorts is not null && subIfacePorts.TryGetValue(pname, out var ifEntry))
+                        {
+                            WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm);
+                        }
+                        else if (childPortMap.TryGetValue(pname, out var port))
+                        {
+                            port.SetBool("VpiConnByName", true);
+                            if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", LowerExpr(e, parent, port, sm));
+                            else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
+                                port.SetRef("High_conn", MakeRefObj(pname, d, port));
+                        }
+                    }
+                    else if (conn is OrderedPortConnectionSyntax opc)
+                    {
+                        if (subLogicalPorts is not null)
+                        {
+                            if (ordIdx < subLogicalPorts.Count)
+                            {
+                                var lp = subLogicalPorts[ordIdx];
+                                if (lp.ScalarPort is { } sp)
+                                {
+                                    if (UnwrapPropExpr(opc.Expr) is { } e)
+                                        sp.SetRef("High_conn", LowerExpr(e, parent, sp, sm));
+                                }
+                                else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
+                                {
+                                    WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm);
+                                }
+                            }
+                        }
+                        else if (ordIdx < childPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
+                        {
+                            var p2 = childPorts[ordIdx];
+                            p2.SetRef("High_conn", LowerExpr(e, parent, p2, sm));
+                        }
+                        ordIdx++;
+                    }
+                    else if (conn is WildcardPortConnectionSyntax)
+                    {
+                        if (subIfacePorts is not null)
+                        {
+                            foreach (var (pname, ifEntry) in subIfacePorts)
+                            {
+                                if (ifEntry.Expanded.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
+                                    WireInterfacePortConn(ifEntry, null, pname, parent, sm);
+                            }
+                        }
+                        foreach (var p2 in childPorts)
+                        {
+                            if (p2.One(UhdmVpi.VpiHighConn) is null && parent.LookupDecl(p2.Name) is { } d)
+                            {
+                                p2.SetBool("VpiConnByName", true);
+                                p2.SetRef("High_conn", MakeRefObj(p2.Name, d, p2));
+                            }
+                        }
+                    }
+                }
+
+                foreach (var p2 in childPorts)
+                {
+                    if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
+                    {
+                        p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
+                    }
+                }
+            }
+        }
+
+        private static long TokenToVpiDir(TokenKind k) => k switch
+        {
+            TokenKind.InputKeyword => UhdmVpi.VpiInput,
+            TokenKind.OutputKeyword => UhdmVpi.VpiOutput,
+            TokenKind.InOutKeyword => UhdmVpi.VpiInout,
+            TokenKind.RefKeyword => UhdmVpi.VpiRef,
+            _ => UhdmVpi.VpiNoDirection,
+        };
+
+        private void EmitParameter(ScopeContext scope, UhdmNode owner, DataTypeSyntax? dt, DeclaratorSyntax decl,
+            string pname, long val, bool isLocal, bool overridden, SourceManager sm, ConstBits? wideVal = null)
+        {
+            scope.Params[pname] = val;
+            var ti = dt is not null ? ResolveDataType(dt, scope, owner, sm) : TypeInfo.Default;
+            long psize;
+            bool isSigned;
+            UhdmNode rhs;
+            if (wideVal is ConstBits wb)
+            {
+                scope.WideParams[pname] = wb;
+                psize = wb.Width;
+                isSigned = wb.IsSigned;
+                if (wb.Width != 32 || !wb.IsSigned)
+                {
+                    rhs = MakeBitsConst(wb);
+                }
+                else
+                {
+                    rhs = MakeUIntConst(val, 32, true);
+                    rhs.SetRef("Typespec", GetSignedConstTs());
+                }
+            }
+            else
+            {
+                scope.WideParams[pname] = ConstBits.FromI64(val, 32, true);
+                psize = 32;
+                isSigned = true;
+                rhs = MakeUIntConst(val, 32, true);
+                rhs.SetRef("Typespec", GetSignedConstTs());
+            }
+            ti.Width = psize;
+            ti.IsSigned = isSigned;
+
+            var p = db.Create(UhdmObjectType.Parameter);
+            p.Parent = owner;
+            SetLoc(p, decl, sm);
+            p.SetString("VpiName", pname);
+            p.SetString("VpiFullName", scope.HierPath + "." + pname);
+            p.SetBool("VpiLocalParam", isLocal);
+            p.SetBool("VpiSigned", isSigned);
+            p.SetInt("VpiSize", psize);
+            if (rhs.GetFieldString("VpiValue") is { Length: > 0 } rhsVal)
+                p.SetString("VpiValue", rhsVal);
+            if (ti.Typespec is not null) p.SetRef("Typespec", WrapRefTypespec(ti.Typespec, p));
+
+            rhs.Parent = p;
+            p.SetRef("Expr", rhs);
+
+            var pa = db.Create(UhdmObjectType.ParamAssign);
+            pa.Parent = owner;
+            SetLoc(pa, decl, sm);
+            pa.SetBool("VpiOverriden", overridden);
+            pa.SetRef("Lhs", p);
+            pa.SetRef("Rhs", rhs);
+            owner.AddListRef("Param_assigns", pa);
+            owner.AddListRef("Parameters", p);
+            scope.DeclTypes[pname] = ti;
+            scope.Decls[pname] = p;
+            if (wideVal is ConstBits swb && swb.Width > 0 && UnwrapToStructTypespec(ti.Typespec) is { } sts)
+            {
+                var subfields = new List<(string Field, ConstBits Value)>();
+                CollectStructSubfields(sts, in swb, pname, subfields, 0);
+                foreach (var (fk, sfb) in subfields)
+                {
+                    if (!scope.WideParams.ContainsKey(fk))
+                    {
+                        scope.Params[fk] = sfb.ToI64();
+                        scope.WideParams[fk] = sfb;
+                    }
+                }
+            }
+        }
+
+        private UhdmNode CreateVarNode(TypeInfo ti, string name, UhdmNode owner)
+        {
+            var v = db.Create(ti.VarKind);
+            v.Parent = owner;
+            v.SetString("VpiName", name);
+            v.SetInt("VpiSize", ti.Width);
+            v.SetBool("VpiSigned", ti.IsSigned);
+            if (ti.Typespec is not null) v.SetRef("Typespec", WrapRefTypespec(ti.Typespec, v));
+            if (ti.HasExplicitRange && ti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar)
+            {
+                v.SetBool("VpiVector", true);
+            }
+            return v;
+        }
+
+        private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
+        {
+            if (decl is not null && decl.Dimensions.Items.Length > 0)
+            {
+                var arr = db.Create(UhdmObjectType.ArrayVar);
+                arr.Parent = owner;
+                SetLoc(arr, decl, sm);
+                arr.SetString("VpiName", name);
+                arr.SetString("VpiFullName", scope.HierPath + "." + name);
+                arr.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
+
+                var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
+                foreach (var dim in decl.Dimensions.Items)
+                    evalRanges.Add(EvalDimRange(dim, scope) ?? (0L, 0L));
+
+                if (evalRanges.Count > 0)
+                {
+                    var dims = new ArrayDim[evalRanges.Count];
+                    long stride = 1;
+                    for (int i = evalRanges.Count - 1; i >= 0; i--)
+                    {
+                        long l = evalRanges[i].L, r = evalRanges[i].R;
+                        long len = Math.Abs(l - r) + 1;
+                        dims[i] = new ArrayDim(l, r, Math.Min(l, r), len, stride);
+                        stride *= len;
+                    }
+                    if (options.FlattenMultidimArrays && evalRanges.Count > 1)
+                    {
+                        arr.AddListRef("Ranges", MakeRange(0, Math.Max(0, stride - 1), arr));
+                    }
+                    else
+                    {
+                        foreach (var (l, r) in evalRanges)
+                            arr.AddListRef("Ranges", MakeRange(l, r, arr));
+                    }
+                    scope.ArrayDims[name] = new ArrayDimInfo(dims, stride);
+                }
+                var elem = CreateVarNode(ti, name, arr);
+                SetLoc(elem, decl, sm);
+                arr.AddListRef("Variables", elem);
+                owner.AddListRef("Variables", arr);
+                scope.Decls[name] = arr;
+                scope.DeclTypes[name] = ti;
+                return arr;
+            }
+
+            UhdmNode sig;
+            if (isNet)
+            {
+                sig = db.Create(UhdmObjectType.LogicNet);
+                sig.Parent = owner;
+                if (decl is not null) SetLoc(sig, decl, sm);
+                sig.SetString("VpiName", name);
+                sig.SetString("VpiFullName", scope.HierPath + "." + name);
+                sig.SetInt("VpiNetType", UhdmVpi.VpiWire);
+                sig.SetInt("VpiSize", ti.Width);
+                sig.SetBool("VpiSigned", ti.IsSigned);
+                if (ti.Typespec is not null) sig.SetRef("Typespec", WrapRefTypespec(ti.Typespec, sig));
+                if (ti.HasExplicitRange)
+                {
+                    sig.SetBool("VpiVector", true);
+                }
+                owner.AddListRef("Nets", sig);
+            }
+            else
+            {
+                sig = CreateVarNode(ti, name, owner);
+                if (decl is not null) SetLoc(sig, decl, sm);
+                sig.SetString("VpiFullName", scope.HierPath + "." + name);
+                if (!isPort && decl?.Initializer?.Expr is { } ie)
+                    sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
+                owner.AddListRef("Variables", sig);
+            }
+            scope.Decls[name] = sig;
+            scope.DeclTypes[name] = ti;
+            return sig;
+        }
+
+        private UhdmNode CreatePort(UhdmNode inst, string name, long dir, UhdmNode sig, TypeInfo ti, long index, SyntaxNode syn, SourceManager sm)
+        {
+            var port = db.Create(UhdmObjectType.Port);
+            port.Parent = inst;
+            SetLoc(port, syn, sm);
+            port.SetString("VpiName", name);
+            port.SetInt("VpiDirection", dir);
+            port.SetInt("VpiSize", ti.Width);
+            port.SetInt("VpiPortIndex", index);
+            if (ti.Typespec is not null) port.SetRef("Typespec", WrapRefTypespec(ti.Typespec, port));
+            port.SetRef("Low_conn", MakeRefObj(name, sig, port));
+            inst.AddListRef("Ports", port);
+            return port;
+        }
+
+        private UhdmNode MakeRefObj(string name, UhdmNode? actual, UhdmNode parent)
+        {
+            var r = db.Create(UhdmObjectType.RefObj);
+            r.Parent = parent;
+            r.SetString("VpiName", name);
+            if (actual is not null)
+            {
+                r.SetRef("Actual_group", actual);
+                if (actual.ObjectType == UhdmObjectType.Parameter)
+                {
+                    long sz = actual.GetFieldInt("VpiSize");
+                    if (sz > 0) r.SetInt("VpiSize", sz);
+                }
+            }
+            return r;
+        }
+    }
+}

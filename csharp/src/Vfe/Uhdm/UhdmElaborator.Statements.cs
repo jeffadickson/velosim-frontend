@@ -1,0 +1,582 @@
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using RailwayForge;
+using Vfe.Diagnostics;
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        private UhdmNode? LowerStmt(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (stmt is null) return null;
+            switch (stmt)
+            {
+                case EmptyStatementSyntax:
+                {
+                    var n = db.Create(UhdmObjectType.NullStmt);
+                    n.Parent = parent;
+                    SetLoc(n, stmt, sm);
+                    return n;
+                }
+                case BlockStatementSyntax blk:
+                {
+                    bool hasName = blk.BlockName is not null && !blk.BlockName.Name.IsEmpty;
+                    bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement;
+                    var kind = isFork
+                        ? (hasName ? UhdmObjectType.NamedFork : UhdmObjectType.ForkStmt)
+                        : (hasName ? UhdmObjectType.NamedBegin : UhdmObjectType.Begin);
+                    var b = db.Create(kind);
+                    b.Parent = parent;
+                    SetLoc(b, blk, sm);
+                    if (hasName) b.SetString("VpiName", blk.BlockName!.Name.ValueText);
+                    var blkScope = new ScopeContext
+                    {
+                        ScopeNode = b,
+                        Parent = scope,
+                        HierPath = hasName ? scope.HierPath + "." + blk.BlockName!.Name.ValueText : scope.HierPath,
+                    };
+                    foreach (var item in blk.Items.Items)
+                    {
+                        if (item is DataDeclarationSyntax dd)
+                        {
+                            var ti = ResolveDataType(dd.Type, blkScope, b, sm);
+                            foreach (var d in dd.Declarators.Nodes)
+                                EmitSignalDecl(blkScope, b, d.Name.ValueText, ti, false, d, false, sm);
+                        }
+                        else if (item is StatementSyntax sub && LowerStmt(sub, blkScope, b, sm) is { } lowered)
+                        {
+                            b.AddListRef("Stmts", lowered);
+                        }
+                    }
+                    return b;
+                }
+                case TimingControlStatementSyntax tcs:
+                {
+                    if (tcs.TimingControl is DelaySyntax dc)
+                    {
+                        var node = db.Create(UhdmObjectType.DelayControl);
+                        node.Parent = parent;
+                        SetLoc(node, tcs, sm);
+                        node.SetString("VpiDelay", "#" + new SyntaxPrinter().Print(dc.DelayValue).ToString());
+                        node.SetRef("Delay", LowerExpr(dc.DelayValue, scope, node, sm));
+                        if (LowerStmt(tcs.Statement, scope, node, sm) is { } body) node.SetRef("Stmt", body);
+                        return node;
+                    }
+                    var ec = db.Create(UhdmObjectType.EventControl);
+                    ec.Parent = parent;
+                    SetLoc(ec, tcs, sm);
+                    if (tcs.TimingControl is EventControlWithExpressionSyntax ecwe && LowerEventExpr(ecwe.Expr, scope, ec, sm) is { } cond)
+                        ec.SetRef("VpiCondition", cond);
+                    else if (tcs.TimingControl is EventControlSyntax ecn)
+                        ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+                    if (LowerStmt(tcs.Statement, scope, ec, sm) is { } body2) ec.SetRef("Stmt", body2);
+                    return ec;
+                }
+                case ConditionalStatementSyntax cs:
+                {
+                    var c0 = cs.Predicate.Conditions.FirstNode;
+                    if (c0 is not null && EvalConst(c0.Expr, scope) is long cv)
+                    {
+                        if (cv != 0) return LowerStmt(cs.Statement, scope, parent, sm);
+                        if (cs.ElseClause?.Clause is StatementSyntax esConst)
+                            return LowerStmt(esConst, scope, parent, sm);
+                        var n = db.Create(UhdmObjectType.NullStmt);
+                        n.Parent = parent;
+                        SetLoc(n, cs, sm);
+                        return n;
+                    }
+                    bool hasElse = cs.ElseClause is not null;
+                    var node = db.Create(hasElse ? UhdmObjectType.IfElse : UhdmObjectType.IfStmt);
+                    node.Parent = parent;
+                    SetLoc(node, cs, sm);
+                    if (cs.UniqueOrPriority.Kind is TokenKind.UniqueKeyword or TokenKind.Unique0Keyword)
+                        node.SetInt("VpiQualifier", UhdmVpi.VpiUniqueQualifier);
+                    else if (cs.UniqueOrPriority.Kind == TokenKind.PriorityKeyword)
+                        node.SetInt("VpiQualifier", UhdmVpi.VpiPriorityQualifier);
+                    AttachAttributes(node, cs.Attributes, scope, sm, out _, out _);
+                    if (c0 is not null)
+                        node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
+                    if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
+                    if (hasElse && cs.ElseClause!.Clause is StatementSyntax es && LowerStmt(es, scope, node, sm) is { } elseS)
+                        node.SetRef("VpiElseStmt", elseS);
+                    return node;
+                }
+                case CaseStatementSyntax cs:
+                {
+                    var node = db.Create(UhdmObjectType.CaseStmt);
+                    node.Parent = parent;
+                    SetLoc(node, cs, sm);
+                    long ctype = cs.MatchesOrInside.Kind == TokenKind.InsideKeyword
+                        ? UhdmVpi.VpiCaseInside
+                        : cs.CaseKeyword.Kind switch
+                        {
+                            TokenKind.CaseZKeyword => UhdmVpi.VpiCaseZ,
+                            TokenKind.CaseXKeyword => UhdmVpi.VpiCaseX,
+                            _ => UhdmVpi.VpiCaseExact,
+                        };
+                    node.SetInt("VpiCaseType", ctype);
+                    AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    long qual = cs.UniqueOrPriority.Kind switch
+                    {
+                        TokenKind.UniqueKeyword or TokenKind.Unique0Keyword => UhdmVpi.VpiUniqueQualifier,
+                        TokenKind.PriorityKeyword => UhdmVpi.VpiPriorityQualifier,
+                        _ when sawFullCase && sawParallelCase => UhdmVpi.VpiUniqueQualifier,
+                        _ when sawFullCase => UhdmVpi.VpiPriorityQualifier,
+                        _ => UhdmVpi.VpiNoQualifier,
+                    };
+                    if (qual != UhdmVpi.VpiNoQualifier)
+                        node.SetInt("VpiQualifier", qual);
+                    node.SetRef("VpiCondition", LowerExpr(cs.Expr, scope, node, sm));
+                    foreach (var item in cs.Items.Items)
+                    {
+                        var ci = db.Create(UhdmObjectType.CaseItem);
+                        ci.Parent = node;
+                        SetLoc(ci, item, sm);
+                        if (item is StandardCaseItemSyntax sci)
+                        {
+                            foreach (var e in sci.Expressions.Nodes)
+                            {
+                                if (e is ValueRangeExpressionSyntax vre &&
+                                    EvalConst(vre.Left, scope) is long lv && EvalConst(vre.Right, scope) is long rv &&
+                                    Math.Abs(rv - lv) <= 256)
+                                {
+                                    long step = lv <= rv ? 1 : -1;
+                                    for (long v = lv; ; v += step)
+                                    {
+                                        var c = MakeUIntConst(v, 32, v < 0);
+                                        c.Parent = ci;
+                                        ci.AddListRef("VpiExprs", c);
+                                        if (v == rv) break;
+                                    }
+                                }
+                                else if (e is ValueRangeExpressionSyntax vre2)
+                                {
+                                    ci.AddListRef("VpiExprs", LowerExpr(vre2.Left, scope, ci, sm));
+                                }
+                                else
+                                {
+                                    ci.AddListRef("VpiExprs", LowerExpr(e, scope, ci, sm));
+                                }
+                            }
+                            if (sci.Clause is StatementSyntax st && LowerStmt(st, scope, ci, sm) is { } lowered) ci.SetRef("Stmt", lowered);
+                        }
+                        else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2 && LowerStmt(st2, scope, ci, sm) is { } lowered2)
+                        {
+                            ci.SetRef("Stmt", lowered2);
+                        }
+                        node.AddListRef("Case_items", ci);
+                    }
+                    return node;
+                }
+                case ForLoopStatementSyntax fl:
+                {
+                    var node = db.Create(UhdmObjectType.ForStmt);
+                    node.Parent = parent;
+                    SetLoc(node, fl, sm);
+                    var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath };
+                    foreach (var initN in fl.Initializers.Nodes)
+                    {
+                        if (initN is ForVariableDeclarationSyntax fvd)
+                        {
+                            var ti = ResolveDataType(fvd.Type, loopScope, node, sm);
+                            string vname = fvd.Declarator.Name.ValueText;
+                            var v = EmitSignalDecl(loopScope, node, vname, ti, false, fvd.Declarator, true, sm);
+                            if (fvd.Declarator.Initializer?.Expr is { } ie)
+                            {
+                                var asgn = db.Create(UhdmObjectType.Assignment);
+                                asgn.Parent = node;
+                                asgn.SetBool("VpiBlocking", true);
+                                asgn.SetRef("Lhs", MakeRefObj(vname, v, asgn));
+                                asgn.SetRef("Rhs", LowerExpr(ie, loopScope, asgn, sm));
+                                node.AddListRef("VpiForInitStmts", asgn);
+                                node.SetRef("VpiForInitStmt", asgn);
+                            }
+                        }
+                        else if (initN is ExpressionSyntax ie && LowerExprAsStmt(ie, loopScope, node, sm) is { } asgn)
+                        {
+                            node.AddListRef("VpiForInitStmts", asgn);
+                            node.SetRef("VpiForInitStmt", asgn);
+                        }
+                    }
+                    if (fl.StopExpr is not null) node.SetRef("VpiCondition", LowerExpr(fl.StopExpr, loopScope, node, sm));
+                    foreach (var stepN in fl.Steps.Nodes)
+                    {
+                        if (LowerExprAsStmt(stepN, loopScope, node, sm) is { } asgn)
+                        {
+                            node.AddListRef("VpiForIncStmts", asgn);
+                            node.SetRef("VpiForIncStmt", asgn);
+                        }
+                    }
+                    if (LowerStmt(fl.Statement, loopScope, node, sm) is { } body) node.SetRef("VpiStmt", body);
+                    return node;
+                }
+                case ForeachLoopStatementSyntax fe:
+                {
+                    var firstVar = fe.LoopList?.LoopVariables.FirstNode;
+                    if (fe.LoopList is null || firstVar is null)
+                        return LowerStmt(fe.Statement, scope, parent, sm);
+                    string arrName = fe.LoopList.ArrayName is IdentifierNameSyntax aid ? aid.Identifier.ValueText : string.Empty;
+                    long leftB = 0, rightB = 0;
+                    if (scope.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
+                    {
+                        leftB = ad.Dims[0].Left; rightB = ad.Dims[0].Right;
+                    }
+                    else if (scope.LookupDeclType(arrName) is TypeInfo dti)
+                    {
+                        leftB = dti.HasExplicitRange ? dti.Left : dti.Width - 1;
+                        rightB = dti.HasExplicitRange ? dti.Right : 0;
+                    }
+                    string vname = ExtractNameText(firstVar);
+                    if (vname.Length == 0) vname = "_fe_i";
+                    var node = db.Create(UhdmObjectType.ForStmt);
+                    node.Parent = parent;
+                    SetLoc(node, fe, sm);
+                    var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath };
+                    UhdmNode modOwner = node;
+                    for (var sc = scope; sc is not null; sc = sc.Parent)
+                    {
+                        if (sc.ScopeNode is not null && sc.ScopeNode.ObjectType == UhdmObjectType.ModuleInst)
+                        {
+                            modOwner = sc.ScopeNode;
+                            break;
+                        }
+                    }
+                    var intTs = db.Create(UhdmObjectType.IntTypespec);
+                    intTs.Parent = modOwner;
+                    intTs.SetBool("VpiSigned", true);
+                    var intTi = new TypeInfo { Typespec = intTs, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+                    var v = EmitSignalDecl(loopScope, modOwner, vname, intTi, false, null, true, sm);
+
+                    var initA = db.Create(UhdmObjectType.Assignment);
+                    initA.Parent = node;
+                    initA.SetBool("VpiBlocking", true);
+                    initA.SetRef("Lhs", MakeRefObj(vname, v, initA));
+                    var initC = MakeUIntConst(leftB, 32, leftB < 0);
+                    initC.Parent = initA;
+                    initA.SetRef("Rhs", initC);
+                    node.AddListRef("VpiForInitStmts", initA);
+                    node.SetRef("VpiForInitStmt", initA);
+
+                    bool asc = leftB <= rightB;
+                    var cond = db.Create(UhdmObjectType.Operation);
+                    cond.Parent = node;
+                    cond.SetInt("VpiOpType", asc ? UhdmVpi.VpiLeOp : UhdmVpi.VpiGeOp);
+                    cond.AddListRef("Operands", MakeRefObj(vname, v, cond));
+                    var boundC = MakeUIntConst(rightB, 32, rightB < 0);
+                    boundC.Parent = cond;
+                    cond.AddListRef("Operands", boundC);
+                    node.SetRef("VpiCondition", cond);
+
+                    var incA = db.Create(UhdmObjectType.Assignment);
+                    incA.Parent = node;
+                    incA.SetBool("VpiBlocking", true);
+                    incA.SetRef("Lhs", MakeRefObj(vname, v, incA));
+                    var stepOp = db.Create(UhdmObjectType.Operation);
+                    stepOp.Parent = incA;
+                    stepOp.SetInt("VpiOpType", asc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
+                    stepOp.AddListRef("Operands", MakeRefObj(vname, v, stepOp));
+                    var oneC = MakeUIntConst(1, 32, false);
+                    oneC.Parent = stepOp;
+                    stepOp.AddListRef("Operands", oneC);
+                    incA.SetRef("Rhs", stepOp);
+                    node.AddListRef("VpiForIncStmts", incA);
+                    node.SetRef("VpiForIncStmt", incA);
+
+                    if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body) node.SetRef("VpiStmt", body);
+                    return node;
+                }
+                case LoopStatementSyntax lp:
+                {
+                    var node = db.Create(lp.RepeatOrWhile.Kind == TokenKind.WhileKeyword ? UhdmObjectType.WhileStmt : UhdmObjectType.Repeat);
+                    node.Parent = parent;
+                    SetLoc(node, lp, sm);
+                    node.SetRef("VpiCondition", LowerExpr(lp.Expr, scope, node, sm));
+                    if (LowerStmt(lp.Statement, scope, node, sm) is { } body) node.SetRef("VpiStmt", body);
+                    return node;
+                }
+                case DoWhileStatementSyntax dw:
+                {
+                    var node = db.Create(UhdmObjectType.DoWhile);
+                    node.Parent = parent;
+                    SetLoc(node, dw, sm);
+                    node.SetRef("VpiCondition", LowerExpr(dw.Expr, scope, node, sm));
+                    if (LowerStmt(dw.Statement, scope, node, sm) is { } body) node.SetRef("VpiStmt", body);
+                    return node;
+                }
+                case ForeverStatementSyntax fs:
+                {
+                    var node = db.Create(UhdmObjectType.ForeverStmt);
+                    node.Parent = parent;
+                    SetLoc(node, fs, sm);
+                    if (LowerStmt(fs.Statement, scope, node, sm) is { } body) node.SetRef("VpiStmt", body);
+                    return node;
+                }
+                case JumpStatementSyntax js:
+                {
+                    var node = db.Create(js.BreakOrContinue.Kind == TokenKind.BreakKeyword ? UhdmObjectType.BreakStmt : UhdmObjectType.ContinueStmt);
+                    node.Parent = parent;
+                    SetLoc(node, js, sm);
+                    return node;
+                }
+                case ImmediateAssertionStatementSyntax ia:
+                {
+                    var ot = ia.Kind switch
+                    {
+                        SyntaxKind.ImmediateAssertStatement => UhdmObjectType.ImmediateAssert,
+                        SyntaxKind.ImmediateAssumeStatement => UhdmObjectType.ImmediateAssume,
+                        _ => UhdmObjectType.ImmediateCover,
+                    };
+                    var node = db.Create(ot);
+                    node.Parent = parent;
+                    SetLoc(node, ia, sm);
+                    if (ia.Label is not null && !ia.Label.Name.IsEmpty)
+                        node.SetString("VpiName", ia.Label.Name.ValueText);
+                    AttachAttributes(node, ia.Attributes, scope, sm, out _, out _);
+                    if (ia.Expr?.Expression is { } ie)
+                        node.SetRef("Expr", LowerExpr(ie, scope, node, sm));
+                    if (ia.Action is not null)
+                    {
+                        if (ia.Action.Statement is not null and not EmptyStatementSyntax &&
+                            LowerStmt(ia.Action.Statement, scope, node, sm) is { } st)
+                            node.SetRef("Stmt", st);
+                        if (ot != UhdmObjectType.ImmediateCover && ia.Action.ElseClause?.Clause is StatementSyntax es &&
+                            LowerStmt(es, scope, node, sm) is { } est)
+                            node.SetRef("Else_stmt", est);
+                    }
+                    return node;
+                }
+                case ConcurrentAssertionStatementSyntax cas:
+                    return LowerConcurrentAssertion(cas, null, cas, scope, parent, sm);
+                case ReturnStatementSyntax rs:
+                {
+                    var node = db.Create(UhdmObjectType.ReturnStmt);
+                    node.Parent = parent;
+                    SetLoc(node, rs, sm);
+                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerExpr(rs.ReturnValue, scope, node, sm));
+                    return node;
+                }
+                case ExpressionStatementSyntax es:
+                    return LowerExprAsStmt(es.Expr, scope, parent, sm);
+                default:
+                {
+                    var n = db.Create(UhdmObjectType.NullStmt);
+                    n.Parent = parent;
+                    SetLoc(n, stmt, sm);
+                    return n;
+                }
+            }
+        }
+
+        private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (expr is BinaryExpressionSyntax bin && bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression
+                or SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression
+                or SyntaxKind.MultiplyAssignmentExpression or SyntaxKind.DivideAssignmentExpression
+                or SyntaxKind.ModAssignmentExpression or SyntaxKind.AndAssignmentExpression
+                or SyntaxKind.OrAssignmentExpression or SyntaxKind.XorAssignmentExpression
+                or SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.LogicalRightShiftAssignmentExpression
+                or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression)
+            {
+                var asgn = db.Create(UhdmObjectType.Assignment);
+                asgn.Parent = parent;
+                SetLoc(asgn, expr, sm);
+                asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
+                var lhs = LowerExpr(bin.Left, scope, asgn, sm);
+                var rhs = LowerExpr(bin.Right, scope, asgn, sm);
+                long compOp = CompoundAssignOp(bin.Kind);
+                if (compOp != 0)
+                {
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = asgn;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", compOp);
+                    op.AddListRef("Operands", LowerExpr(bin.Left, scope, op, sm));
+                    op.AddListRef("Operands", rhs);
+                    rhs = op;
+                }
+                asgn.SetRef("Lhs", lhs);
+                asgn.SetRef("Rhs", rhs);
+                return asgn;
+            }
+            if (expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression
+                or SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression)
+            {
+                var operand = expr is PostfixUnaryExpressionSyntax post ? post.Operand : ((PrefixUnaryExpressionSyntax)expr).Operand;
+                bool isInc = expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.UnaryPreincrementExpression;
+                var asgn = db.Create(UhdmObjectType.Assignment);
+                asgn.Parent = parent;
+                SetLoc(asgn, expr, sm);
+                asgn.SetBool("VpiBlocking", true);
+                asgn.SetRef("Lhs", LowerExpr(operand, scope, asgn, sm));
+                var op = db.Create(UhdmObjectType.Operation);
+                op.Parent = asgn;
+                op.SetInt("VpiOpType", isInc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
+                op.AddListRef("Operands", LowerExpr(operand, scope, op, sm));
+                op.AddListRef("Operands", MakeUIntConst(1));
+                asgn.SetRef("Rhs", op);
+                return asgn;
+            }
+            if (expr is InvocationExpressionSyntax inv)
+            {
+                string fn = inv.Left switch
+                {
+                    SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
+                    IdentifierNameSyntax id => id.Identifier.ValueText,
+                    ScopedNameSyntax sc => ExtractNameText(sc),
+                    _ => string.Empty,
+                };
+                if (fn.Length > 0)
+                {
+                    bool isSys = fn.StartsWith('$');
+                    var call = db.Create(isSys ? UhdmObjectType.SysTaskCall : UhdmObjectType.TaskCall);
+                    call.Parent = parent;
+                    SetLoc(call, inv, sm);
+                    call.SetString("VpiName", fn);
+                    if (!isSys && scope.LookupDecl(fn) is { } td)
+                        call.SetRef("Task", td);
+                    if (inv.Arguments is not null)
+                    {
+                        foreach (var a in inv.Arguments.Parameters.Nodes)
+                        {
+                            ExpressionSyntax? e = a switch
+                            {
+                                OrderedArgumentSyntax oa => UnwrapPropExpr(oa.Expr),
+                                NamedArgumentSyntax na => UnwrapPropExpr(na.Expr),
+                                _ => null,
+                            };
+                            if (e is not null)
+                                call.AddListRef("Tf_call_args", LowerExpr(e, scope, call, sm));
+                        }
+                    }
+                    return call;
+                }
+            }
+            var nullStmt = db.Create(UhdmObjectType.NullStmt);
+            nullStmt.Parent = parent;
+            SetLoc(nullStmt, expr, sm);
+            return nullStmt;
+        }
+
+        private static long CompoundAssignOp(SyntaxKind k) => k switch
+        {
+            SyntaxKind.AddAssignmentExpression => UhdmVpi.VpiAddOp,
+            SyntaxKind.SubtractAssignmentExpression => UhdmVpi.VpiSubOp,
+            SyntaxKind.MultiplyAssignmentExpression => UhdmVpi.VpiMultOp,
+            SyntaxKind.DivideAssignmentExpression => UhdmVpi.VpiDivOp,
+            SyntaxKind.ModAssignmentExpression => UhdmVpi.VpiModOp,
+            SyntaxKind.AndAssignmentExpression => UhdmVpi.VpiBitAndOp,
+            SyntaxKind.OrAssignmentExpression => UhdmVpi.VpiBitOrOp,
+            SyntaxKind.XorAssignmentExpression => UhdmVpi.VpiBitXorOp,
+            SyntaxKind.LogicalLeftShiftAssignmentExpression => UhdmVpi.VpiLShiftOp,
+            SyntaxKind.LogicalRightShiftAssignmentExpression => UhdmVpi.VpiRShiftOp,
+            SyntaxKind.ArithmeticLeftShiftAssignmentExpression => UhdmVpi.VpiArithLShiftOp,
+            SyntaxKind.ArithmeticRightShiftAssignmentExpression => UhdmVpi.VpiArithRShiftOp,
+            _ => 0,
+        };
+
+        private UhdmNode EnsureGlobalClock(ScopeContext scope, SyntaxNode locSyn, SourceManager sm)
+        {
+            var modScope = scope;
+            while (modScope.Parent is not null &&
+                   (modScope.ScopeNode is null || modScope.ScopeNode.ObjectType != UhdmObjectType.ModuleInst))
+            {
+                modScope = modScope.Parent;
+            }
+            const string gclkName = "__vf_gbl_clk";
+            if (modScope.Decls.TryGetValue(gclkName, out var existing))
+                return existing;
+
+            var owner = modScope.ScopeNode!;
+            var ti = ResolveDataType(null, modScope, owner, sm);
+            var gclk = EmitSignalDecl(modScope, owner, gclkName, ti, isNet: false, null, isPort: false, sm);
+            SetLoc(gclk, locSyn, sm);
+            var attr = db.Create(UhdmObjectType.Attribute);
+            attr.Parent = gclk;
+            SetLoc(attr, locSyn, sm);
+            attr.SetString("VpiName", "gclk");
+            gclk.AddListRef("Attributes", attr);
+            if (owner.GetBool(UhdmVpi.VpiTopModule))
+            {
+                long nextIdx = owner.Many(UhdmVpi.VpiPort).Count;
+                var port = CreatePort(owner, gclkName, UhdmVpi.VpiInput, gclk, ti, nextIdx, locSyn, sm);
+                var pattr = db.Create(UhdmObjectType.Attribute);
+                pattr.Parent = port;
+                SetLoc(pattr, locSyn, sm);
+                pattr.SetString("VpiName", "gclk");
+                port.AddListRef("Attributes", pattr);
+            }
+            return gclk;
+        }
+
+        private UhdmNode? LowerEventExpr(EventExpressionSyntax? ev, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (ev is null) return null;
+            switch (ev)
+            {
+                case ParenthesizedEventExpressionSyntax pev:
+                    return LowerEventExpr(pev.Expr, scope, parent, sm);
+                case SignalEventExpressionSyntax se:
+                    if (se.Expr is SystemNameSyntax sn && sn.SystemIdentifier.ValueText == "$global_clock")
+                    {
+                        var gclk = EnsureGlobalClock(scope, sn, sm);
+                        var op = db.Create(UhdmObjectType.Operation);
+                        op.Parent = parent;
+                        SetLoc(op, se, sm);
+                        op.SetInt("VpiOpType", se.Edge.Kind == TokenKind.NegEdgeKeyword ? UhdmVpi.VpiNegedgeOp : UhdmVpi.VpiPosedgeOp);
+                        var r = MakeRefObj("__vf_gbl_clk", gclk, op);
+                        SetLoc(r, sn, sm);
+                        op.AddListRef("Operands", r);
+                        return op;
+                    }
+                    if (se.Edge.Kind is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword)
+                    {
+                        var op = db.Create(UhdmObjectType.Operation);
+                        op.Parent = parent;
+                        SetLoc(op, se, sm);
+                        op.SetInt("VpiOpType", se.Edge.Kind == TokenKind.PosEdgeKeyword ? UhdmVpi.VpiPosedgeOp : UhdmVpi.VpiNegedgeOp);
+                        op.AddListRef("Operands", LowerExpr(se.Expr, scope, op, sm));
+                        return op;
+                    }
+                    if (se.Edge.Kind == TokenKind.EdgeKeyword)
+                    {
+                        var orOp = db.Create(UhdmObjectType.Operation);
+                        orOp.Parent = parent;
+                        SetLoc(orOp, se, sm);
+                        orOp.SetInt("VpiOpType", UhdmVpi.VpiEventOrOp);
+                        foreach (int ot in new[] { UhdmVpi.VpiPosedgeOp, UhdmVpi.VpiNegedgeOp })
+                        {
+                            var subOp = db.Create(UhdmObjectType.Operation);
+                            subOp.Parent = orOp;
+                            SetLoc(subOp, se, sm);
+                            subOp.SetInt("VpiOpType", ot);
+                            subOp.AddListRef("Operands", LowerExpr(se.Expr, scope, subOp, sm));
+                            orOp.AddListRef("Operands", subOp);
+                        }
+                        return orOp;
+                    }
+                    return LowerExpr(se.Expr, scope, parent, sm);
+                case BinaryEventExpressionSyntax be:
+                {
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, be, sm);
+                    op.SetInt("VpiOpType", UhdmVpi.VpiEventOrOp);
+                    if (LowerEventExpr(be.Left, scope, op, sm) is { } l) op.AddListRef("Operands", l);
+                    if (LowerEventExpr(be.Right, scope, op, sm) is { } r) op.AddListRef("Operands", r);
+                    return op;
+                }
+                default:
+                    return null;
+            }
+        }
+    }
+}
