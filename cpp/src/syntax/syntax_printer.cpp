@@ -35,7 +35,10 @@ void SyntaxPrinter::print_token(const parsing::Token& token) {
     bool print_tok = should_print_token(token);
     if (include_trivia) {
         for (const auto& t : token.trivia) {
-            if (print_tok || t.kind == parsing::TriviaKind::Directive)
+            if (print_tok || t.kind == parsing::TriviaKind::Directive ||
+                t.kind == parsing::TriviaKind::SkippedTokens ||
+                t.kind == parsing::TriviaKind::SkippedSyntax ||
+                t.kind == parsing::TriviaKind::DisabledText)
                 print_trivia(t);
         }
     }

@@ -260,6 +260,7 @@ CaseStatementSyntax* Parser::parse_case_statement(
 
     std::vector<CaseItemSyntax*> items;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndCaseKeyword) {
+        uint64_t before = base_.consumed_count();
         if (base_.peek_kind() == TokenKind::DefaultKeyword) {
             Token def_kw = base_.consume();
             Token colon = base_.consume_if_or_empty(TokenKind::Colon);
@@ -285,6 +286,7 @@ CaseStatementSyntax* Parser::parse_case_statement(
             Token colon = base_.expect(TokenKind::Colon);
             items.push_back(make<StandardCaseItemSyntax>(make_sep_list(exprs), colon, parse_statement()));
         }
+        if (base_.consumed_count() == before) base_.skip_token();
     }
     Token endcase = base_.expect(TokenKind::EndCaseKeyword);
     return make<CaseStatementSyntax>(label, attributes, unique_or_priority, case_kw, op, expr, cp,
@@ -505,9 +507,11 @@ RandCaseStatementSyntax* Parser::parse_rand_case_statement(
     Token kw = base_.expect(TokenKind::RandCaseKeyword);
     std::vector<RandCaseItemSyntax*> items;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndCaseKeyword) {
+        uint64_t before = base_.consumed_count();
         auto* e = parse_expression();
         Token col = base_.expect(TokenKind::Colon);
         items.push_back(make<RandCaseItemSyntax>(e, col, parse_statement()));
+        if (base_.consumed_count() == before) base_.skip_token();
     }
     return make<RandCaseStatementSyntax>(label, attributes, kw, make_list(items),
                                          base_.expect(TokenKind::EndCaseKeyword));

@@ -178,11 +178,15 @@ public sealed class SVInt : IEquatable<SVInt>
             return unchecked((long)(raw << shift)) >> shift;
         }
         ulong signWord = (_val![0] >> 63) != 0 ? ulong.MaxValue : 0;
-        for (int i = 1; i < _val.Length; i++)
+        uint rem = BitWidth % 64;
+        ulong topExpected = (signWord != 0 && rem != 0) ? ((1UL << (int)rem) - 1UL) : signWord;
+        for (int i = 1; i < _val.Length - 1; i++)
         {
             if (_val[i] != signWord)
                 return null;
         }
+        if (_val[^1] != topExpected)
+            return null;
         return unchecked((long)_val[0]);
     }
 

@@ -71,12 +71,20 @@ public sealed class SourceManager
                 string canon = Path.GetFullPath(path);
                 if (!_fileCache.TryGetValue(canon, out string? content))
                 {
-                    content = File.ReadAllText(path);
+                    content = ReadAllTextShared(path);
                     _fileCache[canon] = content;
                 }
                 return AssignBufferInternal(path, Path.GetDirectoryName(canon), content, SourceLocation.NoLocation);
             },
             ex => (VfeError)new VfeError.SourceRead(path, ex.Message, ex.GetType().Name));
+    }
+
+    /// <summary>Reads a file with full sharing (read/write/delete) so concurrent readers and AV scanners never cause sharing violations.</summary>
+    private static string ReadAllTextShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
+        return sr.ReadToEnd();
     }
 
     public SourceBuffer ReadSource(string path) =>
@@ -139,7 +147,7 @@ public sealed class SourceManager
                 string canon = Path.GetFullPath(resolved);
                 if (!_fileCache.TryGetValue(canon, out string? content))
                 {
-                    content = File.ReadAllText(resolved);
+                    content = ReadAllTextShared(resolved);
                     _fileCache[canon] = content;
                 }
                 return AssignBufferInternal(resolved, Path.GetDirectoryName(canon), content, includedFrom);

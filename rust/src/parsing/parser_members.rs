@@ -17,7 +17,19 @@ impl<'a> Parser<'a> {
             return None;
         }
         let attributes = self.parse_attributes();
-        let result = self.parse_member_inner(attributes);
+        let mut result = self.parse_member_inner(attributes.clone());
+        if result.is_none() && !attributes.is_empty() {
+            let loc = self.base.peek().location();
+            self.base.add_diag(DiagCode::ExpectedMember, loc);
+            result = Some(
+                EmptyMemberSyntax {
+                    attributes,
+                    qualifiers: Vec::new(),
+                    semi: Token::new_missing(TokenKind::Semicolon, loc),
+                }
+                .into(),
+            );
+        }
         self.base.leave_recursion();
         result
     }
@@ -180,7 +192,18 @@ impl<'a> Parser<'a> {
                 Some(self.parse_primitive_instantiation(attributes))
             }
             // Labeled generate block or labeled assertion member: `label: begin ...` or `label: assert ...`
-            TokenKind::Identifier if self.base.peek_kind_at(1) == TokenKind::Colon => {
+            TokenKind::Identifier
+                if self.base.peek_kind_at(1) == TokenKind::Colon
+                    && matches!(
+                        self.base.peek_kind_at(2),
+                        TokenKind::BeginKeyword
+                            | TokenKind::AssertKeyword
+                            | TokenKind::AssumeKeyword
+                            | TokenKind::CoverKeyword
+                            | TokenKind::RestrictKeyword
+                            | TokenKind::ExpectKeyword
+                    ) =>
+            {
                 let label = self.parse_named_label();
                 match self.base.peek_kind() {
                     TokenKind::BeginKeyword => Some(self.parse_generate_block(attributes, label)),
@@ -1366,6 +1389,7 @@ impl<'a> Parser<'a> {
         let close_paren = self.base.expect(TokenKind::CloseParenthesis);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndCaseKeyword {
+            let before = self.base.consumed_count();
             if self.base.peek_kind() == TokenKind::DefaultKeyword {
                 let default_keyword = self.base.consume();
                 let colon = self.base.consume_if_or_empty(TokenKind::Colon);
@@ -1390,6 +1414,9 @@ impl<'a> Parser<'a> {
                     }
                     .into(),
                 );
+            }
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
             }
         }
         let end_case = self.base.expect(TokenKind::EndCaseKeyword);

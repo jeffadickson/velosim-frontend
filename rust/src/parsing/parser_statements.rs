@@ -395,6 +395,7 @@ impl<'a> Parser<'a> {
 
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndCaseKeyword {
+            let before = self.base.consumed_count();
             if self.base.peek_kind() == TokenKind::DefaultKeyword {
                 let default_keyword = self.base.consume();
                 let colon = self.base.consume_if_or_empty(TokenKind::Colon);
@@ -461,6 +462,9 @@ impl<'a> Parser<'a> {
                     }
                     .into(),
                 );
+            }
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
             }
         }
         let endcase = self.base.expect(TokenKind::EndCaseKeyword);
@@ -939,6 +943,7 @@ impl<'a> Parser<'a> {
         let rand_case = self.base.expect(TokenKind::RandCaseKeyword);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::EndCaseKeyword {
+            let before = self.base.consumed_count();
             let expr = self.parse_expression();
             let colon = self.base.expect(TokenKind::Colon);
             let statement = self.parse_statement();
@@ -947,6 +952,9 @@ impl<'a> Parser<'a> {
                 colon,
                 statement: Box::new(statement),
             });
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
+            }
         }
         let end_case = self.base.expect(TokenKind::EndCaseKeyword);
         RandCaseStatementSyntax {

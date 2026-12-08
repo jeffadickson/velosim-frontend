@@ -96,6 +96,7 @@ private:
     std::pair<std::string_view, Token> skip_disabled_branch();
 
     void push_directive_trivia(const syntax::SyntaxNode* node);
+    void push_directive_trivia(const syntax::SyntaxNode* node, const Token& directive);
     void handle_directive(const Token& directive);
     void handle_define(const Token& directive);
     void handle_undef(const Token& directive);
@@ -139,6 +140,8 @@ private:
     std::vector<KeywordVersion> keyword_version_stack_;
     std::vector<Trivia> pending_trivia_;
     std::vector<Token> scratch_tokens_;
+    // Expansion-stack floors of active expand_actual_arg calls.
+    std::vector<size_t> actual_arg_floors_;
 
     TokenKind default_net_type_ = TokenKind::WireKeyword;
     TokenKind unconnected_drive_ = TokenKind::Unknown;

@@ -1965,6 +1965,12 @@ public sealed class UhdmElaborator
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             switch (expr)
             {
+                case SystemNameSyntax rootSn when rootSn.SystemIdentifier.ValueText == "$root":
+                    parts.Add("$root");
+                    return true;
+                case KeywordNameSyntax { Kind: SyntaxKind.RootScope }:
+                    parts.Add("$root");
+                    return true;
                 case IdentifierNameSyntax id:
                     parts.Add(id.Identifier.ValueText);
                     return true;
@@ -2012,6 +2018,12 @@ public sealed class UhdmElaborator
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             switch (expr)
             {
+                case SystemNameSyntax rootSn when rootSn.SystemIdentifier.ValueText == "$root":
+                    parts.Add("$root");
+                    return true;
+                case KeywordNameSyntax { Kind: SyntaxKind.RootScope }:
+                    parts.Add("$root");
+                    return true;
                 case IdentifierNameSyntax id:
                     parts.Add(id.Identifier.ValueText);
                     return true;
@@ -2605,6 +2617,19 @@ public sealed class UhdmElaborator
         private void RestoreLetArgFrames(List<Dictionary<string, SyntaxNode>> tail)
         {
             letArgFrames.AddRange(tail);
+        }
+
+        private void LookupModulePropSeq(string modName, string name,
+            out PropertyDeclarationSyntax? prop, out SequenceDeclarationSyntax? seq)
+        {
+            prop = null;
+            seq = null;
+            if (!modules.TryGetValue(modName, out var mdef)) return;
+            foreach (var m in mdef.Syntax.Members.Items)
+            {
+                if (m is PropertyDeclarationSyntax pdx && pdx.Name.ValueText == name) { prop = pdx; return; }
+                if (m is SequenceDeclarationSyntax sdx && sdx.Name.ValueText == name) { seq = sdx; return; }
+            }
         }
 
         private PropertyDeclarationSyntax? LookupPropDecl(string? pkgName, string name, ScopeContext scope)
@@ -4317,6 +4342,17 @@ public sealed class UhdmElaborator
                     info.Typespec = ts;
                     return info;
                 }
+                case VirtualInterfaceTypeSyntax vit:
+                {
+                    var ts = db.Create(UhdmObjectType.InterfaceTypespec);
+                    ts.Parent = owner;
+                    SetLoc(ts, dt, sm);
+                    ts.SetString("VpiName", vit.Name.ValueText);
+                    info.Typespec = ts;
+                    info.Width = 1;
+                    info.VarKind = UhdmObjectType.VirtualInterfaceVar;
+                    return info;
+                }
                 default:
                 {
                     var ts = db.Create(UhdmObjectType.LogicTypespec);
@@ -5575,6 +5611,20 @@ public sealed class UhdmElaborator
                         if (!string.IsNullOrEmpty(chkDecl.Name.ValueText))
                             scope.Checkers.Add(chkDecl.Name.ValueText);
                         break;
+                    case SpecifyBlockSyntax sb:
+                        foreach (var sbItem in sb.Items.Items)
+                        {
+                            if (sbItem is not SystemTimingCheckSyntax stc) continue;
+                            string tcName = stc.Name.ValueText;
+                            if (tcName is not ("$setuphold" or "$recrem")) continue;
+                            var tcArgs = stc.Args.Nodes.ToList();
+                            for (int ai = 7; ai <= 8 && ai < tcArgs.Count; ai++)
+                            {
+                                if (tcArgs[ai] is ExpressionTimingCheckArgSyntax { Expr: IdentifierNameSyntax dnm } dArg)
+                                    EnsureImplicitNetExpr(dnm, scope, scopeNode, sm);
+                            }
+                        }
+                        break;
                     case ContinuousAssignSyntax caSyn:
                         foreach (var expr in caSyn.Assignments.Nodes)
                         {
@@ -6521,6 +6571,8 @@ public sealed class UhdmElaborator
         {
             var v = db.Create(ti.VarKind);
             v.Parent = owner;
+            // virtual_interface_var carries no schema fields (matches Rust, whose setters ignore unknown fields).
+            if (ti.VarKind == UhdmObjectType.VirtualInterfaceVar) return v;
             v.SetString("VpiName", name);
             v.SetInt("VpiSize", ti.Width);
             v.SetBool("VpiSigned", ti.IsSigned);
@@ -7404,10 +7456,39 @@ public sealed class UhdmElaborator
                     string callee = string.Empty;
                     if (inv.Left is IdentifierNameSyntax cid)
                         callee = cid.Identifier.ValueText;
-                    else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax p, Right: IdentifierNameSyntax s })
+                    else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax p, Right: IdentifierNameSyntax s } scn && scn.Separator.Kind != TokenKind.Dot)
                     {
                         pkgOpt = p.Identifier.ValueText;
                         callee = s.Identifier.ValueText;
+                    }
+                    PropertyDeclarationSyntax? xmodProp = null;
+                    SequenceDeclarationSyntax? xmodSeq = null;
+                    if (callee.Length == 0 && letDepth < 16)
+                    {
+                        var xparts = new List<string>();
+                        if (CollectDottedParts(inv.Left, xparts) && xparts.Count >= 2)
+                        {
+                            callee = xparts[^1];
+                            LookupModulePropSeq(xparts[^2], callee, out xmodProp, out xmodSeq);
+                        }
+                    }
+                    if (xmodProp is not null)
+                    {
+                        PushAssertionArgs(xmodProp.PortList, inv.Arguments);
+                        letDepth++;
+                        var outN = LowerPropertySpec(xmodProp.PropertySpec, scope, parent, sm);
+                        letDepth--;
+                        PopAssertionArgs();
+                        return outN;
+                    }
+                    if (xmodSeq is not null)
+                    {
+                        PushAssertionArgs(xmodSeq.PortList, inv.Arguments);
+                        letDepth++;
+                        var outN = LowerPropertyExpr(xmodSeq.SeqExpr, scope, parent, sm);
+                        letDepth--;
+                        PopAssertionArgs();
+                        return outN;
                     }
                     if (callee.Length > 0 && letDepth < 16)
                     {
@@ -7501,6 +7582,33 @@ public sealed class UhdmElaborator
                         return outN;
                     }
                     return LowerExpr(scProp, scope, parent, sm);
+                }
+                case MemberAccessExpressionSyntax xmae when letDepth < 16:
+                {
+                    var mparts = new List<string>();
+                    if (CollectDottedParts(xmae, mparts) && mparts.Count >= 2)
+                    {
+                        LookupModulePropSeq(mparts[^2], mparts[^1], out var mp, out var ms);
+                        if (mp is not null)
+                        {
+                            PushAssertionArgs(mp.PortList, null);
+                            letDepth++;
+                            var outN = LowerPropertySpec(mp.PropertySpec, scope, parent, sm);
+                            letDepth--;
+                            PopAssertionArgs();
+                            return outN;
+                        }
+                        if (ms is not null)
+                        {
+                            PushAssertionArgs(ms.PortList, null);
+                            letDepth++;
+                            var outN = LowerPropertyExpr(ms.SeqExpr, scope, parent, sm);
+                            letDepth--;
+                            PopAssertionArgs();
+                            return outN;
+                        }
+                    }
+                    return LowerExpr(xmae, scope, parent, sm);
                 }
                 case ExpressionSyntax e:
                     return LowerExpr(e, scope, parent, sm);

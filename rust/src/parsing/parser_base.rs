@@ -16,6 +16,7 @@ pub struct ParserBase<'a> {
     preprocessor: Preprocessor<'a>,
     buffer: VecDeque<Token>,
     last_consumed_loc: SourceLocation,
+    consumed_count: u64,
     skipped_trivia: Vec<Token>,
     depth: usize,
     max_depth: usize,
@@ -27,10 +28,16 @@ impl<'a> ParserBase<'a> {
             preprocessor,
             buffer: VecDeque::with_capacity(32),
             last_consumed_loc: SourceLocation::NO_LOCATION,
+            consumed_count: 0,
             skipped_trivia: Vec::new(),
             depth: 0,
             max_depth,
         }
+    }
+
+    #[inline]
+    pub const fn consumed_count(&self) -> u64 {
+        self.consumed_count
     }
 
     pub fn preprocessor(&self) -> &Preprocessor<'a> {
@@ -130,6 +137,7 @@ impl<'a> ParserBase<'a> {
             self.attach_skipped_trivia(&mut tok);
         }
         self.last_consumed_loc = tok.location;
+        self.consumed_count += 1;
         tok
     }
 
@@ -189,6 +197,7 @@ impl<'a> ParserBase<'a> {
         self.ensure_buffered(0);
         let tok = self.buffer.pop_front().unwrap();
         self.skipped_trivia.push(tok);
+        self.consumed_count += 1;
     }
 
     /// Pushes a token back to the front of the lookahead buffer.

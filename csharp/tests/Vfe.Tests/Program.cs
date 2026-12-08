@@ -723,6 +723,14 @@ RunTest("parser_error_recovery_and_roundtrip", () =>
     AssertTrue(json.Contains("\"kind\": \"ModuleDeclaration\""));
 });
 
+RunTest("malformed_function_macro_inside_actual_arg_lossless", () =>
+{
+    const string src = "`define FZ_BIAS(( 16'd12\n`define FZ_XOR(a, b) ((a) ^ (b))\nmodule m(input logic [15:0] x, output logic [15:0] y);\n  always_comb y = `FZ_XOR(x, `FZ_BIAS);\nendmodule\n";
+    AssertEq(SyntaxTree.FromText(src).ToSourceString(), src);
+    const string ok = "`define M2(z) ((z)+1)\n`define M1(a) (a)\nmodule m2; wire w = `M1(`M2(x)); endmodule\n";
+    AssertEq(SyntaxTree.FromText(ok).ToSourceString(), ok);
+});
+
 // ============================================================================
 // 4. .NET 11 / C# 15 Feature Showcase & Verification Tests
 // ============================================================================

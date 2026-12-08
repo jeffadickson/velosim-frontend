@@ -3635,6 +3635,15 @@ private:
 
     bool collect_dotted_parts_eval(const ExpressionSyntax* expr, const ScopeContext& scope, std::vector<std::string>& out) {
         if (!expr) return false;
+        if (expr->kind == SyntaxKind::RootScope) {
+            out.emplace_back("$root");
+            return true;
+        }
+        if (expr->kind == SyntaxKind::SystemName &&
+            static_cast<const SystemNameSyntax*>(expr)->systemIdentifier.value_text() == "$root") {
+            out.emplace_back("$root");
+            return true;
+        }
         if (expr->kind == SyntaxKind::IdentifierName) {
             out.emplace_back(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
             return true;
@@ -3684,6 +3693,15 @@ private:
 
     static bool collect_dotted_parts(const ExpressionSyntax* expr, std::vector<std::string>& out) {
         if (!expr) return false;
+        if (expr->kind == SyntaxKind::RootScope) {
+            out.emplace_back("$root");
+            return true;
+        }
+        if (expr->kind == SyntaxKind::SystemName &&
+            static_cast<const SystemNameSyntax*>(expr)->systemIdentifier.value_text() == "$root") {
+            out.emplace_back("$root");
+            return true;
+        }
         if (expr->kind == SyntaxKind::IdentifierName) {
             out.emplace_back(static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text());
             return true;
@@ -4333,6 +4351,23 @@ private:
         }
         if (auto it = top_let_decls_.find(name); it != top_let_decls_.end()) return it->second;
         return nullptr;
+    }
+
+    std::pair<const PropertyDeclarationSyntax*, const SequenceDeclarationSyntax*>
+    lookup_module_prop_seq(const std::string& mod_name, const std::string& name) {
+        auto it = modules_.find(mod_name);
+        if (it == modules_.end() || !it->second.syntax) return {nullptr, nullptr};
+        for (const auto* m : it->second.syntax->members) {
+            if (!m) continue;
+            if (m->kind == SyntaxKind::PropertyDeclaration) {
+                const auto* pd = static_cast<const PropertyDeclarationSyntax*>(m);
+                if (pd->name.value_text() == name) return {pd, nullptr};
+            } else if (m->kind == SyntaxKind::SequenceDeclaration) {
+                const auto* sd = static_cast<const SequenceDeclarationSyntax*>(m);
+                if (sd->name.value_text() == name) return {nullptr, sd};
+            }
+        }
+        return {nullptr, nullptr};
     }
 
     const PropertyDeclarationSyntax* lookup_prop_decl(const std::optional<std::string>& pkg_name, const std::string& name) {
@@ -5028,6 +5063,17 @@ private:
                 ts->parent = owner;
                 ts->set_string("VpiName", tname);
                 info.typespec = ts;
+                return info;
+            }
+            case SyntaxKind::VirtualInterfaceType: {
+                const auto* vit = static_cast<const VirtualInterfaceTypeSyntax*>(dt);
+                UhdmNode* ts = db_.create(UhdmObjectType::InterfaceTypespec);
+                ts->parent = owner;
+                set_loc(ts, dt, sm);
+                ts->set_string("VpiName", std::string(vit->name.value_text()));
+                info.typespec = ts;
+                info.width = 1;
+                info.var_kind = UhdmObjectType::VirtualInterfaceVar;
                 return info;
             }
             default: {
@@ -6101,6 +6147,25 @@ private:
                     if (!cname.empty()) scope.checkers.insert(std::move(cname));
                     break;
                 }
+                case SyntaxKind::SpecifyBlock: {
+                    const auto* sb = static_cast<const SpecifyBlockSyntax*>(m);
+                    for (const auto* item : sb->items) {
+                        if (!item || item->kind != SyntaxKind::SystemTimingCheck) continue;
+                        const auto* stc = static_cast<const SystemTimingCheckSyntax*>(item);
+                        std::string_view tc_name = stc->name.value_text();
+                        if (tc_name != "$setuphold" && tc_name != "$recrem") continue;
+                        size_t ai = 0;
+                        for (const auto* arg : stc->args) {
+                            if (ai >= 7 && ai <= 8 && arg && arg->kind == SyntaxKind::ExpressionTimingCheckArg) {
+                                const auto* ea = static_cast<const ExpressionTimingCheckArgSyntax*>(arg);
+                                if (ea->expr && ea->expr->kind == SyntaxKind::IdentifierName)
+                                    ensure_implicit_net_expr(ea->expr, scope, scope_node, sm);
+                            }
+                            ++ai;
+                        }
+                    }
+                    break;
+                }
                 case SyntaxKind::ContinuousAssign: {
                     const auto* ca_syn = static_cast<const ContinuousAssignSyntax*>(m);
                     for (const auto* expr : ca_syn->assignments) {
@@ -7122,6 +7187,8 @@ private:
         (void)sm;
         UhdmNode* v = db_.create(ti.var_kind);
         v->parent = owner;
+        // virtual_interface_var carries no schema fields (matches Rust, whose setters ignore unknown fields).
+        if (ti.var_kind == UhdmObjectType::VirtualInterfaceVar) return v;
         v->set_string("VpiName", name);
         v->set_int("VpiSize", ti.width);
         v->set_bool("VpiSigned", ti.is_signed);
@@ -8021,12 +8088,37 @@ private:
                 std::string callee;
                 if (inv->left && inv->left->kind == SyntaxKind::IdentifierName) {
                     callee = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
-                } else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
+                } else if (inv->left && inv->left->kind == SyntaxKind::ScopedName &&
+                           static_cast<const ScopedNameSyntax*>(inv->left)->separator.kind != TokenKind::Dot) {
                     const auto* sn = static_cast<const ScopedNameSyntax*>(inv->left);
                     if (sn->left && sn->left->kind == SyntaxKind::IdentifierName &&
                         sn->right && sn->right->kind == SyntaxKind::IdentifierName) {
                         pkg_opt = std::string(static_cast<const IdentifierNameSyntax*>(sn->left)->identifier.value_text());
                         callee = std::string(static_cast<const IdentifierNameSyntax*>(sn->right)->identifier.value_text());
+                    }
+                }
+                if (callee.empty() && let_depth_ < 16) {
+                    std::vector<std::string> xparts;
+                    if (collect_dotted_parts(inv->left, xparts) && xparts.size() >= 2) {
+                        auto [xp, xs] = lookup_module_prop_seq(xparts[xparts.size() - 2], xparts.back());
+                        if (xp) {
+                            push_assertion_args(xp->portList, inv->arguments);
+                            ++let_depth_;
+                            UhdmNode* out = xp->propertySpec
+                                ? lower_property_spec(xp->propertySpec, scope, parent, sm)
+                                : make_sva_int_const(1, 1, parent);
+                            --let_depth_;
+                            pop_assertion_args();
+                            return out;
+                        }
+                        if (xs) {
+                            push_assertion_args(xs->portList, inv->arguments);
+                            ++let_depth_;
+                            UhdmNode* out = lower_property_expr(xs->seqExpr, scope, parent, sm);
+                            --let_depth_;
+                            pop_assertion_args();
+                            return out;
+                        }
                     }
                 }
                 if (!callee.empty() && let_depth_ < 16) {
@@ -8093,6 +8185,33 @@ private:
                         UhdmNode* out = lower_property_expr(sd->seqExpr, scope, parent, sm);
                         --let_depth_;
                         return out;
+                    }
+                }
+                return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);
+            }
+            case SyntaxKind::MemberAccessExpression: {
+                if (let_depth_ < 16) {
+                    std::vector<std::string> mparts;
+                    if (collect_dotted_parts(static_cast<const ExpressionSyntax*>(expr), mparts) && mparts.size() >= 2) {
+                        auto [xp, xs] = lookup_module_prop_seq(mparts[mparts.size() - 2], mparts.back());
+                        if (xp) {
+                            push_assertion_args(xp->portList, nullptr);
+                            ++let_depth_;
+                            UhdmNode* out = xp->propertySpec
+                                ? lower_property_spec(xp->propertySpec, scope, parent, sm)
+                                : make_sva_int_const(1, 1, parent);
+                            --let_depth_;
+                            pop_assertion_args();
+                            return out;
+                        }
+                        if (xs) {
+                            push_assertion_args(xs->portList, nullptr);
+                            ++let_depth_;
+                            UhdmNode* out = lower_property_expr(xs->seqExpr, scope, parent, sm);
+                            --let_depth_;
+                            pop_assertion_args();
+                            return out;
+                        }
                     }
                 }
                 return lower_expr(static_cast<const ExpressionSyntax*>(expr), scope, parent, sm);

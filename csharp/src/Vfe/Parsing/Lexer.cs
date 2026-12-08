@@ -908,7 +908,7 @@ public sealed class Lexer
         {
             var span = src.AsSpan(numStart, pos - numStart);
             var intVal = IntTokenValue.FromDecimalSpan(span);
-            string raw = span.Length <= 3 && intVal.Value.AsUInt64() is ulong sm && sm < (ulong)s_smallDigits.Length && span[0] != '0'
+            string raw = span.Length <= 3 && !span.Contains('_') && intVal.Value.AsUInt64() is ulong sm && sm < (ulong)s_smallDigits.Length && span[0] != '0'
                 ? s_smallDigits[sm]
                 : (span.Length == 1 && span[0] == '0' ? "0" : InternSpan(span));
             return CreateWithRawAndValue(TokenKind.IntegerLiteral, raw, intVal);

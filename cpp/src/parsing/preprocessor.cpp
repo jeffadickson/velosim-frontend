@@ -227,15 +227,41 @@ Token Preprocessor::next_token_for_macro_call() {
         scratch_tokens_.pop_back();
         return t;
     }
+    if (!actual_arg_floors_.empty()) {
+        size_t floor = actual_arg_floors_.back();
+        while (expansion_stack_.size() >= floor + 1) {
+            auto& frame = expansion_stack_.back();
+            if (frame.index < frame.tokens.size())
+                return frame.tokens[frame.index++];
+            if (expansion_stack_.size() == floor + 1)
+                break;
+            if (!frame.macro_name.empty())
+                active_macros_.erase(frame.macro_name);
+            expansion_stack_.pop_back();
+        }
+        return Token(TokenKind::EndOfFile, {}, SourceLocation::no_location());
+    }
     if (auto t = next_from_expansion()) return *t;
     return next_raw_token();
 }
 
 std::pair<std::string_view, Token> Preprocessor::skip_disabled_branch() {
     int nesting = 0;
-    while (auto exp = next_from_expansion()) {
-        if (exp->kind == TokenKind::Directive) {
-            auto dk = exp->directive_kind();
+    std::string prefix;
+    while (true) {
+        std::optional<Token> next;
+        bool from_scratch = false;
+        if (!scratch_tokens_.empty()) {
+            next = scratch_tokens_.back();
+            scratch_tokens_.pop_back();
+            from_scratch = true;
+        } else {
+            next = next_from_expansion();
+        }
+        if (!next) break;
+        const Token& exp = *next;
+        if (exp.kind == TokenKind::Directive) {
+            auto dk = exp.directive_kind();
             if (dk == SyntaxKind::DefineDirective) {
                 while (const Token* next_et = peek_expansion_token()) {
                     if (!next_et->is_on_same_line()) break;
@@ -245,25 +271,41 @@ std::pair<std::string_view, Token> Preprocessor::skip_disabled_branch() {
             }
             if (dk == SyntaxKind::IfDefDirective || dk == SyntaxKind::IfNDefDirective) {
                 nesting++;
+                if (from_scratch && !sm_.is_macro_loc(exp.location))
+                    prefix += exp.to_full_string();
                 continue;
             }
             if (dk == SyntaxKind::EndIfDirective && nesting > 0) {
                 nesting--;
+                if (from_scratch && !sm_.is_macro_loc(exp.location))
+                    prefix += exp.to_full_string();
                 continue;
             }
             if (nesting == 0 && (dk == SyntaxKind::EndIfDirective || dk == SyntaxKind::ElseDirective ||
                                  dk == SyntaxKind::ElsIfDirective)) {
-                return {{}, *exp};
+                return {prefix.empty() ? std::string_view{} : arena().copy_string(prefix), exp};
             }
         }
+        if (from_scratch && !sm_.is_macro_loc(exp.location))
+            prefix += exp.to_full_string();
     }
-    if (!lexer_stack_.empty())
-        return lexer_stack_.back().lex_disabled_branch();
-    return {{}, Token::empty()};
+    if (!lexer_stack_.empty()) {
+        auto [disabled, next_dir] = lexer_stack_.back().lex_disabled_branch();
+        if (prefix.empty())
+            return {disabled, next_dir};
+        prefix += disabled;
+        return {arena().copy_string(prefix), next_dir};
+    }
+    return {prefix.empty() ? std::string_view{} : arena().copy_string(prefix), Token::empty()};
 }
 
 void Preprocessor::push_directive_trivia(const SyntaxNode* node) {
     if (expansion_stack_.empty())
+        pending_trivia_.push_back(Trivia::from_directive(node));
+}
+
+void Preprocessor::push_directive_trivia(const SyntaxNode* node, const Token& directive) {
+    if (expansion_stack_.empty() || !sm_.is_macro_loc(directive.location))
         pending_trivia_.push_back(Trivia::from_directive(node));
 }
 
@@ -563,19 +605,24 @@ void Preprocessor::handle_ifdef(const Token& directive, SyntaxKind kind) {
 
     if (!take) {
         auto [disabled, next_dir] = skip_disabled_branch();
+        bool from_macro = !expansion_stack_.empty() && sm_.is_macro_loc(directive.location);
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
-            auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
-            disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, directive.location, tr);
+            if (from_macro) {
+                pending_trivia_.push_back(dt);
+            } else {
+                auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
+                disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, text::SourceLocation::no_location(), tr);
+            }
         }
         push_directive_trivia(arena_.emplace<ConditionalBranchDirectiveSyntax>(
-            kind, directive, expr, TokenList(arena_.copy_vec(disabled_toks))));
+            kind, directive, expr, TokenList(arena_.copy_vec(disabled_toks))), directive);
         if (next_dir.kind == TokenKind::Directive) handle_directive(next_dir);
         else if (!next_dir.is_empty()) scratch_tokens_.push_back(next_dir);
     } else {
         push_directive_trivia(arena_.emplace<ConditionalBranchDirectiveSyntax>(
-            kind, directive, expr, TokenList::empty_list()));
+            kind, directive, expr, TokenList::empty_list()), directive);
     }
 }
 
@@ -601,19 +648,24 @@ void Preprocessor::handle_elsif(const Token& directive) {
 
     if (!take) {
         auto [disabled, next_dir] = skip_disabled_branch();
+        bool from_macro = !expansion_stack_.empty() && sm_.is_macro_loc(directive.location);
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
-            auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
-            disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, directive.location, tr);
+            if (from_macro) {
+                pending_trivia_.push_back(dt);
+            } else {
+                auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
+                disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, text::SourceLocation::no_location(), tr);
+            }
         }
         push_directive_trivia(arena_.emplace<ConditionalBranchDirectiveSyntax>(
-            SyntaxKind::ElsIfDirective, directive, expr, TokenList(arena_.copy_vec(disabled_toks))));
+            SyntaxKind::ElsIfDirective, directive, expr, TokenList(arena_.copy_vec(disabled_toks))), directive);
         if (next_dir.kind == TokenKind::Directive) handle_directive(next_dir);
         else if (!next_dir.is_empty()) scratch_tokens_.push_back(next_dir);
     } else {
         push_directive_trivia(arena_.emplace<ConditionalBranchDirectiveSyntax>(
-            SyntaxKind::ElsIfDirective, directive, expr, TokenList::empty_list()));
+            SyntaxKind::ElsIfDirective, directive, expr, TokenList::empty_list()), directive);
     }
 }
 
@@ -635,19 +687,24 @@ void Preprocessor::handle_else(const Token& directive) {
 
     if (!take) {
         auto [disabled, next_dir] = skip_disabled_branch();
+        bool from_macro = !expansion_stack_.empty() && sm_.is_macro_loc(directive.location);
         std::vector<Token> disabled_toks;
         if (!disabled.empty()) {
             Trivia dt = Trivia::from_text(TriviaKind::DisabledText, disabled);
-            auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
-            disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, directive.location, tr);
+            if (from_macro) {
+                pending_trivia_.push_back(dt);
+            } else {
+                auto tr = arena_.copy_span(std::span<const Trivia>(&dt, 1));
+                disabled_toks.emplace_back(TokenKind::Unknown, std::string_view{}, text::SourceLocation::no_location(), tr);
+            }
         }
         push_directive_trivia(arena_.emplace<UnconditionalBranchDirectiveSyntax>(
-            SyntaxKind::ElseDirective, directive, TokenList(arena_.copy_vec(disabled_toks))));
+            SyntaxKind::ElseDirective, directive, TokenList(arena_.copy_vec(disabled_toks))), directive);
         if (next_dir.kind == TokenKind::Directive) handle_directive(next_dir);
         else if (!next_dir.is_empty()) scratch_tokens_.push_back(next_dir);
     } else {
         push_directive_trivia(arena_.emplace<UnconditionalBranchDirectiveSyntax>(
-            SyntaxKind::ElseDirective, directive, TokenList::empty_list()));
+            SyntaxKind::ElseDirective, directive, TokenList::empty_list()), directive);
     }
 }
 
@@ -906,7 +963,8 @@ void Preprocessor::handle_macro_usage(const Token& directive) {
         Token first_tok = next_token_for_macro_call();
         if (first_tok.kind != TokenKind::OpenParenthesis) {
             diagnostics_.add(DiagCode::ExpectedMacroArgs, first_tok.location);
-            scratch_tokens_.push_back(first_tok);
+            if (actual_arg_floors_.empty() || first_tok.kind != TokenKind::EndOfFile)
+                scratch_tokens_.push_back(first_tok);
             push_directive_trivia(arena_.emplace<MacroUsageSyntax>(directive, nullptr));
             return;
         }
@@ -921,7 +979,8 @@ void Preprocessor::handle_macro_usage(const Token& directive) {
             if (tok.kind == TokenKind::EndOfFile) {
                 diagnostics_.add(DiagCode::UnbalancedMacroArgDims, tok.location) << ")";
                 close_paren = Token::create_missing(TokenKind::CloseParenthesis, tok.location);
-                scratch_tokens_.push_back(tok);
+                if (actual_arg_floors_.empty())
+                    scratch_tokens_.push_back(tok);
                 break;
             }
             if (pd == 0 && bd == 0 && kd == 0) {
@@ -1001,6 +1060,7 @@ void Preprocessor::handle_macro_usage(const Token& directive) {
 
 std::vector<Token> Preprocessor::expand_actual_arg(std::vector<Token> arg_toks) {
     size_t saved_depth = expansion_stack_.size();
+    actual_arg_floors_.push_back(saved_depth);
     expansion_stack_.push_back(ExpansionFrame{{}, std::move(arg_toks), 0});
     std::vector<Token> result;
     while (expansion_stack_.size() > saved_depth) {
@@ -1023,6 +1083,7 @@ std::vector<Token> Preprocessor::expand_actual_arg(std::vector<Token> arg_toks) 
         }
         result.push_back(tok);
     }
+    actual_arg_floors_.pop_back();
     return result;
 }
 

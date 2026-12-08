@@ -14,6 +14,11 @@ MemberSyntax* Parser::parse_member() {
     if (!base_.enter_recursion()) return nullptr;
     auto attributes = parse_attributes();
     auto* result = parse_member_inner(attributes);
+    if (!result && !attributes.empty()) {
+        auto loc = base_.peek().location;
+        base_.add_diag(DiagCode::ExpectedMember, loc);
+        result = make<EmptyMemberSyntax>(attributes, make_token_list({}), Token::create_missing(TokenKind::Semicolon, loc));
+    }
     base_.leave_recursion();
     return result;
 }
@@ -158,7 +163,13 @@ MemberSyntax* Parser::parse_member_inner(SyntaxList<AttributeInstanceSyntax> att
         case TokenKind::SystemIdentifier:
             return parse_elab_system_task(attributes);
         case TokenKind::Identifier:
-            if (base_.peek_kind_at(1) == TokenKind::Colon) {
+            if (base_.peek_kind_at(1) == TokenKind::Colon &&
+                (base_.peek_kind_at(2) == TokenKind::BeginKeyword ||
+                 base_.peek_kind_at(2) == TokenKind::AssertKeyword ||
+                 base_.peek_kind_at(2) == TokenKind::AssumeKeyword ||
+                 base_.peek_kind_at(2) == TokenKind::CoverKeyword ||
+                 base_.peek_kind_at(2) == TokenKind::RestrictKeyword ||
+                 base_.peek_kind_at(2) == TokenKind::ExpectKeyword)) {
                 auto* label = parse_named_label();
                 switch (base_.peek_kind()) {
                     case TokenKind::BeginKeyword:
@@ -804,6 +815,7 @@ CaseGenerateSyntax* Parser::parse_case_generate(SyntaxList<AttributeInstanceSynt
     auto cp = base_.expect(TokenKind::CloseParenthesis);
     std::vector<CaseItemSyntax*> items;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::EndCaseKeyword) {
+        uint64_t before = base_.consumed_count();
         if (base_.peek_kind() == TokenKind::DefaultKeyword) {
             auto def_kw = base_.consume();
             auto colon = base_.consume_if_or_empty(TokenKind::Colon);
@@ -815,6 +827,7 @@ CaseGenerateSyntax* Parser::parse_case_generate(SyntaxList<AttributeInstanceSynt
             auto* clause = parse_generate_item();
             items.push_back(make<StandardCaseItemSyntax>(exprs, colon, clause));
         }
+        if (base_.consumed_count() == before) base_.skip_token();
     }
     auto endcase = base_.expect(TokenKind::EndCaseKeyword);
     return make<CaseGenerateSyntax>(attributes, kw, op, cond, cp, make_list(items), endcase);

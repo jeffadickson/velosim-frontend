@@ -115,7 +115,15 @@ impl<'a> SyntaxPrinter<'a> {
             for t in token.trivia() {
                 // Always print directives attached to expanded tokens (e.g., `MacroUsage`, `IncludeDirective`),
                 // while skipping macro-internal whitespace/comments when `expand_macros` is false.
-                if print_tok || t.kind == TriviaKind::Directive {
+                if print_tok
+                    || matches!(
+                        t.kind,
+                        TriviaKind::Directive
+                            | TriviaKind::SkippedTokens
+                            | TriviaKind::SkippedSyntax
+                            | TriviaKind::DisabledText
+                    )
+                {
                     self.print_trivia(t);
                 }
             }

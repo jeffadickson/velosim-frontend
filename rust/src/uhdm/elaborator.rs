@@ -5392,6 +5392,13 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 ts
             }
+            SyntaxNode::VirtualInterfaceType(vit) => {
+                let ts = self.db.create(UhdmObjectType::InterfaceTypespec);
+                self.set_loc(ts, dt, sm);
+                self.db.node_mut(ts).parent = parent;
+                self.db.node_mut(ts).set_string("VpiName", vit.name.value_text());
+                ts
+            }
             SyntaxNode::KeywordType(kt) => {
                 let obj = match kt.kind {
                     SyntaxKind::VoidType => UhdmObjectType::VoidTypespec,
@@ -5430,6 +5437,7 @@ impl<'a> ElaboratorImpl<'a> {
             UhdmObjectType::StringTypespec => UhdmObjectType::StringVar,
             UhdmObjectType::BitTypespec => UhdmObjectType::BitVar,
             UhdmObjectType::ArrayTypespec => UhdmObjectType::ArrayVar,
+            UhdmObjectType::InterfaceTypespec => UhdmObjectType::VirtualInterfaceVar,
             _ => UhdmObjectType::LogicVar,
         }
     }
@@ -6408,6 +6416,32 @@ impl<'a> ElaboratorImpl<'a> {
             }
         }
         self.top_let_decls.get(name).map(std::rc::Rc::clone)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn lookup_module_prop_seq(
+        &self,
+        mod_name: &str,
+        name: &str,
+    ) -> (
+        Option<std::rc::Rc<PropertyDeclarationSyntax>>,
+        Option<std::rc::Rc<SequenceDeclarationSyntax>>,
+    ) {
+        let Some(&mdef) = self.modules.get(mod_name) else {
+            return (None, None);
+        };
+        for mem in mdef.decl.members.iter() {
+            match mem {
+                SyntaxNode::PropertyDeclaration(pd) if pd.name.value_text() == name => {
+                    return (Some(std::rc::Rc::new(pd.as_ref().clone())), None);
+                }
+                SyntaxNode::SequenceDeclaration(sd) if sd.name.value_text() == name => {
+                    return (None, Some(std::rc::Rc::new(sd.as_ref().clone())));
+                }
+                _ => {}
+            }
+        }
+        (None, None)
     }
 
     fn lookup_prop_decl(
@@ -8193,6 +8227,27 @@ impl<'a> ElaboratorImpl<'a> {
                 let cname = chk.name.value_text().to_string();
                 if !cname.is_empty() {
                     scope.checkers.insert(cname);
+                }
+            }
+            SyntaxNode::SpecifyBlock(sb) => {
+                for item in sb.items.iter() {
+                    let SyntaxNode::SystemTimingCheck(stc) = item else {
+                        continue;
+                    };
+                    let tc_name = stc.name.value_text();
+                    if tc_name != "$setuphold" && tc_name != "$recrem" {
+                        continue;
+                    }
+                    for (ai, arg) in stc.args.nodes().enumerate() {
+                        if !(7..=8).contains(&ai) {
+                            continue;
+                        }
+                        if let SyntaxNode::ExpressionTimingCheckArg(ea) = arg {
+                            if let SyntaxNode::IdentifierName(_) = ea.expr.as_ref() {
+                                self.ensure_implicit_net_expr(&ea.expr, scope, parent, sm);
+                            }
+                        }
+                    }
                 }
             }
             SyntaxNode::ContinuousAssign(ca) => {
@@ -10277,7 +10332,7 @@ impl<'a> ElaboratorImpl<'a> {
                     SyntaxNode::IdentifierName(id) => {
                         (None, id.identifier.value_text().to_string())
                     }
-                    SyntaxNode::ScopedName(sn) => {
+                    SyntaxNode::ScopedName(sn) if sn.separator.kind != TokenKind::Dot => {
                         if let (SyntaxNode::IdentifierName(p), SyntaxNode::IdentifierName(s)) =
                             (sn.left.as_ref(), sn.right.as_ref())
                         {
@@ -10291,6 +10346,36 @@ impl<'a> ElaboratorImpl<'a> {
                     }
                     _ => (None, String::new()),
                 };
+                if callee.is_empty() && self.let_depth < 16 {
+                    let mut xparts = Vec::new();
+                    if Self::collect_dotted_parts(&inv.left, &mut xparts) && xparts.len() >= 2 {
+                        let xcallee = xparts[xparts.len() - 1].clone();
+                        let xmod = xparts[xparts.len() - 2].clone();
+                        let (xp, xs) = self.lookup_module_prop_seq(&xmod, &xcallee);
+                        if let Some(pd) = xp {
+                            self.push_assertion_args(
+                                pd.port_list.as_deref(),
+                                inv.arguments.as_deref(),
+                            );
+                            self.let_depth += 1;
+                            let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                            self.let_depth -= 1;
+                            self.pop_assertion_args();
+                            return out;
+                        }
+                        if let Some(sd) = xs {
+                            self.push_assertion_args(
+                                sd.port_list.as_deref(),
+                                inv.arguments.as_deref(),
+                            );
+                            self.let_depth += 1;
+                            let out = self.lower_property_expr(&sd.seq_expr, scope, parent, sm);
+                            self.let_depth -= 1;
+                            self.pop_assertion_args();
+                            return out;
+                        }
+                    }
+                }
                 if !callee.is_empty() && self.let_depth < 16 {
                     if let Some(pd) = self.lookup_prop_decl(pkg_opt.as_deref(), &callee) {
                         self.push_assertion_args(
@@ -10356,6 +10441,31 @@ impl<'a> ElaboratorImpl<'a> {
                         self.let_depth += 1;
                         let out = self.lower_property_expr(&sd.seq_expr, scope, parent, sm);
                         self.let_depth -= 1;
+                        return out;
+                    }
+                }
+                self.lower_expr(expr, scope, parent, sm)
+            }
+            SyntaxNode::MemberAccessExpression(_) if self.let_depth < 16 => {
+                let mut mparts = Vec::new();
+                if Self::collect_dotted_parts(expr, &mut mparts) && mparts.len() >= 2 {
+                    let mname = mparts[mparts.len() - 2].clone();
+                    let pname = mparts[mparts.len() - 1].clone();
+                    let (xp, xs) = self.lookup_module_prop_seq(&mname, &pname);
+                    if let Some(pd) = xp {
+                        self.push_assertion_args(pd.port_list.as_deref(), None);
+                        self.let_depth += 1;
+                        let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                        self.let_depth -= 1;
+                        self.pop_assertion_args();
+                        return out;
+                    }
+                    if let Some(sd) = xs {
+                        self.push_assertion_args(sd.port_list.as_deref(), None);
+                        self.let_depth += 1;
+                        let out = self.lower_property_expr(&sd.seq_expr, scope, parent, sm);
+                        self.let_depth -= 1;
+                        self.pop_assertion_args();
                         return out;
                     }
                 }
@@ -11677,6 +11787,14 @@ impl<'a> ElaboratorImpl<'a> {
         out: &mut Vec<String>,
     ) -> bool {
         match expr {
+            SyntaxNode::SystemName(sn) if sn.system_identifier.value_text() == "$root" => {
+                out.push("$root".to_string());
+                true
+            }
+            SyntaxNode::KeywordName(kn) if kn.kind == SyntaxKind::RootScope => {
+                out.push("$root".to_string());
+                true
+            }
             SyntaxNode::IdentifierName(id) => {
                 out.push(id.identifier.value_text().to_string());
                 true
@@ -11736,6 +11854,14 @@ impl<'a> ElaboratorImpl<'a> {
 
     fn collect_dotted_parts(expr: &SyntaxNode, out: &mut Vec<String>) -> bool {
         match expr {
+            SyntaxNode::SystemName(sn) if sn.system_identifier.value_text() == "$root" => {
+                out.push("$root".to_string());
+                true
+            }
+            SyntaxNode::KeywordName(kn) if kn.kind == SyntaxKind::RootScope => {
+                out.push("$root".to_string());
+                true
+            }
             SyntaxNode::IdentifierName(id) => {
                 out.push(id.identifier.value_text().to_string());
                 true

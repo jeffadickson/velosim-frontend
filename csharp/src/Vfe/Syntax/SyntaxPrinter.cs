@@ -59,7 +59,7 @@ public sealed class SyntaxPrinter
             for (int i = 0; i < tr.Length; i++)
             {
                 var t = tr[i];
-                if (printTok || t.Kind == TriviaKind.Directive)
+                if (printTok || t.Kind is TriviaKind.Directive or TriviaKind.SkippedTokens or TriviaKind.SkippedSyntax or TriviaKind.DisabledText)
                     PrintTrivia(t);
             }
         }

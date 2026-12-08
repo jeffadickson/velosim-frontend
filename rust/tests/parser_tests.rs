@@ -244,6 +244,15 @@ fn test_error_recovery_and_lossless_roundtrip() {
 }
 
 #[test]
+fn test_malformed_function_macro_inside_actual_arg_lossless() {
+    let src = "`define FZ_BIAS(( 16'd12\n`define FZ_XOR(a, b) ((a) ^ (b))\nmodule m(input logic [15:0] x, output logic [15:0] y);\n  always_comb y = `FZ_XOR(x, `FZ_BIAS);\nendmodule\n";
+    let tree = SyntaxTree::from_text(src);
+    assert_eq!(tree.to_source_string(), src);
+    let ok = "`define M2(z) ((z)+1)\n`define M1(a) (a)\nmodule m2; wire w = `M1(`M2(x)); endmodule\n";
+    assert_eq!(SyntaxTree::from_text(ok).to_source_string(), ok);
+}
+
+#[test]
 fn test_ieee1800_randsequence_and_classes() {
     let src = r#"
 interface class base_ic1;

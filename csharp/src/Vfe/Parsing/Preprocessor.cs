@@ -52,6 +52,9 @@ public sealed class Preprocessor
     private readonly Stack<KeywordVersion> _keywordVersionStack = [];
     private readonly List<Trivia> _pendingTrivia = [];
     private readonly Stack<Token> _scratchTokens = [];
+    // Expansion-stack floors of active ExpandActualArg calls: macro-call argument collection inside an
+    // actual argument must never consume tokens beyond that argument's own token slice.
+    private readonly List<int> _actualArgFloors = [];
 
     public TokenKind DefaultNetType { get; private set; } = TokenKind.WireKeyword;
     public TokenKind UnconnectedDrive { get; private set; } = TokenKind.Unknown;
@@ -274,11 +277,13 @@ public sealed class Preprocessor
     private (string DisabledText, Token NextDirective) SkipDisabledBranch()
     {
         int nesting = 0;
-        while (NextFromExpansion() is Token exp)
+        System.Text.StringBuilder? prefix = null;
+
+        bool TryConsumeDisabledToken(Token tok, bool fromScratch, out Token matchedDirective)
         {
-            if (exp.Kind == TokenKind.Directive)
+            if (tok.Kind == TokenKind.Directive)
             {
-                var dk = exp.DirectiveKind;
+                var dk = tok.DirectiveKind;
                 if (dk == SyntaxKind.DefineDirective)
                 {
                     while (PeekExpansionToken() is Token nextEt)
@@ -286,27 +291,64 @@ public sealed class Preprocessor
                         if (!nextEt.IsOnSameLine) break;
                         _ = NextFromExpansion();
                     }
-                    continue;
+                    matchedDirective = default!;
+                    return false;
                 }
                 if (dk is SyntaxKind.IfDefDirective or SyntaxKind.IfNDefDirective)
                 {
                     nesting++;
-                    continue;
+                    if (fromScratch && !_sourceManager.IsMacroLoc(tok.Location))
+                        (prefix ??= new()).Append(tok.ToFullString());
+                    matchedDirective = default!;
+                    return false;
                 }
                 if (dk == SyntaxKind.EndIfDirective && nesting > 0)
                 {
                     nesting--;
-                    continue;
+                    if (fromScratch && !_sourceManager.IsMacroLoc(tok.Location))
+                        (prefix ??= new()).Append(tok.ToFullString());
+                    matchedDirective = default!;
+                    return false;
                 }
                 if (nesting == 0 && dk is SyntaxKind.EndIfDirective or SyntaxKind.ElseDirective or SyntaxKind.ElsIfDirective)
                 {
-                    return ("", exp);
+                    matchedDirective = tok;
+                    return true;
                 }
             }
+            if (fromScratch && !_sourceManager.IsMacroLoc(tok.Location))
+                (prefix ??= new()).Append(tok.ToFullString());
+            matchedDirective = default!;
+            return false;
+        }
+
+        while (_scratchTokens.Count > 0)
+        {
+            if (TryConsumeDisabledToken(_scratchTokens.Pop(), fromScratch: true, out var dir))
+                return (prefix?.ToString() ?? "", dir);
+        }
+        while (NextFromExpansion() is Token exp)
+        {
+            if (TryConsumeDisabledToken(exp, fromScratch: false, out var dir))
+                return (prefix?.ToString() ?? "", dir);
         }
         if (_lexerStack.Count > 0)
-            return _lexerStack.Peek().LexDisabledBranch();
-        return ("", Token.Empty);
+        {
+            var (disabled, nextDir) = _lexerStack.Peek().LexDisabledBranch();
+            if (prefix is { Length: > 0 })
+            {
+                prefix.Append(disabled);
+                return (prefix.ToString(), nextDir);
+            }
+            return (disabled, nextDir);
+        }
+        return (prefix?.ToString() ?? "", Token.Empty);
+    }
+
+    private void PushDirectiveTrivia(SyntaxNode node, Token directive)
+    {
+        if (_expansionStack.Count == 0 || !_sourceManager.IsMacroLoc(directive.Location))
+            _pendingTrivia.Add(Trivia.FromDirective(node));
     }
 
     private void PushDirectiveTrivia(SyntaxNode node)
@@ -623,15 +665,24 @@ public sealed class Preprocessor
         {
             var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
-                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                ? [new Token(TokenKind.Unknown, "", SourceLocation.NoLocation, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
-            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(kind, directive, expr, new TokenList(disabledToks)));
+            var dirNode = new ConditionalBranchDirectiveSyntax(kind, directive, expr, new TokenList(disabledToks));
+            if (_expansionStack.Count > 0 && _sourceManager.IsMacroLoc(directive.Location))
+            {
+                if (disabled.Length > 0)
+                    _pendingTrivia.Add(Trivia.FromText(TriviaKind.DisabledText, disabled));
+            }
+            else
+            {
+                PushDirectiveTrivia(dirNode, directive);
+            }
             if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
             else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
         }
         else
         {
-            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(kind, directive, expr, TokenList.Empty));
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(kind, directive, expr, TokenList.Empty), directive);
         }
     }
 
@@ -664,15 +715,24 @@ public sealed class Preprocessor
         {
             var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
-                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                ? [new Token(TokenKind.Unknown, "", SourceLocation.NoLocation, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
-            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, new TokenList(disabledToks)));
+            var dirNode = new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, new TokenList(disabledToks));
+            if (_expansionStack.Count > 0 && _sourceManager.IsMacroLoc(directive.Location))
+            {
+                if (disabled.Length > 0)
+                    _pendingTrivia.Add(Trivia.FromText(TriviaKind.DisabledText, disabled));
+            }
+            else
+            {
+                PushDirectiveTrivia(dirNode, directive);
+            }
             if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
             else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
         }
         else
         {
-            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, TokenList.Empty));
+            PushDirectiveTrivia(new ConditionalBranchDirectiveSyntax(SyntaxKind.ElsIfDirective, directive, expr, TokenList.Empty), directive);
         }
     }
 
@@ -701,15 +761,24 @@ public sealed class Preprocessor
         {
             var (disabled, nextDir) = SkipDisabledBranch();
             List<Token> disabledToks = disabled.Length > 0
-                ? [new Token(TokenKind.Unknown, "", directive.Location, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
+                ? [new Token(TokenKind.Unknown, "", SourceLocation.NoLocation, [Trivia.FromText(TriviaKind.DisabledText, disabled)])]
                 : [];
-            PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, new TokenList(disabledToks)));
+            var dirNode = new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, new TokenList(disabledToks));
+            if (_expansionStack.Count > 0 && _sourceManager.IsMacroLoc(directive.Location))
+            {
+                if (disabled.Length > 0)
+                    _pendingTrivia.Add(Trivia.FromText(TriviaKind.DisabledText, disabled));
+            }
+            else
+            {
+                PushDirectiveTrivia(dirNode, directive);
+            }
             if (nextDir.Kind == TokenKind.Directive) HandleDirective(nextDir);
             else if (!nextDir.IsEmpty) _scratchTokens.Push(nextDir);
         }
         else
         {
-            PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, TokenList.Empty));
+            PushDirectiveTrivia(new UnconditionalBranchDirectiveSyntax(SyntaxKind.ElseDirective, directive, TokenList.Empty), directive);
         }
     }
 
@@ -980,7 +1049,8 @@ public sealed class Preprocessor
             if (firstTok.Kind != TokenKind.OpenParenthesis)
             {
                 _diagnostics.Add(DiagCode.ExpectedMacroArgs, firstTok.Location);
-                _scratchTokens.Push(firstTok);
+                if (_actualArgFloors.Count == 0 || firstTok.Kind != TokenKind.EndOfFile)
+                    _scratchTokens.Push(firstTok);
                 PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
                 return;
             }
@@ -997,7 +1067,8 @@ public sealed class Preprocessor
                 {
                     _diagnostics.Add(DiagCode.UnbalancedMacroArgDims, tok.Location).AddArg(")");
                     closeParen = Token.Missing(TokenKind.CloseParenthesis, tok.Location);
-                    _scratchTokens.Push(tok);
+                    if (_actualArgFloors.Count == 0)
+                        _scratchTokens.Push(tok);
                     break argLoop;
                 }
                 if (pd == 0 && bd == 0 && kd == 0)
@@ -1084,6 +1155,20 @@ public sealed class Preprocessor
     private Token NextTokenForMacroCall()
     {
         if (_scratchTokens.Count > 0) return _scratchTokens.Pop();
+        if (_actualArgFloors.Count > 0)
+        {
+            int floor = _actualArgFloors[^1];
+            while (_expansionStack.Count > floor + 1 || (_expansionStack.Count == floor + 1 && _expansionStack.Peek().Index < _expansionStack.Peek().Tokens.Count))
+            {
+                var frame = _expansionStack.Peek();
+                if (frame.Index < frame.Tokens.Count)
+                    return frame.Tokens[frame.Index++];
+                if (!string.IsNullOrEmpty(frame.MacroName))
+                    _activeMacros.Remove(frame.MacroName);
+                _expansionStack.Pop();
+            }
+            return new Token(TokenKind.EndOfFile, "", SourceLocation.NoLocation, []);
+        }
         return NextFromExpansion() ?? NextRawToken();
     }
 
@@ -1091,6 +1176,9 @@ public sealed class Preprocessor
     {
         int savedDepth = _expansionStack.Count;
         _expansionStack.Push(new ExpansionFrame("", argToks));
+        _actualArgFloors.Add(savedDepth);
+        try
+        {
         List<Token> result = [];
         while (_expansionStack.Count > savedDepth)
         {
@@ -1116,6 +1204,11 @@ public sealed class Preprocessor
             result.Add(tok);
         }
         return result;
+        }
+        finally
+        {
+            _actualArgFloors.RemoveAt(_actualArgFloors.Count - 1);
+        }
     }
 
     private List<Token> ExpandMacroBody(IReadOnlyList<Token> body, Dictionary<string, IReadOnlyList<Token>> argMap, BufferID expBuf)

@@ -16,6 +16,7 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
 
     public Preprocessor Preprocessor => preprocessor;
     public DiagnosticCollection Diagnostics => preprocessor.Diagnostics;
+    public long ConsumedCount { get; private set; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool EnterRecursion()
@@ -100,6 +101,7 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
         var tok = _buffer[_head];
         _head = (_head + 1) & _mask;
         _count--;
+        ConsumedCount++;
         if (_skippedTrivia.Count == 0)
             return tok;
         return AttachSkippedTrivia(tok);
@@ -148,6 +150,7 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
         _skippedTrivia.Add(_buffer[_head]);
         _head = (_head + 1) & _mask;
         _count--;
+        ConsumedCount++;
     }
 
     public void SplitAndPushTrailing(Token tok, int offset)

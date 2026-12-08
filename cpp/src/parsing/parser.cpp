@@ -401,6 +401,7 @@ StructUnionTypeSyntax* Parser::parse_struct_union_type() {
     Token ob = base_.expect(TokenKind::OpenBrace);
     std::vector<StructUnionMemberSyntax*> members;
     while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace) {
+        uint64_t before = base_.consumed_count();
         auto attrs = parse_attributes();
         Token rand = (base_.peek_kind() == TokenKind::RandKeyword || base_.peek_kind() == TokenKind::RandCKeyword)
             ? base_.consume() : Token::empty();
@@ -408,6 +409,7 @@ StructUnionTypeSyntax* Parser::parse_struct_union_type() {
         auto decls = parse_declarators();
         Token semi = base_.expect(TokenKind::Semicolon);
         members.push_back(make<StructUnionMemberSyntax>(attrs, rand, dt, decls, semi));
+        if (base_.consumed_count() == before) base_.skip_token();
     }
     Token cb = base_.expect(TokenKind::CloseBrace);
     auto dims = parse_variable_dimensions();

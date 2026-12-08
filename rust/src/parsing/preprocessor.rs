@@ -90,8 +90,8 @@ pub struct Preprocessor<'a> {
     keyword_version_stack: Vec<KeywordVersion>,
     pending_trivia: Vec<Trivia>,
     scratch_tokens: Vec<Token>,
-
-    // State tracked for ParserMetadata
+    // Expansion-stack floors of active `expand_actual_arg` calls.
+    actual_arg_floors: Vec<usize>,
     pub default_net_type: TokenKind,
     pub unconnected_drive: TokenKind,
     pub default_time_scale: Option<TimeScale>,
@@ -118,6 +118,7 @@ impl<'a> Preprocessor<'a> {
             keyword_version_stack: vec![default_kv],
             pending_trivia: Vec::new(),
             scratch_tokens: Vec::new(),
+            actual_arg_floors: Vec::new(),
             default_net_type: TokenKind::WireKeyword,
             unconnected_drive: TokenKind::Unknown,
             default_time_scale: None,
@@ -408,9 +409,19 @@ impl<'a> Preprocessor<'a> {
 
     fn skip_disabled_branch(&mut self) -> (String, Token) {
         let mut nesting = 0usize;
-        while let Some(exp) = self.next_from_expansion() {
-            if exp.kind == TokenKind::Directive {
-                let dk = exp.directive_kind();
+        let mut prefix = String::new();
+
+        loop {
+            let (tok, from_scratch) = if let Some(st) = self.scratch_tokens.pop() {
+                (st, true)
+            } else if let Some(exp) = self.next_from_expansion() {
+                (exp, false)
+            } else {
+                break;
+            };
+
+            if tok.kind == TokenKind::Directive {
+                let dk = tok.directive_kind();
                 if dk == SyntaxKind::DefineDirective {
                     while let Some(next_et) = self.peek_expansion_token() {
                         if !next_et.is_on_same_line() {
@@ -422,10 +433,16 @@ impl<'a> Preprocessor<'a> {
                 }
                 if dk == SyntaxKind::IfDefDirective || dk == SyntaxKind::IfNDefDirective {
                     nesting += 1;
+                    if from_scratch && !self.source_manager.is_macro_loc(tok.location) {
+                        prefix.push_str(&tok.to_full_string());
+                    }
                     continue;
                 }
                 if dk == SyntaxKind::EndIfDirective && nesting > 0 {
                     nesting -= 1;
+                    if from_scratch && !self.source_manager.is_macro_loc(tok.location) {
+                        prefix.push_str(&tok.to_full_string());
+                    }
                     continue;
                 }
                 if nesting == 0
@@ -436,11 +453,21 @@ impl<'a> Preprocessor<'a> {
                             | SyntaxKind::ElsIfDirective
                     )
                 {
-                    return (String::new(), exp);
+                    return (prefix, tok);
                 }
             }
+            if from_scratch && !self.source_manager.is_macro_loc(tok.location) {
+                prefix.push_str(&tok.to_full_string());
+            }
         }
-        self.lex_disabled_branch()
+
+        let (disabled, next_dir) = self.lex_disabled_branch();
+        if prefix.is_empty() {
+            (disabled, next_dir)
+        } else {
+            prefix.push_str(&disabled);
+            (prefix, next_dir)
+        }
     }
 
     fn lex_disabled_branch(&mut self) -> (String, Token) {
@@ -465,6 +492,12 @@ impl<'a> Preprocessor<'a> {
 
     fn push_directive_trivia(&mut self, node: SyntaxNode) {
         if self.expansion_stack.is_empty() {
+            self.pending_trivia.push(Trivia::new_directive(node));
+        }
+    }
+
+    fn push_directive_trivia_for(&mut self, node: SyntaxNode, dir_loc: SourceLocation) {
+        if self.expansion_stack.is_empty() || !self.source_manager.is_macro_loc(dir_loc) {
             self.pending_trivia.push(Trivia::new_directive(node));
         }
     }
@@ -984,13 +1017,18 @@ impl<'a> Preprocessor<'a> {
         let mut disabled_tokens = Vec::new();
         if !take {
             let (disabled_text, next_dir) = self.skip_disabled_branch();
+            let from_macro = !self.expansion_stack.is_empty() && self.source_manager.is_macro_loc(loc);
             if !disabled_text.is_empty() {
-                disabled_tokens.push(Token::new(
-                    TokenKind::Unknown,
-                    "",
-                    loc,
-                    vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
-                ));
+                if from_macro {
+                    self.pending_trivia.push(Trivia::new_text(TriviaKind::DisabledText, disabled_text));
+                } else {
+                    disabled_tokens.push(Token::new(
+                        TokenKind::Unknown,
+                        "",
+                        SourceLocation::NO_LOCATION,
+                        vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
+                    ));
+                }
             }
             let node = ConditionalBranchDirectiveSyntax {
                 kind,
@@ -998,7 +1036,7 @@ impl<'a> Preprocessor<'a> {
                 expr: Box::new(expr),
                 disabled_tokens,
             };
-            self.push_directive_trivia(node.into());
+            self.push_directive_trivia_for(node.into(), loc);
             if next_dir.kind == TokenKind::Directive {
                 self.handle_directive(next_dir);
             } else {
@@ -1011,7 +1049,7 @@ impl<'a> Preprocessor<'a> {
                 expr: Box::new(expr),
                 disabled_tokens,
             };
-            self.push_directive_trivia(node.into());
+            self.push_directive_trivia_for(node.into(), loc);
         }
     }
 
@@ -1043,13 +1081,18 @@ impl<'a> Preprocessor<'a> {
         let mut disabled_tokens = Vec::new();
         if !take {
             let (disabled_text, next_dir) = self.skip_disabled_branch();
+            let from_macro = !self.expansion_stack.is_empty() && self.source_manager.is_macro_loc(loc);
             if !disabled_text.is_empty() {
-                disabled_tokens.push(Token::new(
-                    TokenKind::Unknown,
-                    "",
-                    loc,
-                    vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
-                ));
+                if from_macro {
+                    self.pending_trivia.push(Trivia::new_text(TriviaKind::DisabledText, disabled_text));
+                } else {
+                    disabled_tokens.push(Token::new(
+                        TokenKind::Unknown,
+                        "",
+                        SourceLocation::NO_LOCATION,
+                        vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
+                    ));
+                }
             }
             let node = ConditionalBranchDirectiveSyntax {
                 kind: SyntaxKind::ElsIfDirective,
@@ -1057,7 +1100,7 @@ impl<'a> Preprocessor<'a> {
                 expr: Box::new(expr),
                 disabled_tokens,
             };
-            self.push_directive_trivia(node.into());
+            self.push_directive_trivia_for(node.into(), loc);
             if next_dir.kind == TokenKind::Directive {
                 self.handle_directive(next_dir);
             } else {
@@ -1070,7 +1113,7 @@ impl<'a> Preprocessor<'a> {
                 expr: Box::new(expr),
                 disabled_tokens,
             };
-            self.push_directive_trivia(node.into());
+            self.push_directive_trivia_for(node.into(), loc);
         }
     }
 
@@ -1097,20 +1140,25 @@ impl<'a> Preprocessor<'a> {
         let mut disabled_tokens = Vec::new();
         if !take {
             let (disabled_text, next_dir) = self.skip_disabled_branch();
+            let from_macro = !self.expansion_stack.is_empty() && self.source_manager.is_macro_loc(loc);
             if !disabled_text.is_empty() {
-                disabled_tokens.push(Token::new(
-                    TokenKind::Unknown,
-                    "",
-                    loc,
-                    vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
-                ));
+                if from_macro {
+                    self.pending_trivia.push(Trivia::new_text(TriviaKind::DisabledText, disabled_text));
+                } else {
+                    disabled_tokens.push(Token::new(
+                        TokenKind::Unknown,
+                        "",
+                        SourceLocation::NO_LOCATION,
+                        vec![Trivia::new_text(TriviaKind::DisabledText, disabled_text)],
+                    ));
+                }
             }
             let node = UnconditionalBranchDirectiveSyntax {
                 kind: SyntaxKind::ElseDirective,
                 directive,
                 disabled_tokens,
             };
-            self.push_directive_trivia(node.into());
+            self.push_directive_trivia_for(node.into(), loc);
             if next_dir.kind == TokenKind::Directive {
                 self.handle_directive(next_dir);
             } else {
@@ -1523,7 +1571,9 @@ impl<'a> Preprocessor<'a> {
             if first_tok.kind != TokenKind::OpenParenthesis {
                 self.diagnostics
                     .add(DiagCode::ExpectedMacroArgs, first_tok.location);
-                self.scratch_tokens.push(first_tok);
+                if self.actual_arg_floors.is_empty() || first_tok.kind != TokenKind::EndOfFile {
+                    self.scratch_tokens.push(first_tok);
+                }
                 let node = MacroUsageSyntax {
                     directive,
                     args: None,
@@ -1545,9 +1595,11 @@ impl<'a> Preprocessor<'a> {
                     self.diagnostics
                         .add(DiagCode::UnbalancedMacroArgDims, tok.location)
                         .args
-                        .push(")".into());
+                    .push(")".into());
                     close_paren = Token::new_missing(TokenKind::CloseParenthesis, tok.location);
-                    self.scratch_tokens.push(tok);
+                    if self.actual_arg_floors.is_empty() {
+                        self.scratch_tokens.push(tok);
+                    }
                     break;
                 }
                 if paren_depth == 0 && brace_depth == 0 && bracket_depth == 0 {
@@ -1650,6 +1702,13 @@ impl<'a> Preprocessor<'a> {
 
     fn expand_actual_arg(&mut self, arg_toks: Vec<Token>) -> Vec<Token> {
         let saved_depth = self.expansion_stack.len();
+        self.actual_arg_floors.push(saved_depth);
+        let result = self.expand_actual_arg_inner(arg_toks, saved_depth);
+        self.actual_arg_floors.pop();
+        result
+    }
+
+    fn expand_actual_arg_inner(&mut self, arg_toks: Vec<Token>, saved_depth: usize) -> Vec<Token> {
         self.expansion_stack.push(ExpansionFrame {
             macro_name: String::new(),
             tokens: arg_toks,
@@ -1691,6 +1750,28 @@ impl<'a> Preprocessor<'a> {
     fn next_token_for_macro_call(&mut self) -> Token {
         if let Some(tok) = self.scratch_tokens.pop() {
             return tok;
+        }
+        if let Some(&floor) = self.actual_arg_floors.last() {
+            loop {
+                let len = self.expansion_stack.len();
+                if len < floor + 1 {
+                    break;
+                }
+                let frame = self.expansion_stack.last_mut().unwrap();
+                if frame.index < frame.tokens.len() {
+                    let tok = frame.tokens[frame.index].clone();
+                    frame.index += 1;
+                    return tok;
+                }
+                if len == floor + 1 {
+                    break;
+                }
+                let finished = self.expansion_stack.pop().unwrap();
+                if !finished.macro_name.is_empty() {
+                    self.active_macros.remove(&finished.macro_name);
+                }
+            }
+            return Token::new(TokenKind::EndOfFile, "", SourceLocation::NO_LOCATION, Vec::new());
         }
         if let Some(tok) = self.next_from_expansion() {
             return tok;

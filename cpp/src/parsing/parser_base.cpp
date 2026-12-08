@@ -57,6 +57,7 @@ void ParserBase::skip_token() {
     skipped_trivia_.push_back(buffer_[head_]);
     head_ = (head_ + 1) & mask_;
     count_--;
+    consumed_count_++;
 }
 
 void ParserBase::split_and_push_trailing(const Token& tok, size_t offset) {

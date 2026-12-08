@@ -743,6 +743,7 @@ impl<'a> Parser<'a> {
         let open_brace = self.base.expect(TokenKind::OpenBrace);
         let mut members = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseBrace {
+            let before = self.base.consumed_count();
             let attributes = self.parse_attributes();
             let random_qualifier = match self.base.peek_kind() {
                 TokenKind::RandKeyword | TokenKind::RandCKeyword => self.base.consume(),
@@ -758,6 +759,9 @@ impl<'a> Parser<'a> {
                 declarators,
                 semi,
             });
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
+            }
         }
         let close_brace = self.base.expect(TokenKind::CloseBrace);
         let dimensions = self.parse_variable_dimensions();

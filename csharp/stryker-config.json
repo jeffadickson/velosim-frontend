@@ -1,0 +1,23 @@
+{
+  "stryker-config": {
+    "project": "Vfe.csproj",
+    "mutate": [
+      "!**/*.g.cs"
+    ],
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "cleartext"
+    ],
+    "thresholds": {
+      "high": 80,
+      "low": 60,
+      "break": 0
+    },
+    "concurrency": 4,
+    "since": {
+      "enabled": false
+    }
+  }
+}

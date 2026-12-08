@@ -63,6 +63,7 @@ public:
     TokenKind peek_kind() { return peek().kind; }
     TokenKind peek_kind_at(size_t offset) { return peek_at(offset).kind; }
     bool is_at_end() { return peek_kind() == TokenKind::EndOfFile; }
+    uint64_t consumed_count() const noexcept { return consumed_count_; }
 
     Token consume() {
         if (count_ == 0) [[unlikely]] fill_buffer(0);
@@ -70,6 +71,7 @@ public:
         Token tok = buffer_[head_];
         head_ = (head_ + 1) & mask_;
         count_--;
+        consumed_count_++;
         if (skipped_trivia_.empty()) [[likely]]
             return tok;
         return attach_skipped_trivia(tok);
@@ -107,6 +109,7 @@ private:
     size_t count_ = 0;
     size_t mask_ = 31;
     std::vector<Token> skipped_trivia_;
+    uint64_t consumed_count_ = 0;
     size_t depth_ = 0;
     size_t max_depth_ = 1024;
 };

@@ -200,6 +200,7 @@ public sealed partial class Parser
         List<CaseItemSyntax> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndCaseKeyword)
         {
+            long before = Base.ConsumedCount;
             if (Base.PeekKind() == TokenKind.DefaultKeyword)
             {
                 var defKw = Base.Consume();
@@ -231,6 +232,7 @@ public sealed partial class Parser
                 var colon = Base.Expect(TokenKind.Colon);
                 items.Add(new StandardCaseItemSyntax(new SeparatedSyntaxList<ExpressionSyntax>(exprs), colon, ParseStatement()));
             }
+            if (Base.ConsumedCount == before) Base.SkipToken();
         }
         var endcase = Base.Expect(TokenKind.EndCaseKeyword);
         return new CaseStatementSyntax(
@@ -440,7 +442,11 @@ public sealed partial class Parser
         var kw = Base.Expect(TokenKind.RandCaseKeyword);
         List<RandCaseItemSyntax> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndCaseKeyword)
+        {
+            long before = Base.ConsumedCount;
             items.Add(new RandCaseItemSyntax(ParseExpression(), Base.Expect(TokenKind.Colon), ParseStatement()));
+            if (Base.ConsumedCount == before) Base.SkipToken();
+        }
         return new RandCaseStatementSyntax(label, attributes, kw, new SyntaxList<RandCaseItemSyntax>(items), Base.Expect(TokenKind.EndCaseKeyword));
     }
 

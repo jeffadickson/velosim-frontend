@@ -460,12 +460,14 @@ public sealed partial class Parser
         List<StructUnionMemberSyntax> members = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
         {
+            long before = Base.ConsumedCount;
             var attrs = ParseAttributes();
             var rand = Base.PeekKind() is TokenKind.RandKeyword or TokenKind.RandCKeyword ? Base.Consume() : Token.Empty;
             var dt = ParseDataType(allowImplicit: false);
             var decls = ParseDeclarators();
             var semi = Base.Expect(TokenKind.Semicolon);
             members.Add(new StructUnionMemberSyntax(attrs, rand, dt, decls, semi));
+            if (Base.ConsumedCount == before) Base.SkipToken();
         }
         var cb = Base.Expect(TokenKind.CloseBrace);
         var dims = ParseVariableDimensions();

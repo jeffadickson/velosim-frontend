@@ -162,10 +162,14 @@ std::optional<int64_t> SVInt::as_i64() const noexcept {
         return static_cast<int64_t>(raw << shift) >> shift;
     }
     uint64_t sign_word = (val_[0] >> 63) ? ~uint64_t(0) : 0;
-    for (size_t i = 1; i < val_.size(); i++) {
+    uint32_t rem = bit_width_ % 64;
+    uint64_t top_expected = (sign_word != 0 && rem != 0) ? ((uint64_t(1) << rem) - 1) : sign_word;
+    for (size_t i = 1; i + 1 < val_.size(); i++) {
         if (val_[i] != sign_word)
             return std::nullopt;
     }
+    if (val_.back() != top_expected)
+        return std::nullopt;
     return static_cast<int64_t>(val_[0]);
 }
 

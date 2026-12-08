@@ -969,6 +969,13 @@ endconfig
         assert_true(json.find("\"kind\": \"ModuleDeclaration\"") != std::string::npos);
     });
 
+    run_test("malformed_function_macro_inside_actual_arg_lossless", [] {
+        const std::string src = "`define FZ_BIAS(( 16'd12\n`define FZ_XOR(a, b) ((a) ^ (b))\nmodule m(input logic [15:0] x, output logic [15:0] y);\n  always_comb y = `FZ_XOR(x, `FZ_BIAS);\nendmodule\n";
+        assert_eq_str(SyntaxTree::from_text(src).to_source_string(), src);
+        const std::string ok = "`define M2(z) ((z)+1)\n`define M1(a) (a)\nmodule m2; wire w = `M1(`M2(x)); endmodule\n";
+        assert_eq_str(SyntaxTree::from_text(ok).to_source_string(), ok);
+    });
+
     // ========================================================================
     // 4. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
     // ========================================================================

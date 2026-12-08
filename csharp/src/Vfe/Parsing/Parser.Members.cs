@@ -10,6 +10,11 @@ public sealed partial class Parser
         if (!Base.EnterRecursion()) return null;
         var attributes = ParseAttributes();
         var result = ParseMemberInner(attributes);
+        if (result is null && !attributes.IsEmpty)
+        {
+            Base.AddDiag(DiagCode.ExpectedMember, Base.Peek().Location);
+            result = new EmptyMemberSyntax(attributes, TokenList.Empty, Token.Missing(TokenKind.Semicolon, Base.Peek().Location));
+        }
         Base.LeaveRecursion();
         return result;
     }
@@ -136,7 +141,9 @@ public sealed partial class Parser
             case var k when SyntaxFacts.IsGateType(k):
                 return ParsePrimitiveInstantiation(attributes);
 
-            case TokenKind.Identifier when Base.PeekKindAt(1) == TokenKind.Colon:
+            case TokenKind.Identifier when Base.PeekKindAt(1) == TokenKind.Colon
+                && Base.PeekKindAt(2) is TokenKind.BeginKeyword or TokenKind.AssertKeyword
+                    or TokenKind.AssumeKeyword or TokenKind.CoverKeyword or TokenKind.RestrictKeyword or TokenKind.ExpectKeyword:
                 var label = ParseNamedLabel();
                 return Base.PeekKind() switch
                 {
@@ -750,6 +757,7 @@ public sealed partial class Parser
         List<CaseItemSyntax> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndCaseKeyword)
         {
+            long before = Base.ConsumedCount;
             if (Base.PeekKind() == TokenKind.DefaultKeyword)
             {
                 items.Add(new DefaultCaseItemSyntax(Base.Consume(), Base.ConsumeIfOrEmpty(TokenKind.Colon), ParseGenerateItem()));
@@ -760,6 +768,7 @@ public sealed partial class Parser
                 var colon = Base.Expect(TokenKind.Colon);
                 items.Add(new StandardCaseItemSyntax(exprs, colon, ParseGenerateItem()));
             }
+            if (Base.ConsumedCount == before) Base.SkipToken();
         }
         return new CaseGenerateSyntax(attributes, kw, op, cond, cp, new SyntaxList<CaseItemSyntax>(items), Base.Expect(TokenKind.EndCaseKeyword));
     }

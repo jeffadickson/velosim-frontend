@@ -249,7 +249,14 @@ impl SVInt {
             }
             SVIntRepr::Big { val, .. } => {
                 let sign_word = if (val[0] >> 63) != 0 { u64::MAX } else { 0 };
-                if val.iter().skip(1).all(|&w| w == sign_word) {
+                let rem = self.bit_width % 64;
+                let top_expected = if sign_word != 0 && rem != 0 {
+                    (1u64 << rem) - 1
+                } else {
+                    sign_word
+                };
+                let n = val.len();
+                if val[1..n - 1].iter().all(|&w| w == sign_word) && val[n - 1] == top_expected {
                     Some(val[0] as i64)
                 } else {
                     None
