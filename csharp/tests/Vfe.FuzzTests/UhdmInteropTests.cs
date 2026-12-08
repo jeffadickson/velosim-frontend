@@ -1,0 +1,112 @@
+using System.Diagnostics;
+using Vfe.Syntax;
+using Vfe.Uhdm;
+
+namespace Vfe.FuzzTests;
+
+/// <summary>
+/// Interop checks against the official C++ UHDM/Surelog toolchain (uhdm-dump, uhdm-lint, velosim-uhdm-normalize, surelog).
+/// Runs on Linux or via WSL on Windows when /opt/velosim/bin is installed; otherwise the tests are no-ops.
+/// </summary>
+public sealed class UhdmInteropTests
+{
+    private const string Bin = "/opt/velosim/bin";
+
+    private static (int Rc, string Output)? Run(string exe, params string[] args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(OperatingSystem.IsWindows() ? "wsl" : exe)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            if (OperatingSystem.IsWindows()) psi.ArgumentList.Add(exe);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi)!;
+            string o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(120_000);
+            return (p.ExitCode, o);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ToolsAvailable() => Run("test", "-x", Bin + "/uhdm-lint") is { Rc: 0 } && Run("test", "-x", Bin + "/velosim-uhdm-normalize") is { Rc: 0 };
+
+    private static string ToToolPath(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return path;
+        var full = Path.GetFullPath(path);
+        return "/mnt/" + char.ToLowerInvariant(full[0]) + full[2..].Replace('\\', '/');
+    }
+
+    private static string WriteUhdm(string dir, string name, string src, string top)
+    {
+        var tree = SyntaxTree.FromText(src);
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = top });
+        Assert.True(res.Ok, string.Join("; ", res.Errors));
+        var path = Path.Combine(dir, name + ".uhdm");
+        File.WriteAllBytes(path, res.Database.ToPackedBytes());
+        return path;
+    }
+
+    private const string Counter16 = "module counter16(input logic clk, rst_n, output logic [15:0] count);\n  always_ff @(posedge clk) begin\n    if (!rst_n) count <= '0;\n    else count <= count + 1'b1;\n  end\nendmodule\n";
+    private const string Counter64 = "module counter64(input logic clk, rst_n, output logic [63:0] count);\n  always_ff @(posedge clk) begin\n    if (!rst_n) count <= '0;\n    else count <= count + 1'b1;\n  end\nendmodule\n";
+    private const string SlangCounter = "module slang_counter #(parameter int WIDTH = 8) (\n  input logic clk,\n  input logic rst_n,\n  output logic [WIDTH-1:0] count\n);\n  always_ff @(posedge clk) begin\n    if (!rst_n) count <= '0;\n    else count <= count + 1'b1;\n  end\nendmodule\n";
+    private const string Rich = "module sub #(parameter int W = 8) (input logic [W-1:0] a, output logic [W-1:0] y);\n  assign y = a + 1'b1;\nendmodule\nmodule rich_top (input logic clk, input logic rst_n, input logic [7:0] d, output logic [7:0] q);\n  logic [7:0] mem [0:3];\n  logic [7:0] s;\n  sub #(.W(8)) u (.a(d), .y(s));\n  always_ff @(posedge clk or negedge rst_n) begin\n    if (!rst_n) q <= 8'd0;\n    else begin mem[0] <= s; q <= s; end\n  end\nendmodule\n";
+
+    [Theory]
+    [InlineData("counter16", Counter16)]
+    [InlineData("counter64", Counter64)]
+    [InlineData("slang_counter", SlangCounter)]
+    [InlineData("rich_top", Rich)]
+    public void Official_uhdm_dump_and_lint_accept_vfe_output(string top, string src)
+    {
+        if (!ToolsAvailable()) return;
+        var dir = Path.Combine(Path.GetTempPath(), "vfe_interop_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var uhdm = ToToolPath(WriteUhdm(dir, top, src, top));
+            var dump = Run(Bin + "/uhdm-dump", uhdm)!.Value;
+            Assert.True(dump.Rc == 0, "uhdm-dump failed: " + dump.Output);
+            var lint = Run(Bin + "/uhdm-lint", uhdm)!.Value;
+            Assert.True(lint.Rc == 0, "uhdm-lint crashed (rc=" + lint.Rc + "): " + lint.Output);
+            Assert.DoesNotContain("Internal Error", lint.Output);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData("counter16", Counter16)]
+    [InlineData("counter64", Counter64)]
+    [InlineData("slang_counter", SlangCounter)]
+    public void Normalized_uhdm_matches_real_surelog_exactly(string top, string src)
+    {
+        if (!ToolsAvailable() || Run("test", "-x", Bin + "/surelog") is not { Rc: 0 }) return;
+        var dir = Path.Combine(Path.GetTempPath(), "vfe_interop_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var svPath = Path.Combine(dir, top + ".sv");
+            File.WriteAllText(svPath, src);
+            var slDir = Path.Combine(dir, "sl");
+            Directory.CreateDirectory(slDir);
+            var sl = Run(Bin + "/surelog", "-parse", "-elabuhdm", "-sverilog", "-nobuiltin", "-odir", ToToolPath(slDir), ToToolPath(svPath))!.Value;
+            Assert.True(sl.Rc == 0, "surelog failed: " + sl.Output);
+            var slJson = Path.Combine(dir, "sl.json");
+            var n1 = Run(Bin + "/velosim-uhdm-normalize", ToToolPath(Path.Combine(slDir, "slpp_all", "surelog.uhdm")), ToToolPath(slJson), top)!.Value;
+            Assert.True(n1.Rc == 0, "normalize(surelog) failed: " + n1.Output);
+
+            var vfeJson = Path.Combine(dir, "vfe.json");
+            var n2 = Run(Bin + "/velosim-uhdm-normalize", ToToolPath(WriteUhdm(dir, top, src, top)), ToToolPath(vfeJson), top)!.Value;
+            Assert.True(n2.Rc == 0, "normalize(vfe) failed: " + n2.Output);
+            Assert.Equal(File.ReadAllText(slJson), File.ReadAllText(vfeJson));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}

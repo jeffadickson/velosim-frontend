@@ -2747,9 +2747,9 @@ RunTest("uhdm_static_audit_fixes_regressions", () =>
     AssertEq(cases[0].GetFieldInt("VpiCaseType"), (long)UhdmVpi.VpiCaseInside);
 
     bool sawUnsizedOne = db.GetFactory(UhdmObjectType.Constant).Any(n =>
-        n.GetFieldString("VpiValue") == "SCAL:1" &&
+        n.GetFieldString("VpiValue") == "BIN:1" &&
         n.GetFieldInt("VpiSize") == -1);
-    AssertTrue(sawUnsizedOne, "expected '1 to emit SCAL:1 with VpiSize = -1");
+    AssertTrue(sawUnsizedOne, "expected '1 to emit BIN:1 with VpiSize = -1");
 });
 
 RunTest("uhdm_packed_struct_array_large_struct_and_bits_indexed_select", () =>

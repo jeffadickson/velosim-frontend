@@ -4972,7 +4972,7 @@ impl<'a> ElaboratorImpl<'a> {
             n.set_int("VpiConstType", VPI_INT_CONST as i64);
             n.set_string("VpiValue", format!("INT:{value}"));
         } else {
-            n.set_int("VpiConstType", VPI_DEC_CONST as i64);
+            n.set_int("VpiConstType", 9 /* vpiUIntConst */);
             n.set_string("VpiValue", format!("UINT:{value}"));
         }
         n.set_string("VpiDecompile", value.to_string());
@@ -5422,6 +5422,26 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    /// Wraps an actual typespec in a `ref_typespec` (UHDM >= 1.85 / Surelog layout) for use as a node's `Typespec`.
+    fn wrap_ref_typespec(&mut self, actual: UhdmNodeId, parent: UhdmNodeId) -> UhdmNodeId {
+        if self.db.node(actual).object_type() == UhdmObjectType::RefTypespec {
+            return actual;
+        }
+        let name: Option<String> = self
+            .db
+            .node(actual)
+            .get_string_field("VpiName")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let rt = self.db.create(UhdmObjectType::RefTypespec);
+        self.db.node_mut(rt).parent = Some(parent);
+        if let Some(n) = name {
+            self.db.node_mut(rt).set_string("VpiName", n);
+        }
+        self.db.node_mut(rt).set_ref("Actual_typespec", actual);
+        rt
+    }
+
     fn var_type_for_typespec(&self, ts_id: UhdmNodeId) -> UhdmObjectType {
         match self.db.node(ts_id).object_type() {
             UhdmObjectType::StructTypespec => UhdmObjectType::StructVar,
@@ -5437,7 +5457,6 @@ impl<'a> ElaboratorImpl<'a> {
             UhdmObjectType::StringTypespec => UhdmObjectType::StringVar,
             UhdmObjectType::BitTypespec => UhdmObjectType::BitVar,
             UhdmObjectType::ArrayTypespec => UhdmObjectType::ArrayVar,
-            UhdmObjectType::InterfaceTypespec => UhdmObjectType::VirtualInterfaceVar,
             _ => UhdmObjectType::LogicVar,
         }
     }
@@ -5528,7 +5547,8 @@ impl<'a> ElaboratorImpl<'a> {
             }
             self.db.node_mut(net).set_string("VpiName", name);
             self.db.node_mut(net).set_int("VpiNetType", VPI_WIRE as i64);
-            self.db.node_mut(net).set_ref("Typespec", ts);
+            let net_rts = self.wrap_ref_typespec(ts, net);
+            self.db.node_mut(net).set_ref("Typespec", net_rts);
             if self.db.node(ts).object_type() == UhdmObjectType::LogicTypespec {
                 let ranges: Vec<UhdmNodeId> = self.db.node(ts).get_list_field("Ranges").to_vec();
                 let mut width = 1i64;
@@ -5546,8 +5566,6 @@ impl<'a> ElaboratorImpl<'a> {
                         .and_then(|c| self.const_int_value(c))
                         .unwrap_or(0);
                     width *= (l - ri).abs() + 1;
-                    let nr = self.make_range(l, ri, Some(net));
-                    self.db.node_mut(net).add_list_ref("Ranges", nr);
                 }
                 self.db.node_mut(net).set_int("VpiSize", width);
             }
@@ -5560,7 +5578,8 @@ impl<'a> ElaboratorImpl<'a> {
                 self.set_loc_token(av, tok, sm);
             }
             self.db.node_mut(av).set_string("VpiName", name);
-            self.db.node_mut(av).set_ref("Typespec", ts);
+            let av_rts = self.wrap_ref_typespec(ts, av);
+            self.db.node_mut(av).set_ref("Typespec", av_rts);
             self.db
                 .node_mut(av)
                 .set_int("VpiArrayType", VPI_STATIC_ARRAY as i64);
@@ -5577,7 +5596,8 @@ impl<'a> ElaboratorImpl<'a> {
             let elem_v = self.db.create(elem_obj);
             self.db.node_mut(elem_v).parent = Some(av);
             self.db.node_mut(elem_v).set_string("VpiName", name);
-            self.db.node_mut(elem_v).set_ref("Typespec", base_ts);
+            let elem_rts = self.wrap_ref_typespec(base_ts, elem_v);
+            self.db.node_mut(elem_v).set_ref("Typespec", elem_rts);
             self.db.node_mut(av).add_list_ref("Variables", elem_v);
             self.db.node_mut(parent).add_list_ref("Variables", av);
             av
@@ -5589,7 +5609,8 @@ impl<'a> ElaboratorImpl<'a> {
                 self.set_loc_token(v, tok, sm);
             }
             self.db.node_mut(v).set_string("VpiName", name);
-            self.db.node_mut(v).set_ref("Typespec", ts);
+            let v_rts = self.wrap_ref_typespec(ts, v);
+            self.db.node_mut(v).set_ref("Typespec", v_rts);
             if matches!(
                 self.db.node(ts).object_type(),
                 UhdmObjectType::LogicTypespec | UhdmObjectType::BitTypespec
@@ -5610,8 +5631,6 @@ impl<'a> ElaboratorImpl<'a> {
                         .and_then(|c| self.const_int_value(c))
                         .unwrap_or(0);
                     width *= (l - ri).abs() + 1;
-                    let nr = self.make_range(l, ri, Some(v));
-                    self.db.node_mut(v).add_list_ref("Ranges", nr);
                 }
                 self.db.node_mut(v).set_int("VpiSize", width);
             }
@@ -6398,13 +6417,14 @@ impl<'a> ElaboratorImpl<'a> {
         let tp = self.db.create(UhdmObjectType::TypeParameter);
         self.db.node_mut(tp).parent = Some(parent);
         self.set_loc_token(tp, tok, sm);
+        let tp_rts = self.wrap_ref_typespec(ts, tp);
         {
             let tn = self.db.node_mut(tp);
             tn.set_string("VpiName", name);
             if is_local {
                 tn.set_bool("VpiLocalParam", true);
             }
-            tn.set_ref("Typespec", ts);
+            tn.set_ref("Typespec", tp_rts);
         }
         self.db.node_mut(parent).add_list_ref("Parameters", tp);
     }
@@ -7760,6 +7780,7 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(int_ts).parent = Some(p);
         self.db.node_mut(int_ts).set_bool("VpiSigned", is_signed);
         self.db.node_mut(rhs).parent = Some(p);
+        let int_rts = self.wrap_ref_typespec(int_ts, p);
         {
             let pn = self.db.node_mut(p);
             pn.set_string("VpiName", name);
@@ -7768,7 +7789,7 @@ impl<'a> ElaboratorImpl<'a> {
             }
             pn.set_bool("VpiSigned", is_signed);
             pn.set_int("VpiSize", psize);
-            pn.set_ref("Typespec", int_ts);
+            pn.set_ref("Typespec", int_rts);
             pn.set_ref("Expr", rhs);
         }
         let pa = self.db.create(UhdmObjectType::ParamAssign);
@@ -7905,7 +7926,8 @@ impl<'a> ElaboratorImpl<'a> {
                 self.set_loc_token(net, &id.identifier, sm);
                 self.db.node_mut(net).set_string("VpiName", nm);
                 self.db.node_mut(net).set_int("VpiNetType", VPI_WIRE as i64);
-                self.db.node_mut(net).set_ref("Typespec", ts);
+                let ia_rts = self.wrap_ref_typespec(ts, net);
+                self.db.node_mut(net).set_ref("Typespec", ia_rts);
                 self.db.node_mut(net).set_int("VpiSize", 1);
                 self.db.node_mut(parent).add_list_ref("Nets", net);
                 scope.decls.insert(nm.to_string(), net);
@@ -8028,7 +8050,8 @@ impl<'a> ElaboratorImpl<'a> {
                 let rvar = self.db.create(self.var_type_for_typespec(rts));
                 self.db.node_mut(rvar).parent = Some(tf);
                 self.db.node_mut(rvar).set_string("VpiName", &fname);
-                self.db.node_mut(rvar).set_ref("Typespec", rts);
+                let rvar_rts = self.wrap_ref_typespec(rts, rvar);
+                self.db.node_mut(rvar).set_ref("Typespec", rvar_rts);
                 self.db.node_mut(tf).set_ref("Return", rvar);
                 fscope.decls.insert(fname.clone(), rvar);
                 fscope.var_typespecs.insert(fname.clone(), rts);
@@ -8056,7 +8079,8 @@ impl<'a> ElaboratorImpl<'a> {
                     };
                     self.db.node_mut(io).set_string("VpiName", &pname);
                     self.db.node_mut(io).set_int("VpiDirection", dir as i64);
-                    self.db.node_mut(io).set_ref("Typespec", pts);
+                    let io_rts = self.wrap_ref_typespec(pts, io);
+                    self.db.node_mut(io).set_ref("Typespec", io_rts);
                     self.db.node_mut(tf).add_list_ref("Io_decls", io);
                     fscope.decls.insert(pname.clone(), io);
                     fscope.var_typespecs.insert(pname, pts);
@@ -8099,7 +8123,8 @@ impl<'a> ElaboratorImpl<'a> {
                         self.set_loc_token(io, &decl.name, sm);
                         self.db.node_mut(io).set_string("VpiName", &pname);
                         self.db.node_mut(io).set_int("VpiDirection", dir as i64);
-                        self.db.node_mut(io).set_ref("Typespec", pts);
+                        let io_rts = self.wrap_ref_typespec(pts, io);
+                        self.db.node_mut(io).set_ref("Typespec", io_rts);
                         self.db.node_mut(tf).add_list_ref("Io_decls", io);
                         fscope.decls.insert(pname.clone(), io);
                         fscope.var_typespecs.insert(pname, pts);
@@ -9955,6 +9980,31 @@ impl<'a> ElaboratorImpl<'a> {
         Some(ec)
     }
 
+    /// Lowers an inlined property declaration body to a property_expr (a nested property_spec is not valid inside a property_expr_group).
+    fn lower_inlined_property_spec(
+        &mut self,
+        ps: &PropertySpecSyntax,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> UhdmNodeId {
+        if ps.disable.is_some() {
+            return self.lower_property_spec(ps, scope, parent, sm);
+        }
+        if let Some(clk) = &ps.clocking {
+            let cp = self.db.create(UhdmObjectType::ClockedProperty);
+            self.db.node_mut(cp).parent = Some(parent);
+            self.set_loc(cp, &ps.expr, sm);
+            if let Some(ce) = self.lower_clocking_event(clk, scope, cp, sm) {
+                self.db.node_mut(cp).set_ref("VpiClockingEvent", ce);
+            }
+            let pe = self.lower_property_expr(&ps.expr, scope, cp, sm);
+            self.db.node_mut(cp).set_ref("VpiPropertyExpr", pe);
+            return cp;
+        }
+        self.lower_property_expr(&ps.expr, scope, parent, sm)
+    }
+
     fn lower_property_spec(
         &mut self,
         ps: &PropertySpecSyntax,
@@ -10358,7 +10408,7 @@ impl<'a> ElaboratorImpl<'a> {
                                 inv.arguments.as_deref(),
                             );
                             self.let_depth += 1;
-                            let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                            let out = self.lower_inlined_property_spec(&pd.property_spec, scope, parent, sm);
                             self.let_depth -= 1;
                             self.pop_assertion_args();
                             return out;
@@ -10383,7 +10433,7 @@ impl<'a> ElaboratorImpl<'a> {
                             inv.arguments.as_deref(),
                         );
                         self.let_depth += 1;
-                        let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                        let out = self.lower_inlined_property_spec(&pd.property_spec, scope, parent, sm);
                         self.let_depth -= 1;
                         self.pop_assertion_args();
                         return out;
@@ -10433,7 +10483,7 @@ impl<'a> ElaboratorImpl<'a> {
                 if self.let_depth < 16 {
                     if let Some(pd) = self.lookup_prop_decl(None, name) {
                         self.let_depth += 1;
-                        let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                        let out = self.lower_inlined_property_spec(&pd.property_spec, scope, parent, sm);
                         self.let_depth -= 1;
                         return out;
                     }
@@ -10455,7 +10505,7 @@ impl<'a> ElaboratorImpl<'a> {
                     if let Some(pd) = xp {
                         self.push_assertion_args(pd.port_list.as_deref(), None);
                         self.let_depth += 1;
-                        let out = self.lower_property_spec(&pd.property_spec, scope, parent, sm);
+                        let out = self.lower_inlined_property_spec(&pd.property_spec, scope, parent, sm);
                         self.let_depth -= 1;
                         self.pop_assertion_args();
                         return out;
@@ -11916,7 +11966,7 @@ impl<'a> ElaboratorImpl<'a> {
                     let ch = raw.chars().nth(1).unwrap_or('0');
                     let n = self.db.node_mut(c);
                     n.set_int("VpiConstType", VPI_BINARY_CONST as i64);
-                    n.set_string("VpiValue", format!("SCAL:{ch}"));
+                    n.set_string("VpiValue", format!("BIN:{ch}"));
                     n.set_string("VpiDecompile", raw);
                     n.set_int("VpiSize", -1);
                     c

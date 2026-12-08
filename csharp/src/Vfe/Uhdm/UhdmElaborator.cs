@@ -4080,7 +4080,7 @@ public sealed class UhdmElaborator
         {
             var c = db.Create(UhdmObjectType.Constant);
             c.SetInt("VpiSize", sizeBits);
-            c.SetInt("VpiConstType", isSigned ? UhdmVpi.VpiIntConst : UhdmVpi.VpiDecConst);
+            c.SetInt("VpiConstType", isSigned ? UhdmVpi.VpiIntConst : 9 /* vpiUIntConst */);
             c.SetString("VpiValue", (isSigned ? "INT:" : "UINT:") + value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             c.SetString("VpiDecompile", value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             return c;
@@ -4350,7 +4350,7 @@ public sealed class UhdmElaborator
                     ts.SetString("VpiName", vit.Name.ValueText);
                     info.Typespec = ts;
                     info.Width = 1;
-                    info.VarKind = UhdmObjectType.VirtualInterfaceVar;
+                    info.VarKind = UhdmObjectType.LogicVar;
                     return info;
                 }
                 default:
@@ -6571,8 +6571,6 @@ public sealed class UhdmElaborator
         {
             var v = db.Create(ti.VarKind);
             v.Parent = owner;
-            // virtual_interface_var carries no schema fields (matches Rust, whose setters ignore unknown fields).
-            if (ti.VarKind == UhdmObjectType.VirtualInterfaceVar) return v;
             v.SetString("VpiName", name);
             v.SetInt("VpiSize", ti.Width);
             v.SetBool("VpiSigned", ti.IsSigned);
@@ -6580,7 +6578,6 @@ public sealed class UhdmElaborator
             if (ti.HasExplicitRange && ti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar)
             {
                 v.SetBool("VpiVector", true);
-                v.AddListRef("Ranges", MakeRange(ti.Left, ti.Right, v));
             }
             return v;
         }
@@ -6647,7 +6644,6 @@ public sealed class UhdmElaborator
                 if (ti.HasExplicitRange)
                 {
                     sig.SetBool("VpiVector", true);
-                    sig.AddListRef("Ranges", MakeRange(ti.Left, ti.Right, sig));
                 }
                 owner.AddListRef("Nets", sig);
             }
@@ -7176,6 +7172,24 @@ public sealed class UhdmElaborator
             return node;
         }
 
+        /// <summary>Lowers an inlined property declaration body to a property_expr (a nested property_spec is not valid inside a property_expr_group).</summary>
+        private UhdmNode LowerInlinedPropertySpec(PropertySpecSyntax ps, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (ps.Disable?.Expr is not null)
+                return LowerPropertySpec(ps, scope, parent, sm);
+            if (ps.Clocking is not null)
+            {
+                var cp = db.Create(UhdmObjectType.ClockedProperty);
+                cp.Parent = parent;
+                SetLoc(cp, ps, sm);
+                cp.SetRef("VpiClockingEvent", LowerClockingEvent(ps.Clocking, scope, cp, sm));
+                if (ps.Expr is not null)
+                    cp.SetRef("VpiPropertyExpr", LowerPropertyExpr(ps.Expr, scope, cp, sm));
+                return cp;
+            }
+            return ps.Expr is not null ? LowerPropertyExpr(ps.Expr, scope, parent, sm) : MakeSvaIntConst(1, 1, parent);
+        }
+
         private UhdmNode MakeSvaIntConst(long val, int size, UhdmNode parent)
         {
             var c = db.Create(UhdmObjectType.Constant);
@@ -7476,7 +7490,7 @@ public sealed class UhdmElaborator
                     {
                         PushAssertionArgs(xmodProp.PortList, inv.Arguments);
                         letDepth++;
-                        var outN = LowerPropertySpec(xmodProp.PropertySpec, scope, parent, sm);
+                        var outN = LowerInlinedPropertySpec(xmodProp.PropertySpec, scope, parent, sm);
                         letDepth--;
                         PopAssertionArgs();
                         return outN;
@@ -7496,7 +7510,7 @@ public sealed class UhdmElaborator
                         {
                             PushAssertionArgs(pd.PortList, inv.Arguments);
                             letDepth++;
-                            var outN = LowerPropertySpec(pd.PropertySpec, scope, parent, sm);
+                            var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                             letDepth--;
                             PopAssertionArgs();
                             return outN;
@@ -7550,7 +7564,7 @@ public sealed class UhdmElaborator
                         if (LookupPropDecl(null, nm, scope) is { } pd)
                         {
                             letDepth++;
-                            var outN = LowerPropertySpec(pd.PropertySpec, scope, parent, sm);
+                            var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                             letDepth--;
                             return outN;
                         }
@@ -7570,7 +7584,7 @@ public sealed class UhdmElaborator
                     if (LookupPropDecl(pn, sn, scope) is { } pd)
                     {
                         letDepth++;
-                        var outN = LowerPropertySpec(pd.PropertySpec, scope, parent, sm);
+                        var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                         letDepth--;
                         return outN;
                     }
@@ -7593,7 +7607,7 @@ public sealed class UhdmElaborator
                         {
                             PushAssertionArgs(mp.PortList, null);
                             letDepth++;
-                            var outN = LowerPropertySpec(mp.PropertySpec, scope, parent, sm);
+                            var outN = LowerInlinedPropertySpec(mp.PropertySpec, scope, parent, sm);
                             letDepth--;
                             PopAssertionArgs();
                             return outN;
@@ -7861,7 +7875,7 @@ public sealed class UhdmElaborator
                     c.SetInt("VpiSize", -1);
                     c.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
                     char bit = lit.Literal.RawText.Length >= 2 ? char.ToLowerInvariant(lit.Literal.RawText[1]) : '0';
-                    c.SetString("VpiValue", "SCAL:" + bit);
+                    c.SetString("VpiValue", "BIN:" + bit);
                     c.SetString("VpiDecompile", lit.Literal.RawText);
                     return c;
                 }

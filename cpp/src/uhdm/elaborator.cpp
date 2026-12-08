@@ -4785,7 +4785,7 @@ private:
     UhdmNode* make_uint_const(int64_t value, int64_t size_bits = 32, bool is_signed = false) {
         UhdmNode* c = db_.create(UhdmObjectType::Constant);
         c->set_int("VpiSize", size_bits);
-        c->set_int("VpiConstType", is_signed ? UhdmVpi::VpiIntConst : UhdmVpi::VpiDecConst);
+        c->set_int("VpiConstType", is_signed ? UhdmVpi::VpiIntConst : 9 /* vpiUIntConst */);
         c->set_string("VpiValue", (is_signed ? "INT:" : "UINT:") + std::to_string(value));
         c->set_string("VpiDecompile", std::to_string(value));
         return c;
@@ -5073,7 +5073,7 @@ private:
                 ts->set_string("VpiName", std::string(vit->name.value_text()));
                 info.typespec = ts;
                 info.width = 1;
-                info.var_kind = UhdmObjectType::VirtualInterfaceVar;
+                info.var_kind = UhdmObjectType::LogicVar;
                 return info;
             }
             default: {
@@ -7187,15 +7187,12 @@ private:
         (void)sm;
         UhdmNode* v = db_.create(ti.var_kind);
         v->parent = owner;
-        // virtual_interface_var carries no schema fields (matches Rust, whose setters ignore unknown fields).
-        if (ti.var_kind == UhdmObjectType::VirtualInterfaceVar) return v;
         v->set_string("VpiName", name);
         v->set_int("VpiSize", ti.width);
         v->set_bool("VpiSigned", ti.is_signed);
         if (ti.typespec) v->set_ref("Typespec", wrap_ref_typespec(ti.typespec, v));
         if (ti.has_explicit_range && (ti.var_kind == UhdmObjectType::LogicVar || ti.var_kind == UhdmObjectType::BitVar)) {
             v->set_bool("VpiVector", true);
-            v->add_list_ref("Ranges", make_range(ti.left, ti.right, v));
         }
         return v;
     }
@@ -7258,7 +7255,6 @@ private:
             if (ti.typespec) sig->set_ref("Typespec", wrap_ref_typespec(ti.typespec, sig));
             if (ti.has_explicit_range) {
                 sig->set_bool("VpiVector", true);
-                sig->add_list_ref("Ranges", make_range(ti.left, ti.right, sig));
             }
             owner->add_list_ref("Nets", sig);
         } else {
@@ -7814,6 +7810,22 @@ private:
         return node;
     }
 
+    // Lowers an inlined property declaration body to a property_expr (a nested property_spec is not valid inside a property_expr_group).
+    UhdmNode* lower_inlined_property_spec(const PropertySpecSyntax* ps, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        if (ps->disable && ps->disable->expr)
+            return lower_property_spec(ps, scope, parent, sm);
+        if (ps->clocking) {
+            UhdmNode* cp = db_.create(UhdmObjectType::ClockedProperty);
+            cp->parent = parent;
+            set_loc(cp, ps, sm);
+            cp->set_ref("VpiClockingEvent", lower_clocking_event(ps->clocking, scope, cp, sm));
+            if (ps->expr)
+                cp->set_ref("VpiPropertyExpr", lower_property_expr(ps->expr, scope, cp, sm));
+            return cp;
+        }
+        return ps->expr ? lower_property_expr(ps->expr, scope, parent, sm) : make_sva_int_const(1, 1, parent);
+    }
+
     UhdmNode* make_sva_int_const(int64_t val, int32_t size, UhdmNode* parent) {
         UhdmNode* c = db_.create(UhdmObjectType::Constant);
         c->parent = parent;
@@ -8105,7 +8117,7 @@ private:
                             push_assertion_args(xp->portList, inv->arguments);
                             ++let_depth_;
                             UhdmNode* out = xp->propertySpec
-                                ? lower_property_spec(xp->propertySpec, scope, parent, sm)
+                                ? lower_inlined_property_spec(xp->propertySpec, scope, parent, sm)
                                 : make_sva_int_const(1, 1, parent);
                             --let_depth_;
                             pop_assertion_args();
@@ -8126,7 +8138,7 @@ private:
                         push_assertion_args(pd->portList, inv->arguments);
                         ++let_depth_;
                         UhdmNode* out = pd->propertySpec
-                            ? lower_property_spec(pd->propertySpec, scope, parent, sm)
+                            ? lower_inlined_property_spec(pd->propertySpec, scope, parent, sm)
                             : make_sva_int_const(1, 1, parent);
                         --let_depth_;
                         pop_assertion_args();
@@ -8175,7 +8187,7 @@ private:
                     if (const auto* pd = lookup_prop_decl(std::nullopt, nm)) {
                         ++let_depth_;
                         UhdmNode* out = pd->propertySpec
-                            ? lower_property_spec(pd->propertySpec, scope, parent, sm)
+                            ? lower_inlined_property_spec(pd->propertySpec, scope, parent, sm)
                             : make_sva_int_const(1, 1, parent);
                         --let_depth_;
                         return out;
@@ -8198,7 +8210,7 @@ private:
                             push_assertion_args(xp->portList, nullptr);
                             ++let_depth_;
                             UhdmNode* out = xp->propertySpec
-                                ? lower_property_spec(xp->propertySpec, scope, parent, sm)
+                                ? lower_inlined_property_spec(xp->propertySpec, scope, parent, sm)
                                 : make_sva_int_const(1, 1, parent);
                             --let_depth_;
                             pop_assertion_args();
@@ -8478,7 +8490,7 @@ private:
                 c->set_int("VpiSize", -1);
                 c->set_int("VpiConstType", UhdmVpi::VpiBinaryConst);
                 char bit = lit->literal.raw_text.size() >= 2 ? static_cast<char>(std::tolower(static_cast<unsigned char>(lit->literal.raw_text[1]))) : '0';
-                c->set_string("VpiValue", std::string("SCAL:") + bit);
+                c->set_string("VpiValue", std::string("BIN:") + bit);
                 c->set_string("VpiDecompile", std::string(lit->literal.raw_text));
                 return c;
             }
