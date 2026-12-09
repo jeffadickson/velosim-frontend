@@ -132,6 +132,43 @@ endmodule
 }
 
 #[test]
+fn uhdm_function_ports_inherit_type_and_direction() {
+    let tree = parse_ok(
+        r#"module fp_top(input logic [3:0] i, output logic [7:0] o);
+    function integer paeth(input integer a, b, c);
+        paeth = a + b - c;
+    endfunction
+    function [13:0] hsh(input [7:0] a, b, c);
+        hsh = {6'b0, a} ^ {6'b0, b} ^ {6'b0, c};
+    endfunction
+    assign o = paeth(i, 1, 2) + hsh(i, 3, 4);
+endmodule
+"#,
+    );
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let top = reloaded.node(reloaded.node(reloaded.designs()[0]).many(UHDM_TOP_MODULES)[0]);
+    let mut checked = 0;
+    for f in top.get_list_field("Task_funcs") {
+        let f = reloaded.node(*f);
+        let ios = f.get_list_field("Io_decls");
+        assert_eq!(ios.len(), 3);
+        let actual_class = |id: usize| -> &'static str {
+            let io = reloaded.node(ios[id]);
+            let rts = reloaded.node(io.get_ref_field("Typespec").expect("io typespec"));
+            reloaded.node(rts.get_ref_field("Actual_typespec").expect("actual typespec")).class_name()
+        };
+        let first = actual_class(0);
+        for i in 0..3 {
+            assert_eq!(actual_class(i), first, "inherited port type");
+            assert_eq!(reloaded.node(ios[i]).get_int_field("VpiDirection"), Some(1), "inherited input direction");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 6);
+}
+
+#[test]
 fn uhdm_packed_struct_and_enum() {
     let tree = parse_ok(
         r#"typedef struct packed {

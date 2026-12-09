@@ -140,9 +140,9 @@ std::string tool_fingerprint() {
     if (!ec) exe = p.string();
 #endif
     if (exe.empty()) return "unknown";
-    std::error_code ec;
-    auto size = fs::file_size(fs::path(exe), ec);
-    return exe + "|" + std::to_string(ec ? 0 : static_cast<uint64_t>(size)) + "|" + std::to_string(mtime_ns(exe));
+    std::error_code size_ec;
+    auto size = fs::file_size(fs::path(exe), size_ec);
+    return exe + "|" + std::to_string(size_ec ? 0 : static_cast<uint64_t>(size)) + "|" + std::to_string(mtime_ns(exe));
 }
 
 int current_pid() {

@@ -1401,6 +1401,37 @@ endmodule
         assert_true(scopes[0]->get_field_list("Param_assigns")[0]->line_no > 0, "genvar param needs line_no");
     });
 
+    run_test("uhdm_function_ports_inherit_type_and_direction", [] {
+        auto tree = parse_ok(R"SV(module fp_top(input logic [3:0] i, output logic [7:0] o);
+    function integer paeth(input integer a, b, c);
+        paeth = a + b - c;
+    endfunction
+    function [13:0] hsh(input [7:0] a, b, c);
+        hsh = {6'b0, a} ^ {6'b0, b} ^ {6'b0, c};
+    endfunction
+    assign o = paeth(i, 1, 2) + hsh(i, 3, 4);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        UhdmDatabase db = std::move(UhdmElaborator::elaborate(trees).database);
+        auto reloaded = UhdmDatabase::load(db.to_packed_bytes());
+        auto* top = reloaded.designs()[0]->many(UhdmVpi::UhdmtopModules)[0];
+        int checked = 0;
+        for (auto* f : top->get_field_list("Task_funcs")) {
+            const int64_t want = f->name() == "paeth" ? 32 : 8;
+            auto ios = f->get_field_list("Io_decls");
+            assert_eq(ios.size(), size_t{3});
+            for (auto* io : ios) {
+                assert_eq(io->get_field_int("VpiSize"), want);
+                assert_eq(io->get_field_int("VpiDirection"), static_cast<int64_t>(UhdmVpi::VpiInput));
+                ++checked;
+            }
+            if (f->name() == "paeth")
+                for (auto* io : ios) assert_true(io->get_field_bool("VpiSigned"), "integer ports are signed");
+        }
+        assert_eq(checked, 6);
+    });
+
     run_test("uhdm_packed_struct_and_enum", [] {
         auto tree = parse_ok(R"SV(typedef struct packed {
     logic       valid;

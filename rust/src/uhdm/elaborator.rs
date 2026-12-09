@@ -8059,11 +8059,28 @@ impl<'a> ElaboratorImpl<'a> {
         }
 
         if let Some(pl) = &fd.prototype.port_list {
+            // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port.
+            let mut last_dir: u32 = VPI_INPUT as u32;
+            let mut last_dt: Option<&SyntaxNode> = None;
             for p in pl.ports.nodes() {
                 if let SyntaxNode::FunctionPort(fp) = p {
                     let pname = fp.declarator.name.value_text().to_string();
+                    let has_dir = fp.direction.kind != TokenKind::Unknown;
+                    let plain_implicit = match fp.data_type.as_deref() {
+                        None => true,
+                        Some(SyntaxNode::ImplicitType(imp)) => {
+                            imp.dimensions.is_empty() && imp.signing.kind == TokenKind::Unknown
+                        }
+                        _ => false,
+                    };
+                    let eff_dt: Option<&SyntaxNode> = if !has_dir && plain_implicit && last_dt.is_some() {
+                        last_dt
+                    } else {
+                        fp.data_type.as_deref()
+                    };
+                    last_dt = eff_dt;
                     let pts = self.lower_typespec(
-                        fp.data_type.as_deref(),
+                        eff_dt,
                         &mut fscope,
                         Some(tf),
                         sm,
@@ -8072,11 +8089,12 @@ impl<'a> ElaboratorImpl<'a> {
                     let io = self.db.create(UhdmObjectType::IoDecl);
                     self.db.node_mut(io).parent = Some(tf);
                     self.set_loc_token(io, &fp.declarator.name, sm);
-                    let dir = if fp.direction.kind != TokenKind::Unknown {
-                        Self::vpi_direction(fp.direction.kind)
+                    let dir = if has_dir {
+                        Self::vpi_direction(fp.direction.kind) as u32
                     } else {
-                        VPI_INPUT
+                        last_dir
                     };
+                    last_dir = dir;
                     self.db.node_mut(io).set_string("VpiName", &pname);
                     self.db.node_mut(io).set_int("VpiDirection", dir as i64);
                     let io_rts = self.wrap_ref_typespec(pts, io);

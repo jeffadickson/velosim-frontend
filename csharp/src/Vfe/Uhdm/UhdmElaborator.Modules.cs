@@ -850,11 +850,20 @@ public sealed partial class UhdmElaborator
             }
             if (fd.Prototype.PortList is not null)
             {
+                // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port.
+                long lastDir = UhdmVpi.VpiInput;
+                DataTypeSyntax? lastDt = null;
                 foreach (var pb in fd.Prototype.PortList.Ports.Nodes)
                 {
                     if (pb is not FunctionPortSyntax fp) continue;
-                    long dir = fp.Direction.IsEmpty ? UhdmVpi.VpiInput : TokenToVpiDir(fp.Direction.Kind);
-                    var pti = ResolveDataType(fp.DataType, fnScope, tf, sm);
+                    bool hasDir = !fp.Direction.IsEmpty;
+                    long dir = hasDir ? TokenToVpiDir(fp.Direction.Kind) : lastDir;
+                    lastDir = dir;
+                    bool plainImplicit = fp.DataType is null ||
+                        (fp.DataType is ImplicitTypeSyntax imp && imp.Dimensions.Items.Length == 0 && imp.Signing.Kind == TokenKind.Unknown);
+                    DataTypeSyntax? effDt = (!hasDir && plainImplicit && lastDt is not null) ? lastDt : fp.DataType;
+                    lastDt = effDt;
+                    var pti = ResolveDataType(effDt, fnScope, tf, sm);
                     string pname = fp.Declarator.Name.ValueText;
                     var io = db.Create(UhdmObjectType.IoDecl);
                     io.Parent = tf;

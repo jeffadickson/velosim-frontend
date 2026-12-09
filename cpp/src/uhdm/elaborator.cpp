@@ -6302,11 +6302,24 @@ private:
 
         // Formal parameters
         if (fd->prototype->portList) {
+            // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port
+            // (`input integer a, b, c`); a port with only a direction omitted inherits the direction.
+            int64_t last_dir = UhdmVpi::VpiInput;
+            const DataTypeSyntax* last_dt = nullptr;
             for (const auto* pb : fd->prototype->portList->ports) {
                 if (pb->kind != SyntaxKind::FunctionPort) continue;
                 const auto* fp = static_cast<const FunctionPortSyntax*>(pb);
-                int64_t dir = fp->direction.is_empty() ? UhdmVpi::VpiInput : token_to_vpi_dir(fp->direction.kind);
-                TypeInfo pti = resolve_data_type(fp->dataType, fn_scope, tf, sm);
+                const bool has_dir = !fp->direction.is_empty();
+                int64_t dir = has_dir ? token_to_vpi_dir(fp->direction.kind) : last_dir;
+                last_dir = dir;
+                bool plain_implicit = !fp->dataType;
+                if (fp->dataType && fp->dataType->kind == SyntaxKind::ImplicitType) {
+                    const auto* imp = static_cast<const ImplicitTypeSyntax*>(fp->dataType);
+                    plain_implicit = imp->dimensions.empty() && imp->signing.is_empty();
+                }
+                const DataTypeSyntax* eff_dt = (!has_dir && plain_implicit && last_dt) ? last_dt : fp->dataType;
+                last_dt = eff_dt;
+                TypeInfo pti = resolve_data_type(eff_dt, fn_scope, tf, sm);
                 std::string pname(fp->declarator->name.value_text());
                 UhdmNode* io = db_.create(UhdmObjectType::IoDecl);
                 io->parent = tf;

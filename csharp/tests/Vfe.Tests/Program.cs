@@ -1215,6 +1215,38 @@ RunTest("uhdm_hierarchy_and_param_overrides", () =>
         AssertTrue(p.GetFieldRef("High_conn") is not null, "expected High_conn on child port");
 });
 
+RunTest("uhdm_function_ports_inherit_type_and_direction", () =>
+{
+    var tree = ParseOk("""
+        module fp_top(input logic [3:0] i, output logic [7:0] o);
+            function integer paeth(input integer a, b, c);
+                paeth = a + b - c;
+            endfunction
+            function [13:0] hsh(input [7:0] a, b, c);
+                hsh = {6'b0, a} ^ {6'b0, b} ^ {6'b0, c};
+            endfunction
+            assign o = paeth(i, 1, 2) + hsh(i, 3, 4);
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree]).Database;
+    var reloaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var top = reloaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    int portsChecked = 0;
+    foreach (var f in top.GetFieldList("Task_funcs"))
+    {
+        long want = f.Name == "paeth" ? 32 : 8;
+        var ios = f.GetFieldList("Io_decls");
+        AssertEq(ios.Count, 3);
+        foreach (var io in ios)
+        {
+            AssertEq(io.GetFieldInt("VpiSize"), want);
+            AssertEq(io.GetFieldInt("VpiDirection"), (long)UhdmVpi.VpiInput);
+            portsChecked++;
+        }
+    }
+    AssertEq(portsChecked, 6);
+});
+
 RunTest("uhdm_generate_for_and_if", () =>
 {
     var tree = ParseOk("""
