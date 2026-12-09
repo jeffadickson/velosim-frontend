@@ -4897,6 +4897,30 @@ private:
                 info.typespec = ts;
                 return info;
             }
+            case SyntaxKind::RealType:
+            case SyntaxKind::ShortRealType:
+            case SyntaxKind::RealTimeType: {
+                UhdmNode* ts = db_.create(UhdmObjectType::RealTypespec);
+                ts->parent = owner;
+                set_loc(ts, dt, sm);
+                info.width = 64;
+                info.is_signed = true;
+                info.is_two_state = true;
+                info.typespec = ts;
+                info.var_kind = UhdmObjectType::RealVar;
+                return info;
+            }
+            case SyntaxKind::StringType: {
+                UhdmNode* ts = db_.create(UhdmObjectType::StringTypespec);
+                ts->parent = owner;
+                set_loc(ts, dt, sm);
+                info.width = 64;
+                info.is_signed = false;
+                info.is_two_state = true;
+                info.typespec = ts;
+                info.var_kind = UhdmObjectType::StringVar;
+                return info;
+            }
             case SyntaxKind::StructType:
             case SyntaxKind::UnionType: {
                 const auto* su = static_cast<const StructUnionTypeSyntax*>(dt);
@@ -5233,6 +5257,15 @@ private:
                         emit_parameter(pkg_scope, pnode, pd->type, d, pname, val,
                                        is_local, false, def.sm, cb_opt ? &*cb_opt : nullptr);
                     }
+                }
+            } else if (m->kind == SyntaxKind::DataDeclaration) {
+                // Package-level variables (e.g. `integer marker = 37;`) become Variables of the package.
+                const auto* dd = static_cast<const DataDeclarationSyntax*>(m);
+                TypeInfo vti = resolve_data_type(dd->type, pkg_scope, pnode, def.sm);
+                for (const auto* d : dd->declarators) {
+                    std::string vname(d->name.value_text());
+                    if (UhdmNode* vn = emit_signal_decl(pkg_scope, pnode, vname, vti, false, d, false, def.sm))
+                        pkg_vars_[pkg_name][vname] = vn;
                 }
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
@@ -8511,6 +8544,16 @@ private:
                 set_loc(c, lit, sm);
                 return c;
             }
+            case SyntaxKind::RealLiteralExpression: {
+                const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+                UhdmNode* c = db_.create(UhdmObjectType::Constant);
+                c->parent = parent;
+                set_loc(c, lit, sm);
+                c->set_int("VpiConstType", UhdmVpi::VpiRealConst);
+                c->set_string("VpiValue", "REAL:" + std::string(lit->literal.raw_text));
+                c->set_string("VpiDecompile", std::string(lit->literal.raw_text));
+                return c;
+            }
             case SyntaxKind::UnbasedUnsizedLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
                 UhdmNode* c = db_.create(UhdmObjectType::Constant);
@@ -8649,6 +8692,17 @@ private:
                     c->parent = parent;
                     set_loc(c, expr, sm);
                     return c;
+                }
+                if (sc->left && sc->left->kind == SyntaxKind::IdentifierName && sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                    std::string pn2(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                    std::string vn2(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                    ensure_package_elaborated(pn2);
+                    if (auto pv = pkg_vars_.find(pn2); pv != pkg_vars_.end())
+                        if (auto vv = pv->second.find(vn2); vv != pv->second.end()) {
+                            UhdmNode* r = make_ref_obj(pn2 + "::" + vn2, vv->second, parent);
+                            set_loc(r, expr, sm);
+                            return r;
+                        }
                 }
                 UhdmNode* r = make_ref_obj(extract_name_text(static_cast<const NameSyntax*>(expr)), nullptr, parent);
                 set_loc(r, expr, sm);
@@ -9998,6 +10052,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> pkg_string_params_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>>> pkg_param_packed_dims_;
     std::unordered_map<std::string, std::unordered_map<std::string, LocalConstArray>> pkg_const_arrays_;
+    std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_vars_;
     std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>> pkg_typedefs_;
     std::unordered_map<std::string, std::unordered_map<std::string, EnumConstInfo>> pkg_enums_;
     std::unordered_map<std::string, std::unordered_map<std::string, const FunctionDeclarationSyntax*>> pkg_func_decls_;
