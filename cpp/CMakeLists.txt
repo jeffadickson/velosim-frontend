@@ -80,6 +80,10 @@ add_library(vfe_cpp STATIC
     src/uhdm/uhdm_schema.g.cpp
 )
 
+if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.29" AND NOT MSVC)
+    target_compile_features(vfe_cpp PUBLIC cxx_std_26)
+endif()
+
 target_include_directories(vfe_cpp PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
@@ -101,9 +105,10 @@ add_executable(vfe-cpp
     src/cli/main.cpp
 )
 target_link_libraries(vfe-cpp PRIVATE vfe_cpp)
-if (MSVC)
-    target_link_options(vfe-cpp PRIVATE /STACK:16777216)
-else()
+if (WIN32)
+    target_link_options(vfe-cpp PRIVATE "LINKER:/STACK:16777216")
+endif()
+if (NOT MSVC)
     target_compile_options(vfe-cpp PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
@@ -111,9 +116,10 @@ add_executable(vfe_cpp_tests
     tests/test_main.cpp
 )
 target_link_libraries(vfe_cpp_tests PRIVATE vfe_cpp)
-if (MSVC)
-    target_link_options(vfe_cpp_tests PRIVATE /STACK:16777216)
-else()
+if (WIN32)
+    target_link_options(vfe_cpp_tests PRIVATE "LINKER:/STACK:16777216")
+endif()
+if (NOT MSVC)
     target_compile_options(vfe_cpp_tests PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
