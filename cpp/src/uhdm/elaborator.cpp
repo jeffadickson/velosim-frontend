@@ -3352,7 +3352,7 @@ private:
                     const auto* js = static_cast<const JumpStatementSyntax*>(item);
                     return js->breakOrContinue.kind == TokenKind::BreakKeyword ? ConstFlow::Break : ConstFlow::Continue;
                 }
-                case SyntaxKind::ExpressionStatement: {
+                    case SyntaxKind::ExpressionStatement: {
                     const auto* es = static_cast<const ExpressionStatementSyntax*>(item);
                     if (!exec_assign_expr(es->expr)) { aborted = true; return ConstFlow::Abort; }
                     return ConstFlow::Normal;
@@ -5330,6 +5330,49 @@ private:
                         cd->add_list_ref("Task_funcs", tf);
                         cscope.functions[mname] = tf;
                         methods.push_back(fd);
+                    }
+                }
+            } else if (item->kind == SyntaxKind::ClassMethodPrototype) {
+                const auto* cmp = static_cast<const ClassMethodPrototypeSyntax*>(item);
+                if (const auto* proto = cmp->prototype) {
+                    std::string mname = extract_name_text(proto->name);
+                    if (!mname.empty()) {
+                        bool is_task = (proto->keyword.kind == TokenKind::TaskKeyword);
+                        bool is_static = false;
+                        for (const auto& q : cmp->qualifiers)
+                            if (q.kind == TokenKind::StaticKeyword) is_static = true;
+                        UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                        tf->parent = cd;
+                        set_loc(tf, cmp, sm);
+                        tf->set_string("VpiName", mname);
+                        tf->set_string("VpiFullName", full_name + "::" + mname);
+                        tf->set_bool("VpiVirtual", true);
+                        tf->set_bool("VpiAutomatic", !is_static);
+                        if (!is_task && proto->returnType) {
+                            TypeInfo rti = resolve_data_type(proto->returnType, cscope, tf, sm);
+                            tf->set_int("VpiSize", rti.width);
+                            tf->set_bool("VpiSigned", rti.is_signed);
+                            UhdmNode* rv = create_var_node(rti, mname, tf, sm);
+                            tf->set_ref("Return", rv);
+                        }
+                        if (proto->portList) {
+                            for (const auto* p : proto->portList->ports) {
+                                if (!p || p->kind != SyntaxKind::FunctionPort) continue;
+                                const auto* fp = static_cast<const FunctionPortSyntax*>(p);
+                                TypeInfo pti = resolve_data_type(fp->dataType, cscope, tf, sm);
+                                std::string pname = fp->declarator ? std::string(fp->declarator->name.value_text()) : std::string();
+                                UhdmNode* io = db_.create(UhdmObjectType::IoDecl);
+                                io->parent = tf;
+                                io->set_string("VpiName", pname);
+                                io->set_int("VpiDirection", token_to_vpi_dir(fp->direction.kind));
+                                io->set_int("VpiSize", pti.width);
+                                io->set_bool("VpiSigned", pti.is_signed);
+                                if (pti.typespec) io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
+                                tf->add_list_ref("Io_decls", io);
+                            }
+                        }
+                        cd->add_list_ref("Task_funcs", tf);
+                        cscope.functions[mname] = tf;
                     }
                 }
             } else if (item->kind == SyntaxKind::FunctionDeclaration || item->kind == SyntaxKind::TaskDeclaration) {
@@ -7424,6 +7467,9 @@ private:
         if (ti.has_explicit_range && (ti.var_kind == UhdmObjectType::LogicVar || ti.var_kind == UhdmObjectType::BitVar)) {
             v->set_bool("VpiVector", true);
         }
+        if (ti.packed_dims.size() >= 2 && (ti.var_kind == UhdmObjectType::LogicVar || ti.var_kind == UhdmObjectType::BitVar)) {
+            for (const auto& d : ti.packed_dims) v->add_list_ref("Ranges", make_range(d.first, d.second, v));
+        }
         return v;
     }
 
@@ -7959,6 +8005,10 @@ private:
                 if (rs->returnValue)
                     node->set_ref("VpiCondition", lower_expr(rs->returnValue, scope, node, sm));
                 return node;
+            }
+            case SyntaxKind::VoidCastedCallStatement: {
+                const auto* vc = static_cast<const VoidCastedCallStatementSyntax*>(stmt);
+                return lower_expr_as_stmt(vc->expr, scope, parent, sm);
             }
             case SyntaxKind::ExpressionStatement: {
                 const auto* es = static_cast<const ExpressionStatementSyntax*>(stmt);
