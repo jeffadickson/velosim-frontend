@@ -1147,6 +1147,8 @@ public:
                                     set_loc(tf, fd, sm);
                                     tf->set_string("VpiName", mname);
                                     tf->set_string("VpiFullName", cname + "::" + mname);
+                                    // Out-of-line definitions of members declared only here default to instance methods.
+                                    tf->set_bool("VpiAutomatic", true);
                                     cd->add_list_ref("Task_funcs", tf);
                                     cscope.functions[mname] = tf;
                                 }
