@@ -1140,6 +1140,8 @@ public:
                                     if (v && !v->name().empty()) cscope.decls[v->name()] = v;
                                 for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc))
                                     if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
+                                for (UhdmNode* tf : cd->get_field_list("Task_funcs"))
+                                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
                                 if (!cscope.functions.count(mname)) {
                                     bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
                                     UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
@@ -6724,18 +6726,39 @@ private:
         fn_scope.hier_path = parent_scope.hier_path + "." + fname;
 
         // Return variable for functions
+        // An `extern` prototype inside the class already created the return variable and formals;
+        // the out-of-line definition only supplies the body (its formals bind to the existing IoDecls).
+        const bool has_proto = !tf->get_field_list("Io_decls").empty() || (tf->get_field_ref("Return") != nullptr);
         if (fd->kind == SyntaxKind::FunctionDeclaration) {
-            TypeInfo rti = resolve_data_type(fd->prototype->returnType, fn_scope, tf, sm);
-            tf->set_int("VpiSize", rti.width);
-            tf->set_bool("VpiSigned", rti.is_signed);
-            UhdmNode* ret_var = create_var_node(rti, fname, tf, sm);
-            tf->set_ref("Return", ret_var);
-            fn_scope.decls[fname] = ret_var;
-            fn_scope.decl_types[fname] = rti;
+            if (has_proto && tf->get_field_ref("Return")) {
+                UhdmNode* ret_var = tf->get_field_ref("Return");
+                fn_scope.decls[fname] = ret_var;
+            } else {
+                TypeInfo rti = resolve_data_type(fd->prototype->returnType, fn_scope, tf, sm);
+                tf->set_int("VpiSize", rti.width);
+                tf->set_bool("VpiSigned", rti.is_signed);
+                UhdmNode* ret_var = create_var_node(rti, fname, tf, sm);
+                tf->set_ref("Return", ret_var);
+                fn_scope.decls[fname] = ret_var;
+                fn_scope.decl_types[fname] = rti;
+            }
         }
 
         // Formal parameters
-        if (fd->prototype->portList) {
+        if (has_proto && !tf->get_field_list("Io_decls").empty() && fd->prototype->portList) {
+            // Bind this definition's formal names to the prototype's IoDecls by position.
+            const auto ios = tf->get_field_list("Io_decls");
+            size_t pi = 0;
+            for (const auto* pb : fd->prototype->portList->ports) {
+                if (pb->kind != SyntaxKind::FunctionPort || pi >= ios.size()) continue;
+                const auto* fp = static_cast<const FunctionPortSyntax*>(pb);
+                std::string pname(fp->declarator->name.value_text());
+                UhdmNode* io = ios[pi++];
+                io->set_string("VpiName", pname);
+                fn_scope.decls[pname] = io;
+                fn_scope.decl_types[pname] = resolve_data_type(fp->dataType, fn_scope, tf, sm);
+            }
+        } else if (fd->prototype->portList) {
             // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port
             // (`input integer a, b, c`); a port with only a direction omitted inherits the direction.
             int64_t last_dir = UhdmVpi::VpiInput;
