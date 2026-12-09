@@ -5331,8 +5331,15 @@ private:
 
         // Handle inheritance (`extends Base`)
         UhdmNode* base_cd = nullptr;
-        if (cls->extendsClause && cls->extendsClause->baseName) {
-            std::string bname = extract_name_text(cls->extendsClause->baseName);
+        // `interface class B extends A` is parsed with the base list in `implementsClause` (keyword `extends`);
+        // model the first listed interface as the single C++ base.
+        const NameSyntax* iface_base = nullptr;
+        if (!cls->extendsClause && cls->implementsClause && cls->implementsClause->keyword.kind == TokenKind::ExtendsKeyword) {
+            for (const NameSyntax* nm : cls->implementsClause->interfaces) { iface_base = nm; break; }
+        }
+        if ((cls->extendsClause && cls->extendsClause->baseName) || iface_base) {
+            const NameSyntax* base_name_syn = iface_base ? iface_base : cls->extendsClause->baseName;
+            std::string bname = extract_name_text(base_name_syn);
             const TypeInfo* bti = scope.lookup_typedef(bname);
             if (!bti && bname.find("::") != std::string::npos) {
                 auto pos = bname.find("::");
@@ -5345,9 +5352,9 @@ private:
             if (bti && bti->typespec && bti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
                 UhdmNode* ext = db_.create(UhdmObjectType::Extends);
                 ext->parent = cd;
-                set_loc(ext, cls->extendsClause, sm);
+                set_loc(ext, iface_base ? static_cast<const SyntaxNode*>(cls->implementsClause) : static_cast<const SyntaxNode*>(cls->extendsClause), sm);
                 ext->set_ref("Class_typespec", wrap_ref_typespec(bti->typespec, ext));
-                if (cls->extendsClause->arguments) {
+                if (cls->extendsClause && cls->extendsClause->arguments) {
                     for (const auto* a : cls->extendsClause->arguments->parameters) {
                         const ExpressionSyntax* e = nullptr;
                         if (a->kind == SyntaxKind::OrderedArgument)
