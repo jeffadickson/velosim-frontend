@@ -5284,6 +5284,19 @@ private:
         cscope.scope_node = cd;
         cscope.hier_path = full_name;
 
+        auto add_cls_param = [&](const std::string& pname, int64_t val) {
+            cscope.params[pname] = val;
+            cscope.wide_params[pname] = ConstBits::from_i64(val, 32, true);
+            cls_params_[cd][pname] = val;
+            UhdmNode* pn = db_.create(UhdmObjectType::Parameter);
+            pn->parent = cd;
+            pn->set_string("VpiName", pname);
+            pn->set_string("VpiValue", "INT:" + std::to_string(val));
+            pn->set_int("VpiSize", 32);
+            pn->set_bool("VpiSigned", true);
+            cd->add_list_ref("Parameters", pn);
+        };
+
         // Evaluate class parameter defaults (`class C #(int W = 8, type T = int);`)
         if (cls->parameters) {
             for (const auto* pd_base : cls->parameters->declarations) {
@@ -5296,15 +5309,16 @@ private:
                         if (d->initializer && d->initializer->expr) {
                             if (auto v = eval_const(d->initializer->expr, cscope)) val = *v;
                         }
-                        cscope.params[pname] = val;
-                        cscope.wide_params[pname] = ConstBits::from_i64(val, 32, true);
+                        add_cls_param(pname, val);
                     }
                 } else if (pd_base->kind == SyntaxKind::TypeParameterDeclaration) {
                     const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pd_base);
                     for (const auto* d : tpd->declarators) {
                         std::string pname(d->name.value_text());
                         if (d->assignment && d->assignment->type) {
-                            cscope.typedefs[pname] = resolve_data_type(d->assignment->type, cscope, cd, sm);
+                            TypeInfo tti = resolve_data_type(d->assignment->type, cscope, cd, sm);
+                            cscope.typedefs[pname] = tti;
+                            cls_typedefs_[cd][pname] = tti;
                         }
                     }
                 }
@@ -5357,6 +5371,23 @@ private:
             cur = next;
         }
         for (auto it = base_chain.rbegin(); it != base_chain.rend(); ++it) {
+            if (auto pit = cls_params_.find(*it); pit != cls_params_.end()) {
+                for (const auto& [k, v] : pit->second) {
+                    if (!cscope.params.count(k)) {
+                        cscope.params[k] = v;
+                        cscope.wide_params[k] = ConstBits::from_i64(v, 32, true);
+                        cls_params_[cd][k] = v;
+                    }
+                }
+            }
+            if (auto tit = cls_typedefs_.find(*it); tit != cls_typedefs_.end()) {
+                for (const auto& [k, v] : tit->second) {
+                    if (!cscope.typedefs.count(k)) {
+                        cscope.typedefs[k] = v;
+                        cls_typedefs_[cd][k] = v;
+                    }
+                }
+            }
             for (UhdmNode* v : (*it)->many(UhdmVpi::VpiVariables)) {
                 if (v && !v->name().empty()) cscope.decls[v->name()] = v;
             }
@@ -5364,6 +5395,25 @@ private:
                 if (tf && !tf->name().empty() && tf->name() != "new") cscope.functions[tf->name()] = tf;
             }
         }
+
+        auto register_cls_typedef = [&](const TypedefDeclarationSyntax* td) {
+            std::string tname(td->name.value_text());
+            TypeInfo ti = resolve_data_type(td->type, cscope, cd, sm);
+            cscope.typedefs[tname] = ti;
+            cls_typedefs_[cd][tname] = ti;
+            if (ti.typespec && ti.typespec->object_type() == UhdmObjectType::EnumTypespec) {
+                for (UhdmNode* ec : ti.typespec->many(UhdmVpi::VpiEnumConst)) {
+                    if (ec && !ec->name().empty()) {
+                        int64_t ev = 0;
+                        std::string vs = ec->get_field_string("VpiValue");
+                        if (vs.rfind("INT:", 0) == 0) {
+                            try { ev = std::stoll(vs.substr(4)); } catch (...) {}
+                        }
+                        add_cls_param(ec->name(), ev);
+                    }
+                }
+            }
+        };
 
         // Pass 1: properties, typedefs, parameters, and method declarations
         std::vector<const FunctionDeclarationSyntax*> methods;
@@ -5385,10 +5435,35 @@ private:
                         }
                     }
                 } else if (prop->declaration && prop->declaration->kind == SyntaxKind::TypedefDeclaration) {
-                    const auto* td = static_cast<const TypedefDeclarationSyntax*>(prop->declaration);
-                    std::string tname(td->name.value_text());
-                    TypeInfo ti = resolve_data_type(td->type, cscope, cd, sm);
-                    cscope.typedefs[tname] = ti;
+                    register_cls_typedef(static_cast<const TypedefDeclarationSyntax*>(prop->declaration));
+                } else if (prop->declaration && prop->declaration->kind == SyntaxKind::ParameterDeclarationStatement) {
+                    const auto* ps = static_cast<const ParameterDeclarationStatementSyntax*>(prop->declaration);
+                    if (ps->parameter && ps->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                        const auto* pd = static_cast<const ParameterDeclarationSyntax*>(ps->parameter);
+                        for (const auto* d : pd->declarators) {
+                            std::string pname(d->name.value_text());
+                            int64_t val = 0;
+                            if (d->initializer && d->initializer->expr) {
+                                if (auto v = eval_const(d->initializer->expr, cscope)) val = *v;
+                            }
+                            add_cls_param(pname, val);
+                        }
+                    }
+                }
+            } else if (item->kind == SyntaxKind::TypedefDeclaration) {
+                register_cls_typedef(static_cast<const TypedefDeclarationSyntax*>(item));
+            } else if (item->kind == SyntaxKind::ParameterDeclarationStatement) {
+                const auto* ps = static_cast<const ParameterDeclarationStatementSyntax*>(item);
+                if (ps->parameter && ps->parameter->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(ps->parameter);
+                    for (const auto* d : pd->declarators) {
+                        std::string pname(d->name.value_text());
+                        int64_t val = 0;
+                        if (d->initializer && d->initializer->expr) {
+                            if (auto v = eval_const(d->initializer->expr, cscope)) val = *v;
+                        }
+                        add_cls_param(pname, val);
+                    }
                 }
             } else if (item->kind == SyntaxKind::DataDeclaration) {
                 const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
@@ -5426,6 +5501,7 @@ private:
                     std::string sub_full = full_name + "::" + sub_cd->name();
                     if (auto* sub_ti = cscope.lookup_typedef(sub_cd->name())) {
                         scope.typedefs[sub_full] = *sub_ti;
+                        cls_typedefs_[cd][sub_cd->name()] = *sub_ti;
                     }
                 }
             } else if (item->kind == SyntaxKind::ClassMethodPrototype) {
@@ -8798,7 +8874,14 @@ private:
                     fn = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
                     is_sys = !fn.empty() && fn[0] == '$';
                 } else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
-                    fn = extract_name_text(static_cast<const NameSyntax*>(inv->left));
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(inv->left);
+                    std::string pn = sc->left ? extract_name_text(sc->left) : "";
+                    std::string mn = sc->right ? extract_name_text(sc->right) : "";
+                    if (!pn.empty() && !mn.empty()) {
+                        fn = pn + "::" + mn;
+                    } else {
+                        fn = extract_name_text(static_cast<const NameSyntax*>(inv->left));
+                    }
                 }
                 if (!fn.empty()) {
                     UhdmNode* call = db_.create(is_sys ? UhdmObjectType::SysTaskCall : UhdmObjectType::TaskCall);
@@ -9364,10 +9447,9 @@ private:
                     fn = std::string(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
                 else if (inv->left && inv->left->kind == SyntaxKind::ScopedName) {
                     const auto* sc = static_cast<const ScopedNameSyntax*>(inv->left);
-                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
-                        sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
-                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
-                        fn = std::string(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                    std::string pn = sc->left ? extract_name_text(sc->left) : "";
+                    fn = sc->right ? extract_name_text(sc->right) : "";
+                    if (!pn.empty() && !fn.empty()) {
                         ensure_package_elaborated(pn);
                         if (auto pit = pkg_functions_.find(pn); pit != pkg_functions_.end()) {
                             if (auto fit = pit->second.find(fn); fit != pit->second.end())
@@ -10655,6 +10737,8 @@ private:
     std::unordered_map<UhdmNode*, std::pair<const ExpressionSyntax*, const text::SourceManager*>> port_defaults_;
     std::unordered_map<const UhdmNode*, UhdmNode*> elem_struct_ts_by_ts_;
     std::unordered_map<const UhdmNode*, std::vector<std::pair<int64_t, int64_t>>> packed_dims_by_ts_;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, TypeInfo>> cls_typedefs_;
+    std::unordered_map<UhdmNode*, std::unordered_map<std::string, int64_t>> cls_params_;
     ScopeContext root_scope_;
     uint64_t gen_counter_ = 0;
 };
