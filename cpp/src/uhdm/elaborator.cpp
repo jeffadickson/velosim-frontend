@@ -1120,7 +1120,42 @@ public:
                     member->kind == SyntaxKind::TaskDeclaration) {
                     const auto* fd = static_cast<const FunctionDeclarationSyntax*>(member);
                     std::string fname = fd->prototype ? extract_name_text(fd->prototype->name) : std::string();
-                    if (!fname.empty()) {
+                    if (!fname.empty() && fname.find("::") != std::string::npos) {
+                        // Out-of-line `extern` class method (`function int Cls::foo();`)
+                        auto pos = fname.rfind("::");
+                        std::string cname = fname.substr(0, pos);
+                        std::string mname = fname.substr(pos + 2);
+                        const TypeInfo* cti = root_scope_.lookup_typedef(cname);
+                        if (!cti) {
+                            if (auto p2 = cname.rfind("::"); p2 != std::string::npos)
+                                cti = root_scope_.lookup_typedef(cname.substr(p2 + 2));
+                        }
+                        if (cti && cti->typespec && cti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
+                            if (UhdmNode* cd = cti->typespec->get_field_ref("Class_defn")) {
+                                ScopeContext cscope;
+                                cscope.parent = &root_scope_;
+                                cscope.scope_node = cd;
+                                cscope.hier_path = cname;
+                                for (UhdmNode* v : cd->many(UhdmVpi::VpiVariables))
+                                    if (v && !v->name().empty()) cscope.decls[v->name()] = v;
+                                for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc))
+                                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
+                                if (!cscope.functions.count(mname)) {
+                                    bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
+                                    UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                                    tf->parent = cd;
+                                    set_loc(tf, fd, sm);
+                                    tf->set_string("VpiName", mname);
+                                    tf->set_string("VpiFullName", cname + "::" + mname);
+                                    cd->add_list_ref("Task_funcs", tf);
+                                    cscope.functions[mname] = tf;
+                                }
+                                // Temporarily look up by mname in elaborate_function_body via alias
+                                cscope.functions[fname] = cscope.functions[mname];
+                                elaborate_function_body(fd, cscope, sm);
+                            }
+                        }
+                    } else if (!fname.empty()) {
                         bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
                         UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
                         tf->parent = design;
@@ -5386,6 +5421,13 @@ private:
                         methods.push_back(fd);
                     }
                 }
+            } else if (item->kind == SyntaxKind::ClassDeclaration) {
+                if (UhdmNode* sub_cd = elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(item), cscope, cd, sm)) {
+                    std::string sub_full = full_name + "::" + sub_cd->name();
+                    if (auto* sub_ti = cscope.lookup_typedef(sub_cd->name())) {
+                        scope.typedefs[sub_full] = *sub_ti;
+                    }
+                }
             } else if (item->kind == SyntaxKind::ClassMethodPrototype) {
                 const auto* cmp = static_cast<const ClassMethodPrototypeSyntax*>(item);
                 if (const auto* proto = cmp->prototype) {
@@ -7906,12 +7948,19 @@ private:
                 if (fe->loopList->arrayName && fe->loopList->arrayName->kind == SyntaxKind::IdentifierName)
                     arr_name = std::string(static_cast<const IdentifierNameSyntax*>(fe->loopList->arrayName)->identifier.value_text());
                 int64_t left_b = 0, right_b = 0;
-                if (auto* ad = scope.lookup_array_dims(arr_name); ad && !ad->dims.empty()) {
-                    left_b = ad->dims[0].left;
-                    right_b = ad->dims[0].right;
-                } else if (auto* dt = scope.lookup_decl_type(arr_name)) {
-                    left_b = dt->has_explicit_range ? dt->left : (dt->width - 1);
-                    right_b = dt->has_explicit_range ? dt->right : 0;
+                UhdmNode* dyn_arr_decl = nullptr;
+                if (UhdmNode* d = scope.lookup_decl(arr_name); d && d->object_type() == UhdmObjectType::ArrayVar) {
+                    int64_t at = d->get_field_int("VpiArrayType");
+                    if (at == UhdmVpi::VpiDynamicArray || at == UhdmVpi::VpiQueueArray) dyn_arr_decl = d;
+                }
+                if (!dyn_arr_decl) {
+                    if (auto* ad = scope.lookup_array_dims(arr_name); ad && !ad->dims.empty()) {
+                        left_b = ad->dims[0].left;
+                        right_b = ad->dims[0].right;
+                    } else if (auto* dt = scope.lookup_decl_type(arr_name)) {
+                        left_b = dt->has_explicit_range ? dt->left : (dt->width - 1);
+                        right_b = dt->has_explicit_range ? dt->right : 0;
+                    }
                 }
                 std::string vname = extract_name_text(fe->loopList->loopVariables.first_node());
                 if (vname.empty()) vname = "_fe_i";
@@ -7949,14 +7998,22 @@ private:
                 node->add_list_ref("VpiForInitStmts", init_a);
                 node->set_ref("VpiForInitStmt", init_a);
 
-                bool asc = (left_b <= right_b);
+                bool asc = dyn_arr_decl ? true : (left_b <= right_b);
                 UhdmNode* cond = db_.create(UhdmObjectType::Operation);
                 cond->parent = node;
-                cond->set_int("VpiOpType", asc ? UhdmVpi::VpiLeOp : UhdmVpi::VpiGeOp);
+                cond->set_int("VpiOpType", dyn_arr_decl ? UhdmVpi::VpiLtOp : (asc ? UhdmVpi::VpiLeOp : UhdmVpi::VpiGeOp));
                 cond->add_list_ref("Operands", make_ref_obj(vname, v, cond));
-                UhdmNode* bound_c = make_uint_const(right_b, 32, right_b < 0);
-                bound_c->parent = cond;
-                cond->add_list_ref("Operands", bound_c);
+                if (dyn_arr_decl) {
+                    UhdmNode* szc = db_.create(UhdmObjectType::MethodFuncCall);
+                    szc->parent = cond;
+                    szc->set_string("VpiName", "size");
+                    szc->set_ref("Prefix", make_ref_obj(arr_name, dyn_arr_decl, szc));
+                    cond->add_list_ref("Operands", szc);
+                } else {
+                    UhdmNode* bound_c = make_uint_const(right_b, 32, right_b < 0);
+                    bound_c->parent = cond;
+                    cond->add_list_ref("Operands", bound_c);
+                }
                 node->set_ref("VpiCondition", cond);
 
                 UhdmNode* inc_a = db_.create(UhdmObjectType::Assignment);
@@ -9315,6 +9372,17 @@ private:
                         if (auto pit = pkg_functions_.find(pn); pit != pkg_functions_.end()) {
                             if (auto fit = pit->second.find(fn); fit != pit->second.end())
                                 pkg_target_fn = fit->second;
+                        }
+                        if (!pkg_target_fn) {
+                            if (const TypeInfo* cti = scope.lookup_typedef(pn);
+                                cti && cti->typespec && cti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
+                                if (UhdmNode* cd = cti->typespec->get_field_ref("Class_defn")) {
+                                    for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc)) {
+                                        if (tf && tf->name() == fn) { pkg_target_fn = tf; break; }
+                                    }
+                                }
+                            }
+                            if (!pkg_target_fn) fn = pn + "::" + fn;
                         }
                     }
                 }
