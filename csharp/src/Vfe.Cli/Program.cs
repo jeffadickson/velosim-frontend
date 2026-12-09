@@ -44,6 +44,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     string topModule = string.Empty;
     bool uhdmDump = false;
     bool singleUnit = false;
+    bool skipIdentical = true;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -60,6 +61,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--roundtrip":
                 roundtrip = true;
+                break;
+            case "--skip-identical":
+                skipIdentical = true;
+                break;
+            case "--no-skip-identical":
+                skipIdentical = false;
                 break;
             case "--single-unit":
                 singleUnit = true;
@@ -169,7 +176,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     return new CliOptions(
         files, includeDirs, paramOverrides, cstJsonOut, uhdmOut, topModule,
-        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions);
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical);
 }
 
 static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path) =>
@@ -227,9 +234,22 @@ static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, Prepr
 
 static Result<VfeError> RunCompile(CliOptions cli)
 {
+    UhdmCacheKey? cacheKey = cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+        && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
+        ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
+            cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides)
+        : null;
+    if (cacheKey is not null && UhdmBuildCache.TryCheckHit(cli.UhdmOut!, cacheKey))
+        return Result.Ok<VfeError>();
+
     if (!ParseAllTrees(cli).TryGetValue(out var parsed, out var parseErr)) return parseErr;
 
     var (trees, hadParseErrors) = parsed;
+
+    // Hash sources/includes on the thread pool while elaboration and serialization run.
+    Task<UhdmCacheDep[]>? depHashTask = cacheKey is not null && !hadParseErrors
+        ? UhdmBuildCache.BeginHashDependencies(trees.SelectMany(static t => t.SourceManager.LoadedFilePaths))
+        : null;
 
     if (cli.CstJsonOut is not null)
     {
@@ -252,7 +272,15 @@ static Result<VfeError> RunCompile(CliOptions cli)
             ? db.TrySave(cli.UhdmOut)
             : Result.Ok<VfeError>());
 
-        if (elabRes.IsError) return elabRes;
+        if (elabRes.IsError)
+        {
+            if (depHashTask is not null)
+                _ = depHashTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return elabRes;
+        }
+
+        if (depHashTask is not null && !hadParseErrors)
+            UhdmBuildCache.SaveManifest(cli.UhdmOut!, cacheKey!, depHashTask);
     }
 
     return hadParseErrors
@@ -411,6 +439,8 @@ static void PrintUsage()
           -G, --param <NAME>=<VAL> Override top-module integer parameter
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
+          --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
+          --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
           -E, --preprocess         Print preprocessed output and exit
           -I <dir>                 Add include search directory
           -D <name>[=<val>]        Predefine macro
@@ -434,4 +464,5 @@ internal sealed record CliOptions(
     CstJsonMode CstJsonMode,
     bool PreprocessOnly,
     bool Roundtrip,
-    ParseOptions ParseOptions);
+    ParseOptions ParseOptions,
+    bool SkipIdentical = true);

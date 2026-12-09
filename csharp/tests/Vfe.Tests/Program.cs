@@ -3564,5 +3564,70 @@ RunTest("uhdm_sv_tests_and_interface_array_regressions", () =>
     AssertTrue(hasLoopVarRef, "expected child for-loop var 'i' not folded to outer genvar");
 });
 
+RunTest("uhdm_build_cache_hit_invalidation_and_parallel_hashing", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), "vfe_cache_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string top = Path.Combine(dir, "top.sv"), defs = Path.Combine(dir, "defs.svh"), outPath = Path.Combine(dir, "out.uhdm");
+        const string topText = "`include \"defs.svh\"\nmodule ct(input logic [W-1:0] a, output logic [W-1:0] y);\n  assign y = a; // v1\nendmodule\n";
+        File.WriteAllText(top, topText);
+        File.WriteAllText(defs, "localparam W = 8;\n");
+
+        UhdmCacheKey Key(string topName = "ct", string[]? defines = null, Dictionary<string, long>? prm = null) =>
+            new(topName, LanguageVersion.V1800_2017, false, [top], [dir], defines ?? [], [], prm ?? new Dictionary<string, long>());
+
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key()), "cold must miss");
+
+        var sm = new SourceManager();
+        sm.AddUserDirectory(dir);
+        var tree = SyntaxTree.FromBuffer(sm.ReadSource(top), sm, ParseOptions.WithLanguageVersion(LanguageVersion.V1800_2017));
+        var hashTask = UhdmBuildCache.BeginHashDependencies(sm.LoadedFilePaths);
+        var db = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "ct" });
+        AssertTrue(db.TryGetValue(out var udb, out var eerr), $"elab failed: {eerr?.Message}");
+        AssertTrue(udb!.TrySave(outPath).IsOk, "save failed");
+        UhdmBuildCache.SaveManifest(outPath, Key(), hashTask);
+        AssertTrue(hashTask.Result.Length == 2, $"expected top.sv + defs.svh deps, got {hashTask.Result.Length}");
+
+        AssertTrue(UhdmBuildCache.TryCheckHit(outPath, Key()), "warm must hit");
+
+        // Same-size edit with preserved mtime must still miss (content hash, not metadata).
+        var topTime = File.GetLastWriteTimeUtc(top);
+        File.WriteAllText(top, topText.Replace("v1", "v2"));
+        File.SetLastWriteTimeUtc(top, topTime);
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key()), "same-size same-mtime edit must miss");
+        File.WriteAllText(top, topText);
+        File.SetLastWriteTimeUtc(top, topTime);
+        AssertTrue(UhdmBuildCache.TryCheckHit(outPath, Key()), "restored top must hit");
+
+        // Transitive include edit invalidates.
+        File.WriteAllText(defs, "localparam W = 9;\n");
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key()), "include edit must miss");
+        File.WriteAllText(defs, "localparam W = 8;\n");
+        AssertTrue(UhdmBuildCache.TryCheckHit(outPath, Key()), "restored include must hit");
+
+        // Option changes invalidate.
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key("other")), "top change must miss");
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key(defines: ["FOO=1"])), "define change must miss");
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key(prm: new Dictionary<string, long> { ["W"] = 4 })), "param change must miss");
+
+        // Corrupt or delete the output.
+        byte[] bytes = File.ReadAllBytes(outPath);
+        byte[] bad = (byte[])bytes.Clone();
+        bad[bad.Length / 2] ^= 0xFF;
+        File.WriteAllBytes(outPath, bad);
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key()), "corrupt output must miss");
+        File.WriteAllBytes(outPath, bytes);
+        AssertTrue(UhdmBuildCache.TryCheckHit(outPath, Key()), "restored output must hit");
+        File.Delete(outPath);
+        AssertTrue(!UhdmBuildCache.TryCheckHit(outPath, Key()), "deleted output must miss");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, true); } catch (Exception) { }
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

@@ -54,6 +54,9 @@ public sealed class SourceManager
     public bool HasExpansions => _hasMacros || _hasIncludes;
     public int TotalSourceLength => _totalSourceLength;
 
+    /// <summary>Canonical paths of every source file and transitively included header read so far.</summary>
+    public IReadOnlyCollection<string> LoadedFilePaths => _fileCache.Keys;
+
     public void AddUserDirectory(string path) => _includeDirs.Add(path);
     public void AddSystemDirectory(string path) => _systemIncludeDirs.Add(path);
 
