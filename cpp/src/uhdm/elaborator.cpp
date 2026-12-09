@@ -1132,6 +1132,8 @@ public:
                         root_scope_.func_decls[fname] = fd;
                         cu_funcs.emplace_back(fd, sm);
                     }
+                } else if (member->kind == SyntaxKind::ClassDeclaration) {
+                    elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(member), root_scope_, design, sm);
                 } else if (member->kind == SyntaxKind::TypedefDeclaration) {
                     const auto* td = static_cast<const TypedefDeclarationSyntax*>(member);
                     std::string tname(td->name.value_text());
@@ -5169,11 +5171,189 @@ private:
         if (!name) return {};
         if (name->kind == SyntaxKind::IdentifierName)
             return std::string(static_cast<const IdentifierNameSyntax*>(name)->identifier.value_text());
+        if (name->kind == SyntaxKind::ConstructorName)
+            return "new";
+        if (name->kind == SyntaxKind::ClassName)
+            return std::string(static_cast<const ClassNameSyntax*>(name)->identifier.value_text());
+        if (name->kind == SyntaxKind::ThisHandle)
+            return "this";
+        if (name->kind == SyntaxKind::SuperHandle)
+            return "super";
         if (name->kind == SyntaxKind::ScopedName) {
             const auto* sc = static_cast<const ScopedNameSyntax*>(name);
             return extract_name_text(sc->left) + "::" + extract_name_text(sc->right);
         }
         return {};
+    }
+
+    UhdmNode* elaborate_class_decl(const ClassDeclarationSyntax* cls, ScopeContext& scope,
+                                   UhdmNode* owner, const text::SourceManager* sm) {
+        if (!cls) return nullptr;
+        std::string cname(cls->name.value_text());
+        if (cname.empty()) return nullptr;
+        std::string full_name = scope.hier_path.empty() ? cname : (scope.hier_path + "::" + cname);
+
+        UhdmNode* cd = db_.create(UhdmObjectType::ClassDefn);
+        cd->parent = owner ? owner : design_;
+        set_loc(cd, cls, sm);
+        cd->set_string("VpiName", cname);
+        cd->set_string("VpiFullName", full_name);
+        if (cls->virtualOrInterface.kind == TokenKind::VirtualKeyword)
+            cd->set_bool("VpiVirtual", true);
+        if (design_) design_->add_list_ref("AllClasses", cd);
+
+        UhdmNode* cts = db_.create(UhdmObjectType::ClassTypespec);
+        cts->parent = cd;
+        set_loc(cts, cls, sm);
+        cts->set_string("VpiName", cname);
+        cts->set_ref("Class_defn", cd);
+        cd->add_list_ref("Class_typespecs", cts);
+
+        TypeInfo cti;
+        cti.typespec = cts;
+        cti.width = 64;
+        cti.is_signed = false;
+        cti.is_two_state = true;
+        cti.var_kind = UhdmObjectType::ClassVar;
+        scope.typedefs[cname] = cti;
+
+        ScopeContext cscope;
+        cscope.parent = &scope;
+        cscope.scope_node = cd;
+        cscope.hier_path = full_name;
+
+        // Handle inheritance (`extends Base`)
+        UhdmNode* base_cd = nullptr;
+        if (cls->extendsClause && cls->extendsClause->baseName) {
+            std::string bname = extract_name_text(cls->extendsClause->baseName);
+            const TypeInfo* bti = scope.lookup_typedef(bname);
+            if (!bti && bname.find("::") != std::string::npos) {
+                auto pos = bname.find("::");
+                std::string pn = bname.substr(0, pos);
+                std::string bn = bname.substr(pos + 2);
+                ScopeContext tmp;
+                import_package_into(pn, "*", tmp);
+                bti = tmp.lookup_typedef(bn);
+            }
+            if (bti && bti->typespec && bti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
+                UhdmNode* ext = db_.create(UhdmObjectType::Extends);
+                ext->parent = cd;
+                set_loc(ext, cls->extendsClause, sm);
+                ext->set_ref("Class_typespec", wrap_ref_typespec(bti->typespec, ext));
+                if (cls->extendsClause->arguments) {
+                    for (const auto* a : cls->extendsClause->arguments->parameters) {
+                        const ExpressionSyntax* e = nullptr;
+                        if (a->kind == SyntaxKind::OrderedArgument)
+                            e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                        else if (a->kind == SyntaxKind::NamedArgument)
+                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                        if (e) ext->add_list_ref("Arguments", lower_expr(e, scope, ext, sm));
+                    }
+                }
+                cd->set_ref("Extends", ext);
+                base_cd = bti->typespec->get_field_ref("Class_defn");
+            }
+        }
+        // Inherit base class properties and methods into cscope so derived methods can reference them directly
+        std::vector<UhdmNode*> base_chain;
+        for (UhdmNode* cur = base_cd; cur; ) {
+            base_chain.push_back(cur);
+            UhdmNode* next = nullptr;
+            if (UhdmNode* bext = cur->get_field_ref("Extends")) {
+                if (UhdmNode* bts = bext->get_field_ref("Class_typespec")) {
+                    if (bts->object_type() == UhdmObjectType::RefTypespec) bts = bts->get_field_ref("Actual_typespec");
+                    if (bts) next = bts->get_field_ref("Class_defn");
+                }
+            }
+            cur = next;
+        }
+        for (auto it = base_chain.rbegin(); it != base_chain.rend(); ++it) {
+            for (UhdmNode* v : (*it)->many(UhdmVpi::VpiVariables)) {
+                if (v && !v->name().empty()) cscope.decls[v->name()] = v;
+            }
+            for (UhdmNode* tf : (*it)->many(UhdmVpi::VpiTaskFunc)) {
+                if (tf && !tf->name().empty() && tf->name() != "new") cscope.functions[tf->name()] = tf;
+            }
+        }
+
+        // Pass 1: properties, typedefs, parameters, and method declarations
+        std::vector<const FunctionDeclarationSyntax*> methods;
+        for (const auto* item : cls->items) {
+            if (!item) continue;
+            if (item->kind == SyntaxKind::ClassPropertyDeclaration) {
+                const auto* prop = static_cast<const ClassPropertyDeclarationSyntax*>(item);
+                bool is_static = false;
+                for (const auto& q : prop->qualifiers) {
+                    if (q.kind == TokenKind::StaticKeyword) is_static = true;
+                }
+                if (prop->declaration && prop->declaration->kind == SyntaxKind::DataDeclaration) {
+                    const auto* dd = static_cast<const DataDeclarationSyntax*>(prop->declaration);
+                    TypeInfo vti = resolve_data_type(dd->type, cscope, cd, sm);
+                    for (const auto* d : dd->declarators) {
+                        std::string vname(d->name.value_text());
+                        if (UhdmNode* v = emit_signal_decl(cscope, cd, vname, vti, false, d, false, sm)) {
+                            v->set_bool("VpiAutomatic", !is_static);
+                        }
+                    }
+                } else if (prop->declaration && prop->declaration->kind == SyntaxKind::TypedefDeclaration) {
+                    const auto* td = static_cast<const TypedefDeclarationSyntax*>(prop->declaration);
+                    std::string tname(td->name.value_text());
+                    TypeInfo ti = resolve_data_type(td->type, cscope, cd, sm);
+                    cscope.typedefs[tname] = ti;
+                }
+            } else if (item->kind == SyntaxKind::DataDeclaration) {
+                const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
+                TypeInfo vti = resolve_data_type(dd->type, cscope, cd, sm);
+                for (const auto* d : dd->declarators) {
+                    std::string vname(d->name.value_text());
+                    emit_signal_decl(cscope, cd, vname, vti, false, d, false, sm);
+                }
+            } else if (item->kind == SyntaxKind::ClassMethodDeclaration) {
+                const auto* cm = static_cast<const ClassMethodDeclarationSyntax*>(item);
+                bool is_virtual = false;
+                bool is_static = false;
+                for (const auto& q : cm->qualifiers) {
+                    if (q.kind == TokenKind::VirtualKeyword) is_virtual = true;
+                    if (q.kind == TokenKind::StaticKeyword) is_static = true;
+                }
+                if (const auto* fd = cm->declaration) {
+                    std::string mname = fd->prototype ? extract_name_text(fd->prototype->name) : std::string();
+                    if (!mname.empty()) {
+                        bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
+                        UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                        tf->parent = cd;
+                        set_loc(tf, fd, sm);
+                        tf->set_string("VpiName", mname);
+                        tf->set_string("VpiFullName", full_name + "::" + mname);
+                        if (is_virtual) tf->set_bool("VpiVirtual", true);
+                        tf->set_bool("VpiAutomatic", !is_static);
+                        cd->add_list_ref("Task_funcs", tf);
+                        cscope.functions[mname] = tf;
+                        methods.push_back(fd);
+                    }
+                }
+            } else if (item->kind == SyntaxKind::FunctionDeclaration || item->kind == SyntaxKind::TaskDeclaration) {
+                const auto* fd = static_cast<const FunctionDeclarationSyntax*>(item);
+                std::string mname = fd->prototype ? extract_name_text(fd->prototype->name) : std::string();
+                if (!mname.empty()) {
+                    bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
+                    UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                    tf->parent = cd;
+                    set_loc(tf, fd, sm);
+                    tf->set_string("VpiName", mname);
+                    tf->set_string("VpiFullName", full_name + "::" + mname);
+                    cd->add_list_ref("Task_funcs", tf);
+                    cscope.functions[mname] = tf;
+                    methods.push_back(fd);
+                }
+            }
+        }
+
+        // Pass 2: elaborate method bodies
+        for (const auto* fd : methods) {
+            elaborate_function_body(fd, cscope, sm);
+        }
+        return cd;
     }
 
     // ------------------------------------------------------------------------
@@ -5267,6 +5447,8 @@ private:
                     if (UhdmNode* vn = emit_signal_decl(pkg_scope, pnode, vname, vti, false, d, false, def.sm))
                         pkg_vars_[pkg_name][vname] = vn;
                 }
+            } else if (m->kind == SyntaxKind::ClassDeclaration) {
+                elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(m), pkg_scope, pnode, def.sm);
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
@@ -5601,6 +5783,8 @@ private:
                 for (const auto* item : imp->items)
                     import_package_into(std::string(item->package.value_text()),
                                         std::string(item->item.value_text()), scope);
+            } else if (m->kind == SyntaxKind::ClassDeclaration) {
+                elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(m), scope, inst, sm);
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
@@ -7255,33 +7439,82 @@ private:
             arr->set_string("VpiFullName", scope.hier_path + "." + name);
             arr->set_int("VpiArrayType", UhdmVpi::VpiStaticArray);
 
-            std::vector<std::pair<int64_t, int64_t>> eval_ranges;
-            for (const auto* dim : decl->dimensions) {
-                eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
+            // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
+            int64_t arr_type = UhdmVpi::VpiStaticArray;
+            std::string assoc_key_type;
+            if (!decl->dimensions.empty()) {
+                const auto* dim0 = decl->dimensions[0];
+                if (!dim0->specifier) {
+                    arr_type = UhdmVpi::VpiDynamicArray;
+                } else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) {
+                    arr_type = UhdmVpi::VpiQueueArray;
+                } else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) {
+                    arr_type = UhdmVpi::VpiAssocArray;
+                    assoc_key_type = "int";
+                } else if (dim0->specifier->kind == SyntaxKind::RangeDimensionSpecifier) {
+                    const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
+                    if (rds->selector && rds->selector->kind == SyntaxKind::BitSelect) {
+                        const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
+                        if (bs->expr) {
+                            if (bs->expr->kind == SyntaxKind::StringType) {
+                                arr_type = UhdmVpi::VpiAssocArray;
+                                assoc_key_type = "string";
+                            } else if (bs->expr->kind == SyntaxKind::IntType ||
+                                       bs->expr->kind == SyntaxKind::IntegerType ||
+                                       bs->expr->kind == SyntaxKind::ShortIntType ||
+                                       bs->expr->kind == SyntaxKind::LongIntType ||
+                                       bs->expr->kind == SyntaxKind::ByteType ||
+                                       bs->expr->kind == SyntaxKind::BitType ||
+                                       bs->expr->kind == SyntaxKind::LogicType) {
+                                arr_type = UhdmVpi::VpiAssocArray;
+                                assoc_key_type = "int";
+                            } else if (bs->expr->kind == SyntaxKind::NamedType) {
+                                const auto* nt = static_cast<const NamedTypeSyntax*>(bs->expr);
+                                std::string kn = extract_name_text(nt->name);
+                                if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
+                                    arr_type = UhdmVpi::VpiAssocArray;
+                                    assoc_key_type = (kti->var_kind == UhdmObjectType::StringVar) ? "string" : "int";
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            if (!eval_ranges.empty()) {
-                ArrayDimInfo adi;
-                adi.dims.resize(eval_ranges.size());
-                int64_t stride = 1;
-                for (size_t i = eval_ranges.size(); i-- > 0;) {
-                    int64_t l = eval_ranges[i].first;
-                    int64_t r = eval_ranges[i].second;
-                    int64_t len = std::abs(l - r) + 1;
-                    adi.dims[i] = ArrayDimInfo::Dim{l, r, std::min(l, r), len, stride};
-                    stride *= len;
+            arr->set_int("VpiArrayType", arr_type);
+            if (!assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
+
+            if (arr_type == UhdmVpi::VpiStaticArray) {
+                std::vector<std::pair<int64_t, int64_t>> eval_ranges;
+                for (const auto* dim : decl->dimensions) {
+                    eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
                 }
-                adi.total_depth = stride;
-                if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
-                    arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
-                } else {
-                    for (const auto& rng : eval_ranges)
-                        arr->add_list_ref("Ranges", make_range(rng.first, rng.second, arr));
+                if (!eval_ranges.empty()) {
+                    ArrayDimInfo adi;
+                    adi.dims.resize(eval_ranges.size());
+                    int64_t stride = 1;
+                    for (size_t i = eval_ranges.size(); i-- > 0;) {
+                        int64_t l = eval_ranges[i].first;
+                        int64_t r = eval_ranges[i].second;
+                        int64_t len = std::abs(l - r) + 1;
+                        adi.dims[i] = ArrayDimInfo::Dim{l, r, std::min(l, r), len, stride};
+                        stride *= len;
+                    }
+                    adi.total_depth = stride;
+                    if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
+                        arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
+                    } else {
+                        for (const auto& rng : eval_ranges)
+                            arr->add_list_ref("Ranges", make_range(rng.first, rng.second, arr));
+                    }
+                    scope.array_dims[name] = std::move(adi);
                 }
-                scope.array_dims[name] = std::move(adi);
             }
             UhdmNode* elem = create_var_node(ti, name, arr, sm);
             set_loc(elem, decl, sm);
             arr->add_list_ref("Variables", elem);
+            if (!is_port && decl && decl->initializer && decl->initializer->expr) {
+                arr->set_ref("Expr", lower_expr(decl->initializer->expr, scope, arr, sm));
+            }
             owner->add_list_ref("Variables", arr);
             scope.decls[name] = arr;
             scope.decl_types[name] = ti;
@@ -8340,8 +8573,61 @@ private:
                 asgn->set_ref("Rhs", op);
                 return asgn;
             }
+            case SyntaxKind::NewClassExpression: {
+                // e.g. `super.new(args);` inside a derived class constructor
+                const auto* nc = static_cast<const NewClassExpressionSyntax*>(expr);
+                UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
+                call->parent = parent;
+                set_loc(call, nc, sm);
+                call->set_string("VpiName", "new");
+                if (nc->scopedNew && nc->scopedNew->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(nc->scopedNew);
+                    if (sc->left) call->set_ref("Prefix", lower_expr(sc->left, scope, call, sm));
+                } else {
+                    call->set_ref("Prefix", make_ref_obj("super", nullptr, call));
+                }
+                if (nc->argList) {
+                    for (const auto* a : nc->argList->parameters) {
+                        const ExpressionSyntax* e = nullptr;
+                        if (a->kind == SyntaxKind::OrderedArgument)
+                            e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                        else if (a->kind == SyntaxKind::NamedArgument)
+                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                        if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                    }
+                }
+                return call;
+            }
+            case SyntaxKind::SuperNewDefaultedArgsExpression: {
+                UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
+                call->parent = parent;
+                set_loc(call, expr, sm);
+                call->set_string("VpiName", "new");
+                call->set_ref("Prefix", make_ref_obj("super", nullptr, call));
+                return call;
+            }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression) {
+                    const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
+                    std::string mname(mae->name.value_text());
+                    UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
+                    call->parent = parent;
+                    set_loc(call, inv, sm);
+                    call->set_string("VpiName", mname);
+                    call->set_ref("Prefix", lower_expr(mae->left, scope, call, sm));
+                    if (inv->arguments) {
+                        for (const auto* a : inv->arguments->parameters) {
+                            const ExpressionSyntax* e = nullptr;
+                            if (a->kind == SyntaxKind::OrderedArgument)
+                                e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                            else if (a->kind == SyntaxKind::NamedArgument)
+                                e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                            if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                        }
+                    }
+                    return call;
+                }
                 std::string fn;
                 bool is_sys = false;
                 if (inv->left && inv->left->kind == SyntaxKind::SystemName) {
@@ -8359,7 +8645,7 @@ private:
                     set_loc(call, inv, sm);
                     call->set_string("VpiName", fn);
                     if (!is_sys) {
-                        if (UhdmNode* td = scope.lookup_decl(fn)) {
+                        if (UhdmNode* td = scope.lookup_function(fn)) {
                             call->set_ref("Task", td);
                         }
                     }
@@ -8376,6 +8662,23 @@ private:
                             }
                         }
                     }
+                    return call;
+                }
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
+            }
+            case SyntaxKind::IdentifierName: {
+                // A parenthesis-free task call statement such as `ttask;`.
+                const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
+                std::string fn(id->identifier.value_text());
+                if (UhdmNode* td = scope.lookup_function(fn); td && td->object_type() == UhdmObjectType::Task) {
+                    UhdmNode* call = db_.create(UhdmObjectType::TaskCall);
+                    call->parent = parent;
+                    set_loc(call, expr, sm);
+                    call->set_string("VpiName", fn);
+                    call->set_ref("Task", td);
                     return call;
                 }
                 UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
@@ -8712,6 +9015,78 @@ private:
                 const auto* ese = static_cast<const ElementSelectExpressionSyntax*>(expr);
                 return lower_element_select(ese, scope, parent, sm);
             }
+            case SyntaxKind::NullLiteralExpression: {
+                UhdmNode* c = make_uint_const(0, 64, false);
+                c->parent = parent;
+                set_loc(c, expr, sm);
+                c->set_string("VpiDecompile", "null");
+                return c;
+            }
+            case SyntaxKind::ThisHandle: {
+                UhdmNode* r = make_ref_obj("this", nullptr, parent);
+                set_loc(r, expr, sm);
+                return r;
+            }
+            case SyntaxKind::SuperHandle: {
+                UhdmNode* r = make_ref_obj("super", nullptr, parent);
+                set_loc(r, expr, sm);
+                return r;
+            }
+            case SyntaxKind::EmptyQueueExpression: {
+                UhdmNode* call = db_.create(UhdmObjectType::FuncCall);
+                call->parent = parent;
+                set_loc(call, expr, sm);
+                call->set_string("VpiName", "__empty_queue__");
+                return call;
+            }
+            case SyntaxKind::NewClassExpression: {
+                const auto* nc = static_cast<const NewClassExpressionSyntax*>(expr);
+                UhdmNode* call = nullptr;
+                if (nc->scopedNew && nc->scopedNew->kind == SyntaxKind::ScopedName) {
+                    const auto* sc = static_cast<const ScopedNameSyntax*>(nc->scopedNew);
+                    call = db_.create(UhdmObjectType::MethodFuncCall);
+                    call->parent = parent;
+                    set_loc(call, nc, sm);
+                    call->set_string("VpiName", "new");
+                    if (sc->left) call->set_ref("Prefix", lower_expr(sc->left, scope, call, sm));
+                } else {
+                    call = db_.create(UhdmObjectType::FuncCall);
+                    call->parent = parent;
+                    set_loc(call, nc, sm);
+                    call->set_string("VpiName", "new");
+                }
+                if (nc->argList) {
+                    for (const auto* a : nc->argList->parameters) {
+                        const ExpressionSyntax* e = nullptr;
+                        if (a->kind == SyntaxKind::OrderedArgument)
+                            e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                        else if (a->kind == SyntaxKind::NamedArgument)
+                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                        if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                    }
+                }
+                return call;
+            }
+            case SyntaxKind::CopyClassExpression: {
+                const auto* cc = static_cast<const CopyClassExpressionSyntax*>(expr);
+                UhdmNode* call = db_.create(UhdmObjectType::FuncCall);
+                call->parent = parent;
+                set_loc(call, cc, sm);
+                call->set_string("VpiName", "__copy_new__");
+                if (cc->expr) call->add_list_ref("Tf_call_args", lower_expr(cc->expr, scope, call, sm));
+                return call;
+            }
+            case SyntaxKind::NewArrayExpression: {
+                const auto* na = static_cast<const NewArrayExpressionSyntax*>(expr);
+                UhdmNode* call = db_.create(UhdmObjectType::FuncCall);
+                call->parent = parent;
+                set_loc(call, na, sm);
+                call->set_string("VpiName", "__new_array__");
+                if (na->sizeExpr) call->add_list_ref("Tf_call_args", lower_expr(na->sizeExpr, scope, call, sm));
+                if (na->initializer && na->initializer->expression)
+                    call->add_list_ref("Tf_call_args", lower_expr(na->initializer->expression, scope, call, sm));
+                return call;
+            }
             case SyntaxKind::MemberAccessExpression: {
                 const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(expr);
                 return lower_member_access(mae, scope, parent, sm);
@@ -8799,6 +9174,26 @@ private:
                     c->parent = parent;
                     set_loc(c, inv, sm);
                     return c;
+                }
+                if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression) {
+                    const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
+                    std::string mname(mae->name.value_text());
+                    UhdmNode* call = db_.create(UhdmObjectType::MethodFuncCall);
+                    call->parent = parent;
+                    set_loc(call, inv, sm);
+                    call->set_string("VpiName", mname);
+                    call->set_ref("Prefix", lower_expr(mae->left, scope, call, sm));
+                    if (inv->arguments) {
+                        for (const auto* a : inv->arguments->parameters) {
+                            const ExpressionSyntax* e = nullptr;
+                            if (a->kind == SyntaxKind::OrderedArgument)
+                                e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+                            else if (a->kind == SyntaxKind::NamedArgument)
+                                e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
+                            if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                        }
+                    }
+                    return call;
                 }
                 std::string fn;
                 UhdmNode* pkg_target_fn = nullptr;
@@ -9070,12 +9465,15 @@ private:
                 }
                 if (int64_t bop = binary_vpi_op(expr->kind); bop != 0) {
                     const auto* b = static_cast<const BinaryExpressionSyntax*>(expr);
-                    if (expr->kind == SyntaxKind::PowerExpression) {
-                        if (auto cv = eval_const(expr, scope)) {
-                            UhdmNode* c = make_uint_const(*cv, 32, *cv < 0);
-                            c->parent = parent;
-                            set_loc(c, expr, sm);
-                            return c;
+                    if (expr->kind == SyntaxKind::PowerExpression &&
+                        b->left && b->left->kind == SyntaxKind::IntegerLiteralExpression) {
+                        if (b->right && b->right->kind == SyntaxKind::IntegerLiteralExpression) {
+                            if (auto cv = eval_const(expr, scope)) {
+                                UhdmNode* c = make_uint_const(*cv, 32, *cv < 0);
+                                c->parent = parent;
+                                set_loc(c, expr, sm);
+                                return c;
+                            }
                         }
                         if (auto lv = eval_const(b->left, scope); lv && *lv == 2) {
                             UhdmNode* op = db_.create(UhdmObjectType::Operation);
@@ -9969,6 +10367,15 @@ private:
                 ps->set_int("VpiSize", static_cast<int64_t>(hi - lo + 1));
                 return ps;
             }
+        }
+        // Class handle / `this` / `super` / chained member access -> HierPath(prefix, field)
+        if (mae->left) {
+            UhdmNode* hp = db_.create(UhdmObjectType::HierPath);
+            hp->parent = parent;
+            set_loc(hp, mae, sm);
+            hp->add_list_ref("Path_elems", lower_expr(mae->left, scope, hp, sm));
+            hp->add_list_ref("Path_elems", make_ref_obj(field_name, nullptr, hp));
+            return hp;
         }
         UhdmNode* r = make_ref_obj(field_name, nullptr, parent);
         set_loc(r, mae, sm);
