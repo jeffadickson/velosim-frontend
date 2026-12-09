@@ -8350,6 +8350,22 @@ private:
                 set_loc(n, expr, sm);
                 return n;
             }
+            case SyntaxKind::SystemName: {
+                // A parenthesis-free system task statement such as `$finish;` / `$stop;`.
+                const auto* sn = static_cast<const SystemNameSyntax*>(expr);
+                std::string fn(sn->systemIdentifier.value_text());
+                if (!fn.empty() && fn[0] == '$') {
+                    UhdmNode* call = db_.create(UhdmObjectType::SysTaskCall);
+                    call->parent = parent;
+                    set_loc(call, expr, sm);
+                    call->set_string("VpiName", fn);
+                    return call;
+                }
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
+            }
             default: {
                 UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
                 n->parent = parent;
