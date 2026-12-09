@@ -5396,6 +5396,8 @@ private:
                     if (!cscope.typedefs.count(k)) {
                         cscope.typedefs[k] = v;
                         cls_typedefs_[cd][k] = v;
+                        // `Derived::Inner` also names the inherited nested type (IEEE 1800 §8.13)
+                        scope.typedefs[full_name + "::" + k] = v;
                     }
                 }
             }
