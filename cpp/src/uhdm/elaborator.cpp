@@ -1132,6 +1132,23 @@ public:
                         root_scope_.func_decls[fname] = fd;
                         cu_funcs.emplace_back(fd, sm);
                     }
+                } else if (member->kind == SyntaxKind::ForwardTypedefDeclaration) {
+                    const auto* ftd = static_cast<const ForwardTypedefDeclarationSyntax*>(member);
+                    std::string cname(ftd->name.value_text());
+                    if (!cname.empty() && !root_scope_.typedefs.count(cname)) {
+                        UhdmNode* cd = db_.create(UhdmObjectType::ClassDefn);
+                        cd->parent = design;
+                        cd->set_string("VpiName", cname);
+                        cd->set_string("VpiFullName", cname);
+                        design->add_list_ref("AllClasses", cd);
+                        UhdmNode* cts = db_.create(UhdmObjectType::ClassTypespec);
+                        cts->parent = cd;
+                        cts->set_string("VpiName", cname);
+                        cts->set_ref("Class_defn", cd);
+                        cd->add_list_ref("Class_typespecs", cts);
+                        TypeInfo cti; cti.typespec = cts; cti.width = 64; cti.is_two_state = true; cti.var_kind = UhdmObjectType::ClassVar;
+                        root_scope_.typedefs[cname] = cti;
+                    }
                 } else if (member->kind == SyntaxKind::ClassDeclaration) {
                     elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(member), root_scope_, design, sm);
                 } else if (member->kind == SyntaxKind::TypedefDeclaration) {
@@ -5193,21 +5210,31 @@ private:
         if (cname.empty()) return nullptr;
         std::string full_name = scope.hier_path.empty() ? cname : (scope.hier_path + "::" + cname);
 
-        UhdmNode* cd = db_.create(UhdmObjectType::ClassDefn);
-        cd->parent = owner ? owner : design_;
-        set_loc(cd, cls, sm);
-        cd->set_string("VpiName", cname);
-        cd->set_string("VpiFullName", full_name);
+        UhdmNode* cd = nullptr;
+        UhdmNode* cts = nullptr;
+        if (const TypeInfo* existing = scope.lookup_typedef(cname);
+            existing && existing->var_kind == UhdmObjectType::ClassVar && existing->typespec &&
+            existing->typespec->object_type() == UhdmObjectType::ClassTypespec) {
+            cts = existing->typespec;
+            cd = cts->get_field_ref("Class_defn");
+        }
+        if (!cd) {
+            cd = db_.create(UhdmObjectType::ClassDefn);
+            cd->parent = owner ? owner : design_;
+            set_loc(cd, cls, sm);
+            cd->set_string("VpiName", cname);
+            cd->set_string("VpiFullName", full_name);
+            if (design_) design_->add_list_ref("AllClasses", cd);
+
+            cts = db_.create(UhdmObjectType::ClassTypespec);
+            cts->parent = cd;
+            set_loc(cts, cls, sm);
+            cts->set_string("VpiName", cname);
+            cts->set_ref("Class_defn", cd);
+            cd->add_list_ref("Class_typespecs", cts);
+        }
         if (cls->virtualOrInterface.kind == TokenKind::VirtualKeyword)
             cd->set_bool("VpiVirtual", true);
-        if (design_) design_->add_list_ref("AllClasses", cd);
-
-        UhdmNode* cts = db_.create(UhdmObjectType::ClassTypespec);
-        cts->parent = cd;
-        set_loc(cts, cls, sm);
-        cts->set_string("VpiName", cname);
-        cts->set_ref("Class_defn", cd);
-        cd->add_list_ref("Class_typespecs", cts);
 
         TypeInfo cti;
         cti.typespec = cts;
@@ -5221,6 +5248,33 @@ private:
         cscope.parent = &scope;
         cscope.scope_node = cd;
         cscope.hier_path = full_name;
+
+        // Evaluate class parameter defaults (`class C #(int W = 8, type T = int);`)
+        if (cls->parameters) {
+            for (const auto* pd_base : cls->parameters->declarations) {
+                if (!pd_base) continue;
+                if (pd_base->kind == SyntaxKind::ParameterDeclaration) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(pd_base);
+                    for (const auto* d : pd->declarators) {
+                        std::string pname(d->name.value_text());
+                        int64_t val = 0;
+                        if (d->initializer && d->initializer->expr) {
+                            if (auto v = eval_const(d->initializer->expr, cscope)) val = *v;
+                        }
+                        cscope.params[pname] = val;
+                        cscope.wide_params[pname] = ConstBits::from_i64(val, 32, true);
+                    }
+                } else if (pd_base->kind == SyntaxKind::TypeParameterDeclaration) {
+                    const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pd_base);
+                    for (const auto* d : tpd->declarators) {
+                        std::string pname(d->name.value_text());
+                        if (d->assignment && d->assignment->type) {
+                            cscope.typedefs[pname] = resolve_data_type(d->assignment->type, cscope, cd, sm);
+                        }
+                    }
+                }
+            }
+        }
 
         // Handle inheritance (`extends Base`)
         UhdmNode* base_cd = nullptr;
