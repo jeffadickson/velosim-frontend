@@ -113,6 +113,11 @@ impl SourceManager {
         self.total_source_len
     }
 
+    /// Canonical paths of every source file and transitively included header read so far.
+    pub fn loaded_file_paths(&self) -> Vec<PathBuf> {
+        self.file_cache.keys().cloned().collect()
+    }
+
     pub fn add_user_directories(&mut self, path: impl AsRef<Path>) {
         self.include_dirs.push(path.as_ref().to_path_buf());
     }

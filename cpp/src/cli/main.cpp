@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <charconv>
+#include <future>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -16,6 +18,7 @@
 #include "vfe/syntax/syntax_tree.hpp"
 #include "vfe/text/json_writer.hpp"
 #include "vfe/text/source_manager.hpp"
+#include "vfe/uhdm/build_cache.hpp"
 #include "vfe/uhdm/elaborator.hpp"
 
 using namespace vfe::diagnostics;
@@ -68,6 +71,8 @@ void print_usage() {
         << "  -G, --param <NAME>=<VAL> Override top-module integer parameter\n"
         << "  --single-unit            Compile all input files as a single compilation unit\n"
         << "  --uhdm-dump              Elaborate and print UHDM hierarchy summary\n"
+        << "  --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically\n"
+        << "  --no-skip-identical      Always re-elaborate and rewrite the --uhdm output\n"
         << "  -E, --preprocess         Print preprocessed output and exit\n"
         << "  -I <dir>                 Add include search directory\n"
         << "  -D <name>[=<val>]        Predefine macro\n"
@@ -104,6 +109,7 @@ int main(int argc, char** argv) {
     std::string top_module;
     bool uhdm_dump = false;
     bool single_unit = false;
+    bool skip_identical = true;
     CstJsonMode cst_json_mode = CstJsonMode::Full;
     bool preprocess_only = false;
     bool roundtrip = false;
@@ -120,6 +126,10 @@ int main(int argc, char** argv) {
             preprocess_only = true;
         } else if (arg == "--roundtrip") {
             roundtrip = true;
+        } else if (arg == "--skip-identical") {
+            skip_identical = true;
+        } else if (arg == "--no-skip-identical") {
+            skip_identical = false;
         } else if (arg == "--single-unit") {
             single_unit = true;
         } else if (arg == "--uhdm-dump") {
@@ -288,6 +298,22 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    std::optional<UhdmCacheKey> cache_key;
+    if (skip_identical && uhdm_out && !uhdm_dump && !cst_json_out && !roundtrip &&
+        std::find(files.begin(), files.end(), "-") == files.end()) {
+        UhdmCacheKey k;
+        k.top_module = top_module;
+        k.language_version = lang_ver;
+        k.single_unit = single_unit;
+        k.input_files = files;
+        k.include_dirs = include_dirs;
+        k.predefines = predefines;
+        k.undefines = undefines;
+        k.param_overrides = param_overrides;
+        if (UhdmBuildCache::try_check_hit(*uhdm_out, k)) return 0;
+        cache_key = std::move(k);
+    }
+
     std::vector<SyntaxTree> trees;
     trees.reserve(files.size());
     bool had_errors = false;
@@ -381,6 +407,17 @@ int main(int argc, char** argv) {
         out->flush();
     }
 
+    // Hash sources/includes on background threads while elaboration and serialization run.
+    std::optional<std::future<std::vector<UhdmCacheDep>>> dep_future;
+    if (cache_key && !had_errors) {
+        std::vector<std::string> loaded;
+        for (const auto& t : trees) {
+            auto p = t.source_manager().loaded_file_paths();
+            loaded.insert(loaded.end(), p.begin(), p.end());
+        }
+        dep_future = UhdmBuildCache::begin_hash_dependencies(std::move(loaded));
+    }
+
     if (uhdm_out || uhdm_dump) {
         std::vector<const SyntaxTree*> ptrs;
         ptrs.reserve(trees.size());
@@ -396,6 +433,7 @@ int main(int argc, char** argv) {
         if (res.ok()) {
             if (uhdm_dump) std::cout << res.database.dump_summary();
             if (uhdm_out) res.database.save(*uhdm_out);
+            if (uhdm_out && dep_future && !had_errors) UhdmBuildCache::save_manifest(*uhdm_out, *cache_key, *dep_future);
         }
     }
 

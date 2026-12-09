@@ -59,6 +59,14 @@ public:
     bool has_expansions() const noexcept { return has_macros_ || has_includes_; }
     size_t total_source_length() const noexcept { return total_source_length_; }
 
+    /// Canonical paths of every source file and transitively included header read so far.
+    std::vector<std::string> loaded_file_paths() const {
+        std::vector<std::string> paths;
+        paths.reserve(file_cache_.size());
+        for (const auto& kv : file_cache_) paths.push_back(kv.first);
+        return paths;
+    }
+
     void add_user_directory(std::string path);
     void add_system_directory(std::string path);
 

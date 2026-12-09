@@ -12,6 +12,7 @@ use vfe::parsing::token_kind::TokenKind;
 use vfe::parsing::{LanguageVersion, Preprocessor};
 use vfe::syntax::{CSTJsonMode, ParseOptions, SyntaxTree};
 use vfe::text::{JsonWriter, SourceManager};
+use vfe::uhdm::build_cache::{self, UhdmCacheKey};
 use vfe::uhdm::{ElaborationOptions, UhdmElaborator};
 use vfe::CSTSerializer;
 
@@ -52,7 +53,9 @@ fn print_usage() {
            --top <module>           Top module name for elaboration\n\
            -G, --param <NAME>=<VAL> Override top-module integer parameter\n\
            --single-unit            Compile all input files as a single compilation unit\n\
-           --uhdm-dump              Print elaborated UHDM summary to stdout\n\
+            --uhdm-dump              Print elaborated UHDM summary to stdout\n\
+           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically\n\
+           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output\n\
            -E, --preprocess         Print preprocessed output and exit\n\
            -I <dir>                 Add include search directory\n\
            -D <name>[=<val>]        Predefine macro\n\
@@ -82,6 +85,7 @@ fn main() {
     let mut top_module = String::new();
     let mut uhdm_dump = false;
     let mut single_unit = false;
+    let mut skip_identical = true;
     let mut preprocess_only = false;
     let mut roundtrip = false;
     let mut lang_ver = LanguageVersion::V1800_2017;
@@ -96,6 +100,8 @@ fn main() {
             "--parse-only" => {}
             "-E" | "--preprocess" => preprocess_only = true,
             "--roundtrip" => roundtrip = true,
+            "--skip-identical" => skip_identical = true,
+            "--no-skip-identical" => skip_identical = false,
             "--single-unit" => single_unit = true,
             "--uhdm-dump" => uhdm_dump = true,
             "--uhdm" => {
@@ -306,6 +312,33 @@ fn main() {
         return;
     }
 
+    let cache_key: Option<UhdmCacheKey> = match &uhdm_out {
+        Some(_)
+            if skip_identical
+                && !uhdm_dump
+                && cst_json_out.is_none()
+                && !roundtrip
+                && !files.iter().any(|f| f == "-") =>
+        {
+            Some(UhdmCacheKey {
+                top_module: top_module.clone(),
+                language_version: lang_ver,
+                single_unit,
+                input_files: files.clone(),
+                include_dirs: include_dirs.clone(),
+                predefines: options.preprocessor.predefines.clone(),
+                undefines: options.preprocessor.undefines.clone(),
+                param_overrides: param_overrides.clone(),
+            })
+        }
+        _ => None,
+    };
+    if let (Some(key), Some(out_path)) = (&cache_key, &uhdm_out) {
+        if build_cache::try_check_hit(std::path::Path::new(out_path), key) {
+            return;
+        }
+    }
+
     let mut trees = Vec::new();
     let mut had_errors = false;
 
@@ -403,6 +436,17 @@ fn main() {
         }
     }
 
+    // Hash sources/includes on a background thread while elaboration and serialization run.
+    let dep_hash = if cache_key.is_some() && !had_errors {
+        let loaded: Vec<std::path::PathBuf> = trees
+            .iter()
+            .flat_map(|t| t.source_manager().loaded_file_paths())
+            .collect();
+        Some(build_cache::begin_hash_dependencies(loaded))
+    } else {
+        None
+    };
+
     if uhdm_out.is_some() || uhdm_dump {
         let mut eopts = ElaborationOptions::new();
         eopts.top_module = top_module;
@@ -421,6 +465,9 @@ fn main() {
                 if let Err(e) = db.save(&out_path) {
                     eprintln!("error writing {out_path}: {e}");
                     process::exit(1);
+                }
+                if let (Some(key), Some(handle), false) = (&cache_key, dep_hash, had_errors) {
+                    build_cache::save_manifest(std::path::Path::new(&out_path), key, handle);
                 }
             }
         }

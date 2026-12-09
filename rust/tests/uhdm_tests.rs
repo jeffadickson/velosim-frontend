@@ -2680,3 +2680,110 @@ endmodule
 
 
 
+
+#[test]
+fn uhdm_build_cache_hit_invalidation_and_parallel_hashing() {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+    use vfe::parsing::LanguageVersion;
+    use vfe::syntax::ParseOptions;
+    use vfe::text::SourceManager;
+    use vfe::uhdm::build_cache::{self, UhdmCacheKey};
+
+    assert_eq!(
+        build_cache::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        build_cache::sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    let dir = std::env::temp_dir().join(format!("vfe_cache_rs_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    let top = dir.join("top.sv");
+    let defs = dir.join("defs.svh");
+    let out_path = dir.join("out.uhdm");
+    let top_text = "`include \"defs.svh\"\nmodule ct(input logic [W-1:0] a, output logic [W-1:0] y);\n  assign y = a; // v1\nendmodule\n";
+    fs::write(&top, top_text).unwrap();
+    fs::write(&defs, "localparam W = 8;\n").unwrap();
+
+    let make_key = |top_name: &str, defines: Vec<String>, prm: HashMap<String, i64>| UhdmCacheKey {
+        top_module: top_name.to_string(),
+        language_version: LanguageVersion::V1800_2017,
+        single_unit: false,
+        input_files: vec![top.to_string_lossy().into_owned()],
+        include_dirs: vec![dir.to_string_lossy().into_owned()],
+        predefines: defines,
+        undefines: vec![],
+        param_overrides: prm,
+    };
+    let key = || make_key("ct", vec![], HashMap::new());
+
+    assert!(!build_cache::try_check_hit(&out_path, &key()), "cold must miss");
+
+    let mut sm = SourceManager::new();
+    sm.add_user_directories(&dir);
+    let tree = vfe::syntax::SyntaxTree::from_file_with_options(
+        &top,
+        sm,
+        ParseOptions::with_language_version(LanguageVersion::V1800_2017),
+    )
+    .expect("parse");
+    let handle = build_cache::begin_hash_dependencies(tree.source_manager().loaded_file_paths());
+    let mut eopts = ElaborationOptions::new();
+    eopts.top_module = "ct".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &eopts);
+    assert!(db.elaboration_errors().is_empty(), "{:?}", db.elaboration_errors());
+    db.save(&out_path).expect("save");
+    build_cache::save_manifest(&out_path, &key(), handle);
+
+    assert!(build_cache::try_check_hit(&out_path, &key()), "warm must hit");
+
+    // Same-size edit with preserved mtime must still miss (content hash, not metadata).
+    let top_mtime = fs::metadata(&top).unwrap().modified().unwrap();
+    let set_mtime = |p: &Path, t: std::time::SystemTime| {
+        fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    };
+    fs::write(&top, top_text.replace("v1", "v2")).unwrap();
+    set_mtime(&top, top_mtime);
+    assert!(!build_cache::try_check_hit(&out_path, &key()), "same-size same-mtime edit must miss");
+    fs::write(&top, top_text).unwrap();
+    set_mtime(&top, top_mtime);
+    assert!(build_cache::try_check_hit(&out_path, &key()), "restored top must hit");
+
+    // Transitive include edit invalidates.
+    fs::write(&defs, "localparam W = 9;\n").unwrap();
+    assert!(!build_cache::try_check_hit(&out_path, &key()), "include edit must miss");
+    fs::write(&defs, "localparam W = 8;\n").unwrap();
+    assert!(build_cache::try_check_hit(&out_path, &key()), "restored include must hit");
+
+    // Option changes invalidate.
+    assert!(!build_cache::try_check_hit(&out_path, &make_key("other", vec![], HashMap::new())));
+    assert!(!build_cache::try_check_hit(&out_path, &make_key("ct", vec!["FOO=1".into()], HashMap::new())));
+    let mut prm = HashMap::new();
+    prm.insert("W".to_string(), 4i64);
+    assert!(!build_cache::try_check_hit(&out_path, &make_key("ct", vec![], prm)));
+
+    // Corrupt or delete the output.
+    let bytes = fs::read(&out_path).unwrap();
+    let mut bad = bytes.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0xFF;
+    fs::write(&out_path, &bad).unwrap();
+    assert!(!build_cache::try_check_hit(&out_path, &key()), "corrupt output must miss");
+    fs::write(&out_path, &bytes).unwrap();
+    assert!(build_cache::try_check_hit(&out_path, &key()), "restored output must hit");
+    fs::remove_file(&out_path).unwrap();
+    assert!(!build_cache::try_check_hit(&out_path, &key()), "deleted output must miss");
+}

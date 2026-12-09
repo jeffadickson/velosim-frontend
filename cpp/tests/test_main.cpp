@@ -32,6 +32,7 @@
 #include "vfe/syntax/syntax_tree.hpp"
 #include "vfe/text/source_manager.hpp"
 #include "vfe/uhdm/capnp_wire.hpp"
+#include "vfe/uhdm/build_cache.hpp"
 #include "vfe/uhdm/elaborator.hpp"
 #include "vfe/uhdm/uhdm_graph.hpp"
 #include "vfe/util/arena.hpp"
@@ -3983,6 +3984,99 @@ endmodule
                 has_loop_var_ref = true;
         }
         assert_true(has_loop_var_ref, "expected child for-loop var 'i' not folded to outer genvar");
+    });
+
+    run_test("uhdm_build_cache_hit_invalidation_and_parallel_hashing", [] {
+        namespace fs = std::filesystem;
+        assert_eq(UhdmBuildCache::sha256_hex("abc"),
+                  std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq(UhdmBuildCache::sha256_hex(""),
+                  std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+
+        auto dir = fs::temp_directory_path() / ("vfe_cache_cpp_" + std::to_string(VFE_GETPID()));
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+        } cleanup{dir};
+
+        auto top = (dir / "top.sv").string();
+        auto defs = (dir / "defs.svh").string();
+        auto out_path = (dir / "out.uhdm").string();
+        const std::string top_text =
+            "`include \"defs.svh\"\nmodule ct(input logic [W-1:0] a, output logic [W-1:0] y);\n  assign y = a; // v1\nendmodule\n";
+        auto write = [](const std::string& p, const std::string& s) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f << s;
+        };
+        write(top, top_text);
+        write(defs, "localparam W = 8;\n");
+
+        auto make_key = [&](const std::string& top_name, std::vector<std::string> defines,
+                            std::unordered_map<std::string, int64_t> prm) {
+            UhdmCacheKey k;
+            k.top_module = top_name;
+            k.language_version = LanguageVersion::V1800_2017;
+            k.input_files = {top};
+            k.include_dirs = {dir.string()};
+            k.predefines = std::move(defines);
+            k.param_overrides = std::move(prm);
+            return k;
+        };
+        auto key = [&] { return make_key("ct", {}, {}); };
+
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "cold must miss");
+
+        auto sm = std::make_shared<SourceManager>();
+        sm->add_user_directory(dir.string());
+        auto tree = SyntaxTree::from_file(top, sm);
+        assert_true(tree.has_value());
+        auto dep_future = UhdmBuildCache::begin_hash_dependencies(sm->loaded_file_paths());
+        std::vector<const SyntaxTree*> trees{&*tree};
+        ElaborationOptions eopts;
+        eopts.top_module = "ct";
+        auto res = UhdmElaborator::elaborate(trees, eopts);
+        assert_true(res.ok(), "elaboration failed");
+        res.database.save(out_path);
+        UhdmBuildCache::save_manifest(out_path, key(), dep_future);
+
+        assert_true(UhdmBuildCache::try_check_hit(out_path, key()), "warm must hit");
+
+        // Same-size edit with preserved mtime must still miss (content hash, not metadata).
+        auto top_time = fs::last_write_time(top);
+        write(top, top_text.substr(0, top_text.find("v1")) + "v2" + top_text.substr(top_text.find("v1") + 2));
+        fs::last_write_time(top, top_time);
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "same-size same-mtime edit must miss");
+        write(top, top_text);
+        fs::last_write_time(top, top_time);
+        assert_true(UhdmBuildCache::try_check_hit(out_path, key()), "restored top must hit");
+
+        // Transitive include edit invalidates.
+        write(defs, "localparam W = 9;\n");
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "include edit must miss");
+        write(defs, "localparam W = 8;\n");
+        assert_true(UhdmBuildCache::try_check_hit(out_path, key()), "restored include must hit");
+
+        // Option changes invalidate.
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, make_key("other", {}, {})), "top change must miss");
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, make_key("ct", {"FOO=1"}, {})), "define change must miss");
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, make_key("ct", {}, {{"W", 4}})), "param change must miss");
+
+        // Corrupt or delete the output.
+        std::string bytes;
+        {
+            std::ifstream in(out_path, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        std::string bad = bytes;
+        bad[bad.size() / 2] = static_cast<char>(bad[bad.size() / 2] ^ 0xFF);
+        write(out_path, bad);
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "corrupt output must miss");
+        write(out_path, bytes);
+        assert_true(UhdmBuildCache::try_check_hit(out_path, key()), "restored output must hit");
+        fs::remove(out_path);
+        assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "deleted output must miss");
     });
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
