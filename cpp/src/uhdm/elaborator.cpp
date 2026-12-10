@@ -9215,6 +9215,29 @@ private:
                 set_loc(c, lit, sm);
                 return c;
             }
+            case SyntaxKind::TimeLiteralExpression: {
+                const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+                int unit_exp = -9;
+                for (const auto* tr : trees_) {
+                    if (tr && tr->metadata().default_time_scale) {
+                        const auto& b = tr->metadata().default_time_scale->base;
+                        static constexpr int kExp[] = {0, -3, -6, -9, -12, -15};
+                        unit_exp = kExp[static_cast<int>(b.unit)] +
+                                   (b.magnitude == numeric::TimeScaleMagnitude::Ten ? 1
+                                    : b.magnitude == numeric::TimeScaleMagnitude::Hundred ? 2 : 0);
+                        break;
+                    }
+                }
+                static constexpr int kLitExp[] = {0, -3, -6, -9, -12, -15};
+                double val = lit->literal.real_value().value_or(0.0);
+                if (lit->literal.value.kind == parsing::TokenValueKind::Time)
+                    val *= std::pow(10.0, kLitExp[static_cast<int>(lit->literal.value.time.unit)] - unit_exp);
+                int64_t v = static_cast<int64_t>(std::llround(val));
+                UhdmNode* c = make_uint_const(v, 64, false);
+                c->parent = parent;
+                set_loc(c, lit, sm);
+                return c;
+            }
             case SyntaxKind::RealLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
                 UhdmNode* c = db_.create(UhdmObjectType::Constant);
