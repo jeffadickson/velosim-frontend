@@ -1921,6 +1921,8 @@ private:
                                     auto v = eval_const(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope);
                                     if (!v) return std::nullopt;
                                     args.push_back(*v);
+                                } else {
+                                    return std::nullopt;
                                 }
                             }
                         }
@@ -2893,10 +2895,10 @@ private:
         if (inv->arguments) {
             for (const auto* a : inv->arguments->parameters) {
                 const ExpressionSyntax* ae = nullptr;
+                // Named / empty arguments need parameter-order and default handling this folder does not do.
+                if (a->kind == SyntaxKind::NamedArgument || a->kind == SyntaxKind::EmptyArgument) return std::nullopt;
                 if (a->kind == SyntaxKind::OrderedArgument)
                     ae = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
-                else if (a->kind == SyntaxKind::NamedArgument)
-                    ae = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
                 if (!ae) return std::nullopt;
                 auto av = eval_const_bits(ae, scope, frame, depth + 1);
                 if (!av) return std::nullopt;
@@ -9607,7 +9609,56 @@ private:
                     else if (auto* target_fn = scope.lookup_function(fn))
                         call->set_ref("Function", target_fn);
                 }
-                if (inv->arguments) {
+                bool reordered = false;
+                if (inv->arguments && !is_sys && !pkg_target_fn) {
+                    bool special = false;
+                    for (const auto* a : inv->arguments->parameters)
+                        if (a->kind == SyntaxKind::NamedArgument || a->kind == SyntaxKind::EmptyArgument) special = true;
+                    const FunctionDeclarationSyntax* fd = special ? scope.lookup_func_decl(fn) : nullptr;
+                    if (fd && fd->prototype && fd->prototype->portList) {
+                        std::vector<const FunctionPortSyntax*> ports;
+                        for (const auto* p : fd->prototype->portList->ports)
+                            if (p && p->kind == SyntaxKind::FunctionPort)
+                                ports.push_back(static_cast<const FunctionPortSyntax*>(p));
+                        std::vector<const ExpressionSyntax*> supplied(ports.size(), nullptr);
+                        std::vector<bool> given(ports.size(), false);
+                        size_t pos = 0;
+                        bool ok = true;
+                        for (const auto* a : inv->arguments->parameters) {
+                            if (a->kind == SyntaxKind::NamedArgument) {
+                                const auto* na = static_cast<const NamedArgumentSyntax*>(a);
+                                std::string nm(na->name.value_text());
+                                size_t idx = ports.size();
+                                for (size_t i = 0; i < ports.size(); i++)
+                                    if (ports[i]->declarator && std::string(ports[i]->declarator->name.value_text()) == nm) idx = i;
+                                if (idx == ports.size()) { ok = false; break; }
+                                given[idx] = true;
+                                supplied[idx] = static_cast<const ExpressionSyntax*>(unwrap_prop_expr(na->expr));
+                            } else {
+                                if (pos >= ports.size()) { ok = false; break; }
+                                if (a->kind == SyntaxKind::OrderedArgument) {
+                                    given[pos] = true;
+                                    supplied[pos] = static_cast<const ExpressionSyntax*>(
+                                        unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr));
+                                }
+                                pos++;
+                            }
+                        }
+                        // last port needed
+                        size_t last = 0;
+                        for (size_t i = 0; i < ports.size(); i++)
+                            if (given[i] || (ports[i]->declarator && ports[i]->declarator->initializer)) last = i + 1;
+                        for (size_t i = 0; ok && i < last; i++) {
+                            const ExpressionSyntax* e = supplied[i];
+                            if (!e && ports[i]->declarator && ports[i]->declarator->initializer)
+                                e = ports[i]->declarator->initializer->expr;
+                            if (!e) { ok = false; break; }
+                            call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                        }
+                        if (ok) reordered = true;
+                    }
+                }
+                if (inv->arguments && !reordered) {
                     for (const auto* a : inv->arguments->parameters) {
                         if (a->kind == SyntaxKind::OrderedArgument) {
                             const auto* oa = static_cast<const OrderedArgumentSyntax*>(a);
