@@ -5968,6 +5968,15 @@ private:
                                 scope.string_params[pname] = sit->second;
                                 overridden = true;
                                 skip_emit = true;
+                            } else if (auto pit = pending_pattern_overrides_.find(pname); pit != pending_pattern_overrides_.end() && pd->type && eval_const_struct_param(pd->type, pit->second.expr, *pit->second.scope)) {
+                                auto st = eval_const_struct_param(pd->type, pit->second.expr, *pit->second.scope);
+                                emit_parameter(scope, inst, pd->type, decl, pname, st->first.to_i64(), is_local, true, sm, &st->first);
+                                for (const auto& [fname, fb] : st->second) {
+                                    std::string fk = pname + "." + fname;
+                                    scope.params[fk] = fb.to_i64();
+                                    scope.wide_params[fk] = fb;
+                                }
+                                continue;
                             } else if (auto bit = named_bits_overrides.find(pname); bit != named_bits_overrides.end()) {
                                 ConstBits cb = coerce_param_bits(nullptr, bit->second, explicit_ws);
                                 wide_val = cb;
@@ -7468,11 +7477,13 @@ private:
         std::vector<std::optional<std::string>> ordered_str_overrides;
         std::unordered_map<std::string, ConstBits> named_bits_overrides;
         std::vector<std::optional<ConstBits>> ordered_bits_overrides;
+        std::unordered_map<std::string, const ExpressionSyntax*> named_pattern_overrides;  // '{...} struct-pattern overrides
         if (hi->parameters) {
             for (const auto* pa : hi->parameters->parameters) {
                 if (pa->kind == SyntaxKind::NamedParamAssignment) {
                     const auto* npa = static_cast<const NamedParamAssignmentSyntax*>(pa);
                     std::string pname(npa->name.value_text());
+                    if (npa->expr && npa->expr->kind == SyntaxKind::AssignmentPatternExpression) named_pattern_overrides[pname] = npa->expr;
                     if (auto sv = eval_const_string(npa->expr, parent))
                         named_str_overrides[pname] = *sv;
                     else if (auto bv = eval_const_bits(npa->expr, parent, nullptr, 0)) {
@@ -7563,6 +7574,8 @@ private:
             }
 
             std::string child_path = parent.hier_path + "." + inst_name;
+            pending_pattern_overrides_.clear();
+            for (const auto& [pn, pe] : named_pattern_overrides) pending_pattern_overrides_[pn] = PatOv{pe, &parent};
             UhdmNode* child = elaborate_module(*target_def, inst_name, child_path, /*is_top=*/false,
                                                parent_node, named_overrides, ordered_overrides, depth + 1,
                                                named_type_overrides, ordered_type_overrides,
@@ -11007,6 +11020,8 @@ private:
     UhdmDatabase db_;
     UhdmNode* design_ = nullptr;
     UhdmNode* current_module_ = nullptr;
+    struct PatOv { const ExpressionSyntax* expr; const ScopeContext* scope; };
+    std::unordered_map<std::string, PatOv> pending_pattern_overrides_;  // pname -> '{...} override for the module being elaborated
     UhdmNode* pat_target_ts_ = nullptr;  // typespec of the assignment LHS while lowering an untyped '{...} on the RHS
     UhdmNode* signed_const_ts_ = nullptr;
     UhdmNode* unsigned_const_ts_ = nullptr;
