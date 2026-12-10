@@ -7955,8 +7955,12 @@ private:
                     if (item->kind == SyntaxKind::DataDeclaration) {
                         const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
                         TypeInfo ti = resolve_data_type(dd->type, blk_scope, b, sm);
-                        for (const auto* d : dd->declarators)
-                            emit_signal_decl(blk_scope, b, std::string(d->name.value_text()), ti, false, d, false, sm);
+                        bool dd_static = false;
+                        for (const auto& q : dd->modifiers) if (q.kind == TokenKind::StaticKeyword) dd_static = true;
+                        for (const auto* d : dd->declarators) {
+                            UhdmNode* dv = emit_signal_decl(blk_scope, b, std::string(d->name.value_text()), ti, false, d, false, sm);
+                            if (dv && !dd_static && d->initializer) dv->set_bool("VpiAutomatic", true);
+                        }
                     } else {
                         if (UhdmNode* sub = lower_stmt(static_cast<const StatementSyntax*>(item), blk_scope, b, sm))
                             b->add_list_ref("Stmts", sub);
