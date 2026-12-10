@@ -7783,11 +7783,37 @@ private:
         return v;
     }
 
+    static bool typedef_dims_nonstatic(const VariableDimensionSyntax* dim0, const ScopeContext& scope) {
+        if (!dim0) return false;
+        // Only associative typedefs are expanded: dynamic-array / queue typedefs (`[]` / `[$]`) are still treated as
+        // scalars because ref/array-typed formals and returns are not supported for them yet.
+        if (!dim0->specifier) return false;
+        if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) return false;
+        if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) return true;
+        if (dim0->specifier->kind != SyntaxKind::RangeDimensionSpecifier) return false;
+        const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
+        if (!rds->selector || rds->selector->kind != SyntaxKind::BitSelect) return false;
+        const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
+        if (!bs->expr) return false;
+        switch (bs->expr->kind) {
+            case SyntaxKind::StringType: case SyntaxKind::IntType: case SyntaxKind::IntegerType: case SyntaxKind::ShortIntType:
+            case SyntaxKind::LongIntType: case SyntaxKind::ByteType: case SyntaxKind::BitType: case SyntaxKind::LogicType:
+            case SyntaxKind::NamedType: return true;
+            case SyntaxKind::IdentifierName:
+                return scope.lookup_typedef(std::string(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text())) != nullptr;
+            default: return false;
+        }
+    }
+
     UhdmNode* emit_signal_decl(ScopeContext& scope, UhdmNode* owner, const std::string& name,
                                const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl,
                                bool is_port, const text::SourceManager* sm) {
         // Check for unpacked dimensions -> array_var
-        std::vector<const VariableDimensionSyntax*> all_dims(ti.typedef_udims);
+        std::vector<const VariableDimensionSyntax*> all_dims;
+        // A typedef's unpacked dims are applied only for dynamic/queue/associative typedefs; static typedef arrays keep the
+        // previous (scalar) treatment because array-typed returns / type() references are not supported yet.
+        if (!ti.typedef_udims.empty() && typedef_dims_nonstatic(ti.typedef_udims[0], scope))
+            for (const auto* d : ti.typedef_udims) all_dims.push_back(d);
         if (decl) for (const auto* d : decl->dimensions) all_dims.push_back(d);
         if (decl && !all_dims.empty()) {
             UhdmNode* arr = db_.create(UhdmObjectType::ArrayVar);
