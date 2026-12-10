@@ -6656,6 +6656,26 @@ private:
                     }
                     break;
                 }
+                case SyntaxKind::TimeUnitsDeclaration: {
+                    const auto* tu = static_cast<const TimeUnitsDeclarationSyntax*>(m);
+                    // Decode a time literal such as "1ns"/"100ps" to a power of ten in seconds.
+                    auto decode = [](std::string_view raw) -> int {
+                        size_t i = 0;
+                        while (i < raw.size() && (std::isdigit(static_cast<unsigned char>(raw[i])) || raw[i] == '.' || raw[i] == '_')) ++i;
+                        const std::string mag(raw.substr(0, i));
+                        const std::string_view u = raw.substr(i);
+                        int e = u == "s" ? 0 : u == "ms" ? -3 : u == "us" ? -6 : u == "ns" ? -9 : u == "ps" ? -12 : u == "fs" ? -15 : 0;
+                        const double v = mag.empty() ? 1.0 : std::atof(mag.c_str());
+                        if (v >= 100.0) e += 2; else if (v >= 10.0) e += 1;
+                        return e;
+                    };
+                    const int e = decode(tu->time.raw_text);
+                    if (current_module_) {
+                        if (tu->keyword.kind == TokenKind::TimeUnitKeyword) current_module_->set_int("VpiTimeUnit", e);
+                        else if (tu->keyword.kind == TokenKind::TimePrecisionKeyword) current_module_->set_int("VpiTimePrecision", e);
+                    }
+                    break;
+                }
                 case SyntaxKind::DefaultDisableDeclaration: {
                     const auto* dd = static_cast<const DefaultDisableDeclarationSyntax*>(m);
                     if (dd->expr) {
@@ -8333,6 +8353,10 @@ private:
             if (UhdmNode* s = lower_stmt(cas->action->statement, scope, node, sm))
                 node->set_ref("Stmt", s);
         }
+        if (cas->action && ot != UhdmObjectType::Cover && cas->action->elseClause && cas->action->elseClause->clause) {
+            if (UhdmNode* es = lower_stmt(static_cast<const StatementSyntax*>(cas->action->elseClause->clause), scope, node, sm))
+                node->set_ref("Else_stmt", es);
+        }
         return node;
     }
 
@@ -9109,6 +9133,8 @@ private:
                     op->set_int("VpiOpType", se->edge.kind == TokenKind::PosEdgeKeyword
                                 ? UhdmVpi::VpiPosedgeOp : UhdmVpi::VpiNegedgeOp);
                     op->add_list_ref("Operands", lower_expr(se->expr, scope, op, sm));
+                    // The iff guard rides as a second operand (edge ops otherwise have exactly one).
+                    if (se->iffClause && se->iffClause->expr) op->add_list_ref("Operands", lower_expr(se->iffClause->expr, scope, op, sm));
                     return op;
                 }
                 if (se->edge.kind == TokenKind::EdgeKeyword) {
@@ -9458,6 +9484,10 @@ private:
             }
             case SyntaxKind::SystemName: {
                 const auto* sn = static_cast<const SystemNameSyntax*>(expr);
+                if (sn->systemIdentifier.value_text() == "$inferred_disable") {
+                    if (const auto* de = scope.lookup_default_disable_expr()) return lower_expr(de, scope, parent, sm);
+                    return make_sva_int_const(0, 1, parent);
+                }
                 UhdmNode* call = db_.create(UhdmObjectType::SysFuncCall);
                 call->parent = parent;
                 set_loc(call, sn, sm);
@@ -9545,6 +9575,10 @@ private:
                     }
                 }
                 bool is_sys = !fn.empty() && fn[0] == '$';
+                if (fn == "$inferred_disable") {
+                    if (const auto* de = scope.lookup_default_disable_expr()) return lower_expr(de, scope, parent, sm);
+                    return make_sva_int_const(0, 1, parent);
+                }
                 UhdmNode* call = db_.create(is_sys ? UhdmObjectType::SysFuncCall : UhdmObjectType::FuncCall);
                 call->parent = parent;
                 set_loc(call, inv, sm);
