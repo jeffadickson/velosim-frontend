@@ -1075,7 +1075,11 @@ public:
                 } else if (member->kind == SyntaxKind::ProgramDeclaration) {
                     const auto* prog = static_cast<const ModuleDeclarationSyntax*>(member);
                     std::string name(prog->header->name.value_text());
-                    if (!name.empty()) known_non_modules_.insert(std::move(name));
+                    if (!name.empty()) {
+                        // A program elaborates like a module (its initial blocks run in the reactive region; modelled as module scheduling).
+                        if (modules_.find(name) == modules_.end()) module_order_.push_back(name);
+                        modules_[name] = ModuleDef{prog, sm};
+                    }
                 } else if (member->kind == SyntaxKind::UdpDeclaration) {
                     const auto* udp = static_cast<const UdpDeclarationSyntax*>(member);
                     std::string name(udp->name.value_text());
@@ -2878,6 +2882,13 @@ private:
             }
         }
         if (!fdecl || fdecl->kind != SyntaxKind::FunctionDeclaration) return std::nullopt;
+        // string/real/class-returning functions are not representable as integer ConstBits: leave them as runtime calls.
+        if (fdecl->prototype && fdecl->prototype->returnType) {
+            const auto rk = fdecl->prototype->returnType->kind;
+            if (rk == SyntaxKind::StringType || rk == SyntaxKind::RealType || rk == SyntaxKind::ShortRealType ||
+                rk == SyntaxKind::RealTimeType)
+                return std::nullopt;
+        }
         std::vector<ConstBits> args;
         if (inv->arguments) {
             for (const auto* a : inv->arguments->parameters) {
@@ -2911,6 +2922,11 @@ private:
                                                   const ScopeContext& outer_scope,
                                                   int depth) {
         if (!fd || !fd->prototype || depth > 16) return std::nullopt;
+        if (fd->prototype->returnType) {
+            const auto rk = fd->prototype->returnType->kind;
+            if (rk == SyntaxKind::StringType || rk == SyntaxKind::RealType || rk == SyntaxKind::ShortRealType || rk == SyntaxKind::RealTimeType)
+                return std::nullopt;
+        }
         std::string fname = extract_name_text(fd->prototype->name);
         std::optional<ScopeContext> local_scope;
         auto active_scope = [&]() -> const ScopeContext& {
@@ -7803,6 +7819,8 @@ private:
         }
 
         UhdmNode* sig = nullptr;
+        // `input string s` / `input real r` / `input MyClass c`: these types cannot be nets, so the port is a variable.
+        if (is_net && (ti.var_kind == UhdmObjectType::StringVar || ti.var_kind == UhdmObjectType::ClassVar)) is_net = false;
         if (is_net) {
             sig = db_.create(UhdmObjectType::LogicNet);
             sig->parent = owner;
