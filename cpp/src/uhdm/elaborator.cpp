@@ -8936,7 +8936,14 @@ private:
                 bool blocking = (expr->kind != SyntaxKind::NonblockingAssignmentExpression);
                 asgn->set_bool("VpiBlocking", blocking);
                 UhdmNode* lhs = lower_expr(bin->left, scope, asgn, sm);
+                UhdmNode* saved_pat_ts = pat_target_ts_;
+                pat_target_ts_ = nullptr;
+                if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
+                    const std::string ln(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
+                    if (const TypeInfo* lti = scope.lookup_decl_type(ln); lti && lti->typespec) pat_target_ts_ = lti->typespec;
+                }
                 UhdmNode* rhs = lower_expr(bin->right, scope, asgn, sm);
+                pat_target_ts_ = saved_pat_ts;
                 if (int64_t comp_op = compound_assign_op(expr->kind); comp_op != 0) {
                     // Desugar `lhs op= rhs` into `lhs = lhs op rhs` for universal simulator compatibility
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
@@ -9903,15 +9910,22 @@ private:
                         return lower_expr(default_expr, scope, parent, sm);
                     // Reorder named fields to match explicit struct type if provided
                     std::vector<const ExpressionSyntax*> ordered;
-                    if (ape->type) {
-                        TypeInfo ti = resolve_data_type(ape->type, scope, parent, sm);
+                    std::vector<int64_t> ordered_w;  // member widths, parallel to 'ordered' (0 = unknown)
+                    UhdmNode* pat_ts = nullptr;
+                    if (ape->type) pat_ts = resolve_data_type(ape->type, scope, parent, sm).typespec;
+                    else pat_ts = unwrap_to_struct_typespec(pat_target_ts_);
+                    if (ape->type || pat_ts) {
+                        TypeInfo ti; ti.typespec = pat_ts;
                         if (ti.typespec && ti.typespec->object_type() == UhdmObjectType::StructTypespec) {
                             for (auto* mem : ti.typespec->get_field_list("Members")) {
                                 const ExpressionSyntax* chosen = default_expr;
                                 for (const auto& [k, e] : named) {
                                     if (k == mem->name()) { chosen = e; break; }
                                 }
-                                if (chosen) ordered.push_back(chosen);
+                                if (chosen) {
+                                    ordered.push_back(chosen);
+                                    ordered_w.push_back(typespec_width(unwrap_ref_typespec(mem->get_field_ref("Typespec"))));
+                                }
                             }
                         }
                     }
@@ -9923,8 +9937,24 @@ private:
                     op->parent = parent;
                     set_loc(op, ape, sm);
                     op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
-                    for (const auto* e : ordered)
-                        op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
+                    for (size_t oi = 0; oi < ordered.size(); ++oi) {
+                        const auto* e = ordered[oi];
+                        UhdmNode* ev = lower_expr(e, scope, op, sm);
+                        const int64_t mw = oi < ordered_w.size() ? ordered_w[oi] : 0;
+                        auto ew = eval_bits_of_expr(e, scope);
+                        if (mw > 0 && ew && *ew > 0 && *ew != mw) {
+                            // size the element to its member width (sign-extends a signed source)
+                            UhdmNode* cst = db_.create(UhdmObjectType::Operation);
+                            cst->parent = op;
+                            set_loc(cst, e, sm);
+                            cst->set_int("VpiOpType", UhdmVpi::VpiCastOp);
+                            cst->set_int("VpiSize", mw);
+                            ev->parent = cst;
+                            cst->add_list_ref("Operands", ev);
+                            ev = cst;
+                        }
+                        op->add_list_ref("Operands", ev);
+                    }
                     return op;
                 }
                 return make_uint_const(0);
@@ -10977,6 +11007,7 @@ private:
     UhdmDatabase db_;
     UhdmNode* design_ = nullptr;
     UhdmNode* current_module_ = nullptr;
+    UhdmNode* pat_target_ts_ = nullptr;  // typespec of the assignment LHS while lowering an untyped '{...} on the RHS
     UhdmNode* signed_const_ts_ = nullptr;
     UhdmNode* unsigned_const_ts_ = nullptr;
     std::vector<std::string> errors_;
