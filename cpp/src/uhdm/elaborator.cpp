@@ -5140,6 +5140,15 @@ private:
                         import_package_into(pn, "*", tmp);
                         if (const auto* td = tmp.lookup_typedef(tn)) return *td;
                     }
+                    // `P::Cls #(args)`: parameterized class named through a package; resolve the class by its base name
+                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                        sc->right && sc->right->kind == SyntaxKind::ClassName) {
+                        std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
+                        std::string tn(static_cast<const ClassNameSyntax*>(sc->right)->identifier.value_text());
+                        ScopeContext tmp;
+                        import_package_into(pn, "*", tmp);
+                        if (const auto* td = tmp.lookup_typedef(tn)) return *td;
+                    }
                 }
                 UhdmNode* ts = db_.create(UhdmObjectType::LogicTypespec);
                 ts->parent = owner;
