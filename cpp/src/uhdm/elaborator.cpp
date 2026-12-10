@@ -5480,6 +5480,7 @@ private:
         auto register_cls_typedef = [&](const TypedefDeclarationSyntax* td) {
             std::string tname(td->name.value_text());
             TypeInfo ti = resolve_data_type(td->type, cscope, cd, sm);
+            for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
             cscope.typedefs[tname] = ti;
             cls_typedefs_[cd][tname] = ti;
             if (ti.typespec && ti.typespec->object_type() == UhdmObjectType::EnumTypespec) {
@@ -5606,6 +5607,7 @@ private:
                             tf->set_int("VpiSize", rti.width);
                             tf->set_bool("VpiSigned", rti.is_signed);
                             UhdmNode* rv = create_var_node(rti, mname, tf, sm);
+                            tag_container_return(rti, rv);
                             tf->set_ref("Return", rv);
                         }
                         if (proto->portList) {
@@ -6846,6 +6848,7 @@ private:
                 tf->set_int("VpiSize", rti.width);
                 tf->set_bool("VpiSigned", rti.is_signed);
                 UhdmNode* ret_var = create_var_node(rti, fname, tf, sm);
+                tag_container_return(rti, ret_var);
                 tf->set_ref("Return", ret_var);
                 fn_scope.decls[fname] = ret_var;
                 fn_scope.decl_types[fname] = rti;
@@ -6894,9 +6897,9 @@ private:
                 io->set_int("VpiSize", pti.width);
                 io->set_bool("VpiSigned", pti.is_signed);
                 io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
-                if (fp->declarator && !fp->declarator->dimensions.empty()) {
-                    // Dynamic / queue / associative formals (`int q[$]`, `int a[]`, `int m[string]`): tag the array kind.
-                    const auto* dim0 = fp->declarator->dimensions[0];
+                const VariableDimensionSyntax* fdim0 = (fp->declarator && !fp->declarator->dimensions.empty()) ? fp->declarator->dimensions[0] : (!pti.typedef_udims.empty() ? pti.typedef_udims[0] : nullptr);
+                if (fdim0) {
+                    const auto* dim0 = fdim0;
                     int64_t at = 0; std::string key;
                     if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
                     else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) at = UhdmVpi::VpiQueueArray;
@@ -7791,6 +7794,20 @@ private:
         }
     }
 
+    // Function returning a dynamic-array / queue typedef: tag the return variable with an ArrayTypespec.
+    void tag_container_return(const TypeInfo& rti, UhdmNode* ret_var) {
+        if (rti.typedef_udims.empty()) return;
+        const auto* dim0 = rti.typedef_udims[0];
+        int64_t at = 0;
+        if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
+        else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) at = UhdmVpi::VpiQueueArray;
+        if (!at) return;
+        UhdmNode* ats = db_.create(UhdmObjectType::ArrayTypespec);
+        ats->set_int("VpiArrayType", at);
+        if (rti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(rti.typespec, ats));
+        ret_var->set_ref("Typespec", wrap_ref_typespec(ats, ret_var));
+    }
+
     UhdmNode* create_var_node(const TypeInfo& ti, const std::string& name, UhdmNode* owner, const text::SourceManager* sm) {
         (void)sm;
         UhdmNode* v = db_.create(ti.var_kind);
@@ -7812,8 +7829,8 @@ private:
         if (!dim0) return false;
         // Only associative typedefs are expanded: dynamic-array / queue typedefs (`[]` / `[$]`) are still treated as
         // scalars because ref/array-typed formals and returns are not supported for them yet.
-        if (!dim0->specifier) return false;
-        if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) return false;
+        if (!dim0->specifier) return true;
+        if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) return true;
         if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) return true;
         if (dim0->specifier->kind != SyntaxKind::RangeDimensionSpecifier) return false;
         const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
