@@ -5745,6 +5745,8 @@ private:
                     if (UhdmNode* vn = emit_signal_decl(pkg_scope, pnode, vname, vti, false, d, false, def.sm))
                         pkg_vars_[pkg_name][vname] = vn;
                 }
+            } else if (m->kind == SyntaxKind::ForwardTypedefDeclaration) {
+                declare_forward_class(static_cast<const ForwardTypedefDeclarationSyntax*>(m), pkg_scope, pnode);
             } else if (m->kind == SyntaxKind::ClassDeclaration) {
                 elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(m), pkg_scope, pnode, def.sm);
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
@@ -6091,6 +6093,8 @@ private:
                 for (const auto* item : imp->items)
                     import_package_into(std::string(item->package.value_text()),
                                         std::string(item->item.value_text()), scope);
+            } else if (m->kind == SyntaxKind::ForwardTypedefDeclaration) {
+                declare_forward_class(static_cast<const ForwardTypedefDeclarationSyntax*>(m), scope, inst);
             } else if (m->kind == SyntaxKind::ClassDeclaration) {
                 elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(m), scope, inst, sm);
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
@@ -7792,6 +7796,24 @@ private:
                 }
             }
         }
+    }
+
+    // `typedef class C;` forward declaration: create a placeholder ClassDefn/ClassTypespec that the real class later reuses.
+    void declare_forward_class(const ForwardTypedefDeclarationSyntax* ftd, ScopeContext& scope, UhdmNode* owner) {
+        std::string cname(ftd->name.value_text());
+        if (cname.empty() || scope.lookup_typedef(cname)) return;
+        UhdmNode* cd = db_.create(UhdmObjectType::ClassDefn);
+        cd->parent = owner ? owner : design_;
+        cd->set_string("VpiName", cname);
+        cd->set_string("VpiFullName", scope.hier_path.empty() ? cname : (scope.hier_path + "::" + cname));
+        if (design_) design_->add_list_ref("AllClasses", cd);
+        UhdmNode* cts = db_.create(UhdmObjectType::ClassTypespec);
+        cts->parent = cd;
+        cts->set_string("VpiName", cname);
+        cts->set_ref("Class_defn", cd);
+        cd->add_list_ref("Class_typespecs", cts);
+        TypeInfo cti; cti.typespec = cts; cti.width = 64; cti.is_two_state = true; cti.var_kind = UhdmObjectType::ClassVar;
+        scope.typedefs[cname] = cti;
     }
 
     // Function returning a dynamic-array / queue typedef: tag the return variable with an ArrayTypespec.
