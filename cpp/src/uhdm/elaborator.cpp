@@ -8065,10 +8065,12 @@ private:
                 loop_scope.scope_node = node;
                 loop_scope.parent = &scope;
                 loop_scope.hier_path = scope.hier_path;
+                std::optional<TypeInfo> prev_for_ti;
                 for (const auto* init_n : fl->initializers) {
                     if (init_n->kind == SyntaxKind::ForVariableDeclaration) {
                         const auto* fvd = static_cast<const ForVariableDeclarationSyntax*>(init_n);
-                        TypeInfo ti = resolve_data_type(fvd->type, loop_scope, node, sm);
+                        TypeInfo ti = ((!fvd->type || fvd->type->kind == SyntaxKind::ImplicitType) && prev_for_ti) ? *prev_for_ti : resolve_data_type(fvd->type, loop_scope, node, sm);
+                        prev_for_ti = ti;
                         std::string vname(fvd->declarator->name.value_text());
                         UhdmNode* v = emit_signal_decl(loop_scope, node, vname, ti, false, fvd->declarator, true, sm);
                         if (fvd->declarator->initializer && fvd->declarator->initializer->expr) {
