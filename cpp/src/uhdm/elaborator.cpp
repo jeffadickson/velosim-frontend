@@ -5056,6 +5056,8 @@ private:
                         set_loc(tm, decl, sm);
                         tm->set_string("VpiName", std::string(decl->name.value_text()));
                         tm->set_ref("Typespec", wrap_ref_typespec(mti.typespec, tm));
+                        if (!packed && decl->initializer && decl->initializer->expr)
+                            tm->set_ref("Default_value", lower_expr(decl->initializer->expr, scope, tm, sm));
                         ts->add_list_ref("Members", tm);
                         if (is_union) total_width = std::max(total_width, mti.width);
                         else total_width += mti.width;
