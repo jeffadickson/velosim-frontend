@@ -6894,6 +6894,31 @@ private:
                 io->set_int("VpiSize", pti.width);
                 io->set_bool("VpiSigned", pti.is_signed);
                 io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
+                if (fp->declarator && !fp->declarator->dimensions.empty()) {
+                    // Dynamic / queue / associative formals (`int q[$]`, `int a[]`, `int m[string]`): tag the array kind.
+                    const auto* dim0 = fp->declarator->dimensions[0];
+                    int64_t at = 0; std::string key;
+                    if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
+                    else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) at = UhdmVpi::VpiQueueArray;
+                    else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) { at = UhdmVpi::VpiAssocArray; key = "int"; }
+                    else if (dim0->specifier->kind == SyntaxKind::RangeDimensionSpecifier) {
+                        const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
+                        if (rds->selector && rds->selector->kind == SyntaxKind::BitSelect) {
+                            const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
+                            if (bs->expr && bs->expr->kind == SyntaxKind::StringType) { at = UhdmVpi::VpiAssocArray; key = "string"; }
+                            else if (bs->expr && (bs->expr->kind == SyntaxKind::IntType || bs->expr->kind == SyntaxKind::IntegerType ||
+                                                  bs->expr->kind == SyntaxKind::LongIntType || bs->expr->kind == SyntaxKind::ShortIntType ||
+                                                  bs->expr->kind == SyntaxKind::ByteType)) { at = UhdmVpi::VpiAssocArray; key = "int"; }
+                        }
+                    }
+                    if (at) {
+                        UhdmNode* ats = db_.create(UhdmObjectType::ArrayTypespec);
+                        ats->set_int("VpiArrayType", at);
+                        if (!key.empty()) ats->set_string("VpiName", "assoc_" + key);
+                        if (pti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(pti.typespec, ats));
+                        io->set_ref("Typespec", wrap_ref_typespec(ats, io));
+                    }
+                }
                 tf->add_list_ref("Io_decls", io);
                 fn_scope.decls[pname] = io;
                 fn_scope.decl_types[pname] = pti;
