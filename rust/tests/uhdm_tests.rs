@@ -2824,3 +2824,57 @@ fn uhdm_build_cache_hit_invalidation_and_parallel_hashing() {
     fs::remove_file(&out_path).unwrap();
     assert!(!build_cache::try_check_hit(&out_path, &key()), "deleted output must miss");
 }
+
+#[test]
+fn uhdm_sva_throughout_intersect_within_first_match_and_accept_reject() {
+    let src = r#"
+module sva_ops_dut(
+    input logic clk, rst, err, req, busy, ack, a, b, c, d
+);
+    ap_throughout: assert property (@(posedge clk) req |-> (busy throughout (##2 ack)));
+    ap_intersect:  assert property (@(posedge clk) (a ##1 b) intersect (c ##1 d));
+    ap_within:     assert property (@(posedge clk) (a ##1 b) within (c ##[1:3] d));
+    ap_firstmatch: assert property (@(posedge clk) first_match(a ##[1:2] b) |-> c);
+    ap_accept:     assert property (@(posedge clk) accept_on(rst) (req |=> ack));
+    ap_reject:     assert property (@(posedge clk) reject_on(err) (req |=> ack));
+    ap_saccept:    assert property (@(posedge clk) sync_accept_on(rst) (req |=> ack));
+    ap_sreject:    assert property (@(posedge clk) sync_reject_on(err) (req |=> ack));
+endmodule
+"#;
+    let tree = SyntaxTree::from_text(src);
+    assert!(tree.diagnostics().is_empty(), "diags: {:?}", tree.diagnostics());
+    let mut opts = ElaborationOptions::new();
+    opts.top_module = "sva_ops_dut".to_string();
+    let db = UhdmElaborator::elaborate(&[&tree], &opts);
+    assert!(db.elaboration_errors().is_empty(), "errs: {:?}", db.elaboration_errors());
+
+    let expected_ops = [
+        ("throughout", VPI_THROUGHOUT_OP),
+        ("within", VPI_WITHIN_OP),
+        ("intersect", VPI_INTERSECT_OP),
+        ("first_match", VPI_FIRST_MATCH_OP),
+        ("accept_on", VPI_ACCEPT_ON_OP),
+        ("reject_on", VPI_REJECT_ON_OP),
+        ("sync_accept_on", VPI_SYNC_ACCEPT_ON_OP),
+        ("sync_reject_on", VPI_SYNC_REJECT_ON_OP),
+    ];
+
+    for (label, code) in expected_ops {
+        let found = db.all_nodes().iter().any(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(code as i64)
+        });
+        assert!(found, "missing expected SVA op '{label}' (VpiOpType={code})");
+    }
+
+    // Verify Cap'n Proto packed UHDM roundtrip preserves all 8 SVA ops.
+    let bytes = db.to_packed_bytes();
+    let rt = UhdmDatabase::from_packed_bytes(&bytes).expect("capnp roundtrip");
+    for (label, code) in expected_ops {
+        let found = rt.all_nodes().iter().any(|n| {
+            n.object_type() == UhdmObjectType::Operation
+                && n.get_int_field("VpiOpType") == Some(code as i64)
+        });
+        assert!(found, "lost SVA op '{label}' (VpiOpType={code}) after Cap'n Proto roundtrip");
+    }
+}

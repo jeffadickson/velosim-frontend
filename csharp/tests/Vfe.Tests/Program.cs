@@ -3661,5 +3661,50 @@ RunTest("uhdm_build_cache_hit_invalidation_and_parallel_hashing", () =>
     }
 });
 
+RunTest("uhdm_sva_throughout_intersect_within_first_match_and_accept_reject", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module sva_ops_dut(
+            input logic clk, rst, err, req, busy, ack, a, b, c, d
+        );
+            ap_throughout: assert property (@(posedge clk) req |-> (busy throughout (##2 ack)));
+            ap_intersect:  assert property (@(posedge clk) (a ##1 b) intersect (c ##1 d));
+            ap_within:     assert property (@(posedge clk) (a ##1 b) within (c ##[1:3] d));
+            ap_firstmatch: assert property (@(posedge clk) first_match(a ##[1:2] b) |-> c);
+            ap_accept:     assert property (@(posedge clk) accept_on(rst) (req |=> ack));
+            ap_reject:     assert property (@(posedge clk) reject_on(err) (req |=> ack));
+            ap_saccept:    assert property (@(posedge clk) sync_accept_on(rst) (req |=> ack));
+            ap_sreject:    assert property (@(posedge clk) sync_reject_on(err) (req |=> ack));
+        endmodule
+        """);
+    AssertTrue(tree.Diagnostics.Count == 0, "expected no parse diagnostics");
+    var r = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "sva_ops_dut" });
+    AssertTrue(r.TryGetValue(out var db, out var err), $"elab failed: {err?.Message}");
+
+    int[] expectedOps = [
+        UhdmVpi.VpiThroughoutOp,
+        UhdmVpi.VpiWithinOp,
+        UhdmVpi.VpiIntersectOp,
+        UhdmVpi.VpiFirstMatchOp,
+        UhdmVpi.VpiAcceptOnOp,
+        UhdmVpi.VpiRejectOnOp,
+        UhdmVpi.VpiSyncAcceptOnOp,
+        UhdmVpi.VpiSyncRejectOnOp,
+    ];
+    void CheckDb(UhdmDatabase udb, string phase)
+    {
+        var ops = udb.GetFactory(UhdmObjectType.Operation);
+        foreach (int code in expectedOps)
+        {
+            bool found = ops.Any(n => n.GetFieldInt("VpiOpType") == code);
+            AssertTrue(found, $"missing SVA VpiOpType={code} in {phase}");
+        }
+    }
+    CheckDb(db!, "elaborated");
+    byte[] bytes = db!.ToPackedBytes();
+    var rt = UhdmDatabase.Load(bytes.AsSpan());
+    CheckDb(rt, "capnp roundtrip");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

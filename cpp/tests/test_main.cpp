@@ -4110,6 +4110,57 @@ endmodule
         assert_true(!UhdmBuildCache::try_check_hit(out_path, key()), "deleted output must miss");
     });
 
+    run_test("uhdm_sva_throughout_intersect_within_first_match_and_accept_reject", [] {
+        const char* src = R"(
+module sva_ops_dut(
+    input logic clk, rst, err, req, busy, ack, a, b, c, d
+);
+    ap_throughout: assert property (@(posedge clk) req |-> (busy throughout (##2 ack)));
+    ap_intersect:  assert property (@(posedge clk) (a ##1 b) intersect (c ##1 d));
+    ap_within:     assert property (@(posedge clk) (a ##1 b) within (c ##[1:3] d));
+    ap_firstmatch: assert property (@(posedge clk) first_match(a ##[1:2] b) |-> c);
+    ap_accept:     assert property (@(posedge clk) accept_on(rst) (req |=> ack));
+    ap_reject:     assert property (@(posedge clk) reject_on(err) (req |=> ack));
+    ap_saccept:    assert property (@(posedge clk) sync_accept_on(rst) (req |=> ack));
+    ap_sreject:    assert property (@(posedge clk) sync_reject_on(err) (req |=> ack));
+endmodule
+)";
+        auto tree = SyntaxTree::from_text(src);
+        assert_true(tree.diagnostics().empty(), "expected no parse diagnostics");
+        std::vector<const SyntaxTree*> trees{&tree};
+        ElaborationOptions eopts;
+        eopts.top_module = "sva_ops_dut";
+        auto res = UhdmElaborator::elaborate(trees, eopts);
+        assert_true(res.ok(), "elaboration failed");
+
+        const int32_t expected_ops[] = {
+            UhdmVpi::VpiThroughoutOp,
+            UhdmVpi::VpiWithinOp,
+            UhdmVpi::VpiIntersectOp,
+            UhdmVpi::VpiFirstMatchOp,
+            UhdmVpi::VpiAcceptOnOp,
+            UhdmVpi::VpiRejectOnOp,
+            UhdmVpi::VpiSyncAcceptOnOp,
+            UhdmVpi::VpiSyncRejectOnOp,
+        };
+        auto check_db = [&](const UhdmDatabase& db, const char* phase) {
+            for (int32_t code : expected_ops) {
+                bool found = false;
+                for (const auto* n : db.get_factory(UhdmObjectType::Operation)) {
+                    if (n->get_int(UhdmVpi::VpiOpType) == code) {
+                        found = true;
+                        break;
+                    }
+                }
+                assert_true(found, std::string("missing SVA VpiOpType=") + std::to_string(code) + " in " + phase);
+            }
+        };
+        check_db(res.database, "elaborated");
+        auto bytes = res.database.to_packed_bytes();
+        auto rt = UhdmDatabase::load(std::span<const uint8_t>(bytes.data(), bytes.size()));
+        check_db(rt, "capnp roundtrip");
+    });
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed (total " << (g_passed + g_failed) << ")\n";
     return g_failed == 0 ? 0 : 1;
 }

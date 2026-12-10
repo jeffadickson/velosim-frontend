@@ -10258,6 +10258,9 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxNode::BinarySequenceExpr(bs) => {
                 let op_type = match bs.op.kind {
                     TokenKind::OrKeyword => VPI_LOG_OR_OP,
+                    TokenKind::ThroughoutKeyword => VPI_THROUGHOUT_OP,
+                    TokenKind::IntersectKeyword => VPI_INTERSECT_OP,
+                    TokenKind::WithinKeyword => VPI_WITHIN_OP,
                     _ => VPI_LOG_AND_OP,
                 };
                 let op = self.db.create(UhdmObjectType::Operation);
@@ -10268,6 +10271,34 @@ impl<'a> ElaboratorImpl<'a> {
                 let r = self.lower_property_expr(&bs.right, scope, op, sm);
                 self.db.node_mut(op).add_list_ref("Operands", l);
                 self.db.node_mut(op).add_list_ref("Operands", r);
+                op
+            }
+            SyntaxNode::FirstMatchSequenceExpr(fm) => {
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db
+                    .node_mut(op)
+                    .set_int("VpiOpType", VPI_FIRST_MATCH_OP as i64);
+                let inner = self.lower_property_expr(&fm.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
+                op
+            }
+            SyntaxNode::AcceptOnPropertyExpr(ao) => {
+                let op_type = match ao.keyword.kind {
+                    TokenKind::RejectOnKeyword => VPI_REJECT_ON_OP,
+                    TokenKind::SyncAcceptOnKeyword => VPI_SYNC_ACCEPT_ON_OP,
+                    TokenKind::SyncRejectOnKeyword => VPI_SYNC_REJECT_ON_OP,
+                    _ => VPI_ACCEPT_ON_OP,
+                };
+                let op = self.db.create(UhdmObjectType::Operation);
+                self.db.node_mut(op).parent = Some(parent);
+                self.set_loc(op, expr, sm);
+                self.db.node_mut(op).set_int("VpiOpType", op_type as i64);
+                let cond = self.lower_expr(&ao.condition, scope, op, sm);
+                let inner = self.lower_property_expr(&ao.expr, scope, op, sm);
+                self.db.node_mut(op).add_list_ref("Operands", cond);
+                self.db.node_mut(op).add_list_ref("Operands", inner);
                 op
             }
             SyntaxNode::UnaryPropertyExpr(up) => {

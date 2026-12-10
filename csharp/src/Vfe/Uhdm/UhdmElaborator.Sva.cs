@@ -429,13 +429,46 @@ public sealed partial class UhdmElaborator
                 }
                 case BinarySequenceExprSyntax bs:
                 {
-                    int opType = bs.Op.Kind == TokenKind.OrKeyword ? UhdmVpi.VpiLogOrOp : UhdmVpi.VpiLogAndOp;
+                    int opType = bs.Op.Kind switch
+                    {
+                        TokenKind.OrKeyword => UhdmVpi.VpiLogOrOp,
+                        TokenKind.ThroughoutKeyword => UhdmVpi.VpiThroughoutOp,
+                        TokenKind.IntersectKeyword => UhdmVpi.VpiIntersectOp,
+                        TokenKind.WithinKeyword => UhdmVpi.VpiWithinOp,
+                        _ => UhdmVpi.VpiLogAndOp,
+                    };
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, expr, sm);
                     op.SetInt("VpiOpType", opType);
                     if (bs.Left is not null) op.AddListRef("Operands", LowerPropertyExpr(bs.Left, scope, op, sm));
                     if (bs.Right is not null) op.AddListRef("Operands", LowerPropertyExpr(bs.Right, scope, op, sm));
+                    return op;
+                }
+                case FirstMatchSequenceExprSyntax fm:
+                {
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", UhdmVpi.VpiFirstMatchOp);
+                    if (fm.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(fm.Expr, scope, op, sm));
+                    return op;
+                }
+                case AcceptOnPropertyExprSyntax ao:
+                {
+                    int opType = ao.Keyword.Kind switch
+                    {
+                        TokenKind.RejectOnKeyword => UhdmVpi.VpiRejectOnOp,
+                        TokenKind.SyncAcceptOnKeyword => UhdmVpi.VpiSyncAcceptOnOp,
+                        TokenKind.SyncRejectOnKeyword => UhdmVpi.VpiSyncRejectOnOp,
+                        _ => UhdmVpi.VpiAcceptOnOp,
+                    };
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, expr, sm);
+                    op.SetInt("VpiOpType", opType);
+                    if (ao.Condition is not null) op.AddListRef("Operands", LowerExpr(ao.Condition, scope, op, sm));
+                    if (ao.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(ao.Expr, scope, op, sm));
                     return op;
                 }
                 case UnaryPropertyExprSyntax up:

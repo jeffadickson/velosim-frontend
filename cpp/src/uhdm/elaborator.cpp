@@ -8506,13 +8506,46 @@ private:
             case SyntaxKind::ThroughoutSequenceExpr:
             case SyntaxKind::WithinSequenceExpr: {
                 const auto* bs = static_cast<const BinarySequenceExprSyntax*>(expr);
-                int32_t op_type = bs->op.kind == TokenKind::OrKeyword ? UhdmVpi::VpiLogOrOp : UhdmVpi::VpiLogAndOp;
+                int32_t op_type = UhdmVpi::VpiLogAndOp;
+                switch (bs->op.kind) {
+                    case TokenKind::OrKeyword: op_type = UhdmVpi::VpiLogOrOp; break;
+                    case TokenKind::ThroughoutKeyword: op_type = UhdmVpi::VpiThroughoutOp; break;
+                    case TokenKind::IntersectKeyword: op_type = UhdmVpi::VpiIntersectOp; break;
+                    case TokenKind::WithinKeyword: op_type = UhdmVpi::VpiWithinOp; break;
+                    default: break;
+                }
                 UhdmNode* op = db_.create(UhdmObjectType::Operation);
                 op->parent = parent;
                 set_loc(op, expr, sm);
                 op->set_int("VpiOpType", op_type);
                 if (bs->left) op->add_list_ref("Operands", lower_property_expr(bs->left, scope, op, sm));
                 if (bs->right) op->add_list_ref("Operands", lower_property_expr(bs->right, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::FirstMatchSequenceExpr: {
+                const auto* fm = static_cast<const FirstMatchSequenceExprSyntax*>(expr);
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiFirstMatchOp);
+                if (fm->expr) op->add_list_ref("Operands", lower_property_expr(fm->expr, scope, op, sm));
+                return op;
+            }
+            case SyntaxKind::AcceptOnPropertyExpr: {
+                const auto* ao = static_cast<const AcceptOnPropertyExprSyntax*>(expr);
+                int32_t op_type = UhdmVpi::VpiAcceptOnOp;
+                switch (ao->keyword.kind) {
+                    case TokenKind::RejectOnKeyword: op_type = UhdmVpi::VpiRejectOnOp; break;
+                    case TokenKind::SyncAcceptOnKeyword: op_type = UhdmVpi::VpiSyncAcceptOnOp; break;
+                    case TokenKind::SyncRejectOnKeyword: op_type = UhdmVpi::VpiSyncRejectOnOp; break;
+                    default: break;
+                }
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", op_type);
+                if (ao->condition) op->add_list_ref("Operands", lower_expr(ao->condition, scope, op, sm));
+                if (ao->expr) op->add_list_ref("Operands", lower_property_expr(ao->expr, scope, op, sm));
                 return op;
             }
             case SyntaxKind::UnaryPropertyExpr: {

@@ -469,12 +469,18 @@ public static class UhdmVpi
     public const int VpiAssignmentOp = 82;
     public const int VpiOverlapImplyOp = 48;
     public const int VpiNonOverlapImplyOp = 49;
+    public const int VpiThroughoutOp = 54;
+    public const int VpiWithinOp = 55;
+    public const int VpiIntersectOp = 56;
+    public const int VpiFirstMatchOp = 57;
     public const int VpiCycleDelayOp = 58;
     public const int VpiConsecRepeatOp = 59;
     public const int VpiGotoRepeatOp = 60;
     public const int VpiNonConsecRepeatOp = 61;
     public const int VpiOverlapFollowedByOp = 83;
     public const int VpiNonOverlapFollowedByOp = 84;
+    public const int VpiAcceptOnOp = 85;
+    public const int VpiRejectOnOp = 86;
     public const int VpiNexttimeOp = 87;
     public const int VpiSNexttimeOp = 88;
     public const int VpiAlwaysOp = 89;
@@ -487,6 +493,8 @@ public static class UhdmVpi
     public const int VpiSUntilWithOp = 97;
     public const int VpiStrongOp = 98;
     public const int VpiWeakOp = 99;
+    public const int VpiSyncAcceptOnOp = 100;
+    public const int VpiSyncRejectOnOp = 101;
     public const int UhdmtopModules = 2378;
     public const int UhdmallModules = 2009;
     public const int UhdmallPackages = 2010;

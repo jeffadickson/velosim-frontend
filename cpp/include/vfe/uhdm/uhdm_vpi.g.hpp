@@ -472,12 +472,18 @@ struct UhdmVpi {
     static constexpr int32_t VpiAssignmentOp = 82;
     static constexpr int32_t VpiOverlapImplyOp = 48;
     static constexpr int32_t VpiNonOverlapImplyOp = 49;
+    static constexpr int32_t VpiThroughoutOp = 54;
+    static constexpr int32_t VpiWithinOp = 55;
+    static constexpr int32_t VpiIntersectOp = 56;
+    static constexpr int32_t VpiFirstMatchOp = 57;
     static constexpr int32_t VpiCycleDelayOp = 58;
     static constexpr int32_t VpiConsecRepeatOp = 59;
     static constexpr int32_t VpiGotoRepeatOp = 60;
     static constexpr int32_t VpiNonConsecRepeatOp = 61;
     static constexpr int32_t VpiOverlapFollowedByOp = 83;
     static constexpr int32_t VpiNonOverlapFollowedByOp = 84;
+    static constexpr int32_t VpiAcceptOnOp = 85;
+    static constexpr int32_t VpiRejectOnOp = 86;
     static constexpr int32_t VpiNexttimeOp = 87;
     static constexpr int32_t VpiSNexttimeOp = 88;
     static constexpr int32_t VpiAlwaysOp = 89;
@@ -490,6 +496,8 @@ struct UhdmVpi {
     static constexpr int32_t VpiSUntilWithOp = 97;
     static constexpr int32_t VpiStrongOp = 98;
     static constexpr int32_t VpiWeakOp = 99;
+    static constexpr int32_t VpiSyncAcceptOnOp = 100;
+    static constexpr int32_t VpiSyncRejectOnOp = 101;
     static constexpr int32_t UhdmtopModules = 2378;
     static constexpr int32_t UhdmallModules = 2009;
     static constexpr int32_t UhdmallPackages = 2010;
