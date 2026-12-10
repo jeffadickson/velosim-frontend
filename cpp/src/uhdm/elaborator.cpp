@@ -3143,7 +3143,7 @@ private:
                             ? rv : apply_compound(ek, *slot, rv);
                         *slot = nv.resize(slot->width, slot->is_signed != 0);
                     } else {
-                        frame.vars[nm] = rv;
+                        return false;  // write to a non-local variable: not a constant function
                     }
                     return true;
                 }
@@ -3296,6 +3296,8 @@ private:
                     if (ConstBits* slot = frame.vars.find(nm)) {
                         ConstBits one = ConstBits::from_u64(1, slot->width, slot->is_signed != 0);
                         *slot = inc ? ConstBits::add(*slot, one) : ConstBits::sub(*slot, one);
+                    } else {
+                        return false;  // ++/-- on a non-local variable: not a constant function
                     }
                 }
                 return true;
