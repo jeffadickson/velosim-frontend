@@ -4,6 +4,7 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -3507,6 +3508,40 @@ private:
                         }
                     }
                     return aborted ? ConstFlow::Abort : ConstFlow::Normal;
+                }
+                case SyntaxKind::ForeachLoopStatement: {
+                    const auto* fe = static_cast<const ForeachLoopStatementSyntax*>(item);
+                    if (!fe->loopList || !fe->loopList->arrayName ||
+                        fe->loopList->arrayName->kind != SyntaxKind::IdentifierName) { aborted = true; return ConstFlow::Abort; }
+                    const std::string an(static_cast<const IdentifierNameSyntax*>(fe->loopList->arrayName)->identifier.value_text());
+                    std::vector<std::pair<int64_t, int64_t>> dims;
+                    if (const auto* ad = active_scope().lookup_array_dims(an))
+                        for (const auto& d : ad->dims) dims.emplace_back(d.left, d.right);
+                    if (const auto* dt = active_scope().lookup_decl_type(an)) {
+                        if (!dt->packed_dims.empty()) for (const auto& d : dt->packed_dims) dims.push_back(d);
+                        else dims.emplace_back(dt->has_explicit_range ? dt->left : dt->width - 1, dt->has_explicit_range ? dt->right : 0);
+                    } else if (dims.empty()) { aborted = true; return ConstFlow::Abort; }
+                    std::vector<std::string> vars;
+                    for (const auto* lv : fe->loopList->loopVariables) vars.push_back(lv ? extract_name_text(lv) : std::string());
+                    ConstFlow result = ConstFlow::Normal;
+                    std::function<bool(size_t)> run = [&](size_t lvl) -> bool {
+                        if (lvl >= vars.size() || lvl >= dims.size()) {
+                            ConstFlow bf = self(self, fe->statement);
+                            if (bf == ConstFlow::Abort || bf == ConstFlow::Return) { result = bf; return false; }
+                            return bf != ConstFlow::Break;
+                        }
+                        if (vars[lvl].empty()) return run(lvl + 1);  // skipped dimension: not iterated
+                        const auto [l, r] = dims[lvl];
+                        const int64_t stp = l <= r ? 1 : -1;
+                        for (int64_t i = l;; i += stp) {
+                            if (!vars[lvl].empty()) frame.vars[vars[lvl]] = ConstBits::from_i64(i, 32, true);
+                            if (!run(lvl + 1)) return false;
+                            if (i == r) break;
+                        }
+                        return true;
+                    };
+                    run(0);
+                    return aborted ? ConstFlow::Abort : result;
                 }
                 case SyntaxKind::LoopStatement: {
                     const auto* lp = static_cast<const LoopStatementSyntax*>(item);
