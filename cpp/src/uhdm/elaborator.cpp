@@ -37,6 +37,7 @@ struct TypeInfo {
     int64_t right = 0;
     UhdmObjectType var_kind = UhdmObjectType::LogicVar;
     std::vector<std::pair<int64_t, int64_t>> packed_dims; // populated when >= 2 packed dimensions
+    std::vector<const VariableDimensionSyntax*> typedef_udims; // unpacked dims of `typedef T name[dims]` (applied to every variable of the type)
     UhdmNode* elem_struct_ts = nullptr;                   // underlying struct typespec for packed arrays of structs
 };
 
@@ -1199,6 +1200,7 @@ public:
                     const auto* td = static_cast<const TypedefDeclarationSyntax*>(member);
                     std::string tname(td->name.value_text());
                     TypeInfo ti = resolve_data_type(td->type, root_scope_, design, sm);
+                    for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
                     if (ti.typespec) {
                         ti.typespec->set_string("VpiName", tname);
                         design->add_list_ref("Typespecs", ti.typespec);
@@ -5747,6 +5749,7 @@ private:
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
                 TypeInfo ti = resolve_data_type(td->type, pkg_scope, pnode, def.sm);
+                for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
                 if (ti.typespec) {
                     ti.typespec->set_string("VpiName", tname);
                     pnode->add_list_ref("Typespecs", ti.typespec);
@@ -6092,6 +6095,7 @@ private:
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
                 TypeInfo ti = resolve_data_type(td->type, scope, inst, sm);
+                for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
                 if (ti.typespec) {
                     ti.typespec->set_string("VpiName", tname);
                     inst->add_list_ref("Typespecs", ti.typespec);
@@ -6952,6 +6956,7 @@ private:
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
                 std::string tname(td->name.value_text());
                 TypeInfo ti = resolve_data_type(td->type, scope, gs, sm);
+                for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
                 if (ti.typespec) {
                     ti.typespec->set_string("VpiName", tname);
                     gs->add_list_ref("Typespecs", ti.typespec);
@@ -7782,7 +7787,9 @@ private:
                                const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl,
                                bool is_port, const text::SourceManager* sm) {
         // Check for unpacked dimensions -> array_var
-        if (decl && !decl->dimensions.empty()) {
+        std::vector<const VariableDimensionSyntax*> all_dims(ti.typedef_udims);
+        if (decl) for (const auto* d : decl->dimensions) all_dims.push_back(d);
+        if (decl && !all_dims.empty()) {
             UhdmNode* arr = db_.create(UhdmObjectType::ArrayVar);
             arr->parent = owner;
             set_loc(arr, decl, sm);
@@ -7793,8 +7800,8 @@ private:
             // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
             int64_t arr_type = UhdmVpi::VpiStaticArray;
             std::string assoc_key_type;
-            if (!decl->dimensions.empty()) {
-                const auto* dim0 = decl->dimensions[0];
+            if (!all_dims.empty()) {
+                const auto* dim0 = all_dims[0];
                 if (!dim0->specifier) {
                     arr_type = UhdmVpi::VpiDynamicArray;
                 } else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) {
@@ -7819,6 +7826,13 @@ private:
                                        bs->expr->kind == SyntaxKind::LogicType) {
                                 arr_type = UhdmVpi::VpiAssocArray;
                                 assoc_key_type = "int";
+                            } else if (bs->expr->kind == SyntaxKind::IdentifierName) {
+                                // `[key_t]` where key_t is a typedef: an associative array (a parameter/constant would be a size)
+                                const std::string kn(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text());
+                                if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
+                                    arr_type = UhdmVpi::VpiAssocArray;
+                                    assoc_key_type = (kti->var_kind == UhdmObjectType::StringVar) ? "string" : "int";
+                                }
                             } else if (bs->expr->kind == SyntaxKind::NamedType) {
                                 const auto* nt = static_cast<const NamedTypeSyntax*>(bs->expr);
                                 std::string kn = extract_name_text(nt->name);
@@ -7836,7 +7850,7 @@ private:
 
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;
-                for (const auto* dim : decl->dimensions) {
+                for (const auto* dim : all_dims) {
                     eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
                 }
                 if (!eval_ranges.empty()) {
@@ -7976,6 +7990,12 @@ private:
                             UhdmNode* dv = emit_signal_decl(blk_scope, b, std::string(d->name.value_text()), ti, false, d, false, sm);
                             if (dv && !dd_static && d->initializer) dv->set_bool("VpiAutomatic", true);
                         }
+                    } else if (item->kind == SyntaxKind::TypedefDeclaration) {
+                        const auto* btd = static_cast<const TypedefDeclarationSyntax*>(item);
+                        TypeInfo bti = resolve_data_type(btd->type, blk_scope, b, sm);
+                        for (const auto* d : btd->dimensions) bti.typedef_udims.push_back(d);
+                        if (bti.typespec) bti.typespec->set_string("VpiName", std::string(btd->name.value_text()));
+                        blk_scope.typedefs[std::string(btd->name.value_text())] = bti;
                     } else {
                         if (UhdmNode* sub = lower_stmt(static_cast<const StatementSyntax*>(item), blk_scope, b, sm))
                             b->add_list_ref("Stmts", sub);
@@ -8952,13 +8972,20 @@ private:
                 asgn->set_bool("VpiBlocking", blocking);
                 UhdmNode* lhs = lower_expr(bin->left, scope, asgn, sm);
                 UhdmNode* saved_pat_ts = pat_target_ts_;
+                const bool saved_pat_assoc = pat_assoc_target_;
                 pat_target_ts_ = nullptr;
+                pat_assoc_target_ = false;
+                if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
+                    const std::string an(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
+                    if (UhdmNode* ad = scope.lookup_decl(an); ad && ad->object_type() == UhdmObjectType::ArrayVar && ad->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray) pat_assoc_target_ = true;
+                }
                 if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
                     const std::string ln(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
                     if (const TypeInfo* lti = scope.lookup_decl_type(ln); lti && lti->typespec) pat_target_ts_ = lti->typespec;
                 }
                 UhdmNode* rhs = lower_expr(bin->right, scope, asgn, sm);
                 pat_target_ts_ = saved_pat_ts;
+                pat_assoc_target_ = saved_pat_assoc;
                 if (int64_t comp_op = compound_assign_op(expr->kind); comp_op != 0) {
                     // Desugar `lhs op= rhs` into `lhs = lhs op rhs` for universal simulator compatibility
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
@@ -9885,6 +9912,14 @@ private:
                 if (!ape->pattern) return make_uint_const(0);
                 if (ape->pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
                     const auto* sp = static_cast<const SimpleAssignmentPatternSyntax*>(ape->pattern);
+                    if (pat_assoc_target_ && sp->items.empty()) {
+                        // '{} on an associative array: an empty pattern operation (clears the map)
+                        UhdmNode* eop = db_.create(UhdmObjectType::Operation);
+                        eop->parent = parent;
+                        set_loc(eop, ape, sm);
+                        eop->set_int("VpiOpType", UhdmVpi::VpiAssignmentPatternOp);
+                        return eop;
+                    }
                     return lower_concat_list(sp->items, ape, scope, parent, sm);
                 }
                 if (ape->pattern->kind == SyntaxKind::ReplicatedAssignmentPattern) {
@@ -9910,6 +9945,21 @@ private:
                 }
                 if (ape->pattern->kind == SyntaxKind::StructuredAssignmentPattern) {
                     const auto* stp = static_cast<const StructuredAssignmentPatternSyntax*>(ape->pattern);
+                    if (pat_assoc_target_) {
+                        // '{key: value, ...} on an associative array: Operation(AssignmentPatternOp) with operands key0,val0,key1,val1,...
+                        // (a default: entry is not representable and is dropped)
+                        UhdmNode* aop = db_.create(UhdmObjectType::Operation);
+                        aop->parent = parent;
+                        set_loc(aop, ape, sm);
+                        aop->set_int("VpiOpType", UhdmVpi::VpiAssignmentPatternOp);
+                        pat_assoc_target_ = false;
+                        for (const auto* item : stp->items) {
+                            if (!item || !item->expr || !item->key || item->key->kind == SyntaxKind::DefaultPatternKeyExpression) continue;
+                            aop->add_list_ref("Operands", lower_expr(item->key, scope, aop, sm));
+                            aop->add_list_ref("Operands", lower_expr(item->expr, scope, aop, sm));
+                        }
+                        return aop;
+                    }
                     const ExpressionSyntax* default_expr = nullptr;
                     std::vector<std::pair<std::string, const ExpressionSyntax*>> named;
                     for (const auto* item : stp->items) {
@@ -11024,6 +11074,7 @@ private:
     UhdmNode* current_module_ = nullptr;
     struct PatOv { const ExpressionSyntax* expr; const ScopeContext* scope; };
     std::unordered_map<std::string, PatOv> pending_pattern_overrides_;  // pname -> '{...} override for the module being elaborated
+    bool pat_assoc_target_ = false;  // LHS of the assignment being lowered is an associative array
     UhdmNode* pat_target_ts_ = nullptr;  // typespec of the assignment LHS while lowering an untyped '{...} on the RHS
     UhdmNode* signed_const_ts_ = nullptr;
     UhdmNode* unsigned_const_ts_ = nullptr;
