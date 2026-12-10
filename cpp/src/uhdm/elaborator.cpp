@@ -9250,6 +9250,39 @@ private:
                 set_loc(c, lit, sm);
                 return c;
             }
+            case SyntaxKind::AssignmentExpression:
+            case SyntaxKind::AddAssignmentExpression:
+            case SyntaxKind::SubtractAssignmentExpression:
+            case SyntaxKind::MultiplyAssignmentExpression:
+            case SyntaxKind::DivideAssignmentExpression:
+            case SyntaxKind::ModAssignmentExpression:
+            case SyntaxKind::AndAssignmentExpression:
+            case SyntaxKind::OrAssignmentExpression:
+            case SyntaxKind::XorAssignmentExpression:
+            case SyntaxKind::LogicalLeftShiftAssignmentExpression:
+            case SyntaxKind::LogicalRightShiftAssignmentExpression:
+            case SyntaxKind::ArithmeticLeftShiftAssignmentExpression:
+            case SyntaxKind::ArithmeticRightShiftAssignmentExpression:
+            case SyntaxKind::PostincrementExpression:
+            case SyntaxKind::PostdecrementExpression:
+            case SyntaxKind::UnaryPreincrementExpression:
+            case SyntaxKind::UnaryPredecrementExpression: {
+                // Assignment used as an expression: Operation(AssignmentOp | PostInc/PostDec) with operands {lhs, rhs}
+                UhdmNode* asgn = lower_expr_as_stmt(expr, scope, parent, sm);
+                if (!asgn || asgn->object_type() != UhdmObjectType::Assignment) return make_uint_const(0);
+                UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                int64_t t = UhdmVpi::VpiAssignmentOp;
+                if (expr->kind == SyntaxKind::PostincrementExpression) t = UhdmVpi::VpiPostIncOp;
+                else if (expr->kind == SyntaxKind::PostdecrementExpression) t = UhdmVpi::VpiPostDecOp;
+                op->set_int("VpiOpType", t);
+                UhdmNode* l = asgn->get_field_ref("Lhs");
+                UhdmNode* r = asgn->get_field_ref("Rhs");
+                if (l) { l->parent = op; op->add_list_ref("Operands", l); }
+                if (r) { r->parent = op; op->add_list_ref("Operands", r); }
+                return op;
+            }
             case SyntaxKind::TimeLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
                 int unit_exp = -9;
