@@ -4811,25 +4811,42 @@ private:
                 filter_by_mp = saved_filter;
             }
             // Data/net members, including those inside a bare `generate ... endgenerate` region.
-            auto add_members = [&](auto&& self, const SyntaxList<MemberSyntax>& members) -> void {
+            // `pre` prefixes member names of nested interface instances (`if1 i1 ();` inside the interface ->
+            // members `i1.var1`), so `port.i1.var1` exists and wires to `actual.i1.var1` (Phase 1d).
+            auto add_members = [&](auto&& self, const SyntaxList<MemberSyntax>& members, const ModuleDef& def,
+                                   ScopeContext& dscope, const std::string& pre, int depth) -> void {
+                if (depth > 4) return;
                 for (const auto* mem : members) {
                     if (!mem) continue;
                     if (mem->kind == SyntaxKind::DataDeclaration) {
                         const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
-                        TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
+                        TypeInfo ti = resolve_data_type(dd->type, dscope, mod_id, def.sm);
                         for (const auto* decl : dd->declarators)
-                            add_member_port(std::string(decl->name.value_text()), ti, false, decl);
+                            add_member_port(pre + std::string(decl->name.value_text()), ti, false, decl);
                     } else if (mem->kind == SyntaxKind::NetDeclaration) {
                         const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
-                        TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
+                        TypeInfo ti = resolve_data_type(nd->type, dscope, mod_id, def.sm);
                         for (const auto* decl : nd->declarators)
-                            add_member_port(std::string(decl->name.value_text()), ti, true, decl);
+                            add_member_port(pre + std::string(decl->name.value_text()), ti, true, decl);
                     } else if (mem->kind == SyntaxKind::GenerateRegion) {
-                        self(self, static_cast<const GenerateRegionSyntax*>(mem)->members);
+                        self(self, static_cast<const GenerateRegionSyntax*>(mem)->members, def, dscope, pre, depth);
+                    } else if (mem->kind == SyntaxKind::HierarchyInstantiation) {
+                        const auto* hi = static_cast<const HierarchyInstantiationSyntax*>(mem);
+                        auto nit = interfaces_.find(std::string(hi->type.value_text()));
+                        if (nit == interfaces_.end() || !nit->second.syntax) continue;
+                        ScopeContext nscope = eval_iface_scope_params(nit->second, nullptr);
+                        const bool saved = filter_by_mp;
+                        filter_by_mp = false;
+                        for (const auto* inst : hi->instances) {
+                            if (!inst || !inst->decl || !inst->decl->dimensions.empty()) continue;
+                            self(self, nit->second.syntax->members, nit->second, nscope,
+                                 pre + std::string(inst->decl->name.value_text()) + ".", depth + 1);
+                        }
+                        filter_by_mp = saved;
                     }
                 }
             };
-            add_members(add_members, iface_def.syntax->members);
+            add_members(add_members, iface_def.syntax->members, iface_def, iface_scope, std::string(), 0);
         }
         return info;
     }
@@ -4889,7 +4906,13 @@ private:
                     }
                 }
             }
-            full_parts.push_back(mp.mname);
+            // nested-interface members are dotted (`i1.var1`): one path element per name
+            for (size_t p0 = 0;;) {
+                size_t d = mp.mname.find('.', p0);
+                full_parts.push_back(mp.mname.substr(p0, d == std::string::npos ? std::string::npos : d - p0));
+                if (d == std::string::npos) break;
+                p0 = d + 1;
+            }
             UhdmNode* hp = db_.create(UhdmObjectType::HierPath);
             hp->parent = mp.port;
             if (actual_expr) set_loc(hp, actual_expr, sm);
