@@ -884,6 +884,11 @@ struct ScopeContext {
     std::unordered_set<std::string> checkers;
     std::unordered_map<std::string, std::pair<std::string, std::vector<int64_t>>> iface_arrays;
     std::unordered_set<std::string> gen_arrays; // loop-generate block names (`gblk` in `gblk[i].x`)
+    std::unordered_map<std::string, std::string> iface_inst_types; // interface instance name -> interface type
+    const std::string* lookup_iface_inst_type(const std::string& name) const {
+        if (auto it = iface_inst_types.find(name); it != iface_inst_types.end()) return &it->second;
+        return parent ? parent->lookup_iface_inst_type(name) : nullptr;
+    }
     bool is_gen_array(const std::string& name) const {
         if (gen_arrays.count(name)) return true;
         return parent ? parent->is_gen_array(name) : false;
@@ -4805,20 +4810,26 @@ private:
                 }
                 filter_by_mp = saved_filter;
             }
-            for (const auto* mem : iface_def.syntax->members) {
-                if (!mem) continue;
-                if (mem->kind == SyntaxKind::DataDeclaration) {
-                    const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
-                    TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
-                    for (const auto* decl : dd->declarators)
-                        add_member_port(std::string(decl->name.value_text()), ti, false, decl);
-                } else if (mem->kind == SyntaxKind::NetDeclaration) {
-                    const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
-                    TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
-                    for (const auto* decl : nd->declarators)
-                        add_member_port(std::string(decl->name.value_text()), ti, true, decl);
+            // Data/net members, including those inside a bare `generate ... endgenerate` region.
+            auto add_members = [&](auto&& self, const SyntaxList<MemberSyntax>& members) -> void {
+                for (const auto* mem : members) {
+                    if (!mem) continue;
+                    if (mem->kind == SyntaxKind::DataDeclaration) {
+                        const auto* dd = static_cast<const DataDeclarationSyntax*>(mem);
+                        TypeInfo ti = resolve_data_type(dd->type, iface_scope, mod_id, iface_def.sm);
+                        for (const auto* decl : dd->declarators)
+                            add_member_port(std::string(decl->name.value_text()), ti, false, decl);
+                    } else if (mem->kind == SyntaxKind::NetDeclaration) {
+                        const auto* nd = static_cast<const NetDeclarationSyntax*>(mem);
+                        TypeInfo ti = resolve_data_type(nd->type, iface_scope, mod_id, iface_def.sm);
+                        for (const auto* decl : nd->declarators)
+                            add_member_port(std::string(decl->name.value_text()), ti, true, decl);
+                    } else if (mem->kind == SyntaxKind::GenerateRegion) {
+                        self(self, static_cast<const GenerateRegionSyntax*>(mem)->members);
+                    }
                 }
-            }
+            };
+            add_members(add_members, iface_def.syntax->members);
         }
         return info;
     }
@@ -6569,7 +6580,10 @@ private:
                 if (auto wit = scope.wide_params.find(k); wit != scope.wide_params.end()) wb = wit->second;
                 iparams[k] = {v, wb};
             }
-            if (caller_scope) caller_scope->iface_inst_params[inst_name] = iparams;
+            if (caller_scope) {
+                caller_scope->iface_inst_params[inst_name] = iparams;
+                caller_scope->iface_inst_types[inst_name] = std::string(mod->header ? mod->header->name.value_text() : std::string_view{});
+            }
             iface_inst_params_by_hier_[hier_path] = std::move(iparams);
         }
 
@@ -10975,8 +10989,18 @@ private:
         return build_hier_path(parts, sc, scope, parent, sm);
     }
 
-    UhdmNode* build_hier_path(const std::vector<std::string>& parts, const SyntaxNode* loc_syn,
+    UhdmNode* build_hier_path(const std::vector<std::string>& parts_in, const SyntaxNode* loc_syn,
                               ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        // `ifc_inst.modport.member` -> `ifc_inst.member`: a modport only restricts visibility (Phase 1d).
+        std::vector<std::string> parts = parts_in;
+        if (parts.size() >= 3) {
+            std::string root = parts[0];
+            if (auto br = root.find('['); br != std::string::npos) root.resize(br);
+            if (const std::string* ity = scope.lookup_iface_inst_type(root)) {
+                if (auto iit = interfaces_.find(*ity); iit != interfaces_.end() && interface_has_modport(iit->second, parts[1]))
+                    parts.erase(parts.begin() + 1);
+            }
+        }
         UhdmNode* hp = db_.create(UhdmObjectType::HierPath);
         hp->parent = parent;
         set_loc(hp, loc_syn, sm);
