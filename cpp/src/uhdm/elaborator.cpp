@@ -7600,7 +7600,8 @@ private:
     // IEEE 1800 23.3.3.5: element ek of an n-element instance array gets its slice of an actual whose width is
     // port width x n (the rightmost declared index takes the least-significant slice); otherwise it is broadcast.
     // Element ek of an n-element unpacked (or interface) array actual written as `a` or `a[l:r]`:
-    // returns {name, index} when the actual has exactly n elements (elements pair up in ascending index order).
+    // returns {name, index} when the actual has exactly n elements. Elements pair up by position, left to right
+    // in declared order (IEEE 1800 23.3.3.5); a slice keeps the declared direction of its base array.
     std::optional<std::pair<std::string, int64_t>> array_actual_elem(const ExpressionSyntax* e, const ScopeContext& scope,
                                                                      size_t n, size_t ek) {
         if (!e || n < 2) return std::nullopt;
@@ -7631,9 +7632,16 @@ private:
             return std::nullopt;
         }
         if (cnt != static_cast<int64_t>(n)) return std::nullopt;
-        const bool is_ifa = scope.lookup_iface_array(nm).has_value();
-        if (!is_ifa && !scope.lookup_array_dims(nm)) return std::nullopt;
-        return std::make_pair(nm, *lo + static_cast<int64_t>(ek));
+        bool descending = false;
+        if (auto ia = scope.lookup_iface_array(nm)) {
+            descending = ia->second.size() >= 2 && ia->second.front() > ia->second.back();
+        } else if (const auto* ad = scope.lookup_array_dims(nm); ad && ad->dims.size() == 1) {
+            descending = ad->dims[0].left > ad->dims[0].right;
+        } else {
+            return std::nullopt;
+        }
+        const int64_t k = static_cast<int64_t>(ek);
+        return std::make_pair(nm, descending ? *lo + cnt - 1 - k : *lo + k);
     }
 
     UhdmNode* slice_array_conn(UhdmNode* hc, const ExpressionSyntax* e, UhdmNode* port, ScopeContext& parent,
@@ -8197,7 +8205,10 @@ private:
             set_loc(elem, decl, sm);
             arr->add_list_ref("Variables", elem);
             if (!is_port && decl && decl->initializer && decl->initializer->expr) {
+                const bool saved_uarr = pat_uarr_target_;
+                pat_uarr_target_ = (arr_type == UhdmVpi::VpiStaticArray || arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray);
                 arr->set_ref("Expr", lower_expr(decl->initializer->expr, scope, arr, sm));
+                pat_uarr_target_ = saved_uarr;
             }
             owner->add_list_ref("Variables", arr);
             scope.decls[name] = arr;
@@ -9940,6 +9951,20 @@ private:
             }
             case SyntaxKind::ConcatenationExpression: {
                 const auto* ce = static_cast<const ConcatenationExpressionSyntax*>(expr);
+                if (pat_uarr_target_) {
+                    // Unpacked-array concatenation (IEEE 1800 10.10): each item is one element (or a sub-array),
+                    // so nested `{..}` items stay separate operands instead of merging into one bit vector.
+                    pat_uarr_target_ = false;
+                    UhdmNode* op = db_.create(UhdmObjectType::Operation);
+                    op->parent = parent;
+                    set_loc(op, ce, sm);
+                    op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+                    for (const auto* e : ce->expressions)
+                        if (e && !is_zero_width_expr(e, scope)) op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
+                    pat_uarr_target_ = true;
+                    if (op->many(UhdmVpi::VpiOperand).size() == 1) return op->many(UhdmVpi::VpiOperand)[0];
+                    return op;
+                }
                 return lower_concat_list(ce->expressions, ce, scope, parent, sm);
             }
             case SyntaxKind::MultipleConcatenationExpression: {
