@@ -6655,6 +6655,10 @@ private:
             // An interface instance of an enclosing scope (`intf my_intf (); for (...) begin m u(my_intf); end`)
             // is not an undeclared identifier: do not shadow it with an implicit net.
             if (!is_child_mod && (scope.lookup_iface_inst_type(nm) || scope.lookup_iface_array(nm))) is_child_mod = true;
+            // ... nor an interface port of the enclosing module (`module l0(bus_if bus); l1 u (bus);`)
+            if (!is_child_mod && current_module_) {
+                if (auto ip = iface_ports_.find(current_module_); ip != iface_ports_.end() && ip->second.count(nm)) is_child_mod = true;
+            }
             if (!nm.empty() && !is_child_mod && !is_known_in_scope(nm, scope)) {
                 TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
                 UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
