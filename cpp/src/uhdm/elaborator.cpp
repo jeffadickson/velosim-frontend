@@ -8297,6 +8297,9 @@ private:
                         right_b = dt->has_explicit_range ? dt->right : 0;
                     }
                 }
+                // `foreach (obj.arr[i])` / `foreach (s.f[i])`: the array is not a local identifier, so its bounds are not
+                // known here; iterate 0 .. arr.size()-1 like a dynamic array (codegen resolves the size).
+                const bool expr_arr = !dyn_arr_decl && arr_name.empty() && fe->loopList->arrayName;
                 std::string vname = extract_name_text(fe->loopList->loopVariables.first_node());
                 if (vname.empty()) vname = "_fe_i";
                 UhdmNode* node = db_.create(UhdmObjectType::ForStmt);
@@ -8333,12 +8336,18 @@ private:
                 node->add_list_ref("VpiForInitStmts", init_a);
                 node->set_ref("VpiForInitStmt", init_a);
 
-                bool asc = dyn_arr_decl ? true : (left_b <= right_b);
+                bool asc = (dyn_arr_decl || expr_arr) ? true : (left_b <= right_b);
                 UhdmNode* cond = db_.create(UhdmObjectType::Operation);
                 cond->parent = node;
-                cond->set_int("VpiOpType", dyn_arr_decl ? UhdmVpi::VpiLtOp : (asc ? UhdmVpi::VpiLeOp : UhdmVpi::VpiGeOp));
+                cond->set_int("VpiOpType", (dyn_arr_decl || expr_arr) ? UhdmVpi::VpiLtOp : (asc ? UhdmVpi::VpiLeOp : UhdmVpi::VpiGeOp));
                 cond->add_list_ref("Operands", make_ref_obj(vname, v, cond));
-                if (dyn_arr_decl) {
+                if (expr_arr) {
+                    UhdmNode* szc = db_.create(UhdmObjectType::MethodFuncCall);
+                    szc->parent = cond;
+                    szc->set_string("VpiName", "size");
+                    szc->set_ref("Prefix", lower_expr(static_cast<const ExpressionSyntax*>(fe->loopList->arrayName), scope, szc, sm));
+                    cond->add_list_ref("Operands", szc);
+                } else if (dyn_arr_decl) {
                     UhdmNode* szc = db_.create(UhdmObjectType::MethodFuncCall);
                     szc->parent = cond;
                     szc->set_string("VpiName", "size");
