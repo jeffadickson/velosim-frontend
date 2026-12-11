@@ -7678,7 +7678,28 @@ private:
                             named_type_overrides, ordered_type_overrides,
                             named_str_overrides, ordered_str_overrides,
                             named_bits_overrides, ordered_bits_overrides, nullptr, &parent);
-                        if (sub_mod) parent_node->add_list_ref("Modules", sub_mod);
+                        if (sub_mod) {
+                            parent_node->add_list_ref("Modules", sub_mod);
+                            // Interface-array header ports (`bus_if b[2] (clk)`): each element gets the same
+                            // scalar connection (IEEE 1800 23.3.3.5 for a non-array actual).
+                            auto cports = sub_mod->many(UhdmVpi::VpiPort);
+                            size_t oi = 0;
+                            for (const auto* conn : inst_syn->connections) {
+                                UhdmNode* port = nullptr;
+                                const PropertyExprSyntax* pe = nullptr;
+                                if (conn->kind == SyntaxKind::NamedPortConnection) {
+                                    const auto* npc = static_cast<const NamedPortConnectionSyntax*>(conn);
+                                    for (auto* p : cports) if (p->name() == npc->name.value_text()) { port = p; break; }
+                                    pe = npc->expr;
+                                } else if (conn->kind == SyntaxKind::OrderedPortConnection) {
+                                    if (oi < cports.size()) port = cports[oi];
+                                    pe = static_cast<const OrderedPortConnectionSyntax*>(conn)->expr;
+                                    ++oi;
+                                }
+                                if (!port) continue;
+                                if (const auto* e = unwrap_prop_expr(pe)) port->set_ref("High_conn", lower_expr(e, parent, port, sm));
+                            }
+                        }
                     }
                     continue;
                 }
