@@ -8694,6 +8694,26 @@ private:
                     node->set_ref("VpiCondition", lower_expr(rs->returnValue, scope, node, sm));
                 return node;
             }
+            case SyntaxKind::ProceduralForceStatement: {
+                // `force lhs = rhs;` (IEEE 1800 10.6.2): Force{Lhs, Rhs}
+                const auto* pa = static_cast<const ProceduralAssignStatementSyntax*>(stmt);
+                if (!pa->expr || pa->expr->kind != SyntaxKind::AssignmentExpression) { UhdmNode* n0 = db_.create(UhdmObjectType::NullStmt); n0->parent = parent; return n0; }
+                const auto* bin = static_cast<const BinaryExpressionSyntax*>(pa->expr);
+                UhdmNode* fn = db_.create(UhdmObjectType::Force);
+                fn->parent = parent;
+                set_loc(fn, stmt, sm);
+                fn->set_ref("Lhs", lower_expr(bin->left, scope, fn, sm));
+                fn->set_ref("Rhs", lower_expr(bin->right, scope, fn, sm));
+                return fn;
+            }
+            case SyntaxKind::ProceduralReleaseStatement: {
+                const auto* pd = static_cast<const ProceduralDeassignStatementSyntax*>(stmt);
+                UhdmNode* rn = db_.create(UhdmObjectType::Release);
+                rn->parent = parent;
+                set_loc(rn, stmt, sm);
+                if (pd->variable) rn->set_ref("Lhs", lower_expr(pd->variable, scope, rn, sm));
+                return rn;
+            }
             case SyntaxKind::VoidCastedCallStatement: {
                 const auto* vc = static_cast<const VoidCastedCallStatementSyntax*>(stmt);
                 return lower_expr_as_stmt(vc->expr, scope, parent, sm);
