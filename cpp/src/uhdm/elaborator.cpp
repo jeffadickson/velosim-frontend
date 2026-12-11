@@ -6207,11 +6207,26 @@ private:
                 bool cur_is_net = false;
                 TypeInfo cur_ti;
                 int64_t port_idx = 0;
+                // IEEE 1800 23.2.2.3: a port with no header after an interface port inherits that interface/modport.
+                const InterfacePortHeaderSyntax* prev_iph = nullptr;
                 for (const auto* pm : apl->ports) {
                     if (pm->kind != SyntaxKind::ImplicitAnsiPort) continue;
                     const auto* iap = static_cast<const ImplicitAnsiPortSyntax*>(pm);
+                    const InterfacePortHeaderSyntax* iph_eff = nullptr;
                     if (iap->header && iap->header->kind == SyntaxKind::InterfacePortHeader) {
-                        const auto* iph = static_cast<const InterfacePortHeaderSyntax*>(iap->header);
+                        iph_eff = static_cast<const InterfacePortHeaderSyntax*>(iap->header);
+                    } else if (prev_iph && iap->header && iap->header->kind == SyntaxKind::VariablePortHeader) {
+                        const auto* vph0 = static_cast<const VariablePortHeaderSyntax*>(iap->header);
+                        const bool empty_hdr = vph0->direction.is_empty() && vph0->varKeyword.is_empty() &&
+                            (!vph0->dataType || (vph0->dataType->kind == SyntaxKind::ImplicitType &&
+                             static_cast<const ImplicitTypeSyntax*>(vph0->dataType)->signing.is_empty() &&
+                             static_cast<const ImplicitTypeSyntax*>(vph0->dataType)->dimensions.empty()));
+                        if (empty_hdr) iph_eff = prev_iph;
+                    }
+                    if (!iph_eff) prev_iph = nullptr;
+                    if (iph_eff) {
+                        const auto* iph = iph_eff;
+                        prev_iph = iph;
                         std::string iface_name(iph->nameOrKeyword.value_text());
                         std::optional<std::string> modport_name;
                         if (iph->modport) modport_name = std::string(iph->modport->member.value_text());
@@ -6637,6 +6652,9 @@ private:
                     if (child && child->name() == nm) { is_child_mod = true; break; }
                 }
             }
+            // An interface instance of an enclosing scope (`intf my_intf (); for (...) begin m u(my_intf); end`)
+            // is not an undeclared identifier: do not shadow it with an implicit net.
+            if (!is_child_mod && (scope.lookup_iface_inst_type(nm) || scope.lookup_iface_array(nm))) is_child_mod = true;
             if (!nm.empty() && !is_child_mod && !is_known_in_scope(nm, scope)) {
                 TypeInfo ti = resolve_data_type(nullptr, scope, scope_node, sm);
                 UhdmNode* net = emit_signal_decl(scope, scope_node, nm, ti, /*is_net=*/true, nullptr, false, sm);
