@@ -5488,7 +5488,8 @@ private:
         if ((cls->extendsClause && cls->extendsClause->baseName) || iface_base) {
             const NameSyntax* base_name_syn = iface_base ? iface_base : cls->extendsClause->baseName;
             std::string bname = extract_name_text(base_name_syn);
-            const TypeInfo* bti = scope.lookup_typedef(bname);
+            // `class Bar #(type T = Foo) extends T`: the base may be one of the class's own type parameters
+            const TypeInfo* bti = cscope.typedefs.count(bname) ? &cscope.typedefs[bname] : scope.lookup_typedef(bname);
             if (!bti && bname.find("::") != std::string::npos) {
                 auto pos = bname.find("::");
                 std::string pn = bname.substr(0, pos);
