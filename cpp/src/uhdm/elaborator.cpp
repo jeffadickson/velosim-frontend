@@ -4771,6 +4771,32 @@ private:
                 UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
                 info.expanded.push_back(IfacePortInfo::MemberPort{opt_idx, mname, port});
             };
+            // Interface header ports (`interface i(input logic clk)`) are members too: `port.clk` (Phase 1d).
+            // A modport rarely lists them, so they are exposed regardless of the modport filter.
+            if (iface_def.syntax->header && iface_def.syntax->header->ports &&
+                iface_def.syntax->header->ports->kind == SyntaxKind::AnsiPortList) {
+                const bool saved_filter = filter_by_mp;
+                filter_by_mp = false;
+                TypeInfo hti;
+                hti.width = 1;
+                bool h_is_net = true;
+                for (const auto* pm : static_cast<const AnsiPortListSyntax*>(iface_def.syntax->header->ports)->ports) {
+                    if (!pm || pm->kind != SyntaxKind::ImplicitAnsiPort) continue;
+                    const auto* iap = static_cast<const ImplicitAnsiPortSyntax*>(pm);
+                    if (!iap->declarator) continue;
+                    const DataTypeSyntax* dt = nullptr;
+                    if (iap->header && iap->header->kind == SyntaxKind::VariablePortHeader) {
+                        dt = static_cast<const VariablePortHeaderSyntax*>(iap->header)->dataType;
+                        h_is_net = false;
+                    } else if (iap->header && iap->header->kind == SyntaxKind::NetPortHeader) {
+                        dt = static_cast<const NetPortHeaderSyntax*>(iap->header)->dataType;
+                        h_is_net = true;
+                    }
+                    if (dt) hti = resolve_data_type(dt, iface_scope, mod_id, iface_def.sm);
+                    add_member_port(std::string(iap->declarator->name.value_text()), hti, h_is_net, iap->declarator);
+                }
+                filter_by_mp = saved_filter;
+            }
             for (const auto* mem : iface_def.syntax->members) {
                 if (!mem) continue;
                 if (mem->kind == SyntaxKind::DataDeclaration) {
