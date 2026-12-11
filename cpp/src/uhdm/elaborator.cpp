@@ -883,6 +883,11 @@ struct ScopeContext {
     std::unordered_map<std::string, ArrayDimInfo> array_dims;  // flattened multi-dim unpacked arrays
     std::unordered_set<std::string> checkers;
     std::unordered_map<std::string, std::pair<std::string, std::vector<int64_t>>> iface_arrays;
+    std::unordered_set<std::string> gen_arrays; // loop-generate block names (`gblk` in `gblk[i].x`)
+    bool is_gen_array(const std::string& name) const {
+        if (gen_arrays.count(name)) return true;
+        return parent ? parent->is_gen_array(name) : false;
+    }
     std::unordered_map<std::string, std::unordered_set<std::string>> iface_port_mp_members;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params;
     const SyntaxNode* default_clocking_event = nullptr;
@@ -3766,7 +3771,9 @@ private:
         if (expr->kind == SyntaxKind::IdentifierSelectName) {
             const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(expr);
             std::string name(isn->identifier.value_text());
-            if (!scope.lookup_iface_array(name)) return false;
+            // Interface arrays and generate/instance arrays (a scope name, not a declared variable) keep a
+            // constant index in the path element (`gblk[1]`), so codegen can pick the indexed child scope.
+            if (!scope.lookup_iface_array(name) && !scope.is_gen_array(name)) return false;
             for (const auto* sel : isn->selectors) {
                 if (sel && sel->selector && sel->selector->kind == SyntaxKind::BitSelect) {
                     if (auto iv = eval_const(static_cast<const BitSelectSyntax*>(sel->selector)->expr, scope)) {
@@ -3782,7 +3789,7 @@ private:
         if (expr->kind == SyntaxKind::ElementSelectExpression) {
             const auto* es = static_cast<const ElementSelectExpressionSyntax*>(expr);
             if (!collect_dotted_parts_eval(es->left, scope, out) || out.empty()) return false;
-            if (!scope.lookup_iface_array(out.back())) return false;
+            if (!scope.lookup_iface_array(out.back()) && !scope.is_gen_array(out.back())) return false;
             if (es->select && es->select->selector && es->select->selector->kind == SyntaxKind::BitSelect) {
                 if (auto iv = eval_const(static_cast<const BitSelectSyntax*>(es->select->selector)->expr, scope)) {
                     out.back() += "[" + std::to_string(*iv) + "]";
@@ -7137,6 +7144,7 @@ private:
         if (!init_v) return;
 
         std::string arr_name = get_gen_block_name(lg->block, "genblk" + std::to_string(++gen_counter_));
+        parent.gen_arrays.insert(arr_name);
         UhdmNode* gsa = db_.create(UhdmObjectType::GenScopeArray);
         gsa->parent = parent_node;
         set_loc(gsa, lg, sm);
