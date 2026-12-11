@@ -7592,6 +7592,46 @@ private:
         return std::nullopt;
     }
 
+    // IEEE 1800 23.3.3.5: element ek of an n-element instance array gets its slice of an actual whose width is
+    // port width x n (the rightmost declared index takes the least-significant slice); otherwise it is broadcast.
+    UhdmNode* slice_array_conn(UhdmNode* hc, const ExpressionSyntax* e, UhdmNode* port, ScopeContext& parent,
+                               size_t n, size_t ek) {
+        if (n < 2 || !hc || !port) return hc;
+        const int64_t pw = port->get_field_int("VpiSize");
+        if (pw <= 0) return hc;
+        auto aw = eval_bits_of_expr(e, parent);
+        if (!aw || *aw != pw * static_cast<int64_t>(n)) return hc;
+        const int64_t lo = static_cast<int64_t>(n - 1 - ek) * pw;
+        if (hc->object_type() == UhdmObjectType::RefObj) {
+            UhdmNode* act = hc->get_field_ref("Actual_group");
+            std::string bn = hc->name();
+            int64_t base = 0;
+            if (const auto* dt = parent.lookup_decl_type(bn)) {
+                if (dt->has_explicit_range && dt->left < dt->right) return hc;
+                base = dt->has_explicit_range ? dt->right : 0;
+            }
+            UhdmNode* node = db_.create(pw == 1 ? UhdmObjectType::BitSelect : UhdmObjectType::PartSelect);
+            node->parent = port;
+            node->set_string("VpiName", bn);
+            if (act) node->set_ref("Actual_group", act);
+            if (pw == 1) {
+                node->set_ref("VpiIndex", make_uint_const(base + lo));
+            } else {
+                node->set_bool("VpiConstantSelect", true);
+                node->set_ref("Left_range", make_uint_const(base + lo + pw - 1));
+                node->set_ref("Right_range", make_uint_const(base + lo));
+            }
+            return node;
+        }
+        if (lo == 0) return hc;
+        UhdmNode* op = db_.create(UhdmObjectType::Operation);
+        op->parent = port;
+        op->set_int("VpiOpType", UhdmVpi::VpiRShiftOp);
+        op->add_list_ref("Operands", hc);
+        op->add_list_ref("Operands", make_uint_const(lo));
+        return op;
+    }
+
     void elaborate_instantiation(const HierarchyInstantiationSyntax* hi, ScopeContext& parent,
                                  UhdmNode* parent_node, const text::SourceManager* sm, int32_t depth) {
         std::string mod_type(hi->type.value_text());
@@ -7669,7 +7709,8 @@ private:
             if (is_iface && inst_syn->decl) {
                 if (auto arr_indices = eval_unpacked_dim_indices(inst_syn->decl->dimensions, parent)) {
                     parent.iface_arrays[inst_name] = {mod_type, *arr_indices};
-                    for (int64_t idx : *arr_indices) {
+                    for (size_t ek = 0; ek < arr_indices->size(); ++ek) {
+                        const int64_t idx = (*arr_indices)[ek];
                         std::string elem_iname = inst_name + "[" + std::to_string(idx) + "]";
                         std::string child_path = parent.hier_path + "." + elem_iname;
                         UhdmNode* sub_mod = elaborate_module(
@@ -7697,7 +7738,8 @@ private:
                                     ++oi;
                                 }
                                 if (!port) continue;
-                                if (const auto* e = unwrap_prop_expr(pe)) port->set_ref("High_conn", lower_expr(e, parent, port, sm));
+                                if (const auto* e = unwrap_prop_expr(pe))
+                                    port->set_ref("High_conn", slice_array_conn(lower_expr(e, parent, port, sm), e, port, parent, arr_indices->size(), ek));
                             }
                         }
                     }
@@ -7705,6 +7747,20 @@ private:
                 }
             }
 
+            // Module instance arrays (`sub subs[3] (.x(X))`, IEEE 1800 23.3.3.5): one instance per element,
+            // named `subs[k]`; an actual whose width is element width x count is split across the elements
+            // (the rightmost declared index takes the least-significant slice), otherwise it is broadcast.
+            std::vector<int64_t> marr;
+            if (!is_iface && inst_syn->decl) {
+                if (auto ai = eval_unpacked_dim_indices(inst_syn->decl->dimensions, parent)) {
+                    marr = *ai;
+                    parent.gen_arrays.insert(inst_name);
+                }
+            }
+            const size_t n_elems = marr.empty() ? size_t{1} : marr.size();
+            for (size_t ek = 0; ek < n_elems; ++ek) {
+            const std::string elem_name = marr.empty() ? inst_name : inst_name + "[" + std::to_string(marr[ek]) + "]";
+            auto slice_hc = [&](UhdmNode* hc, const ExpressionSyntax* e, UhdmNode* port) { return slice_array_conn(hc, e, port, parent, marr.size(), ek); };
             std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_port_param_ov;
             if (!target_iface_ports.empty()) {
                 std::unordered_map<std::string, std::string> by_port;
@@ -7734,10 +7790,10 @@ private:
                 }
             }
 
-            std::string child_path = parent.hier_path + "." + inst_name;
+            std::string child_path = parent.hier_path + "." + elem_name;
             pending_pattern_overrides_.clear();
             for (const auto& [pn, pe] : named_pattern_overrides) pending_pattern_overrides_[pn] = PatOv{pe, &parent};
-            UhdmNode* child = elaborate_module(*target_def, inst_name, child_path, /*is_top=*/false,
+            UhdmNode* child = elaborate_module(*target_def, elem_name, child_path, /*is_top=*/false,
                                                parent_node, named_overrides, ordered_overrides, depth + 1,
                                                named_type_overrides, ordered_type_overrides,
                                                named_str_overrides, ordered_str_overrides,
@@ -7770,7 +7826,7 @@ private:
                     UhdmNode* port = pit->second;
                     port->set_bool("VpiConnByName", true);
                     if (const auto* e = unwrap_prop_expr(npc->expr)) {
-                        UhdmNode* hc = lower_expr(e, parent, port, sm);
+                        UhdmNode* hc = slice_hc(lower_expr(e, parent, port, sm), e, port);
                         port->set_ref("High_conn", hc);
                     } else if (npc->openParen.is_empty()) {
                         // Implicit `.name` connection
@@ -7790,7 +7846,7 @@ private:
                                 }
                             } else if (lp.scalar_port) {
                                 if (const auto* e = unwrap_prop_expr(opc->expr)) {
-                                    UhdmNode* hc = lower_expr(e, parent, lp.scalar_port, sm);
+                                    UhdmNode* hc = slice_hc(lower_expr(e, parent, lp.scalar_port, sm), e, lp.scalar_port);
                                     lp.scalar_port->set_ref("High_conn", hc);
                                 }
                             }
@@ -7798,7 +7854,7 @@ private:
                     } else if (ord_idx < child_ports.size()) {
                         if (const auto* e = unwrap_prop_expr(opc->expr)) {
                             UhdmNode* port = child_ports[ord_idx];
-                            UhdmNode* hc = lower_expr(e, parent, port, sm);
+                            UhdmNode* hc = slice_hc(lower_expr(e, parent, port, sm), e, port);
                             port->set_ref("High_conn", hc);
                         }
                     }
@@ -7839,6 +7895,7 @@ private:
                     }
                 }
             }
+            }  // per-element loop (module instance arrays)
         }
     }
 
