@@ -4,6 +4,7 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <cstring>
 #include <limits>
@@ -871,6 +872,7 @@ struct ScopeContext {
     std::unordered_map<std::string, int64_t, SvHash, std::equal_to<>> params;
     std::unordered_map<std::string, ConstBits, SvHash, std::equal_to<>> wide_params;
     std::unordered_map<std::string, std::string, SvHash, std::equal_to<>> string_params;
+    std::unordered_map<std::string, double, SvHash, std::equal_to<>> real_params;
     std::unordered_map<std::string, LocalConstArray, SvHash, std::equal_to<>> const_arrays;
     std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>, SvHash, std::equal_to<>> param_packed_dims;
     std::unordered_map<std::string, UhdmNode*> decls;      // signal/var/net/param/func decls
@@ -948,6 +950,12 @@ struct ScopeContext {
         ConstBits v;
         if (try_lookup_wide_param(name, v)) return v;
         return std::nullopt;
+    }
+
+    std::optional<double> lookup_real_param(std::string_view name) const {
+        if (auto it = real_params.find(name); it != real_params.end()) return it->second;
+        if (params.count(name) || string_params.count(name)) return std::nullopt;
+        return parent ? parent->lookup_real_param(name) : std::nullopt;
     }
 
     std::optional<std::string> lookup_string_param(std::string_view name) const {
@@ -2041,6 +2049,136 @@ private:
         if (try_eval_const_bits(expr, scope, nullptr, 0, cb))
             return static_cast<int64_t>(cb.width);
         return std::nullopt;
+    }
+
+    // IEEE 1800 6.12: constant real expressions (real literals, real parameters, + - * / **, unary +/-, ?:).
+    // Returns a value only when the expression is real-typed (contains a real literal or real parameter);
+    // purely integral expressions are left to eval_const / eval_const_bits.
+    std::optional<double> eval_const_real(const ExpressionSyntax* expr, const ScopeContext& scope, bool need_real = true) {
+        if (!expr) return std::nullopt;
+        switch (expr->kind) {
+            case SyntaxKind::ParenthesizedExpression:
+                return eval_const_real(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope, need_real);
+            case SyntaxKind::RealLiteralExpression: {
+                const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
+                return lit->literal.real_value().value_or(0.0);
+            }
+            case SyntaxKind::IdentifierName: {
+                std::string_view nm = static_cast<const IdentifierNameSyntax*>(expr)->identifier.value_text();
+                if (auto r = scope.lookup_real_param(nm)) return r;
+                if (need_real) return std::nullopt;
+                if (auto v = eval_const(expr, scope)) return static_cast<double>(*v);
+                return std::nullopt;
+            }
+            case SyntaxKind::UnaryPlusExpression:
+                return eval_const_real(static_cast<const PrefixUnaryExpressionSyntax*>(expr)->operand, scope, need_real);
+            case SyntaxKind::UnaryMinusExpression:
+                if (auto v = eval_const_real(static_cast<const PrefixUnaryExpressionSyntax*>(expr)->operand, scope, need_real)) return -*v;
+                return std::nullopt;
+            case SyntaxKind::AddExpression:
+            case SyntaxKind::SubtractExpression:
+            case SyntaxKind::MultiplyExpression:
+            case SyntaxKind::DivideExpression:
+            case SyntaxKind::PowerExpression: {
+                const auto* bin = static_cast<const BinaryExpressionSyntax*>(expr);
+                const bool lr = static_cast<bool>(eval_const_real(bin->left, scope, true));
+                const bool rr = static_cast<bool>(eval_const_real(bin->right, scope, true));
+                if (need_real && !lr && !rr) return std::nullopt;
+                auto a = eval_const_real(bin->left, scope, false);
+                auto b = eval_const_real(bin->right, scope, false);
+                if (!a || !b) return std::nullopt;
+                switch (expr->kind) {
+                    case SyntaxKind::AddExpression: return *a + *b;
+                    case SyntaxKind::SubtractExpression: return *a - *b;
+                    case SyntaxKind::MultiplyExpression: return *a * *b;
+                    case SyntaxKind::DivideExpression: return *a / *b;
+                    default: return std::pow(*a, *b);
+                }
+            }
+            case SyntaxKind::ConditionalExpression: {
+                const auto* ce = static_cast<const ConditionalExpressionSyntax*>(expr);
+                if (ce->predicate && ce->predicate->conditions.size() == 1) {
+                    auto c = eval_const(ce->predicate->conditions.first_node()->expr, scope);
+                    if (!c) return std::nullopt;
+                    return eval_const_real(*c ? ce->left : ce->right, scope, need_real);
+                }
+                return std::nullopt;
+            }
+            default:
+                if (need_real) return std::nullopt;
+                if (auto v = eval_const(expr, scope)) return static_cast<double>(*v);
+                return std::nullopt;
+        }
+    }
+
+    // `parameter real R = <real const>` (or an untyped parameter with a real initializer): emits a Parameter whose
+    // value is the REAL constant (IEEE 754 bits are produced by the back end).
+    void emit_real_parameter(ScopeContext& scope, UhdmNode* owner, const DeclaratorSyntax* decl, const std::string& pname,
+                             double v, bool is_local, bool overridden, const text::SourceManager* sm) {
+        scope.real_params[pname] = v;
+        scope.params[pname] = static_cast<int64_t>(std::llround(v));
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.17g", v);
+        UhdmNode* p = db_.create(UhdmObjectType::Parameter);
+        p->parent = owner;
+        set_loc(p, decl, sm);
+        p->set_string("VpiName", pname);
+        p->set_string("VpiFullName", scope.hier_path + "." + pname);
+        p->set_bool("VpiLocalParam", is_local);
+        p->set_bool("VpiSigned", true);
+        p->set_int("VpiSize", 64);
+        p->set_string("VpiValue", std::string("REAL:") + buf);
+        UhdmNode* rhs = db_.create(UhdmObjectType::Constant);
+        rhs->parent = p;
+        rhs->set_int("VpiConstType", UhdmVpi::VpiRealConst);
+        rhs->set_int("VpiSize", 64);
+        rhs->set_string("VpiValue", std::string("REAL:") + buf);
+        rhs->set_string("VpiDecompile", buf);
+        p->set_ref("Expr", rhs);
+        UhdmNode* pa = db_.create(UhdmObjectType::ParamAssign);
+        pa->parent = owner;
+        set_loc(pa, decl, sm);
+        pa->set_bool("VpiOverriden", overridden);
+        pa->set_ref("Lhs", p);
+        pa->set_ref("Rhs", rhs);
+        owner->add_list_ref("Param_assigns", pa);
+        owner->add_list_ref("Parameters", p);
+        scope.decls[pname] = p;
+        TypeInfo ti;
+        ti.width = 64;
+        ti.is_signed = true;
+        scope.decl_types[pname] = ti;
+    }
+
+    // Handles one parameter declarator when it is real-valued (`parameter real P = ...`, or an untyped parameter whose
+    // default or override is a real constant). Advances `param_pos` for value parameters like the integral path.
+    bool real_param_decl(const ParameterDeclarationSyntax* pd, const DeclaratorSyntax* decl, const std::string& pname, bool is_local,
+                         size_t& param_pos, const std::unordered_map<std::string, double>& named_ov,
+                         const std::vector<std::optional<double>>& ordered_ov, std::optional<int64_t> int_ov, ScopeContext& scope, UhdmNode* inst,
+                         const text::SourceManager* sm) {
+        const bool real_t = pd->type && (pd->type->kind == SyntaxKind::RealType || pd->type->kind == SyntaxKind::ShortRealType ||
+                                         pd->type->kind == SyntaxKind::RealTimeType);
+        const bool implicit_t = !pd->type || pd->type->kind == SyntaxKind::ImplicitType;
+        if (!real_t && !implicit_t) return false;
+        std::optional<double> ov;
+        if (!is_local) {
+            if (auto it = named_ov.find(pname); it != named_ov.end()) ov = it->second;
+            else if (param_pos < ordered_ov.size() && ordered_ov[param_pos]) ov = ordered_ov[param_pos];
+        }
+        // An untyped parameter with an integral override stays integral even if its default is real.
+        if (!ov && int_ov && implicit_t) return false;
+        std::optional<double> dv;
+        if (!ov && int_ov) dv = static_cast<double>(*int_ov); // real-typed, integral override: convert by value
+        if (!ov && !dv && decl->initializer && decl->initializer->expr) dv = eval_const_real(decl->initializer->expr, scope, !real_t);
+        if (!ov && !dv) {
+            if (!real_t) return false;
+            std::optional<int64_t> iv;
+            if (decl->initializer && decl->initializer->expr) iv = eval_const(decl->initializer->expr, scope);
+            dv = static_cast<double>(iv.value_or(0));
+        }
+        if (!is_local) ++param_pos;
+        emit_real_parameter(scope, inst, decl, pname, ov ? *ov : *dv, is_local, static_cast<bool>(ov), sm);
+        return true;
     }
 
     std::optional<std::string> eval_const_string(const ExpressionSyntax* expr, const ScopeContext& scope) {
@@ -6012,6 +6150,10 @@ private:
         const auto* sm = def.sm;
         std::string def_name(mod->header->name.value_text());
 
+        const auto real_named_ov = std::move(pending_named_real_ov_);
+        const auto real_ordered_ov = std::move(pending_ordered_real_ov_);
+        pending_named_real_ov_.clear();
+        pending_ordered_real_ov_.clear();
         UhdmNode* inst = db_.create(UhdmObjectType::ModuleInst);
         inst->parent = parent_node;
         set_loc(inst, mod, sm);
@@ -6053,6 +6195,7 @@ private:
                         std::optional<ConstBits> wide_val;
                         bool overridden = false;
                         bool skip_emit = false;
+                        if (real_param_decl(pd, decl, pname, is_local, param_pos, real_named_ov, real_ordered_ov, (!is_local && named_overrides.count(pname)) ? std::optional<int64_t>(named_overrides.at(pname)) : (!is_local && param_pos < ordered_overrides.size()) ? std::optional<int64_t>(ordered_overrides[param_pos]) : std::nullopt, scope, inst, sm)) continue;
                         if (!is_local) {
                             if (auto sit = named_str_overrides.find(pname); sit != named_str_overrides.end()) {
                                 scope.string_params[pname] = sit->second;
@@ -6331,6 +6474,64 @@ private:
         std::unordered_set<std::string> non_ansi_iface_ports;
         int64_t& iface_port_idx_ref = non_ansi_port_idx;
 
+        // 4b. Body `localparam`s may reference ones declared later (`localparam A = B - 1; localparam B = P + 2;`).
+        // Reorder the parameter statements so each is evaluated after the parameters its initializer names (value
+        // parameters keep their relative order, which positional `#(...)` overrides depend on).
+        {
+            std::vector<size_t> slots;
+            std::unordered_map<std::string, size_t> decl_of; // localparam name -> index into slots
+            auto is_lp = [](const MemberSyntax* m) {
+                if (m->kind != SyntaxKind::ParameterDeclarationStatement) return false;
+                const auto* p = static_cast<const ParameterDeclarationStatementSyntax*>(m);
+                return p->parameter && p->parameter->kind == SyntaxKind::ParameterDeclaration;
+            };
+            std::vector<bool> local;
+            for (size_t i = 0; i < flat_members.size(); ++i)
+                if (is_lp(flat_members[i])) {
+                    const auto* pd = static_cast<const ParameterDeclarationSyntax*>(
+                        static_cast<const ParameterDeclarationStatementSyntax*>(flat_members[i])->parameter);
+                    for (const auto* d : pd->declarators) decl_of.emplace(std::string(d->name.value_text()), slots.size());
+                    local.push_back(pd->keyword.kind == TokenKind::LocalParamKeyword);
+                    slots.push_back(i);
+                }
+            if (slots.size() > 1) {
+                std::vector<std::vector<size_t>> deps(slots.size());
+                bool fwd = false;
+                for (size_t k = 0; k < slots.size(); ++k) {
+                    const std::string txt = SyntaxPrinter::print_node(*flat_members[slots[k]]);
+                    for (size_t p = 0; p < txt.size();) {
+                        if (std::isalpha(static_cast<unsigned char>(txt[p])) || txt[p] == '_') {
+                            size_t q = p;
+                            while (q < txt.size() && (std::isalnum(static_cast<unsigned char>(txt[q])) || txt[q] == '_' || txt[q] == '$')) ++q;
+                            if (auto it = decl_of.find(txt.substr(p, q - p)); it != decl_of.end() && it->second != k && (local[k] || local[it->second])) {
+                                deps[k].push_back(it->second);
+                                if (it->second > k) fwd = true;
+                            }
+                            p = q;
+                        } else if (txt[p] == '\'' || std::isdigit(static_cast<unsigned char>(txt[p]))) {
+                            ++p;
+                            while (p < txt.size() && (std::isalnum(static_cast<unsigned char>(txt[p])) || txt[p] == '_')) ++p;
+                        } else ++p;
+                    }
+                }
+                if (fwd) {
+                    std::vector<int> state(slots.size(), 0);
+                    std::vector<size_t> order;
+                    std::function<void(size_t)> visit = [&](size_t k) {
+                        if (state[k]) return;
+                        state[k] = 1;
+                        for (size_t d : deps[k]) visit(d);
+                        state[k] = 2;
+                        order.push_back(k);
+                    };
+                    for (size_t k = 0; k < slots.size(); ++k) visit(k);
+                    std::vector<const MemberSyntax*> reordered;
+                    for (size_t k : order) reordered.push_back(flat_members[slots[k]]);
+                    for (size_t k = 0; k < slots.size(); ++k) flat_members[slots[k]] = reordered[k];
+                }
+            }
+        }
+
         // 5. Pass 2 on body members in source order: body parameters/localparams, port declarations, nets, variables, functions/tasks
         bool has_task_funcs = false;
         for (const auto* m : flat_members) {
@@ -6351,6 +6552,7 @@ private:
                             std::optional<ConstBits> wide_val;
                             bool overridden = false;
                             bool skip_emit = false;
+                            if (real_param_decl(pd, decl, pname, is_local, param_pos, real_named_ov, real_ordered_ov, (!is_local && named_overrides.count(pname)) ? std::optional<int64_t>(named_overrides.at(pname)) : (!is_local && param_pos < ordered_overrides.size()) ? std::optional<int64_t>(ordered_overrides[param_pos]) : std::nullopt, scope, inst, sm)) continue;
                             if (!is_local) {
                                 if (auto sit = named_str_overrides.find(pname); sit != named_str_overrides.end()) {
                                     scope.string_params[pname] = sit->second;
@@ -7734,12 +7936,15 @@ private:
         std::unordered_map<std::string, ConstBits> named_bits_overrides;
         std::vector<std::optional<ConstBits>> ordered_bits_overrides;
         std::unordered_map<std::string, const ExpressionSyntax*> named_pattern_overrides;  // '{...} struct-pattern overrides
+        std::unordered_map<std::string, double> named_real_overrides;
+        std::vector<std::optional<double>> ordered_real_overrides;
         if (hi->parameters) {
             for (const auto* pa : hi->parameters->parameters) {
                 if (pa->kind == SyntaxKind::NamedParamAssignment) {
                     const auto* npa = static_cast<const NamedParamAssignmentSyntax*>(pa);
                     std::string pname(npa->name.value_text());
                     if (npa->expr && npa->expr->kind == SyntaxKind::AssignmentPatternExpression) named_pattern_overrides[pname] = npa->expr;
+                    if (auto rv = eval_const_real(npa->expr, parent)) named_real_overrides[pname] = *rv;
                     if (auto sv = eval_const_string(npa->expr, parent))
                         named_str_overrides[pname] = *sv;
                     else if (auto bv = eval_const_bits(npa->expr, parent, nullptr, 0)) {
@@ -7751,6 +7956,7 @@ private:
                         named_type_overrides[pname] = *ti;
                 } else if (pa->kind == SyntaxKind::OrderedParamAssignment) {
                     const auto* opa = static_cast<const OrderedParamAssignmentSyntax*>(pa);
+                    ordered_real_overrides.push_back(eval_const_real(opa->expr, parent));
                     if (auto sv = eval_const_string(opa->expr, parent)) {
                         ordered_overrides.push_back(0);
                         ordered_type_overrides.push_back(std::nullopt);
@@ -7869,6 +8075,8 @@ private:
             std::string child_path = parent.hier_path + "." + elem_name;
             pending_pattern_overrides_.clear();
             for (const auto& [pn, pe] : named_pattern_overrides) pending_pattern_overrides_[pn] = PatOv{pe, &parent};
+            pending_named_real_ov_ = named_real_overrides;
+            pending_ordered_real_ov_ = ordered_real_overrides;
             UhdmNode* child = elaborate_module(*target_def, elem_name, child_path, /*is_top=*/false,
                                                parent_node, named_overrides, ordered_overrides, depth + 1,
                                                named_type_overrides, ordered_type_overrides,
@@ -11598,7 +11806,9 @@ private:
     UhdmNode* design_ = nullptr;
     UhdmNode* current_module_ = nullptr;
     struct PatOv { const ExpressionSyntax* expr; const ScopeContext* scope; };
-    std::unordered_map<std::string, PatOv> pending_pattern_overrides_;  // pname -> '{...} override for the module being elaborated
+    std::unordered_map<std::string, PatOv> pending_pattern_overrides_;
+    std::unordered_map<std::string, double> pending_named_real_ov_;  // real-valued #(.P(1.5)) overrides for the module being elaborated
+    std::vector<std::optional<double>> pending_ordered_real_ov_;  // pname -> '{...} override for the module being elaborated
     bool pat_assoc_target_ = false;
     std::unordered_map<std::string, UhdmNode*> with_index_vars_;  // iterator name -> hidden `<it>.index` var
     bool pat_uarr_target_ = false;   // LHS is a static/dynamic/queue unpacked array: the outer pattern lists elements  // LHS of the assignment being lowered is an associative array
