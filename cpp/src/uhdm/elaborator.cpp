@@ -1973,6 +1973,9 @@ private:
             case SyntaxKind::UnionType:
             case SyntaxKind::EnumType:
             case SyntaxKind::NamedType:
+            case SyntaxKind::RealType:
+            case SyntaxKind::ShortRealType:
+            case SyntaxKind::RealTimeType:
                 return true;
             default:
                 return false;
@@ -2905,7 +2908,7 @@ private:
                         out = inner.resize(static_cast<uint32_t>(wv.to_i64()), inner.is_signed != 0);
                         return true;
                     }
-                    if (is_data_type_kind(ce->left->kind)) {
+                    if (is_data_type_kind(ce->left->kind) && ce->left->kind != SyntaxKind::RealType && ce->left->kind != SyntaxKind::ShortRealType && ce->left->kind != SyntaxKind::RealTimeType) {
                         auto [w, s] = resolve_type_width_const(static_cast<const DataTypeSyntax*>(ce->left), scope);
                         out = inner.resize(w, s);
                         return true;
@@ -7267,6 +7270,17 @@ private:
                 TypeInfo ti = resolve_data_type(dd->type, fn_scope, tf, sm);
                 for (const auto* decl : dd->declarators) {
                     std::string vname(decl->name.value_text());
+                    // Non-ANSI `input num; real num;`: the data declaration types the existing argument
+                    // (IEEE 1800 13.3) instead of declaring a second variable.
+                    if (auto it = fn_scope.decls.find(vname); it != fn_scope.decls.end() && it->second &&
+                        it->second->object_type() == UhdmObjectType::IoDecl && it->second->parent == tf && decl->dimensions.empty()) {
+                        UhdmNode* io = it->second;
+                        io->set_int("VpiSize", ti.width);
+                        io->set_bool("VpiSigned", ti.is_signed);
+                        io->set_ref("Typespec", wrap_ref_typespec(ti.typespec, io));
+                        fn_scope.decl_types[vname] = ti;
+                        continue;
+                    }
                     emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
                 }
             } else if (item->kind == SyntaxKind::PortDeclaration) {
@@ -10053,7 +10067,12 @@ private:
                 c->parent = parent;
                 set_loc(c, lit, sm);
                 c->set_int("VpiConstType", UhdmVpi::VpiRealConst);
-                c->set_string("VpiValue", "REAL:" + std::string(lit->literal.raw_text));
+                {
+                    // parsed value, not the raw text: `1_00_0.0_1` / `1e3` (IEEE 1800 5.7.2 allows `_` separators)
+                    char rb[64];
+                    std::snprintf(rb, sizeof rb, "%.17g", lit->literal.real_value().value_or(0.0));
+                    c->set_string("VpiValue", std::string("REAL:") + rb);
+                }
                 c->set_string("VpiDecompile", std::string(lit->literal.raw_text));
                 return c;
             }
