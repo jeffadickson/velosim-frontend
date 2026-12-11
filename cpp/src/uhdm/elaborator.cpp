@@ -4747,7 +4747,15 @@ private:
             for (const auto& [mk, _] : mp_dirs) mp_set.insert(mk);
         }
         auto indices = eval_unpacked_dim_indices(port_dims, scope);
-        if (indices) scope.iface_arrays[pname] = {iface_name, *indices};
+        if (indices) {
+            scope.iface_arrays[pname] = {iface_name, *indices};
+            // `port[i].PARAM` folds like `port.PARAM` (every element shares the port's parameterization).
+            for (int64_t ix : *indices) {
+                const std::string ep = pname + "[" + std::to_string(ix) + "].";
+                for (const auto& [k, v] : iface_scope.params) scope.params[ep + k] = v;
+                for (const auto& [k, wb] : iface_scope.wide_params) scope.wide_params[ep + k] = wb;
+            }
+        }
 
         IfacePortInfo info;
         info.iface_name = iface_name;
