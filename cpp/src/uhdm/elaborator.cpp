@@ -4856,10 +4856,15 @@ private:
         const PropertyExprSyntax* actual_prop,
         const std::string& fallback_name,
         const ScopeContext& scope,
-        const text::SourceManager* sm) {
+        const text::SourceManager* sm, size_t arr_n = 1, size_t arr_ek = 0) {
         std::vector<std::string> base_parts;
         const ExpressionSyntax* actual_expr = unwrap_prop_expr(actual_prop);
-        if (actual_expr) {
+        std::optional<std::pair<std::string, int64_t>> arr_elem;
+        if (actual_expr && !ifinfo.indices) arr_elem = array_actual_elem(actual_expr, scope, arr_n, arr_ek);
+        if (arr_elem && scope.lookup_iface_array(arr_elem->first)) {
+            // instance array element k takes element k of an interface-array actual (`sub s[2] (.i(ifa[0:1]))`)
+            base_parts.push_back(arr_elem->first + "[" + std::to_string(arr_elem->second) + "]");
+        } else if (actual_expr) {
             if (!collect_dotted_parts_eval(actual_expr, scope, base_parts)) {
                 std::string s = SyntaxPrinter{}.print(*actual_expr).str();
                 size_t pos = 0;
@@ -7594,9 +7599,54 @@ private:
 
     // IEEE 1800 23.3.3.5: element ek of an n-element instance array gets its slice of an actual whose width is
     // port width x n (the rightmost declared index takes the least-significant slice); otherwise it is broadcast.
+    // Element ek of an n-element unpacked (or interface) array actual written as `a` or `a[l:r]`:
+    // returns {name, index} when the actual has exactly n elements (elements pair up in ascending index order).
+    std::optional<std::pair<std::string, int64_t>> array_actual_elem(const ExpressionSyntax* e, const ScopeContext& scope,
+                                                                     size_t n, size_t ek) {
+        if (!e || n < 2) return std::nullopt;
+        std::string nm;
+        std::optional<int64_t> lo;
+        int64_t cnt = 0;
+        if (e->kind == SyntaxKind::IdentifierSelectName) {
+            const auto* isn = static_cast<const IdentifierSelectNameSyntax*>(e);
+            if (isn->selectors.size() != 1 || !isn->selectors[0] || !isn->selectors[0]->selector ||
+                isn->selectors[0]->selector->kind != SyntaxKind::SimpleRangeSelect) return std::nullopt;
+            const auto* rs = static_cast<const RangeSelectSyntax*>(isn->selectors[0]->selector);
+            auto l = eval_const(rs->left, scope), r = eval_const(rs->right, scope);
+            if (!l || !r) return std::nullopt;
+            nm = std::string(isn->identifier.value_text());
+            lo = std::min(*l, *r);
+            cnt = std::abs(*l - *r) + 1;
+        } else if (e->kind == SyntaxKind::IdentifierName) {
+            nm = std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
+            if (auto ia = scope.lookup_iface_array(nm)) {
+                if (ia->second.size() != n) return std::nullopt;
+                return std::make_pair(nm, ia->second[ek]);
+            }
+            const auto* ad = scope.lookup_array_dims(nm);
+            if (!ad || ad->dims.size() != 1) return std::nullopt;
+            lo = ad->dims[0].low;
+            cnt = ad->dims[0].length;
+        } else {
+            return std::nullopt;
+        }
+        if (cnt != static_cast<int64_t>(n)) return std::nullopt;
+        const bool is_ifa = scope.lookup_iface_array(nm).has_value();
+        if (!is_ifa && !scope.lookup_array_dims(nm)) return std::nullopt;
+        return std::make_pair(nm, *lo + static_cast<int64_t>(ek));
+    }
+
     UhdmNode* slice_array_conn(UhdmNode* hc, const ExpressionSyntax* e, UhdmNode* port, ScopeContext& parent,
                                size_t n, size_t ek) {
         if (n < 2 || !hc || !port) return hc;
+        if (auto ae = array_actual_elem(e, parent, n, ek); ae && !parent.lookup_iface_array(ae->first)) {
+            UhdmNode* node = db_.create(UhdmObjectType::BitSelect);
+            node->parent = port;
+            node->set_string("VpiName", ae->first);
+            if (UhdmNode* d = parent.lookup_decl(ae->first)) node->set_ref("Actual_group", d);
+            node->set_ref("VpiIndex", make_uint_const(ae->second));
+            return node;
+        }
         const int64_t pw = port->get_field_int("VpiSize");
         if (pw <= 0) return hc;
         auto aw = eval_bits_of_expr(e, parent);
@@ -7817,7 +7867,7 @@ private:
                     std::string pname(npc->name.value_text());
                     if (iface_it != iface_ports_.end()) {
                         if (auto iport = iface_it->second.find(pname); iport != iface_it->second.end()) {
-                            wire_interface_port_conn(iport->second, npc->expr, pname, parent, sm);
+                            wire_interface_port_conn(iport->second, npc->expr, pname, parent, sm, marr.size(), ek);
                             continue;
                         }
                     }
@@ -7841,7 +7891,7 @@ private:
                             if (lp.is_interface) {
                                 if (iface_it != iface_ports_.end()) {
                                     if (auto iport = iface_it->second.find(lp.iface_port_name); iport != iface_it->second.end()) {
-                                        wire_interface_port_conn(iport->second, opc->expr, lp.iface_port_name, parent, sm);
+                                        wire_interface_port_conn(iport->second, opc->expr, lp.iface_port_name, parent, sm, marr.size(), ek);
                                     }
                                 }
                             } else if (lp.scalar_port) {
