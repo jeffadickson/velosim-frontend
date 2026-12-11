@@ -9287,6 +9287,70 @@ private:
         }
     }
 
+    // `arr.m with (e)` / `arr.m(it) with (e)` (IEEE 1800 7.12): a MethodFuncCall on the array whose `With` field
+    // is the lowered `e`. The iterator (default `item`) is a variable typed as the array element; its decl is the
+    // parent is the call (it is not listed in any field); refs to it in `e` carry it as Actual_group, so codegen
+    // finds it there and binds it per element. `it.index` is not modelled.
+    // Returns nullptr when the expression is not an array-method `with` call (randomize ... with is left alone).
+    UhdmNode* lower_array_with_call(const ArrayOrRandomizeMethodExpressionSyntax* aw, ScopeContext& scope,
+                                    UhdmNode* parent, const text::SourceManager* sm, bool as_task) {
+        if (!aw || !aw->method || aw->constraints || !aw->args || aw->args->expressions.empty()) return nullptr;
+        const ExpressionSyntax* m = aw->method;
+        const InvocationExpressionSyntax* inv = nullptr;
+        const MemberAccessExpressionSyntax* mae = nullptr;
+        if (m->kind == SyntaxKind::InvocationExpression) {
+            inv = static_cast<const InvocationExpressionSyntax*>(m);
+            if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression)
+                mae = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
+        } else if (m->kind == SyntaxKind::MemberAccessExpression) {
+            mae = static_cast<const MemberAccessExpressionSyntax*>(m);
+        }
+        if (!mae || !mae->left) return nullptr;
+        const std::string mname(mae->name.value_text());
+        if (mname == "randomize") return nullptr;
+        // iterator name: `m(x) with` names it, otherwise `item`
+        std::string it_name = "item";
+        if (inv && inv->arguments && !inv->arguments->parameters.empty()) {
+            const auto* a0 = inv->arguments->parameters.first_node();
+            const ExpressionSyntax* e0 = a0->kind == SyntaxKind::OrderedArgument
+                ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a0)->expr) : nullptr;
+            if (e0 && e0->kind == SyntaxKind::IdentifierName)
+                it_name = std::string(static_cast<const IdentifierNameSyntax*>(e0)->identifier.value_text());
+        }
+        // element type of the prefix array (falls back to int)
+        TypeInfo eti;
+        eti.width = 32; eti.is_signed = true; eti.is_two_state = true; eti.var_kind = UhdmObjectType::IntVar;
+        if (mae->left->kind == SyntaxKind::IdentifierName) {
+            const std::string an(static_cast<const IdentifierNameSyntax*>(mae->left)->identifier.value_text());
+            if (const TypeInfo* ti = scope.lookup_decl_type(an)) eti = *ti;
+        }
+        UhdmNode* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+        call->parent = parent;
+        set_loc(call, aw, sm);
+        call->set_string("VpiName", mname);
+        call->set_ref("Prefix", lower_expr(mae->left, scope, call, sm));
+        ScopeContext wscope;
+        wscope.parent = &scope;
+        wscope.scope_node = call;
+        wscope.hier_path = scope.hier_path;
+        UhdmNode* itv = create_var_node(eti, it_name, call, sm);
+        itv->set_string("VpiFullName", scope.hier_path + "." + it_name);
+        itv->set_bool("VpiAutomatic", true);
+        wscope.decls[it_name] = itv;
+        wscope.decl_types[it_name] = eti;
+        // `it.index` (IEEE 1800 7.12.4): a second hidden variable `<it>.index` (parent = call) holding the position
+        TypeInfo xti;
+        xti.width = 32; xti.is_signed = true; xti.is_two_state = true; xti.var_kind = UhdmObjectType::IntVar;
+        UhdmNode* ixv = create_var_node(xti, it_name + ".index", call, sm);
+        ixv->set_bool("VpiAutomatic", true);
+        wscope.decls[it_name + ".index"] = ixv;
+        wscope.decl_types[it_name + ".index"] = xti;
+        with_index_vars_[it_name] = ixv;
+        call->set_ref("With", lower_expr(aw->args->expressions.first_node(), wscope, call, sm));
+        with_index_vars_.erase(it_name);
+        return call;
+    }
+
     UhdmNode* lower_expr_as_stmt(const ExpressionSyntax* expr, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!expr) return nullptr;
         switch (expr->kind) {
@@ -9482,6 +9546,14 @@ private:
                     call->set_ref("Task", td);
                     return call;
                 }
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
+            }
+            case SyntaxKind::ArrayOrRandomizeMethodExpression: {
+                if (UhdmNode* c = lower_array_with_call(static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(expr), scope, parent, sm, true))
+                    return c;
                 UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
                 n->parent = parent;
                 set_loc(n, expr, sm);
@@ -9972,6 +10044,11 @@ private:
             }
             case SyntaxKind::MemberAccessExpression: {
                 const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(expr);
+                if (mae->left && mae->left->kind == SyntaxKind::IdentifierName && mae->name.value_text() == "index") {
+                    const std::string itn(static_cast<const IdentifierNameSyntax*>(mae->left)->identifier.value_text());
+                    if (auto wit = with_index_vars_.find(itn); wit != with_index_vars_.end())
+                        return make_ref_obj(itn + ".index", wit->second, parent);
+                }
                 return lower_member_access(mae, scope, parent, sm);
             }
             case SyntaxKind::ConcatenationExpression: {
@@ -10475,6 +10552,11 @@ private:
                 for (const auto* e : items)
                     op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
                 return op;
+            }
+            case SyntaxKind::ArrayOrRandomizeMethodExpression: {
+                if (UhdmNode* c = lower_array_with_call(static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(expr), scope, parent, sm, false))
+                    return c;
+                return lower_expr(static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(expr)->method, scope, parent, sm);
             }
             default: {
                 if (int64_t uop = unary_vpi_op(expr->kind); uop != 0) {
@@ -11481,6 +11563,7 @@ private:
     struct PatOv { const ExpressionSyntax* expr; const ScopeContext* scope; };
     std::unordered_map<std::string, PatOv> pending_pattern_overrides_;  // pname -> '{...} override for the module being elaborated
     bool pat_assoc_target_ = false;
+    std::unordered_map<std::string, UhdmNode*> with_index_vars_;  // iterator name -> hidden `<it>.index` var
     bool pat_uarr_target_ = false;   // LHS is a static/dynamic/queue unpacked array: the outer pattern lists elements  // LHS of the assignment being lowered is an associative array
     UhdmNode* pat_target_ts_ = nullptr;  // typespec of the assignment LHS while lowering an untyped '{...} on the RHS
     UhdmNode* signed_const_ts_ = nullptr;
