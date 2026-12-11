@@ -9071,8 +9071,10 @@ private:
                 UhdmNode* lhs = lower_expr(bin->left, scope, asgn, sm);
                 UhdmNode* saved_pat_ts = pat_target_ts_;
                 const bool saved_pat_assoc = pat_assoc_target_;
+                const bool saved_pat_uarr = pat_uarr_target_;
                 pat_target_ts_ = nullptr;
                 pat_assoc_target_ = false;
+                pat_uarr_target_ = false;
                 if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
                     const std::string an(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
                     if (UhdmNode* ad = scope.lookup_decl(an); ad && ad->object_type() == UhdmObjectType::ArrayVar && ad->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray) pat_assoc_target_ = true;
@@ -9080,10 +9082,13 @@ private:
                 if (bin->left && bin->left->kind == SyntaxKind::IdentifierName) {
                     const std::string ln(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
                     if (const TypeInfo* lti = scope.lookup_decl_type(ln); lti && lti->typespec) pat_target_ts_ = lti->typespec;
+                    if (UhdmNode* ad = scope.lookup_decl(ln); ad && ad->object_type() == UhdmObjectType::ArrayVar &&
+                        ad->get_field_int("VpiArrayType") != UhdmVpi::VpiAssocArray) pat_uarr_target_ = true;
                 }
                 UhdmNode* rhs = lower_expr(bin->right, scope, asgn, sm);
                 pat_target_ts_ = saved_pat_ts;
                 pat_assoc_target_ = saved_pat_assoc;
+                pat_uarr_target_ = saved_pat_uarr;
                 if (int64_t comp_op = compound_assign_op(expr->kind); comp_op != 0) {
                     // Desugar `lhs op= rhs` into `lhs = lhs op rhs` for universal simulator compatibility
                     UhdmNode* op = db_.create(UhdmObjectType::Operation);
@@ -10018,7 +10023,18 @@ private:
                         eop->set_int("VpiOpType", UhdmVpi::VpiAssignmentPatternOp);
                         return eop;
                     }
-                    return lower_concat_list(sp->items, ape, scope, parent, sm);
+                    // Outer pattern of an unpacked array of structs: each item is an element pattern whose target is the
+                    // struct itself; a struct target's own items are scalars (no target).
+                    UhdmNode* const saved_pts = pat_target_ts_;
+                    const bool saved_uarr = pat_uarr_target_;
+                    UhdmNode* const elem_sts = unwrap_to_struct_typespec(pat_target_ts_);
+                    // Array target -> items are elements (target = element struct); struct target -> items are scalars.
+                    pat_target_ts_ = saved_uarr ? elem_sts : nullptr;
+                    pat_uarr_target_ = false;
+                    UhdmNode* lst_node = lower_concat_list(sp->items, ape, scope, parent, sm);
+                    pat_target_ts_ = saved_pts;
+                    pat_uarr_target_ = saved_uarr;
+                    return lst_node;
                 }
                 if (ape->pattern->kind == SyntaxKind::ReplicatedAssignmentPattern) {
                     const auto* rp = static_cast<const ReplicatedAssignmentPatternSyntax*>(ape->pattern);
@@ -10069,7 +10085,9 @@ private:
                             default_expr = item->expr;
                         }
                     }
-                    if (named.empty() && default_expr)
+                    // `'{default: v}` on a struct target (incl. an element of an array-of-struct pattern) fills every
+                    // member below; only a scalar/unknown target collapses to the bare value.
+                    if (named.empty() && default_expr && !ape->type && !unwrap_to_struct_typespec(pat_target_ts_))
                         return lower_expr(default_expr, scope, parent, sm);
                     // Reorder named fields to match explicit struct type if provided
                     std::vector<const ExpressionSyntax*> ordered;
@@ -11172,7 +11190,8 @@ private:
     UhdmNode* current_module_ = nullptr;
     struct PatOv { const ExpressionSyntax* expr; const ScopeContext* scope; };
     std::unordered_map<std::string, PatOv> pending_pattern_overrides_;  // pname -> '{...} override for the module being elaborated
-    bool pat_assoc_target_ = false;  // LHS of the assignment being lowered is an associative array
+    bool pat_assoc_target_ = false;
+    bool pat_uarr_target_ = false;   // LHS is a static/dynamic/queue unpacked array: the outer pattern lists elements  // LHS of the assignment being lowered is an associative array
     UhdmNode* pat_target_ts_ = nullptr;  // typespec of the assignment LHS while lowering an untyped '{...} on the RHS
     UhdmNode* signed_const_ts_ = nullptr;
     UhdmNode* unsigned_const_ts_ = nullptr;
