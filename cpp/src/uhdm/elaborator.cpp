@@ -9487,6 +9487,30 @@ private:
                 set_loc(n, expr, sm);
                 return n;
             }
+            case SyntaxKind::MemberAccessExpression: {
+                // A parenthesis-free array method statement (`q.sort;`, `q.reverse;`, IEEE 1800 7.12): a
+                // MethodTaskCall with no arguments, like `q.sort()`. Other prefixes (class handles) keep the
+                // default lowering below.
+                const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(expr);
+                if (mae->left && mae->left->kind == SyntaxKind::IdentifierName) {
+                    const std::string an(static_cast<const IdentifierNameSyntax*>(mae->left)->identifier.value_text());
+                    // array methods (`q.sort;`) and hierarchical task calls on an instance (`u_mon.accessor;`, the
+                    // prefix is not a declared variable); class handles keep the default lowering.
+                    UhdmNode* ad = scope.lookup_decl(an);
+                    if ((ad && ad->object_type() == UhdmObjectType::ArrayVar) || !ad) {
+                        UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
+                        call->parent = parent;
+                        set_loc(call, expr, sm);
+                        call->set_string("VpiName", std::string(mae->name.value_text()));
+                        call->set_ref("Prefix", lower_expr(mae->left, scope, call, sm));
+                        return call;
+                    }
+                }
+                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                n->parent = parent;
+                set_loc(n, expr, sm);
+                return n;
+            }
             case SyntaxKind::SystemName: {
                 // A parenthesis-free system task statement such as `$finish;` / `$stop;`.
                 const auto* sn = static_cast<const SystemNameSyntax*>(expr);
