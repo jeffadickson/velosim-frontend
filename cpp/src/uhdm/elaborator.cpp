@@ -6820,6 +6820,23 @@ private:
                     }
                     break;
                 }
+                case SyntaxKind::NetAlias: {
+                    // IEEE 1800 §10.11: `alias a = b = c;` -- lowered as ContAssign pairs tagged VpiValue="alias"
+                    // (the back end makes the nets share storage).
+                    const auto* na = static_cast<const NetAliasSyntax*>(m);
+                    const ExpressionSyntax* first = nullptr;
+                    for (const auto* e : na->nets) {
+                        if (!first) { first = e; continue; }
+                        UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
+                        ca->parent = scope_node;
+                        set_loc(ca, na, sm);
+                        ca->set_string("VpiValue", "alias");
+                        ca->set_ref("Lhs", lower_expr(first, scope, ca, sm));
+                        ca->set_ref("Rhs", lower_expr(e, scope, ca, sm));
+                        scope_node->add_list_ref("Cont_assigns", ca);
+                    }
+                    break;
+                }
                 case SyntaxKind::ConcurrentAssertionMember: {
                     const auto* cam = static_cast<const ConcurrentAssertionMemberSyntax*>(m);
                     if (cam->statement) {
