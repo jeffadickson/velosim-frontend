@@ -130,3 +130,15 @@ and explicit static overrides across packed reload.
 Trace to cpp/src/uhdm/elaborator.cpp, map_function_domain_roundtrip,
 M10-qualification.md and issue 10.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-009
+STATUS: Draft
+TITLE: Retain unpacked results outside the scalar constant folder
+STATEMENT: >>>
+For a function returning a named type with unpacked dimensions,
+do not replace a call with a scalar ConstBits result. Preserve the
+resolved invocation for runtime lowering. Trace to
+cpp/src/uhdm/elaborator.cpp, preserve_container_call,
+M10-qualification.md and issue 11.
+<<<

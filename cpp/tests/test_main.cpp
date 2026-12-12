@@ -3706,6 +3706,18 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("preserve_container_call", [&]() {
+        auto tree = parse_ok("module top; typedef int dict_t[int]; dict_t dst; "
+                             "function automatic dict_t make(); dict_t tmp; tmp[1]=7; return tmp; endfunction "
+                             "initial dst=make(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "container call");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 1 && calls.front()->name() == "make" &&
+                    calls.front()->get_field_ref("Function"), "do not fold a map to integer bits");
+    });
+
     run_test("map_function_domain_roundtrip", [&]() {
         auto tree = parse_ok("module top; typedef string dict_t[int]; int wild[*]; "
                              "function automatic dict_t make(); static int keep[$]; dict_t tmp; return tmp; endfunction endmodule");

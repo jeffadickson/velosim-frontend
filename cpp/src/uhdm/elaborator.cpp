@@ -3127,6 +3127,12 @@ private:
         if (!fd || !fd->prototype || depth > 16) return std::nullopt;
         if (fd->prototype->returnType) {
             const auto rk = fd->prototype->returnType->kind;
+            // ConstBits cannot retain the entries, shape or default of an unpacked return.
+            if (rk == SyntaxKind::NamedType) {
+                const auto* named = static_cast<const NamedTypeSyntax*>(fd->prototype->returnType);
+                const auto* ti = outer_scope.lookup_typedef(extract_name_text(named->name));
+                if (ti && !ti->typedef_udims.empty()) return std::nullopt;
+            }
             if (rk == SyntaxKind::StringType || rk == SyntaxKind::RealType || rk == SyntaxKind::ShortRealType || rk == SyntaxKind::RealTimeType)
                 return std::nullopt;
         }

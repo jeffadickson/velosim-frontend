@@ -225,3 +225,14 @@ as in INDEX-005 gave 67.88% line and 48.12% branch coverage for
 elaborator.cpp. Fixed unpacked returns and implicit module lifetimes
 are outside this test. [Issue 10](https://github.com/jeffadickson/velosim-frontend/issues/10)
 tracks C# and Rust behavior.
+
+## VFE-M10-INDEX-009
+
+The new preserve_container_call packed reload test failed on c9af3f3
+while 102 tests passed. Declining scalar folding of a named unpacked
+return produced 103 passing C++ tests. With the Clang 19 setup in
+INDEX-005, elaborator.cpp line coverage was 67.97% and branch coverage
+was 48.21%. Simulator negative coverage requires the map_mismatch
+probe in patterns.cmake to report an incompatible result at the call.
+See [issue 11](https://github.com/jeffadickson/velosim-frontend/issues/11)
+for the C# and Rust checks.
