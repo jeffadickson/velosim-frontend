@@ -3706,6 +3706,19 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("associative_lifetime_roundtrip", [&]() {
+        auto tree = parse_ok("module top; initial begin automatic int tmp[int]; static int kept[int]; "
+                             "automatic int seeded[int] = '{default:7}; end endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "block maps");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 3, "three block maps");
+        for (auto* map : maps)
+            assert_true(map->get_field_bool("VpiAutomatic") == (map->name() != "kept"),
+                        "explicit lifetime survives independently of initialization");
+    });
+
     run_test("associative_initializer_roundtrip", [&]() {
         auto tree = parse_ok("module top; int d[int] = '{default:45, 7:123}; endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

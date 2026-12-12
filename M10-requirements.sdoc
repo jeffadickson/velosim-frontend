@@ -105,3 +105,15 @@ operands and tagged default in the ArrayVar Expr after packed reload.
 Scope the target to the initializer. Trace to cpp/src/uhdm/elaborator.cpp,
 associative_initializer_roundtrip, M10-qualification.md and issue 8.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-007
+STATUS: Draft
+TITLE: Automatic associative block lifetime
+STATEMENT: >>>
+Keep explicit automatic associative array declarations automatic
+across packed reload, including declarations without an initializer.
+Do not change explicitly static declarations. Trace to
+cpp/src/uhdm/elaborator.cpp, associative_lifetime_roundtrip,
+M10-qualification.md and issue 9.
+<<<

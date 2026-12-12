@@ -8702,10 +8702,19 @@ private:
                         const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
                         TypeInfo ti = resolve_data_type(dd->type, blk_scope, b, sm);
                         bool dd_static = false;
-                        for (const auto& q : dd->modifiers) if (q.kind == TokenKind::StaticKeyword) dd_static = true;
+                        bool explicit_auto = false;
+                        for (const auto& q : dd->modifiers) {
+                            if (q.kind == TokenKind::StaticKeyword) dd_static = true;
+                            if (q.kind == TokenKind::AutomaticKeyword) explicit_auto = true;
+                        }
                         for (const auto* d : dd->declarators) {
                             UhdmNode* dv = emit_signal_decl(blk_scope, b, std::string(d->name.value_text()), ti, false, d, false, sm);
-                            if (dv && !dd_static && d->initializer) dv->set_bool("VpiAutomatic", true);
+                            // Even an empty automatic map needs fresh storage at
+                            // each block entry. An initializer is not required.
+                            if (dv && !dd_static && (d->initializer ||
+                                (explicit_auto && dv->object_type() == UhdmObjectType::ArrayVar &&
+                                 dv->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray)))
+                                dv->set_bool("VpiAutomatic", true);
                         }
                     } else if (item->kind == SyntaxKind::TypedefDeclaration) {
                         const auto* btd = static_cast<const TypedefDeclarationSyntax*>(item);

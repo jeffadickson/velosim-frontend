@@ -201,3 +201,15 @@ LLVM 19 reported 67.53% line and 47.61% branch coverage for
 elaborator.cpp. Pair with the simulator's assoc_init.sv to check
 static lifetime. [Issue 8](https://github.com/jeffadickson/velosim-frontend/issues/8)
 tracks C# and Rust parity.
+
+## VFE-M10-INDEX-007
+
+A sequential block with automatic empty and seeded maps and a
+static control exposed a missing lifetime flag on the empty map.
+The new associative_lifetime_roundtrip failed with acd100c
+(100 passed, one failed). All 101 C++ tests passed with the change,
+using the instrumented Clang 19 object procedure in INDEX-005.
+LLVM coverage for elaborator.cpp was 67.62% lines and 47.75%
+branches. The downstream test is assoc_auto.sv.
+[Issue 9](https://github.com/jeffadickson/velosim-frontend/issues/9)
+tracks the missing C# and Rust parity checks.
