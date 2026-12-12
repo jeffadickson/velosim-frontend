@@ -3668,6 +3668,26 @@ module top; endmodule
                     "implements needs an interface class");
     });
 
+    run_test("string_foreach_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int m[string]; int i; initial foreach(m[i]) $display(i); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "string iteration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto loops = graph.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size() == 1, "one loop");
+        auto* loop = loops.front();
+        auto* init = loop->get_field_ref("VpiForInitStmt");
+        auto* step = loop->get_field_ref("VpiForIncStmt");
+        auto* first = init ? init->get_field_ref("Rhs") : nullptr;
+        auto* next = step ? step->get_field_ref("Rhs") : nullptr;
+        assert_true(first && first->name() == "first" && next && next->name() == "next",
+                    "iterate actual keys instead of element bounds");
+        auto args = first->get_field_list("Tf_call_args");
+        auto* cursor = args.size() == 1 ? args[0]->get_field_ref("Actual_group") : nullptr;
+        assert_true(cursor && cursor->parent == loop && cursor->object_type() == UhdmObjectType::StringVar,
+                    "cursor must not alias outer int");
+    });
+
     run_test("associative_default_roundtrip", [&]() {
         auto tree = parse_ok(R"(module top;
             string m[string];

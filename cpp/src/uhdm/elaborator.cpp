@@ -8941,6 +8941,52 @@ private:
                 int_ti.typespec = db_.create(UhdmObjectType::IntTypespec);
                 int_ti.typespec->parent = mod_owner;
                 int_ti.typespec->set_bool("VpiSigned", true);
+                // A string map has no integer bounds. Reuse the normal for-loop
+                // increment so continue advances to the next real key. Bind the
+                // cursor to this loop, even if a module variable shares its name.
+                if (auto* map = scope.lookup_decl(arr_name);
+                    map && map->object_type() == UhdmObjectType::ArrayVar &&
+                    map->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray &&
+                    map->get_field_string("VpiDecompile") == "string") {
+                    if (fe->loopList->loopVariables.size() != 1) {
+                        add_error("VFE_UNSUPPORTED_FOREACH " + node->file + ":" +
+                                  std::to_string(node->line_no) + " multidimensional associative iteration");
+                        return node;
+                    }
+                    TypeInfo key_ti;
+                    key_ti.width = 64;
+                    key_ti.is_two_state = true;
+                    key_ti.var_kind = UhdmObjectType::StringVar;
+                    key_ti.typespec = db_.create(UhdmObjectType::StringTypespec);
+                    key_ti.typespec->parent = node;
+                    auto* key = emit_signal_decl(loop_scope, node, vname, key_ti, false, nullptr, true, sm);
+                    const std::string status_name = "$foreach_valid";
+                    auto* valid = emit_signal_decl(loop_scope, node, status_name, int_ti, false, nullptr, true, sm);
+                    auto step = [&](const char* method) {
+                        auto* assign = db_.create(UhdmObjectType::Assignment);
+                        assign->parent = node;
+                        assign->set_bool("VpiBlocking", true);
+                        assign->set_ref("Lhs", make_ref_obj(status_name, valid, assign));
+                        auto* call = db_.create(UhdmObjectType::MethodFuncCall);
+                        call->parent = assign;
+                        set_loc(call, fe, sm);
+                        call->set_string("VpiName", method);
+                        call->set_ref("Prefix", make_ref_obj(arr_name, map, call));
+                        call->add_list_ref("Tf_call_args", make_ref_obj(vname, key, call));
+                        assign->set_ref("Rhs", call);
+                        return assign;
+                    };
+                    auto* first = step("first");
+                    auto* next = step("next");
+                    node->add_list_ref("VpiForInitStmts", first);
+                    node->set_ref("VpiForInitStmt", first);
+                    node->set_ref("VpiCondition", make_ref_obj(status_name, valid, node));
+                    node->add_list_ref("VpiForIncStmts", next);
+                    node->set_ref("VpiForIncStmt", next);
+                    if (auto* body = lower_stmt(fe->statement, loop_scope, node, sm))
+                        node->set_ref("VpiStmt", body);
+                    return node;
+                }
                 UhdmNode* v = emit_signal_decl(loop_scope, mod_owner, vname, int_ti, false, nullptr, true, sm);
 
                 UhdmNode* init_a = db_.create(UhdmObjectType::Assignment);

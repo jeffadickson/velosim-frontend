@@ -160,3 +160,21 @@ structured pattern paths collapse non-identifier keys. Their associative
 target recognition also needs work. Neither was modified or executed.
 [Issue 5](https://github.com/jeffadickson/velosim-frontend/issues/5)
 tracks both ports and the shared reproducer.
+
+## VFE-M10-INDEX-004
+
+At 866a3e6 string_foreach_roundtrip failed and 97 prior tests passed.
+The 32-bit element bounds had produced a nonterminating unsigned
+countdown for foreach on a string map. C++ emits ForStmt with local
+string cursor, first initialization and next increment. A 3-second
+bounded simulation of an empty map timed out before the fix. Afterwards
+the model printed empty=0, a 2, c 4, first=a and outer=42. This checks
+continue, break, iteration order and preservation of the outer integer.
+
+Repeat the VFE-M10-INDEX-003 instrumented build using 866a3e6 as
+the archive base. All 98 tests passed. elaborator.cpp had 67.49% line
+and 47.51% branch coverage. No new mutation or fuzz campaign ran.
+C# UhdmElaborator.Statements.cs and Rust elaborator.rs still derive
+integer bounds from the array or element. [Issue 6](https://github.com/jeffadickson/velosim-frontend/issues/6)
+tracks both untested ports. The scope excludes hierarchical and
+multidimensional arrays.

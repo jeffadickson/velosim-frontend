@@ -70,3 +70,15 @@ VFE_DUPLICATE_DEFAULT. Trace to cpp/src/uhdm/elaborator.cpp,
 associative_default_roundtrip, reject_duplicate_associative_default,
 M10-qualification.md and issue 5 for C# and Rust parity.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-004
+STATUS: Draft
+TITLE: Ordered iteration over string keys
+STATEMENT: >>>
+A single-index foreach on a declared string-keyed associative array
+shall visit existing keys via a loop-local string cursor. Preserve
+the enclosing declaration and make continue advance the cursor.
+Trace to cpp/src/uhdm/elaborator.cpp, string_foreach_roundtrip,
+M10-qualification.md and issue 6 for C# and Rust.
+<<<
