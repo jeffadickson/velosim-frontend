@@ -3668,6 +3668,24 @@ module top; endmodule
                     "implements needs an interface class");
     });
 
+    run_test("packed_map_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int m[bit signed [64:0]]; initial m[65'h10000000000000001]=7; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "wide map");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 1, "one map");
+        auto* ref = maps.front()->get_field_ref("Typespec");
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        auto* index = ts ? ts->get_field_ref("Index_typespec") : nullptr;
+        auto* key = index ? index->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(key && key->get_field_bool("VpiSigned") && key->get_field_list("Ranges").size() == 1,
+                    "key retains signed packed dimension");
+        auto selects = graph.get_factory(UhdmObjectType::BitSelect);
+        auto* value = selects.size() == 1 ? selects.front()->get_field_ref("VpiIndex") : nullptr;
+        assert_true(value && value->get_field_int("VpiSize") == 65, "wide literal survives select lowering");
+    });
+
     run_test("string_foreach_roundtrip", [&]() {
         auto tree = parse_ok("module top; int m[string]; int i; initial foreach(m[i]) $display(i); endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

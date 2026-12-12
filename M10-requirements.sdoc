@@ -82,3 +82,15 @@ the enclosing declaration and make continue advance the cursor.
 Trace to cpp/src/uhdm/elaborator.cpp, string_foreach_roundtrip,
 M10-qualification.md and issue 6 for C# and Rust.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-005
+STATUS: Draft
+TITLE: Packed associative key metadata
+STATEMENT: >>>
+C++ elaboration shall retain declared packed index bounds and signedness
+separately from array elements through serialization. Associative key
+expressions shall reach lowering without a forced 32-bit constant fold.
+Trace to cpp/src/uhdm/elaborator.cpp, packed_map_index_roundtrip,
+M10-qualification.md and issue 7 for C# and Rust.
+<<<

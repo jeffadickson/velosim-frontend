@@ -178,3 +178,15 @@ C# UhdmElaborator.Statements.cs and Rust elaborator.rs still derive
 integer bounds from the array or element. [Issue 6](https://github.com/jeffadickson/velosim-frontend/issues/6)
 tracks both untested ports. The scope excludes hierarchical and
 multidimensional arrays.
+
+## VFE-M10-INDEX-005
+
+The new packed_map_index_roundtrip failed against a5ec569 (98 passed,
+1 failed). With the new elaborator all 99 C++ tests passed. Used WSL
+Ubuntu 24.04, clang++-19 -O0 -march=native -std=c++26 with the new
+test and elaborator objects linked ahead of libvfe_cpp.a. Instrument
+the elaborator with -fprofile-instr-generate -fcoverage-mapping and
+link with -fprofile-instr-generate. LLVM 19 reported 67.48% line and
+47.56% branch coverage for elaborator.cpp only. This checks packed
+reload metadata. Simulator storage requires separate verification.
+C# and Rust remain open in [issue 7](https://github.com/jeffadickson/velosim-frontend/issues/7).

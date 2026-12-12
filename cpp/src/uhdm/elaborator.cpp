@@ -8495,14 +8495,12 @@ private:
             // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
             int64_t arr_type = UhdmVpi::VpiStaticArray;
             std::string assoc_key_type;
-            UhdmNode* class_index = nullptr;
+            UhdmNode* index_type = nullptr;
             auto record_key = [&](const TypeInfo& key) {
                 arr_type = UhdmVpi::VpiAssocArray;
                 assoc_key_type = key.var_kind == UhdmObjectType::StringVar ? "string" : "int";
-                if (key.var_kind == UhdmObjectType::ClassVar) {
-                    assoc_key_type = "class";
-                    class_index = key.typespec;
-                }
+                index_type = key.typespec;
+                if (key.var_kind == UhdmObjectType::ClassVar) assoc_key_type = "class";
             };
             if (!all_dims.empty()) {
                 const auto* dim0 = all_dims[0];
@@ -8528,8 +8526,7 @@ private:
                                        bs->expr->kind == SyntaxKind::ByteType ||
                                        bs->expr->kind == SyntaxKind::BitType ||
                                        bs->expr->kind == SyntaxKind::LogicType) {
-                                arr_type = UhdmVpi::VpiAssocArray;
-                                assoc_key_type = "int";
+                                record_key(resolve_data_type(static_cast<const DataTypeSyntax*>(bs->expr), scope, arr, sm));
                             } else if (bs->expr->kind == SyntaxKind::IdentifierName) {
                                 // `[key_t]` where key_t is a typedef: an associative array (a parameter/constant would be a size)
                                 const std::string kn(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text());
@@ -8549,13 +8546,13 @@ private:
             }
             arr->set_int("VpiArrayType", arr_type);
             if (!assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
-            // Retain the declared handle type separately from the element.
-            // Integer conversion loses both lifetime and object identity.
-            if (class_index) {
+            // Retain the key independently of the element. Packed bounds and
+            // signedness control index conversion and iteration order.
+            if (index_type) {
                 auto* ats = db_.create(UhdmObjectType::ArrayTypespec);
                 ats->parent = arr;
                 ats->set_int("VpiArrayType", arr_type);
-                ats->set_ref("Index_typespec", wrap_ref_typespec(class_index, ats));
+                ats->set_ref("Index_typespec", wrap_ref_typespec(index_type, ats));
                 if (ti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(ti.typespec, ats));
                 arr->set_ref("Typespec", wrap_ref_typespec(ats, arr));
             }
@@ -11107,7 +11104,12 @@ private:
             set_loc(node, loc_syn, sm);
             node->set_string("VpiName", base_name);
             node->set_ref("Actual_group", base_actual);
-            if (auto iv = eval_const(bs->expr, scope))
+            // The index domain belongs to the map. Folding through an int
+            // here used to discard the upper limbs of constant keys.
+            if (base_actual && base_actual->object_type() == UhdmObjectType::ArrayVar &&
+                base_actual->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray)
+                node->set_ref("VpiIndex", lower_expr(bs->expr, scope, node, sm));
+            else if (auto iv = eval_const(bs->expr, scope))
                 // Match signed range bounds so negative keys retain their order.
                 node->set_ref("VpiIndex", make_uint_const(*iv, 32, *iv < 0));
             else
