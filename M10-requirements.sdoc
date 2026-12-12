@@ -12,3 +12,15 @@ a new nested class. Diagnose cycles with the definition location before
 traversing repeated ancestors. Trace to cpp/src/uhdm/elaborator.cpp,
 cpp/tests/test_main.cpp, M10-qualification.md and issue 1 for port parity.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-002
+STATUS: Draft
+TITLE: Preserve formal defaults and constructor binding
+STATEMENT: >>>
+A serialized IoDecl shall retain an explicit default expression, including
+zero, and distinguish it from absence. Constructor calls shall preserve
+argument positions or report unsupported binding before emission.
+Trace to the three UHDM elaborators, formal_defaults_roundtrip,
+reject_lossy_constructor_arguments, M10-qualification.md and issue 2.
+<<<

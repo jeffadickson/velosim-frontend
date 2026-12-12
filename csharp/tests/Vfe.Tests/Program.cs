@@ -3205,6 +3205,18 @@ RunTest("uhdm_corpus_400_parity_regressions", () =>
     AssertTrue(hasWbScaledPs, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
 });
 
+RunTest("formal_defaults_roundtrip", () =>
+{
+    var tree = SyntaxTree.FromText("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
+    var result = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "top" });
+    AssertTrue(result.TryGetValue(out var db, out var error), $"formals: {error?.Message}");
+    var ports = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.IoDecl).ToArray();
+    AssertTrue(ports.Length == 3, "three formals");
+    foreach (var io in ports)
+        AssertTrue((io.GetFieldRef("Expr") is not null) == (io.GetFieldString("VpiName") != "a"),
+            "explicit zero differs from absent default");
+});
+
 RunTest("packed_member_sign_survives_select_roundtrip", () =>
 {
     var tree = SyntaxTree.FromText("""

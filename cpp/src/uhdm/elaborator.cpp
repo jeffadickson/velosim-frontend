@@ -7327,6 +7327,9 @@ private:
                         io->set_ref("Typespec", wrap_ref_typespec(ats, io));
                     }
                 }
+                // Keep defaults on the declaration for calls resolved after elaboration.
+                if (auto* init = fp->declarator->initializer; init && init->expr)
+                    io->set_ref("Expr", lower_expr(init->expr, fn_scope, io, sm));
                 tf->add_list_ref("Io_decls", io);
                 fn_scope.decls[pname] = io;
                 fn_scope.decl_types[pname] = pti;
@@ -10364,9 +10367,15 @@ private:
                         const ExpressionSyntax* e = nullptr;
                         if (a->kind == SyntaxKind::OrderedArgument)
                             e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
-                        else if (a->kind == SyntaxKind::NamedArgument)
-                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
-                        if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                        // The positional UHDM list loses named bindings and empty slots.
+                        // Reject instead of shifting later values into earlier formals.
+                        if (!e) {
+                            add_error("VFE_UNSUPPORTED_CTOR_ARGUMENT " + call->file + ":" +
+                                      std::to_string(call->line_no) + ":" + std::to_string(call->column_no) +
+                                      " use positional constructor arguments without holes");
+                            break;
+                        }
+                        call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
                     }
                 }
                 return call;

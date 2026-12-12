@@ -8099,6 +8099,11 @@ impl<'a> ElaboratorImpl<'a> {
                     self.db.node_mut(io).set_int("VpiDirection", dir as i64);
                     let io_rts = self.wrap_ref_typespec(pts, io);
                     self.db.node_mut(io).set_ref("Typespec", io_rts);
+                    // Preserve the declaration default even when no call site is visible yet.
+                    if let Some(init) = &fp.declarator.initializer {
+                        let expr = self.lower_expr(&init.expr, &mut fscope, io, sm);
+                        self.db.node_mut(io).set_ref("Expr", expr);
+                    }
                     self.db.node_mut(tf).add_list_ref("Io_decls", io);
                     fscope.decls.insert(pname.clone(), io);
                     fscope.var_typespecs.insert(pname, pts);

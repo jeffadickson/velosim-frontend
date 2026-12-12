@@ -3628,6 +3628,29 @@ module top; endmodule
                     "the forward placeholder must acquire the definition location");
     });
 
+    run_test("reject_lossy_constructor_arguments", [&]() {
+        for (const auto* args : {".b(4)", ",4"}) {
+            auto tree = parse_ok(std::string("module top; class C; function new(int a=1,int b=2); "
+                                              "endfunction endclass C c; initial c=new(") + args + "); endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            assert_true(!elab.ok() && !elab.errors.empty() &&
+                        elab.errors.front().find("VFE_UNSUPPORTED_CTOR_ARGUMENT") != std::string::npos,
+                        "do not silently shift a later actual into an earlier slot");
+        }
+    });
+
+    run_test("formal_defaults_roundtrip", [&]() {
+        auto tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "formal elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto ports = graph.get_factory(UhdmObjectType::IoDecl);
+        assert_true(ports.size() == 3, "three formals");
+        for (auto* io : ports)
+            assert_true((io->get_field_ref("Expr") != nullptr) == (io->get_field_string("VpiName") != "a"),
+                        "explicit zero differs from absent default");
+    });
+
     run_test("packed_member_sign_survives_select_roundtrip", [&]() {
         auto tree = parse_ok(R"SV(
 module top;

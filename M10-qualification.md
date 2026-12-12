@@ -56,3 +56,24 @@ cycles and package-qualified inheritance. No new randomized or fuzz
 campaign was run. The reviewed C# and Rust elaborators lack equivalent
 class lowering. Both are deferred to issue 1. Neither was modified or
 tested for this change.
+
+## VFE-M10-CLASS-002
+
+At f0b12f7 the new formal_defaults_roundtrip failed on all three ports.
+After lowering initializer expressions onto IoDecl.Expr the packed round
+trip distinguishes absence, literal 42 and explicit zero by presence.
+The paired simulator tests the value 42. Repeat the commands above with
+the sibling RailwayForge checkout. C# passed 92/92 and Rust passed 87/87
+with zero skips. The instrumented C++ suite passed 91/91.
+
+C++ previously emitted arguments (4,2) for both new(.b(4)) and new(,4)
+with defaults a=1 and b=2. Both must bind (1,4). The C++ negative test
+reject_lossy_constructor_arguments now requires a diagnostic before emission.
+[Issue 2](https://github.com/jeffadickson/velosim-frontend/issues/2) tracks
+full binding and missing C# and Rust class lowering.
+
+Clang 19 -O0 -fprofile-instr-generate -fcoverage-mapping with llvm-cov-19
+measured elaborator.cpp at 67.04% lines and 47.18% branches across the
+91 tests, eight constructor argument probes and the paired typed_new input.
+The probes included malformed new( and excess arguments. C# and Rust
+coverage and randomized fuzzing were unmeasured. StrictDoc export passed.

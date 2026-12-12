@@ -873,6 +873,9 @@ public sealed partial class UhdmElaborator
                     io.SetInt("VpiSize", pti.Width);
                     io.SetBool("VpiSigned", pti.IsSigned);
                     io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                    // A missing formal default must remain distinguishable from explicit zero.
+                    if (fp.Declarator.Initializer?.Expr is { } defaultExpr)
+                        io.SetRef("Expr", LowerExpr(defaultExpr, fnScope, io, sm));
                     tf.AddListRef("Io_decls", io);
                     fnScope.Decls[pname] = io;
                     fnScope.DeclTypes[pname] = pti;

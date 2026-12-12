@@ -2270,6 +2270,23 @@ endmodule
 }
 
 #[test]
+fn formal_defaults_roundtrip() {
+    let tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut count = 0;
+    for io in graph.all_nodes() {
+        if io.object_type() == UhdmObjectType::IoDecl {
+            count += 1;
+            assert_eq!(io.get_ref_field("Expr").is_some(), io.get_string_field("VpiName") != Some("a"));
+        }
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+
 fn packed_member_sign_survives_select_roundtrip() {
     let tree = parse_ok(r#"
 module top;
