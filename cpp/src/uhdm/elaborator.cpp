@@ -11029,7 +11029,8 @@ private:
             node->set_string("VpiName", base_name);
             node->set_ref("Actual_group", base_actual);
             if (auto iv = eval_const(bs->expr, scope))
-                node->set_ref("VpiIndex", make_uint_const(*iv));
+                // Match signed range bounds so negative keys retain their order.
+                node->set_ref("VpiIndex", make_uint_const(*iv, 32, *iv < 0));
             else
                 node->set_ref("VpiIndex", lower_expr(bs->expr, scope, node, sm));
             return node;

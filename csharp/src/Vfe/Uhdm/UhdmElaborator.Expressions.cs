@@ -1324,7 +1324,9 @@ public sealed partial class UhdmElaborator
                 SetLoc(node, locSyn, sm);
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
-                node.SetRef("VpiIndex", EvalConst(bs.Expr, scope) is long iv ? MakeUIntConst(iv) : LowerExpr(bs.Expr, scope, node, sm));
+                // Preserve negative select values when widening the index for lookup.
+                node.SetRef("VpiIndex", EvalConst(bs.Expr, scope) is long iv
+                    ? MakeUIntConst(iv, isSigned: iv < 0) : LowerExpr(bs.Expr, scope, node, sm));
                 return node;
             }
             if (select.Selector is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)

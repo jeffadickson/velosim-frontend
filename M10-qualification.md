@@ -101,3 +101,19 @@ Clang 19 -O0 source coverage of elaborator.cpp across 93 tests, four
 positive generation cases and five negatives measured 68.43% lines and
 48.16% branches. The negative set included malformed syntax. No new
 randomized campaign or frontend mutation run was performed.
+
+## VFE-M10-INDEX-001
+
+The three negative_index_roundtrip tests select bits[-5] and require
+INT:-5 on VpiIndex after serialization. C++ and C# failed at 2f757da.
+Both now retain a negative folded index as signed, matching Rust's existing
+make_uint_const logic. The paired compiler previously used 4294967291
+as the map key. It now returns -5 as the first of {-5, 2, 9}.
+
+Repeat the frontend commands at the top of this file. C++ passed 94/94
+in the instrumented build, C# 93/93 and Rust 88/88. StrictDoc exported.
+Clang 19 -O0 llvm-cov measured 68.31% lines and 48.72% branches of
+elaborator.cpp over those C++ tests and nine paired generation probes.
+The probes included a malformed method call. No C# or Rust coverage
+or randomized fuzzing ran. Folded indices outside 32 bits and arbitrary
+packed key types remain unqualified.

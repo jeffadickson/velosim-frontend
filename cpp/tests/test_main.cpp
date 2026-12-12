@@ -3668,6 +3668,17 @@ module top; endmodule
                     "implements needs an interface class");
     });
 
+    run_test("negative_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "negative select");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto selects = graph.get_factory(UhdmObjectType::BitSelect);
+        assert_true(selects.size() == 1, "one select");
+        auto* index = selects[0]->get_field_ref("VpiIndex");
+        assert_true(index && index->get_field_string("VpiValue") == "INT:-5", "negative index must stay signed");
+    });
+
     run_test("formal_defaults_roundtrip", [&]() {
         auto tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

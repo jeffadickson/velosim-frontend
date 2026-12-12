@@ -3205,6 +3205,15 @@ RunTest("uhdm_corpus_400_parity_regressions", () =>
     AssertTrue(hasWbScaledPs, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
 });
 
+RunTest("negative_index_roundtrip", () =>
+{
+    var tree = SyntaxTree.FromText("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
+    var result = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "top" });
+    AssertTrue(result.TryGetValue(out var db, out var error), $"negative select: {error?.Message}");
+    var select = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.BitSelect).Single();
+    AssertEq(select.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"), "INT:-5");
+});
+
 RunTest("formal_defaults_roundtrip", () =>
 {
     var tree = SyntaxTree.FromText("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");

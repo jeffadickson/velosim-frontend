@@ -2270,6 +2270,20 @@ endmodule
 }
 
 #[test]
+fn negative_index_roundtrip() {
+    let tree = parse_ok("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let selects: Vec<_> = graph.all_nodes().into_iter()
+        .filter(|n| n.object_type() == UhdmObjectType::BitSelect).collect();
+    assert_eq!(selects.len(), 1);
+    let index = graph.node(selects[0].get_ref_field("VpiIndex").expect("index"));
+    assert_eq!(index.get_string_field("VpiValue"), Some("INT:-5"));
+}
+
+#[test]
+
 fn formal_defaults_roundtrip() {
     let tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
     let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());

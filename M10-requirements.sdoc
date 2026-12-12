@@ -36,3 +36,13 @@ implements targets with the source location. Trace to elaborate_class_decl,
 interface_class_edges_roundtrip, reject_concrete_implements,
 M10-qualification.md and issue 3 for C# and Rust.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-001
+STATUS: Draft
+TITLE: Signed folded negative selects
+STATEMENT: >>>
+A folded negative select index within signed 32-bit range shall survive
+packed reload with its signed value. Trace to the C++, C# and Rust UHDM
+select lowering, negative_index_roundtrip and M10-qualification.md.
+<<<
