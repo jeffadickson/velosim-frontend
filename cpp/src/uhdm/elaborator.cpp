@@ -8495,6 +8495,15 @@ private:
             // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
             int64_t arr_type = UhdmVpi::VpiStaticArray;
             std::string assoc_key_type;
+            UhdmNode* class_index = nullptr;
+            auto record_key = [&](const TypeInfo& key) {
+                arr_type = UhdmVpi::VpiAssocArray;
+                assoc_key_type = key.var_kind == UhdmObjectType::StringVar ? "string" : "int";
+                if (key.var_kind == UhdmObjectType::ClassVar) {
+                    assoc_key_type = "class";
+                    class_index = key.typespec;
+                }
+            };
             if (!all_dims.empty()) {
                 const auto* dim0 = all_dims[0];
                 if (!dim0->specifier) {
@@ -8525,15 +8534,13 @@ private:
                                 // `[key_t]` where key_t is a typedef: an associative array (a parameter/constant would be a size)
                                 const std::string kn(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text());
                                 if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
-                                    arr_type = UhdmVpi::VpiAssocArray;
-                                    assoc_key_type = (kti->var_kind == UhdmObjectType::StringVar) ? "string" : "int";
+                                    record_key(*kti);
                                 }
                             } else if (bs->expr->kind == SyntaxKind::NamedType) {
                                 const auto* nt = static_cast<const NamedTypeSyntax*>(bs->expr);
                                 std::string kn = extract_name_text(nt->name);
                                 if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
-                                    arr_type = UhdmVpi::VpiAssocArray;
-                                    assoc_key_type = (kti->var_kind == UhdmObjectType::StringVar) ? "string" : "int";
+                                    record_key(*kti);
                                 }
                             }
                         }
@@ -8542,6 +8549,16 @@ private:
             }
             arr->set_int("VpiArrayType", arr_type);
             if (!assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
+            // Retain the declared handle type separately from the element.
+            // Integer conversion loses both lifetime and object identity.
+            if (class_index) {
+                auto* ats = db_.create(UhdmObjectType::ArrayTypespec);
+                ats->parent = arr;
+                ats->set_int("VpiArrayType", arr_type);
+                ats->set_ref("Index_typespec", wrap_ref_typespec(class_index, ats));
+                if (ti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(ti.typespec, ats));
+                arr->set_ref("Typespec", wrap_ref_typespec(ats, arr));
+            }
 
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;

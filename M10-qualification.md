@@ -117,3 +117,21 @@ elaborator.cpp over those C++ tests and nine paired generation probes.
 The probes included a malformed method call. No C# or Rust coverage
 or randomized fuzzing ran. Folded indices outside 32 bits and arbitrary
 packed key types remain unqualified.
+
+## VFE-M10-INDEX-002
+
+At 447e032 class_index_roundtrip failed because the graph recorded only
+an integer key marker. The C++ declaration now stores the resolved
+ClassTypespec through ArrayTypespec.Index_typespec. The int element
+remains separate. Re-elaborate class-keyed inputs before generating code.
+The paired Release vfe_cpp_tests ran 95/95 successfully. StrictDoc exported.
+The matching simulator exercises key insertion, membership, lookup,
+deletion, equality and handle identity.
+
+C# and Rust mark unpacked declarations as static arrays in the inspected
+paths. Neither port was changed or tested for this class feature.
+[Issue 4](https://github.com/jeffadickson/velosim-frontend/issues/4)
+tracks those ports. The C++ Clang 19 -O0 llvm-cov run measured 67.63%
+line and 47.74% branch coverage of elaborator.cpp across 95 tests and
+seven paired generation probes, including malformed syntax. No new fuzz
+campaign or frontend mutation run was performed.

@@ -3668,6 +3668,21 @@ module top; endmodule
                     "implements needs an interface class");
     });
 
+    run_test("class_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; class Key; endclass int cache[Key]; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "class key");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 1, "one map");
+        auto* ref = arrays[0]->get_field_ref("Typespec");
+        auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        auto* index = type ? type->get_field_ref("Index_typespec") : nullptr;
+        auto* key = index ? index->get_field_ref("Actual_typespec") : nullptr;
+        auto* def = key ? key->get_field_ref("Class_defn") : nullptr;
+        assert_true(def && def->name() == "Key", "class key identity survives reload");
+    });
+
     run_test("negative_index_roundtrip", [&]() {
         auto tree = parse_ok("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

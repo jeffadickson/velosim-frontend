@@ -46,3 +46,14 @@ A folded negative select index within signed 32-bit range shall survive
 packed reload with its signed value. Trace to the C++, C# and Rust UHDM
 select lowering, negative_index_roundtrip and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-002
+STATUS: Draft
+TITLE: Class identity for associative keys
+STATEMENT: >>>
+Class-indexed associative declarations shall retain their key class
+definition through packed reload independently of the element type.
+Trace to cpp/src/uhdm/elaborator.cpp, class_index_roundtrip,
+M10-qualification.md and issue 4 for C# and Rust.
+<<<
