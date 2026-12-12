@@ -11804,10 +11804,13 @@ private:
         if (UhdmNode* ts = resolve_expr_struct_typespec(mae->left, scope)) {
             if (auto rng = find_struct_member_range(ts, field_name)) {
                 auto [hi, lo, mts] = *rng;
-                (void)mts;
                 UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
                 ps->parent = parent;
                 set_loc(ps, mae, sm);
+                // A member access uses the member's declared type even when
+                // the storage access is lowered to an equivalent bit range.
+                ps->set_bool("VpiStructMember", true);
+                if (mts) ps->set_ref("Typespec", wrap_ref_typespec(mts, ps));
                 UhdmNode* base_node = lower_expr(mae->left, scope, ps, sm);
                 UhdmNode* lr = make_uint_const(static_cast<int64_t>(hi), 32, true);
                 UhdmNode* rr = make_uint_const(static_cast<int64_t>(lo), 32, true);

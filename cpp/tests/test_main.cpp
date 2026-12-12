@@ -3576,6 +3576,30 @@ endmodule
         assert_true(has_wb_scaled_ps, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
     });
 
+    run_test("packed_member_sign_survives_select_roundtrip", [&]() {
+        auto tree = parse_ok(R"SV(
+module top;
+  typedef struct packed { logic [3:0] a; logic signed [3:0] b; } pair;
+  pair items[2];
+  initial $display("%d %d", items[1].a, items[1].b);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(elab.ok(), "member elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        unsigned signed_count = 0, unsigned_count = 0;
+        for (auto* ps : graph.get_factory(UhdmObjectType::PartSelect)) {
+            if (!ps->get_field_bool("VpiStructMember")) continue;
+            auto* ref = ps->get_field_ref("Typespec");
+            auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+            assert_true(type != nullptr, "member has declared type");
+            if (type->get_field_bool("VpiSigned")) ++signed_count;
+            else ++unsigned_count;
+        }
+        assert_true(signed_count == 1 && unsigned_count == 1, "both member signs preserved");
+    });
+
     run_test("uhdm_integration_suite_parity_regressions", [&]() {
         const char* src = R"SV(
 package parity_util_pkg;
