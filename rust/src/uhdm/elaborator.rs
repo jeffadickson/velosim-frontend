@@ -12279,10 +12279,16 @@ impl<'a> ElaboratorImpl<'a> {
                     return self.build_hier_path(&parts, expr, scope, parent, sm);
                 }
                 if let Some(ts_id) = self.resolve_expr_struct_typespec(&ma.left, scope) {
-                    if let Some((hi, lo, _)) = self.find_struct_member_range(ts_id, field_name) {
+                    if let Some((hi, lo, member_type)) = self.find_struct_member_range(ts_id, field_name) {
                         let ps = self.db.create(UhdmObjectType::PartSelect);
                         self.db.node_mut(ps).parent = Some(parent);
                         self.set_loc(ps, expr, sm);
+                        // Preserve the member declaration across storage lowering.
+                        self.db.node_mut(ps).set_bool("VpiStructMember", true);
+                        if let Some(ty) = member_type {
+                            let reference = self.wrap_ref_typespec(ty, ps);
+                            self.db.node_mut(ps).set_ref("Typespec", reference);
+                        }
                         let base_node = self.lower_expr(&ma.left, scope, ps, sm);
                         let lr = self.make_int_const(hi as i64, 32);
                         let rr = self.make_int_const(lo as i64, 32);

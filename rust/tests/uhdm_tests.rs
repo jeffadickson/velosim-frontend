@@ -2270,6 +2270,31 @@ endmodule
 }
 
 #[test]
+fn packed_member_sign_survives_select_roundtrip() {
+    let tree = parse_ok(r#"
+module top;
+  typedef struct packed { logic [3:0] a; logic signed [3:0] b; } pair;
+  pair items[2];
+  initial $display("%d %d", items[1].a, items[1].b);
+endmodule
+"#);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut signs = Vec::new();
+    for node in graph.all_nodes() {
+        if node.object_type() != UhdmObjectType::PartSelect || !node.get_bool_field("VpiStructMember") {
+            continue;
+        }
+        let reference = graph.node(node.get_ref_field("Typespec").expect("member type"));
+        let ty = graph.node(reference.get_ref_field("Actual_typespec").expect("actual type"));
+        signs.push(ty.get_bool_field("VpiSigned"));
+    }
+    signs.sort();
+    assert_eq!(signs, [false, true]);
+}
+
+#[test]
 fn uhdm_integration_suite_parity_regressions() {
     let src = r#"
 package parity_util_pkg;

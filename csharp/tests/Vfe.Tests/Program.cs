@@ -3205,6 +3205,25 @@ RunTest("uhdm_corpus_400_parity_regressions", () =>
     AssertTrue(hasWbScaledPs, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
 });
 
+RunTest("packed_member_sign_survives_select_roundtrip", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module top;
+          typedef struct packed { logic [3:0] a; logic signed [3:0] b; } pair;
+          pair items[2];
+          initial $display("%d %d", items[1].a, items[1].b);
+        endmodule
+        """);
+    var result = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "top" });
+    AssertTrue(result.TryGetValue(out var db, out var error), $"member elaboration: {error?.Message}");
+    var graph = UhdmDatabase.Load(db!.ToPackedBytes());
+    var signs = graph.GetFactory(UhdmObjectType.PartSelect)
+        .Where(ps => ps.GetFieldBool("VpiStructMember"))
+        .Select(ps => ps.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned"))
+        .ToArray();
+    AssertTrue(signs.Length == 2 && signs.Contains(true) && signs.Contains(false), "both member signs preserved");
+});
+
 RunTest("uhdm_integration_suite_parity_regressions", () =>
 {
     var tree = SyntaxTree.FromText("""

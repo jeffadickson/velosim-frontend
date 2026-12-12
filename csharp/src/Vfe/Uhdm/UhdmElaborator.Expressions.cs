@@ -255,11 +255,15 @@ public sealed partial class UhdmElaborator
                     }
                     string fieldName = mae.Name.ValueText;
                     if (ResolveExprStructTypespec(mae.Left, scope) is { } tsNode &&
-                        FindStructMemberRange(tsNode, fieldName) is (uint hi, uint lo, _))
+                        FindStructMemberRange(tsNode, fieldName) is (uint hi, uint lo, var memberType))
                     {
                         var ps = db.Create(UhdmObjectType.PartSelect);
                         ps.Parent = parent;
                         SetLoc(ps, mae, sm);
+                        // Keep the declaration type distinct from an unsigned explicit slice.
+                        ps.SetBool("VpiStructMember", true);
+                        if (UnwrapRefTypespec(memberType) is { } actualType)
+                            ps.SetRef("Typespec", WrapRefTypespec(actualType, ps));
                         var baseNode = LowerExpr(mae.Left, scope, ps, sm);
                         var lr = MakeUIntConst(hi, 32, true);
                         var rr = MakeUIntConst(lo, 32, true);
