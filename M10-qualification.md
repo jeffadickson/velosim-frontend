@@ -77,3 +77,27 @@ measured elaborator.cpp at 67.04% lines and 47.18% branches across the
 91 tests, eight constructor argument probes and the paired typed_new input.
 The probes included malformed new( and excess arguments. C# and Rust
 coverage and randomized fuzzing were unmeasured. StrictDoc export passed.
+
+## VFE-M10-CLASS-003
+
+Before the change at dd6cb40, interface_class_edges_roundtrip lost both
+direct interface references and reject_concrete_implements accepted a
+concrete target. After the change both passed with the other 91 C++ tests.
+Repeat with the paired CMake vfe_cpp_tests binary. StrictDoc export passed.
+
+The C++ graph stores vfe.interface_class as a scope attribute to distinguish
+an interface from an ordinary virtual class. The Class_typespecs list
+starts with the canonical self type, followed by references to canonical
+direct interface types in source order. Their owning parent stays unchanged.
+The first interface Extends link remains for legacy readers. A concrete class
+retains its own storage base in Extends. The schema and packed format did
+not change. Use a fresh elaboration to avoid graphs missing this metadata.
+
+[Issue 3](https://github.com/jeffadickson/velosim-frontend/issues/3) tracks
+C# and Rust. Neither port has equivalent class elaboration, and neither
+was modified or rerun here. Qualified examples use previously defined,
+nonparameterized interfaces. Unresolved or duplicate targets are diagnosed.
+Clang 19 -O0 source coverage of elaborator.cpp across 93 tests, four
+positive generation cases and five negatives measured 68.43% lines and
+48.16% branches. The negative set included malformed syntax. No new
+randomized campaign or frontend mutation run was performed.

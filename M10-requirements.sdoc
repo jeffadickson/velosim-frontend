@@ -24,3 +24,15 @@ argument positions or report unsupported binding before emission.
 Trace to the three UHDM elaborators, formal_defaults_roundtrip,
 reject_lossy_constructor_arguments, M10-qualification.md and issue 2.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-003
+STATUS: Draft
+TITLE: Interface class identity across packed serialization
+STATEMENT: >>>
+Preserve interface class identity, all declared direct interface parents
+and implements links independently of the concrete base. Diagnose invalid
+implements targets with the source location. Trace to elaborate_class_decl,
+interface_class_edges_roundtrip, reject_concrete_implements,
+M10-qualification.md and issue 3 for C# and Rust.
+<<<

@@ -3639,6 +3639,35 @@ module top; endmodule
         }
     });
 
+    run_test("interface_class_edges_roundtrip", [&]() {
+        auto tree = parse_ok("module top; interface class I; endclass interface class J; endclass "
+                             "interface class K extends I,J; endclass class B; endclass "
+                             "class C extends B implements K,J; endclass endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "interface class elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        unsigned checked = 0;
+        for (auto* cd : graph.get_factory(UhdmObjectType::ClassDefn)) {
+            if (cd->name() != "K" && cd->name() != "C") continue;
+            auto links = cd->get_field_list("Class_typespecs");
+            assert_true(links.size() == 3 && links[0]->get_field_ref("Class_defn") == cd,
+                        "self and both direct interfaces");
+            assert_true(links[1]->get_field_ref("Class_defn")->name() == (cd->name() == "K" ? "I" : "K") &&
+                        links[2]->get_field_ref("Class_defn")->name() == "J", "ordered interface identities");
+            if (cd->name() == "C") assert_true(cd->get_field_ref("Extends") != nullptr, "keep concrete base");
+            ++checked;
+        }
+        assert_true(checked == 2, "both edges checked");
+    });
+
+    run_test("reject_concrete_implements", [&]() {
+        auto tree = parse_ok("module top; class B; endclass class C implements B; endclass endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_INVALID_INTERFACE") != std::string::npos,
+                    "implements needs an interface class");
+    });
+
     run_test("formal_defaults_roundtrip", [&]() {
         auto tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

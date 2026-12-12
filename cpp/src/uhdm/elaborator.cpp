@@ -5670,10 +5670,50 @@ private:
             }
         }
 
+        // VFE-M10-CLASS-003. Class_typespecs starts with the canonical
+        // self type. Additional references preserve declared interface
+        // identities without using the concrete Extends slot or reparenting.
+        const bool interface_class = cls->virtualOrInterface.kind == TokenKind::InterfaceKeyword;
+        if (interface_class) {
+            cd->set_bool("VpiVirtual", true);
+            auto* tag = db_.create(UhdmObjectType::Attribute);
+            tag->parent = cd;
+            tag->set_string("VpiName", "vfe.interface_class");
+            tag->set_string("VpiValue", "1");
+            cd->add_list_ref("Attributes", tag);
+        }
+        if (cls->implementsClause) {
+            std::unordered_set<UhdmNode*> direct;
+            for (const NameSyntax* nm : cls->implementsClause->interfaces) {
+                const std::string name = extract_name_text(nm);
+                const TypeInfo* ti = cscope.lookup_typedef(name);
+                ScopeContext imported;
+                const auto sep = name.find("::");
+                if (!ti && sep != std::string::npos) {
+                    import_package_into(name.substr(0, sep), "*", imported);
+                    ti = imported.lookup_typedef(name.substr(sep + 2));
+                }
+                auto* ts = ti ? ti->typespec : nullptr;
+                auto* def = ts && ts->object_type() == UhdmObjectType::ClassTypespec
+                                ? ts->get_field_ref("Class_defn") : nullptr;
+                bool valid = false;
+                if (def && def != cd) {
+                    for (auto* tag : def->get_field_list("Attributes"))
+                        if (tag->name() == "vfe.interface_class") valid = true;
+                }
+                if (!valid || !direct.insert(def).second) {
+                    add_error("VFE_INVALID_INTERFACE " + cd->file + ":" + std::to_string(cd->line_no) +
+                              " expected a distinct, defined interface class for " + name);
+                    return cd;
+                }
+                cd->add_list_ref("Class_typespecs", ts);
+            }
+        }
+
         // Handle inheritance (`extends Base`)
         UhdmNode* base_cd = nullptr;
         // `interface class B extends A` is parsed with the base list in `implementsClause` (keyword `extends`);
-        // model the first listed interface as the single C++ base.
+        // retain the first Extends link for existing single-base UHDM readers.
         const NameSyntax* iface_base = nullptr;
         if (!cls->extendsClause && cls->implementsClause && cls->implementsClause->keyword.kind == TokenKind::ExtendsKeyword) {
             for (const NameSyntax* nm : cls->implementsClause->interfaces) { iface_base = nm; break; }
