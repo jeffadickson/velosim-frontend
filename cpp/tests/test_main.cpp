@@ -152,19 +152,29 @@ SyntaxTree parse_ok(std::string src) {
 // ============================================================================
 
 struct JsonValue {
-    using Object = std::vector<std::pair<std::string, JsonValue>>;
+    // A vector may name an incomplete element. Defer the by-value member
+    // definition until JsonValue is complete, including on libstdc++ 14.
+    struct Member;
+    using Object = std::vector<Member>;
     using Array = std::vector<JsonValue>;
     std::variant<std::nullptr_t, bool, std::string, double, Array, Object> data;
 
-    const JsonValue* find(std::string_view key) const {
-        if (auto* obj = std::get_if<Object>(&data)) {
-            for (const auto& [k, v] : *obj) {
-                if (k == key) return &v;
-            }
-        }
-        return nullptr;
-    }
+    const JsonValue* find(std::string_view key) const;
 };
+
+struct JsonValue::Member {
+    std::string key;
+    JsonValue value;
+};
+
+const JsonValue* JsonValue::find(std::string_view key) const {
+    if (auto* obj = std::get_if<Object>(&data)) {
+        for (const auto& [k, v] : *obj) {
+            if (k == key) return &v;
+        }
+    }
+    return nullptr;
+}
 
 class MiniJsonParser {
 public:
@@ -364,9 +374,9 @@ void format_canonical_json(const JsonValue& v, std::string& out, int indent) {
             out.append("{\n");
             for (size_t i = 0; i < obj->size(); ++i) {
                 write_indent(indent + 1);
-                write_str((*obj)[i].first);
+                write_str((*obj)[i].key);
                 out.append(": ");
-                format_canonical_json((*obj)[i].second, out, indent + 1);
+                format_canonical_json((*obj)[i].value, out, indent + 1);
                 if (i + 1 < obj->size()) out.push_back(',');
                 out.push_back('\n');
             }
