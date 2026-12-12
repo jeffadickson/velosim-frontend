@@ -896,6 +896,8 @@ struct ScopeContext {
         return parent ? parent->is_gen_array(name) : false;
     }
     std::unordered_map<std::string, std::unordered_set<std::string>> iface_port_mp_members;
+    // `defparam inst.P = v;` in this scope: instance name -> (param name -> value expression), IEEE 1800 23.10.1
+    std::unordered_map<std::string, std::vector<std::pair<std::string, const ExpressionSyntax*>>> defparams;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params;
     const SyntaxNode* default_clocking_event = nullptr;
     const ExpressionSyntax* default_disable_expr = nullptr;
@@ -6983,6 +6985,20 @@ private:
     void elaborate_scope_behavior(SyntaxList<MemberSyntax> members, ScopeContext& scope,
                                   UhdmNode* scope_node, const text::SourceManager* sm, int32_t depth) {
         predeclare_implicit_port_nets(members, scope, scope_node, sm);
+        // defparams naming a direct child instance (`inst.P`); deeper paths are not supported
+        for (const auto* m : members) {
+            if (!m || m->kind != SyntaxKind::DefParam) continue;
+            const auto* dp = static_cast<const DefParamSyntax*>(m);
+            for (const auto* as : dp->assignments) {
+                if (!as || !as->name || !as->setter || !as->setter->expr) continue;
+                const std::string full = SyntaxPrinter::print_node(*as->name);
+                std::string path;
+                for (char c : full) if (!std::isspace(static_cast<unsigned char>(c))) path += c;
+                const auto dot = path.rfind('.');
+                if (dot == std::string::npos || path.find('.') != dot) continue;
+                scope.defparams[path.substr(0, dot)].emplace_back(path.substr(dot + 1), as->setter->expr);
+            }
+        }
         for (const auto* m : members) {
             if (!m || m->kind != SyntaxKind::LetDeclaration) continue;
             const auto* ld = static_cast<const LetDeclarationSyntax*>(m);
@@ -8132,6 +8148,18 @@ private:
             }
 
             std::string child_path = parent.hier_path + "." + elem_name;
+            // defparam overrides for this instance (from this scope or an enclosing generate scope's module)
+            for (const ScopeContext* ds = &parent; ds; ds = ds->parent) {
+                auto dit = ds->defparams.find(inst_name);
+                if (dit == ds->defparams.end()) continue;
+                for (const auto& [pn, pe] : dit->second) {
+                    if (auto sv = eval_const_string(pe, parent)) named_str_overrides[pn] = *sv;
+                    else if (auto rv = eval_const_real(pe, parent)) named_real_overrides[pn] = *rv;
+                    else if (auto bv = eval_const_bits(pe, parent, nullptr, 0)) { named_bits_overrides[pn] = *bv; named_overrides[pn] = bv->to_i64(); }
+                    else if (auto v = eval_const(pe, parent)) named_overrides[pn] = *v;
+                }
+                break;
+            }
             pending_pattern_overrides_.clear();
             for (const auto& [pn, pe] : named_pattern_overrides) pending_pattern_overrides_[pn] = PatOv{pe, &parent};
             pending_named_real_ov_ = named_real_overrides;
