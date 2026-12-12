@@ -5592,11 +5592,14 @@ private:
             existing->typespec->object_type() == UhdmObjectType::ClassTypespec) {
             cts = existing->typespec;
             cd = cts->get_field_ref("Class_defn");
+            // An inherited nested type can be visible under the same local
+            // name. Only a declaration owned by this scope may be completed.
+            if (cd && (cd->parent != (owner ? owner : design_) || cd->name() != cname))
+                cd = nullptr;
         }
         if (!cd) {
             cd = db_.create(UhdmObjectType::ClassDefn);
             cd->parent = owner ? owner : design_;
-            set_loc(cd, cls, sm);
             cd->set_string("VpiName", cname);
             cd->set_string("VpiFullName", full_name);
             if (design_) design_->add_list_ref("AllClasses", cd);
@@ -5608,6 +5611,8 @@ private:
             cts->set_ref("Class_defn", cd);
             cd->add_list_ref("Class_typespecs", cts);
         }
+        // Forward placeholders acquire the definition's location here too.
+        set_loc(cd, cls, sm);
         if (cls->virtualOrInterface.kind == TokenKind::VirtualKeyword)
             cd->set_bool("VpiVirtual", true);
 
@@ -5678,13 +5683,14 @@ private:
             std::string bname = extract_name_text(base_name_syn);
             // `class Bar #(type T = Foo) extends T`: the base may be one of the class's own type parameters
             const TypeInfo* bti = cscope.typedefs.count(bname) ? &cscope.typedefs[bname] : scope.lookup_typedef(bname);
+            // Keep package lookup storage alive through Extends construction.
+            ScopeContext imported_base;
             if (!bti && bname.find("::") != std::string::npos) {
                 auto pos = bname.find("::");
                 std::string pn = bname.substr(0, pos);
                 std::string bn = bname.substr(pos + 2);
-                ScopeContext tmp;
-                import_package_into(pn, "*", tmp);
-                bti = tmp.lookup_typedef(bn);
+                import_package_into(pn, "*", imported_base);
+                bti = imported_base.lookup_typedef(bn);
             }
             if (bti && bti->typespec && bti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
                 UhdmNode* ext = db_.create(UhdmObjectType::Extends);
@@ -5707,7 +5713,13 @@ private:
         }
         // Inherit base class properties and methods into cscope so derived methods can reference them directly
         std::vector<UhdmNode*> base_chain;
+        std::unordered_set<UhdmNode*> visited{cd};
         for (UhdmNode* cur = base_cd; cur; ) {
+            if (!visited.insert(cur).second) {
+                add_error("VFE_INHERITANCE_CYCLE " + cd->file + ":" + std::to_string(cd->line_no) +
+                          " cyclic base class for " + full_name);
+                return cd;
+            }
             base_chain.push_back(cur);
             UhdmNode* next = nullptr;
             if (UhdmNode* bext = cur->get_field_ref("Extends")) {

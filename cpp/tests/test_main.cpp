@@ -3576,6 +3576,58 @@ endmodule
         assert_true(has_wb_scaled_ps, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
     });
 
+    run_test("nested_class_identity_survives_roundtrip", [&]() {
+        auto tree = parse_ok(R"SV(
+class A;
+  class Inner; int x; endclass
+endclass
+class B extends A;
+  class Inner extends A::Inner; int y; endclass
+endclass
+typedef class Later;
+class Later; endclass
+module top; endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(elab.ok(), "nested classes elaborate");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        UhdmNode* base = nullptr;
+        UhdmNode* derived = nullptr;
+        unsigned later = 0;
+        for (auto* cd : graph.get_factory(UhdmObjectType::ClassDefn)) {
+            if (cd->name() == "Later") ++later;
+            if (cd->name() != "Inner" || !cd->parent) continue;
+            if (cd->parent->name() == "A") base = cd;
+            if (cd->parent->name() == "B") derived = cd;
+        }
+        assert_true(later == 1, "reuse a same-scope forward declaration");
+        assert_true(base && derived && base != derived, "derived class owns a fresh nested type");
+        auto* ext = derived->get_field_ref("Extends");
+        auto* ref = ext ? ext->get_field_ref("Class_typespec") : nullptr;
+        auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(type && type->get_field_ref("Class_defn") == base, "nested inheritance preserves base identity");
+    });
+
+    run_test("reject_class_inheritance_cycle", [&]() {
+        auto tree = parse_ok("class Loop extends Loop; endclass module top; endmodule");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_INHERITANCE_CYCLE") != std::string::npos,
+                    "self-inheritance must terminate with a diagnostic");
+    });
+
+    run_test("forward_class_cycle_has_definition_location", [&]() {
+        auto tree = parse_ok("typedef class B; class A extends B; endclass\n"
+                             "class B extends A; endclass module top; endmodule");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find(":2 cyclic base class for B") != std::string::npos,
+                    "the forward placeholder must acquire the definition location");
+    });
+
     run_test("packed_member_sign_survives_select_roundtrip", [&]() {
         auto tree = parse_ok(R"SV(
 module top;

@@ -27,3 +27,32 @@ Build directories were private. The C++ build used Clang 19.1.1 and
 libstdc++ 14 in Ubuntu 24.04. .NET SDK 11.0.100 and cargo-nextest 0.9.152
 ran on Windows. The exFAT incremental Rust cache fell back to copies.
 Per-port line and branch coverage remains unmeasured for this change.
+
+## Nested inheritance
+
+VFE-M10-CLASS-001 addresses two 30-second generation timeouts in
+t_class_virtual and t_class_extends_this at Verilator v5.050. The C++
+elaborator reused an inherited same-name class as its own derived
+definition. Both GDB samples were in elaborate_class_decl. Scope ownership
+and identity now gate reuse. The ancestor walk rejects repeated nodes,
+and definition locations replace missing forward placeholder locations.
+A package lookup keeps its temporary symbol table alive until the base
+type is consumed.
+
+Use the paired VeloSim adeb51e Release build with VELOSIM_VFE_CPP_DIR
+pointing at this cpp directory. Run vfe_cpp_tests under a 30 second
+timeout. The nested class identity test verifies the loaded packed graph.
+Negative cases check direct and indirect cycles. All 89 C++ tests passed.
+For the first reproducer in [issue 1](https://github.com/jeffadickson/velosim-frontend/issues/1),
+run velosim_cc --cc --top top --Mdir NEW nested.sv with a fresh output
+path under an existing writable directory. Before the fix it exceeded
+three seconds. Now generation succeeds. Removing the owner guard in a
+private source copy causes the valid input to report a false cycle.
+
+An independent Clang 19 -O0 LLVM coverage build of elaborator.cpp over
+six inputs measured 10.83% line and 9.84% branch coverage. Those inputs
+were the nested reproducer, two upstream cases, direct and indirect
+cycles and package-qualified inheritance. No new randomized or fuzz
+campaign was run. The reviewed C# and Rust elaborators lack equivalent
+class lowering. Both are deferred to issue 1. Neither was modified or
+tested for this change.

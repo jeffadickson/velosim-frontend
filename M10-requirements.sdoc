@@ -1,0 +1,14 @@
+[DOCUMENT]
+TITLE: M10 frontend qualification
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-001
+STATUS: Draft
+TITLE: Nested class ownership and finite inheritance
+STATEMENT: >>>
+A declaration may complete a forward class only in its declaring scope.
+An inherited name must not cause reuse of a base class definition for
+a new nested class. Diagnose cycles with the definition location before
+traversing repeated ancestors. Trace to cpp/src/uhdm/elaborator.cpp,
+cpp/tests/test_main.cpp, M10-qualification.md and issue 1 for port parity.
+<<<
