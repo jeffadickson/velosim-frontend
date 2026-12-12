@@ -117,3 +117,16 @@ Do not change explicitly static declarations. Trace to
 cpp/src/uhdm/elaborator.cpp, associative_lifetime_roundtrip,
 M10-qualification.md and issue 9.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-008
+STATUS: Draft
+TITLE: Function container domains and storage duration
+STATEMENT: >>>
+The C++ frontend shall retain the associative type of a typedef return,
+including index and element types. Distinguish wildcard dimensions from
+declared integer dimensions. Preserve automatic function array lifetime
+and explicit static overrides across packed reload.
+Trace to cpp/src/uhdm/elaborator.cpp, map_function_domain_roundtrip,
+M10-qualification.md and issue 10.
+<<<

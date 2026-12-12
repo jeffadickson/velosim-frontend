@@ -3706,6 +3706,28 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("map_function_domain_roundtrip", [&]() {
+        auto tree = parse_ok("module top; typedef string dict_t[int]; int wild[*]; "
+                             "function automatic dict_t make(); static int keep[$]; dict_t tmp; return tmp; endfunction endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "map function");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1, "function retained");
+        auto* rv = fs.front()->get_field_ref("Return");
+        auto* ref = rv ? rv->get_field_ref("Typespec") : nullptr;
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(ts && ts->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray &&
+                    ts->name() == "assoc_int" && ts->get_field_ref("Index_typespec"),
+                    "typed associative return survives packed reload");
+        auto vars = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size() == 3, "three containers");
+        for (auto* v : vars) {
+            if (v->name() == "wild") assert_true(v->get_field_string("VpiDecompile") == "wildcard", "wildcard tag");
+            else assert_true(v->get_field_bool("VpiAutomatic") == (v->name() == "tmp"), "local lifetime");
+        }
+    });
+
     run_test("associative_lifetime_roundtrip", [&]() {
         auto tree = parse_ok("module top; initial begin automatic int tmp[int]; static int kept[int]; "
                              "automatic int seeded[int] = '{default:7}; end endmodule");

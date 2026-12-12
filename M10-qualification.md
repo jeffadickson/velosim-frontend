@@ -213,3 +213,15 @@ LLVM coverage for elaborator.cpp was 67.62% lines and 47.75%
 branches. The downstream test is assoc_auto.sv.
 [Issue 9](https://github.com/jeffadickson/velosim-frontend/issues/9)
 tracks the missing C# and Rust parity checks.
+
+## VFE-M10-INDEX-008
+
+The map_function_domain_roundtrip test failed on 843c222 at the
+associative return check. The other 101 tests passed. Factoring
+declaration and return dimension handling through tag_array_domain,
+distinguishing wildcard dimensions and retaining explicit function
+lifetime produced 102 passing tests. Clang 19 instrumented objects
+as in INDEX-005 gave 67.88% line and 48.12% branch coverage for
+elaborator.cpp. Fixed unpacked returns and implicit module lifetimes
+are outside this test. [Issue 10](https://github.com/jeffadickson/velosim-frontend/issues/10)
+tracks C# and Rust behavior.

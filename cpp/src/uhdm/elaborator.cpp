@@ -5928,7 +5928,7 @@ private:
                             tf->set_int("VpiSize", rti.width);
                             tf->set_bool("VpiSigned", rti.is_signed);
                             UhdmNode* rv = create_var_node(rti, mname, tf, sm);
-                            tag_container_return(rti, rv);
+                            tag_container_return(rti, rv, cscope, sm);
                             tf->set_ref("Return", rv);
                         }
                         if (proto->portList) {
@@ -7293,7 +7293,7 @@ private:
                 tf->set_int("VpiSize", rti.width);
                 tf->set_bool("VpiSigned", rti.is_signed);
                 UhdmNode* ret_var = create_var_node(rti, fname, tf, sm);
-                tag_container_return(rti, ret_var);
+                tag_container_return(rti, ret_var, fn_scope, sm);
                 tf->set_ref("Return", ret_var);
                 fn_scope.decls[fname] = ret_var;
                 fn_scope.decl_types[fname] = rti;
@@ -7348,7 +7348,7 @@ private:
                     int64_t at = 0; std::string key;
                     if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
                     else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) at = UhdmVpi::VpiQueueArray;
-                    else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) { at = UhdmVpi::VpiAssocArray; key = "int"; }
+                    else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) { at = UhdmVpi::VpiAssocArray; key = "wildcard"; }
                     else if (dim0->specifier->kind == SyntaxKind::RangeDimensionSpecifier) {
                         const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
                         if (rds->selector && rds->selector->kind == SyntaxKind::BitSelect) {
@@ -7397,7 +7397,16 @@ private:
                         fn_scope.decl_types[vname] = ti;
                         continue;
                     }
-                    emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
+                    auto* declared = emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
+                    if (declared && declared->object_type() == UhdmObjectType::ArrayVar) {
+                        // The declaration modifier overrides the function lifetime.
+                        bool automatic = fd->prototype->lifetime.kind == TokenKind::AutomaticKeyword;
+                        for (const auto& mod : dd->modifiers) {
+                            if (mod.kind == TokenKind::StaticKeyword) automatic = false;
+                            if (mod.kind == TokenKind::AutomaticKeyword) automatic = true;
+                        }
+                        declared->set_bool("VpiAutomatic", automatic);
+                    }
                 }
             } else if (item->kind == SyntaxKind::PortDeclaration) {
                 const auto* pd = static_cast<const PortDeclarationSyntax*>(item);
@@ -8421,18 +8430,85 @@ private:
         scope.typedefs[cname] = cti;
     }
 
-    // Function returning a dynamic-array / queue typedef: tag the return variable with an ArrayTypespec.
-    void tag_container_return(const TypeInfo& rti, UhdmNode* ret_var) {
-        if (rti.typedef_udims.empty()) return;
-        const auto* dim0 = rti.typedef_udims[0];
-        int64_t at = 0;
-        if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
-        else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) at = UhdmVpi::VpiQueueArray;
-        if (!at) return;
-        UhdmNode* ats = db_.create(UhdmObjectType::ArrayTypespec);
-        ats->set_int("VpiArrayType", at);
-        if (rti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(rti.typespec, ats));
-        ret_var->set_ref("Typespec", wrap_ref_typespec(ats, ret_var));
+    // Share domain recognition between typedef returns and variable declarations.
+    // The return node describes an element, so attach the domain to its typespec.
+    int64_t tag_array_domain(const TypeInfo& ti, UhdmNode* arr, ScopeContext& scope,
+                             const text::SourceManager* sm,
+                             const std::vector<const VariableDimensionSyntax*>& all_dims,
+                             bool returning) {
+        // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
+        int64_t arr_type = UhdmVpi::VpiStaticArray;
+        std::string assoc_key_type;
+        UhdmNode* index_type = nullptr;
+        auto record_key = [&](const TypeInfo& key) {
+            arr_type = UhdmVpi::VpiAssocArray;
+            assoc_key_type = key.var_kind == UhdmObjectType::StringVar ? "string" : "int";
+            index_type = key.typespec;
+            if (key.var_kind == UhdmObjectType::ClassVar) assoc_key_type = "class";
+        };
+        if (!all_dims.empty()) {
+            const auto* dim0 = all_dims[0];
+            if (!dim0->specifier) {
+                arr_type = UhdmVpi::VpiDynamicArray;
+            } else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) {
+                arr_type = UhdmVpi::VpiQueueArray;
+            } else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) {
+                arr_type = UhdmVpi::VpiAssocArray;
+                assoc_key_type = "wildcard";
+            } else if (dim0->specifier->kind == SyntaxKind::RangeDimensionSpecifier) {
+                const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
+                if (rds->selector && rds->selector->kind == SyntaxKind::BitSelect) {
+                    const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
+                    if (bs->expr) {
+                        if (bs->expr->kind == SyntaxKind::StringType) {
+                            arr_type = UhdmVpi::VpiAssocArray;
+                            assoc_key_type = "string";
+                        } else if (bs->expr->kind == SyntaxKind::IntType ||
+                                   bs->expr->kind == SyntaxKind::IntegerType ||
+                                   bs->expr->kind == SyntaxKind::ShortIntType ||
+                                   bs->expr->kind == SyntaxKind::LongIntType ||
+                                   bs->expr->kind == SyntaxKind::ByteType ||
+                                   bs->expr->kind == SyntaxKind::BitType ||
+                                   bs->expr->kind == SyntaxKind::LogicType) {
+                            record_key(resolve_data_type(static_cast<const DataTypeSyntax*>(bs->expr), scope, arr, sm));
+                        } else if (bs->expr->kind == SyntaxKind::IdentifierName) {
+                            // `[key_t]` where key_t is a typedef: an associative array (a parameter/constant would be a size)
+                            const std::string kn(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text());
+                            if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
+                                record_key(*kti);
+                            }
+                        } else if (bs->expr->kind == SyntaxKind::NamedType) {
+                            const auto* nt = static_cast<const NamedTypeSyntax*>(bs->expr);
+                            std::string kn = extract_name_text(nt->name);
+                            if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
+                                record_key(*kti);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!returning) arr->set_int("VpiArrayType", arr_type);
+        if (!returning && !assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
+        // Retain the key independently of the element. Packed bounds and
+        // signedness control index conversion and iteration order.
+        if (index_type || (returning && arr_type != UhdmVpi::VpiStaticArray)) {
+            auto* ats = db_.create(UhdmObjectType::ArrayTypespec);
+            ats->parent = arr;
+            ats->set_int("VpiArrayType", arr_type);
+            if (!assoc_key_type.empty()) ats->set_string("VpiName", "assoc_" + assoc_key_type);
+            if (index_type) ats->set_ref("Index_typespec", wrap_ref_typespec(index_type, ats));
+            if (ti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(ti.typespec, ats));
+            arr->set_ref("Typespec", wrap_ref_typespec(ats, arr));
+        }
+
+        return arr_type;
+    }
+
+    void tag_container_return(const TypeInfo& ti, UhdmNode* rv, ScopeContext& scope,
+                              const text::SourceManager* sm) {
+        if (!ti.typedef_udims.empty())
+            tag_array_domain(ti, rv, scope, sm, ti.typedef_udims, true);
     }
 
     UhdmNode* create_var_node(const TypeInfo& ti, const std::string& name, UhdmNode* owner, const text::SourceManager* sm) {
@@ -8492,71 +8568,7 @@ private:
             arr->set_string("VpiFullName", scope.hier_path + "." + name);
             arr->set_int("VpiArrayType", UhdmVpi::VpiStaticArray);
 
-            // Detect dynamic (`[]`), queue (`[$]`), or associative (`[*]`, `[string]`, `[int]`) array dimensions
-            int64_t arr_type = UhdmVpi::VpiStaticArray;
-            std::string assoc_key_type;
-            UhdmNode* index_type = nullptr;
-            auto record_key = [&](const TypeInfo& key) {
-                arr_type = UhdmVpi::VpiAssocArray;
-                assoc_key_type = key.var_kind == UhdmObjectType::StringVar ? "string" : "int";
-                index_type = key.typespec;
-                if (key.var_kind == UhdmObjectType::ClassVar) assoc_key_type = "class";
-            };
-            if (!all_dims.empty()) {
-                const auto* dim0 = all_dims[0];
-                if (!dim0->specifier) {
-                    arr_type = UhdmVpi::VpiDynamicArray;
-                } else if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) {
-                    arr_type = UhdmVpi::VpiQueueArray;
-                } else if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) {
-                    arr_type = UhdmVpi::VpiAssocArray;
-                    assoc_key_type = "int";
-                } else if (dim0->specifier->kind == SyntaxKind::RangeDimensionSpecifier) {
-                    const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
-                    if (rds->selector && rds->selector->kind == SyntaxKind::BitSelect) {
-                        const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
-                        if (bs->expr) {
-                            if (bs->expr->kind == SyntaxKind::StringType) {
-                                arr_type = UhdmVpi::VpiAssocArray;
-                                assoc_key_type = "string";
-                            } else if (bs->expr->kind == SyntaxKind::IntType ||
-                                       bs->expr->kind == SyntaxKind::IntegerType ||
-                                       bs->expr->kind == SyntaxKind::ShortIntType ||
-                                       bs->expr->kind == SyntaxKind::LongIntType ||
-                                       bs->expr->kind == SyntaxKind::ByteType ||
-                                       bs->expr->kind == SyntaxKind::BitType ||
-                                       bs->expr->kind == SyntaxKind::LogicType) {
-                                record_key(resolve_data_type(static_cast<const DataTypeSyntax*>(bs->expr), scope, arr, sm));
-                            } else if (bs->expr->kind == SyntaxKind::IdentifierName) {
-                                // `[key_t]` where key_t is a typedef: an associative array (a parameter/constant would be a size)
-                                const std::string kn(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text());
-                                if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
-                                    record_key(*kti);
-                                }
-                            } else if (bs->expr->kind == SyntaxKind::NamedType) {
-                                const auto* nt = static_cast<const NamedTypeSyntax*>(bs->expr);
-                                std::string kn = extract_name_text(nt->name);
-                                if (const TypeInfo* kti = scope.lookup_typedef(kn)) {
-                                    record_key(*kti);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            arr->set_int("VpiArrayType", arr_type);
-            if (!assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
-            // Retain the key independently of the element. Packed bounds and
-            // signedness control index conversion and iteration order.
-            if (index_type) {
-                auto* ats = db_.create(UhdmObjectType::ArrayTypespec);
-                ats->parent = arr;
-                ats->set_int("VpiArrayType", arr_type);
-                ats->set_ref("Index_typespec", wrap_ref_typespec(index_type, ats));
-                if (ti.typespec) ats->set_ref("Elem_typespec", wrap_ref_typespec(ti.typespec, ats));
-                arr->set_ref("Typespec", wrap_ref_typespec(ats, arr));
-            }
-
+            const auto arr_type = tag_array_domain(ti, arr, scope, sm, all_dims, false);
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;
                 for (const auto* dim : all_dims) {
