@@ -3546,6 +3546,9 @@ private:
                 }
                 case SyntaxKind::DataDeclaration: {
                     const auto* dd = static_cast<const DataDeclarationSyntax*>(item);
+                    // A fresh constant frame cannot represent state shared by calls.
+                    for (const auto& modifier : dd->modifiers)
+                        if (modifier.kind == TokenKind::StaticKeyword) { aborted = true; return ConstFlow::Abort; }
                     auto [vw, vs] = resolve_type_width_const(dd->type, active_scope());
                     for (const auto* d : dd->declarators) {
                         std::string_view vname = d->name.value_text();
@@ -7277,6 +7280,10 @@ private:
 
         ScopeContext fn_scope;
         fn_scope.scope_node = tf;
+        // Class methods use this field for the method qualifier.
+        if (tf->parent && tf->parent->object_type() != UhdmObjectType::ClassDefn &&
+            fd->prototype->lifetime.kind == TokenKind::AutomaticKeyword)
+            tf->set_bool("VpiAutomatic", true);
         fn_scope.parent = &parent_scope;
         fn_scope.hier_path = parent_scope.hier_path + "." + fname;
 
@@ -7293,6 +7300,7 @@ private:
                 tf->set_int("VpiSize", rti.width);
                 tf->set_bool("VpiSigned", rti.is_signed);
                 UhdmNode* ret_var = create_var_node(rti, fname, tf, sm);
+                set_loc(ret_var, fd->prototype, sm);
                 tag_container_return(rti, ret_var, fn_scope, sm);
                 tf->set_ref("Return", ret_var);
                 fn_scope.decls[fname] = ret_var;
@@ -7398,7 +7406,7 @@ private:
                         continue;
                     }
                     auto* declared = emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
-                    if (declared && declared->object_type() == UhdmObjectType::ArrayVar) {
+                    if (declared) {
                         // The declaration modifier overrides the function lifetime.
                         bool automatic = fd->prototype->lifetime.kind == TokenKind::AutomaticKeyword;
                         for (const auto& mod : dd->modifiers) {
@@ -8492,7 +8500,7 @@ private:
         if (!returning && !assoc_key_type.empty()) arr->set_string("VpiDecompile", assoc_key_type);
         // Retain the key independently of the element. Packed bounds and
         // signedness control index conversion and iteration order.
-        if (index_type || (returning && arr_type != UhdmVpi::VpiStaticArray)) {
+        if (index_type || returning) {
             auto* ats = db_.create(UhdmObjectType::ArrayTypespec);
             ats->parent = arr;
             ats->set_int("VpiArrayType", arr_type);
@@ -8508,7 +8516,14 @@ private:
     void tag_container_return(const TypeInfo& ti, UhdmNode* rv, ScopeContext& scope,
                               const text::SourceManager* sm) {
         if (!ti.typedef_udims.empty())
-            tag_array_domain(ti, rv, scope, sm, ti.typedef_udims, true);
+            if (tag_array_domain(ti, rv, scope, sm, ti.typedef_udims, true) == UhdmVpi::VpiStaticArray) {
+                auto* ts = rv->get_field_ref("Typespec")->get_field_ref("Actual_typespec");
+                for (const auto* dim : ti.typedef_udims) {
+                    if (auto range = eval_dim_range(dim, scope))
+                        ts->add_list_ref("Ranges", make_range(range->first, range->second, ts));
+                    else add_error("unresolved fixed array function result dimension");
+                }
+            }
     }
 
     UhdmNode* create_var_node(const TypeInfo& ti, const std::string& name, UhdmNode* owner, const text::SourceManager* sm) {
@@ -8528,38 +8543,14 @@ private:
         return v;
     }
 
-    static bool typedef_dims_nonstatic(const VariableDimensionSyntax* dim0, const ScopeContext& scope) {
-        if (!dim0) return false;
-        // Only associative typedefs are expanded: dynamic-array / queue typedefs (`[]` / `[$]`) are still treated as
-        // scalars because ref/array-typed formals and returns are not supported for them yet.
-        if (!dim0->specifier) return true;
-        if (dim0->specifier->kind == SyntaxKind::QueueDimensionSpecifier) return true;
-        if (dim0->specifier->kind == SyntaxKind::WildcardDimensionSpecifier) return true;
-        if (dim0->specifier->kind != SyntaxKind::RangeDimensionSpecifier) return false;
-        const auto* rds = static_cast<const RangeDimensionSpecifierSyntax*>(dim0->specifier);
-        if (!rds->selector || rds->selector->kind != SyntaxKind::BitSelect) return false;
-        const auto* bs = static_cast<const BitSelectSyntax*>(rds->selector);
-        if (!bs->expr) return false;
-        switch (bs->expr->kind) {
-            case SyntaxKind::StringType: case SyntaxKind::IntType: case SyntaxKind::IntegerType: case SyntaxKind::ShortIntType:
-            case SyntaxKind::LongIntType: case SyntaxKind::ByteType: case SyntaxKind::BitType: case SyntaxKind::LogicType:
-            case SyntaxKind::NamedType: return true;
-            case SyntaxKind::IdentifierName:
-                return scope.lookup_typedef(std::string(static_cast<const IdentifierNameSyntax*>(bs->expr)->identifier.value_text())) != nullptr;
-            default: return false;
-        }
-    }
-
     UhdmNode* emit_signal_decl(ScopeContext& scope, UhdmNode* owner, const std::string& name,
                                const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl,
                                bool is_port, const text::SourceManager* sm) {
         // Check for unpacked dimensions -> array_var
         std::vector<const VariableDimensionSyntax*> all_dims;
-        // A typedef's unpacked dims are applied only for dynamic/queue/associative typedefs; static typedef arrays keep the
-        // previous (scalar) treatment because array-typed returns / type() references are not supported yet.
-        if (!ti.typedef_udims.empty() && typedef_dims_nonstatic(ti.typedef_udims[0], scope))
-            for (const auto* d : ti.typedef_udims) all_dims.push_back(d);
+        // Declarator dimensions enclose the dimensions inherited from the typedef.
         if (decl) for (const auto* d : decl->dimensions) all_dims.push_back(d);
+        for (const auto* d : ti.typedef_udims) all_dims.push_back(d);
         if (decl && !all_dims.empty()) {
             UhdmNode* arr = db_.create(UhdmObjectType::ArrayVar);
             arr->parent = owner;

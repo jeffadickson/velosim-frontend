@@ -154,3 +154,26 @@ binding across serialization. Trace to eval_const_func_bits in
 cpp/src/uhdm/elaborator.cpp, retain_effectful_calls in cpp/tests/test_main.cpp
 and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-011
+STATUS: Draft
+TITLE: Function storage duration
+STATEMENT: >>>
+Preserve explicit automatic module function lifetime and distinguish
+static locals from ordinary automatic temporaries. Do not replace
+calls containing static local data with fresh constant frames.
+Trace to elaborate_function_body, eval_const_func_bits,
+static_counter_roundtrip and M10-qualification.md.
+<<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-012
+STATUS: Draft
+TITLE: Fixed unpacked typedef dimensions
+STATEMENT: >>>
+Preserve fixed unpacked typedef dimensions on variables and function
+results across packed reload. Declarator dimensions enclose typedef
+dimensions. Trace to emit_signal_decl, tag_container_return,
+fixed_result_roundtrip and M10-qualification.md.
+<<<

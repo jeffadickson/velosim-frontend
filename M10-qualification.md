@@ -247,3 +247,15 @@ the earlier output was 0, 0, 7 with a missing display. Observed after
 the change were 1, -1, effect, 7 in order. C# and Rust follow-up is
 [issue 12](https://github.com/jeffadickson/velosim-frontend/issues/12).
 This does not implement member mutation in constant-only contexts.
+
+## VFE-M10-INDEX-011 and 012
+
+Both new roundtrip checks failed against cd61573. The 104 existing
+tests passed. With lifetime metadata, a static declaration folding guard
+and fixed result ranges, all 106 C++ tests passed. INDEX-005 coverage
+procedure measured 68.08% lines and 48.66% branches in elaborator.cpp.
+Check function_counter.sv and function_row.sv in VeloSim for behavior.
+Method qualifiers remain distinct from module function lifetimes.
+The packed test covers a single fixed dimension. Multidimensional
+simulation and unresolved parameter dimensions are unqualified.
+[C# and Rust issue 13](https://github.com/jeffadickson/velosim-frontend/issues/13).

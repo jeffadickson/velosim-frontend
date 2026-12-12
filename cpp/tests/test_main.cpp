@@ -3706,6 +3706,42 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("static_counter_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int result; function automatic int next(); "
+                             "static int count=4; int tmp; ++count; tmp=count; return tmp; "
+                             "endfunction initial result=next(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "static counter");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1 && fs.front()->get_field_bool("VpiAutomatic"), "function lifetime");
+        auto vars = fs.front()->get_field_list("Variables");
+        assert_true(vars.size() == 2, "counter and temporary");
+        for (auto* v : vars)
+            assert_true(v->get_field_bool("VpiAutomatic") == (v->name() == "tmp"), "local lifetime");
+        assert_true(graph.get_factory(UhdmObjectType::FuncCall).size() == 1, "stateful call retained");
+    });
+
+    run_test("fixed_result_roundtrip", [&]() {
+        auto tree = parse_ok("module top; typedef int row_t[8]; row_t dst; "
+                             "function automatic row_t make(); row_t tmp; tmp[1]=7; return tmp; "
+                             "endfunction initial dst=make(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "fixed result");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1, "one function");
+        auto* rv = fs.front()->get_field_ref("Return");
+        auto* ref = rv ? rv->get_field_ref("Typespec") : nullptr;
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(ts && ts->object_type() == UhdmObjectType::ArrayTypespec &&
+                    ts->get_field_int("VpiArrayType") == UhdmVpi::VpiStaticArray &&
+                    ts->get_field_list("Ranges").size() == 1, "fixed return domain");
+        auto vars = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size() == 2, "two fixed arrays");
+        for (auto* v : vars) assert_true(v->get_field_list("Ranges").size() == 1, "typedef dimension");
+    });
+
     run_test("retain_effectful_calls", [&]() {
         // An unmodeled write or output cannot be removed by folding a scalar return.
         for (const char* effect : {"++y.y;", "y.y--;", "$display(\"called\");"}) {
