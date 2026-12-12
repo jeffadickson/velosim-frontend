@@ -135,3 +135,28 @@ tracks those ports. The C++ Clang 19 -O0 llvm-cov run measured 67.63%
 line and 47.74% branch coverage of elaborator.cpp across 95 tests and
 seven paired generation probes, including malformed syntax. No new fuzz
 campaign or frontend mutation run was performed.
+
+## VFE-M10-INDEX-003
+
+At e0d0316 the two added tests failed and 95 existing tests passed.
+C++ now uses the existing tagged_pattern schema after the explicit
+pairs. No serialized schema change is needed. Re-elaborate old inputs
+because previous graphs cannot recover discarded expressions. Pair
+this change with a simulator that consumes the trailing tag.
+
+On WSL Ubuntu 24.04, compile tests/test_main.cpp and src/uhdm/elaborator.cpp
+with clang++-19 -std=c++26 -O0 -march=native -Iinclude from cpp. Add
+-fprofile-instr-generate -fcoverage-mapping to elaborator.cpp. Link the
+two objects before the e0d0316 Release libvfe_cpp.a with clang++-19
+-fprofile-instr-generate. The changed elaborator object replaces the
+archive member. Run with LLVM_PROFILE_FILE=test.profraw and use
+llvm-profdata-19 merge -sparse and llvm-cov-19 report on that executable.
+97 tests passed. elaborator.cpp measured 67.34% line and 47.45% branch
+coverage. This included a negative duplicate test and packed reload.
+No new fuzz or independent mutation campaign ran for the frontend.
+
+The inspected C# UhdmElaborator.Expressions.cs and Rust elaborator.rs
+structured pattern paths collapse non-identifier keys. Their associative
+target recognition also needs work. Neither was modified or executed.
+[Issue 5](https://github.com/jeffadickson/velosim-frontend/issues/5)
+tracks both ports and the shared reproducer.

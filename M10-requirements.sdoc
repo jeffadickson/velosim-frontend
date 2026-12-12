@@ -57,3 +57,16 @@ definition through packed reload independently of the element type.
 Trace to cpp/src/uhdm/elaborator.cpp, class_index_roundtrip,
 M10-qualification.md and issue 4 for C# and Rust.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-003
+STATUS: Draft
+TITLE: Associative pattern fallback in packed UHDM
+STATEMENT: >>>
+Associative assignment patterns shall retain explicit key and value
+operands and one optional trailing tagged_pattern named default with
+the fallback expression in Pattern. A second default shall report
+VFE_DUPLICATE_DEFAULT. Trace to cpp/src/uhdm/elaborator.cpp,
+associative_default_roundtrip, reject_duplicate_associative_default,
+M10-qualification.md and issue 5 for C# and Rust parity.
+<<<

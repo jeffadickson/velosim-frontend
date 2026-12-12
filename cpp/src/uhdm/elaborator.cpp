@@ -10833,17 +10833,33 @@ private:
                     const auto* stp = static_cast<const StructuredAssignmentPatternSyntax*>(ape->pattern);
                     if (pat_assoc_target_) {
                         // '{key: value, ...} on an associative array: Operation(AssignmentPatternOp) with operands key0,val0,key1,val1,...
-                        // (a default: entry is not representable and is dropped)
+                        // Keep explicit pairs in order. A trailing tagged_pattern
+                        // holds the missing-key expression, never a map entry.
                         UhdmNode* aop = db_.create(UhdmObjectType::Operation);
                         aop->parent = parent;
                         set_loc(aop, ape, sm);
                         aop->set_int("VpiOpType", UhdmVpi::VpiAssignmentPatternOp);
                         pat_assoc_target_ = false;
+                        UhdmNode* fallback = nullptr;
                         for (const auto* item : stp->items) {
-                            if (!item || !item->expr || !item->key || item->key->kind == SyntaxKind::DefaultPatternKeyExpression) continue;
+                            if (!item || !item->expr || !item->key) continue;
+                            if (item->key->kind == SyntaxKind::DefaultPatternKeyExpression) {
+                                if (fallback) {
+                                    add_error("VFE_DUPLICATE_DEFAULT " + aop->file + ":" +
+                                              std::to_string(aop->line_no) + " duplicate associative default");
+                                    continue;
+                                }
+                                fallback = db_.create(UhdmObjectType::TaggedPattern);
+                                fallback->parent = aop;
+                                set_loc(fallback, item->key, sm);
+                                fallback->set_string("VpiName", "default");
+                                fallback->set_ref("Pattern", lower_expr(item->expr, scope, fallback, sm));
+                                continue;
+                            }
                             aop->add_list_ref("Operands", lower_expr(item->key, scope, aop, sm));
                             aop->add_list_ref("Operands", lower_expr(item->expr, scope, aop, sm));
                         }
+                        if (fallback) aop->add_list_ref("Operands", fallback);
                         return aop;
                     }
                     const ExpressionSyntax* default_expr = nullptr;

@@ -3668,6 +3668,43 @@ module top; endmodule
                     "implements needs an interface class");
     });
 
+    run_test("associative_default_roundtrip", [&]() {
+        auto tree = parse_ok(R"(module top;
+            string m[string];
+            initial begin
+                m = '{"key":"value", default:"fallback"};
+                m = '{default:"only"};
+                m = '{};
+            end
+        endmodule)");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "associative patterns");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto tags = graph.get_factory(UhdmObjectType::TaggedPattern);
+        assert_true(tags.size() == 2, "explicit defaults must survive packed reload");
+        unsigned count = 0;
+        for (auto* tag : tags) {
+            assert_true(tag->name() == "default", "default name");
+            auto* expr = tag->get_field_ref("Pattern");
+            assert_true(expr != nullptr, "default expression");
+            auto* op = tag->parent;
+            assert_true(op && op->object_type() == UhdmObjectType::Operation, "assignment pattern");
+            const auto operands = op->get_field_list("Operands");
+            const auto value = expr->get_field_string("VpiValue");
+            if (value == "STRING:fallback" && operands.size() == 3) count |= 1;
+            if (value == "STRING:only" && operands.size() == 1) count |= 2;
+        }
+        assert_true(count == 3, "preserve pairs and default-only patterns independently");
+    });
+
+    run_test("reject_duplicate_associative_default", [&]() {
+        auto tree = parse_ok("module top; int m[int]; initial m = '{default:1, default:2}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_DUPLICATE_DEFAULT") != std::string::npos,
+                    "do not silently pick one of two defaults");
+    });
+
     run_test("class_index_roundtrip", [&]() {
         auto tree = parse_ok("module top; class Key; endclass int cache[Key]; endmodule");
         auto elab = UhdmElaborator::elaborate(tree);
