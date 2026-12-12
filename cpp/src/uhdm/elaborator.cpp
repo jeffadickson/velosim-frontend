@@ -3505,20 +3505,14 @@ private:
                     } else {
                         return false;  // ++/-- on a non-local variable: not a constant function
                     }
+                    return true;
                 }
-                return true;
+                // A member or select update needs lvalue writeback into the frame.
+                return false;
             }
-            if (ek == SyntaxKind::InvocationExpression) {
-                const auto* inv = static_cast<const InvocationExpressionSyntax*>(e);
-                if (inv->left && inv->left->kind == SyntaxKind::SystemName) {
-                    std::string_view sn = static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text();
-                    if (sn == "$error" || sn == "$fatal" || sn == "$finish" || sn == "$stop") {
-                        aborted = true;
-                        return false;
-                    }
-                }
-            }
-            return true;
+            // Standalone calls may perform I/O or modify state. Preserve the
+            // runtime call whenever this interpreter did not execute the effect.
+            return false;
         };
 
         auto exec_stmt = [&](auto&& self, const SyntaxNode* item) -> ConstFlow {

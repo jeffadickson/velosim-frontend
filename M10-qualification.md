@@ -236,3 +236,14 @@ was 48.21%. Simulator negative coverage requires the map_mismatch
 probe in patterns.cmake to report an incompatible result at the call.
 See [issue 11](https://github.com/jeffadickson/velosim-frontend/issues/11)
 for the C# and Rust checks.
+
+## VFE-M10-INDEX-010
+
+Against 576ed0e the new packed roundtrip test failed at ++y.y with
+103 other passes. All 104 passed with the fallback to runtime. Using
+INDEX-005 instrumentation on elaborator.cpp measured 68.08% lines
+and 48.57% branches. With VeloSim 8e7e162 and function_effects.sv
+the earlier output was 0, 0, 7 with a missing display. Observed after
+the change were 1, -1, effect, 7 in order. C# and Rust follow-up is
+[issue 12](https://github.com/jeffadickson/velosim-frontend/issues/12).
+This does not implement member mutation in constant-only contexts.

@@ -3706,6 +3706,21 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("retain_effectful_calls", [&]() {
+        // An unmodeled write or output cannot be removed by folding a scalar return.
+        for (const char* effect : {"++y.y;", "y.y--;", "$display(\"called\");"}) {
+            auto tree = parse_ok(std::string("module top; typedef struct {int y;} y_t; int dst; "
+                                 "function automatic int make(); y_t y; ") + effect +
+                                 " return y.y; endfunction initial dst=make(); endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            assert_true(elab.ok(), "effectful call");
+            auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+            auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+            assert_true(calls.size() == 1 && calls.front()->name() == "make" &&
+                        calls.front()->get_field_ref("Function"), effect);
+        }
+    });
+
     run_test("preserve_container_call", [&]() {
         auto tree = parse_ok("module top; typedef int dict_t[int]; dict_t dst; "
                              "function automatic dict_t make(); dict_t tmp; tmp[1]=7; return tmp; endfunction "

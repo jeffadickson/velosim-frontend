@@ -142,3 +142,15 @@ resolved invocation for runtime lowering. Trace to
 cpp/src/uhdm/elaborator.cpp, preserve_container_call,
 M10-qualification.md and issue 11.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-010
+STATUS: Draft
+TITLE: Preserve unmodeled statement effects
+STATEMENT: >>>
+Scalar constant evaluation shall decline a fold when it cannot execute
+a member increment, decrement or standalone call. Preserve the function
+binding across serialization. Trace to eval_const_func_bits in
+cpp/src/uhdm/elaborator.cpp, retain_effectful_calls in cpp/tests/test_main.cpp
+and M10-qualification.md.
+<<<
