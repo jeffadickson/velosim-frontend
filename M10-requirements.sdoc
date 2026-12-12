@@ -94,3 +94,14 @@ expressions shall reach lowering without a forced 32-bit constant fold.
 Trace to cpp/src/uhdm/elaborator.cpp, packed_map_index_roundtrip,
 M10-qualification.md and issue 7 for C# and Rust.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-006
+STATUS: Draft
+TITLE: Associative pattern target at declaration
+STATEMENT: >>>
+An associative declaration initializer shall retain its key/value
+operands and tagged default in the ArrayVar Expr after packed reload.
+Scope the target to the initializer. Trace to cpp/src/uhdm/elaborator.cpp,
+associative_initializer_roundtrip, M10-qualification.md and issue 8.
+<<<

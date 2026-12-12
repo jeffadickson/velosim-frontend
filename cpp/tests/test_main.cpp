@@ -3706,6 +3706,21 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("associative_initializer_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int d[int] = '{default:45, 7:123}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "associative declaration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 1, "one associative declaration");
+        auto* init = maps.front()->get_field_ref("Expr");
+        assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp,
+                    "initializer retains pattern");
+        const auto& ops = init->get_field_list("Operands");
+        assert_true(ops.size() == 3 && ops[2]->object_type() == UhdmObjectType::TaggedPattern &&
+                    ops[2]->get_field_ref("Pattern"), "key, value, tagged fallback survive packed reload");
+    });
+
     run_test("associative_default_roundtrip", [&]() {
         auto tree = parse_ok(R"(module top;
             string m[string];

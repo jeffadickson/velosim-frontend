@@ -190,3 +190,14 @@ link with -fprofile-instr-generate. LLVM 19 reported 67.48% line and
 47.56% branch coverage for elaborator.cpp only. This checks packed
 reload metadata. Simulator storage requires separate verification.
 C# and Rust remain open in [issue 7](https://github.com/jeffadickson/velosim-frontend/issues/7).
+
+## VFE-M10-INDEX-006
+
+Declaration lowering lost structured keys by falling through to the
+scalar default. The new associative_initializer_roundtrip failed with
+9928b56 (99 passed, 1 failed). After the fix all 100 C++ tests passed
+in the same Clang 19 instrumented object configuration as INDEX-005.
+LLVM 19 reported 67.53% line and 47.61% branch coverage for
+elaborator.cpp. Pair with the simulator's assoc_init.sv to check
+static lifetime. [Issue 8](https://github.com/jeffadickson/velosim-frontend/issues/8)
+tracks C# and Rust parity.

@@ -8589,7 +8589,12 @@ private:
             if (!is_port && decl && decl->initializer && decl->initializer->expr) {
                 const bool saved_uarr = pat_uarr_target_;
                 pat_uarr_target_ = (arr_type == UhdmVpi::VpiStaticArray || arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray);
+                // A declaration has the same pattern target as a later
+                // assignment. Otherwise structured keys collapse to a scalar.
+                const bool saved_assoc = pat_assoc_target_;
+                pat_assoc_target_ = arr_type == UhdmVpi::VpiAssocArray;
                 arr->set_ref("Expr", lower_expr(decl->initializer->expr, scope, arr, sm));
+                pat_assoc_target_ = saved_assoc;
                 pat_uarr_target_ = saved_uarr;
             }
             owner->add_list_ref("Variables", arr);
