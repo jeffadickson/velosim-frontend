@@ -2098,7 +2098,52 @@ private:
                     default: return std::pow(*a, *b);
                 }
             }
-            case SyntaxKind::ConditionalExpression: {
+            case SyntaxKind::CastExpression: {
+                // real'(x) / shortreal'(x): convert x by value
+                const auto* ce = static_cast<const CastExpressionSyntax*>(expr);
+                if (ce->left && (ce->left->kind == SyntaxKind::RealType || ce->left->kind == SyntaxKind::ShortRealType ||
+                                 ce->left->kind == SyntaxKind::RealTimeType) && ce->right)
+                    return eval_const_real(ce->right->expression, scope, false);
+                return std::nullopt;
+            }
+            case SyntaxKind::InvocationExpression: {
+                // IEEE 1800 20.8.2 real math functions on constant arguments
+                const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (!inv->left || inv->left->kind != SyntaxKind::SystemName || !inv->arguments) return std::nullopt;
+                const std::string fn(static_cast<const SystemNameSyntax*>(inv->left)->systemIdentifier.value_text());
+                std::vector<double> av;
+                for (const auto* a : inv->arguments->parameters) {
+                    if (a->kind != SyntaxKind::OrderedArgument) return std::nullopt;
+                    auto v = eval_const_real(unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr), scope, false);
+                    if (!v) return std::nullopt;
+                    av.push_back(*v);
+                }
+                auto f1 = [&](double (*g)(double)) -> std::optional<double> { if (av.size() != 1) return std::nullopt; return g(av[0]); };
+                auto f2 = [&](double (*g)(double, double)) -> std::optional<double> { if (av.size() != 2) return std::nullopt; return g(av[0], av[1]); };
+                if (fn == "$itor") return av.size() == 1 ? std::optional<double>(av[0]) : std::nullopt;
+                if (fn == "$ceil") return f1(static_cast<double (*)(double)>(std::ceil));
+                if (fn == "$floor") return f1(static_cast<double (*)(double)>(std::floor));
+                if (fn == "$sqrt") return f1(static_cast<double (*)(double)>(std::sqrt));
+                if (fn == "$ln") return f1(static_cast<double (*)(double)>(std::log));
+                if (fn == "$log10") return f1(static_cast<double (*)(double)>(std::log10));
+                if (fn == "$exp") return f1(static_cast<double (*)(double)>(std::exp));
+                if (fn == "$sin") return f1(static_cast<double (*)(double)>(std::sin));
+                if (fn == "$cos") return f1(static_cast<double (*)(double)>(std::cos));
+                if (fn == "$tan") return f1(static_cast<double (*)(double)>(std::tan));
+                if (fn == "$asin") return f1(static_cast<double (*)(double)>(std::asin));
+                if (fn == "$acos") return f1(static_cast<double (*)(double)>(std::acos));
+                if (fn == "$atan") return f1(static_cast<double (*)(double)>(std::atan));
+                if (fn == "$sinh") return f1(static_cast<double (*)(double)>(std::sinh));
+                if (fn == "$cosh") return f1(static_cast<double (*)(double)>(std::cosh));
+                if (fn == "$tanh") return f1(static_cast<double (*)(double)>(std::tanh));
+                if (fn == "$asinh") return f1(static_cast<double (*)(double)>(std::asinh));
+                if (fn == "$acosh") return f1(static_cast<double (*)(double)>(std::acosh));
+                if (fn == "$atanh") return f1(static_cast<double (*)(double)>(std::atanh));
+                if (fn == "$pow") return f2(static_cast<double (*)(double, double)>(std::pow));
+                if (fn == "$atan2") return f2(static_cast<double (*)(double, double)>(std::atan2));
+                if (fn == "$hypot") return f2(static_cast<double (*)(double, double)>(std::hypot));
+                return std::nullopt;
+            }            case SyntaxKind::ConditionalExpression: {
                 const auto* ce = static_cast<const ConditionalExpressionSyntax*>(expr);
                 if (ce->predicate && ce->predicate->conditions.size() == 1) {
                     auto c = eval_const(ce->predicate->conditions.first_node()->expr, scope);
