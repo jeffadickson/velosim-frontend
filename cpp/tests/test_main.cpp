@@ -3731,6 +3731,22 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("indexed_update_identity", [&]() {
+        auto tree = parse_ok("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "indexed updates must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int shared = 0, distinct = 0;
+        for (auto* a : db.get_factory(UhdmObjectType::Assignment)) {
+            auto* lhs = a->get_field_ref("Lhs");
+            auto args = a->get_field_ref("Rhs")->get_field_list("Operands");
+            assert_true(args.size() == 2, "expected binary RHS");
+            if (lhs == args[0]) ++shared;
+            else ++distinct;
+        }
+        assert_true(shared == 3 && distinct == 1, "lost indexed update identity");
+    });
+
     run_test("concurrent_action_schema", [&]() {
         auto valid = parse_ok("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
         auto result = UhdmElaborator::elaborate(valid);

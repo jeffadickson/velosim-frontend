@@ -2949,3 +2949,19 @@ fn concurrent_action_schema() {
     assert_eq!(errors.len(), 1);
     assert!(errors[0].starts_with("VFE_UNSUPPORTED_SVA_ELSE ") && errors[0].contains(":2 "));
 }
+
+#[test]
+fn indexed_update_identity() {
+    let tree = parse_ok("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let mut counts = [0, 0];
+    for a in restored.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::Assignment) {
+        let lhs = a.get_ref_field("Lhs").unwrap();
+        let rhs = restored.node(a.get_ref_field("Rhs").unwrap());
+        let args = rhs.get_list_field("Operands");
+        assert_eq!(args.len(), 2);
+        counts[usize::from(lhs == args[0])] += 1;
+    }
+    assert_eq!(counts, [1, 3]);
+}

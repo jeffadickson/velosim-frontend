@@ -258,3 +258,16 @@ Trace to the concurrent assertion lowerers in elaborator.cpp, elaborator.rs,
 UhdmElaborator.Sva.cs, concurrent_action_schema, ConcurrentActionSchema and
 M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-019
+STATUS: Draft
+TITLE: Lvalue identity for desugared updates
+STATEMENT: >>>
+For statement prefix and postfix increments, decrements and compound
+assignments, the implicit read shall reference the assignment-owned
+LHS node. Separately written selections in an ordinary assignment must
+remain distinct. Trace to lower_expr_as_stmt in elaborator.cpp and
+elaborator.rs, UhdmElaborator.Statements.cs, indexed_update_identity,
+IndexedUpdateIdentity and M10-qualification.md.
+<<<

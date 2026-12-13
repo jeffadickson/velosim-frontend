@@ -411,3 +411,25 @@ silent-loss correction only.
   Pinned v5.050 t_property_fail_1 and t_property_sexpr now stop with
   elaboration status 1 at t_property.v line 40 and t_property_sexpr.v
   lines 134 and 139. Neither receives qualification credit.
+
+## VFE-M10-INDEX-019 shared update lvalues
+
+At 940069b all three indexed update tests failed. C++ and C# built a
+second LHS for the implicit read. Rust also encoded a compound statement
+on Assignment.VpiOpType. It now uses the explicit binary RHS operation
+used by the other ports. Consumers must follow the operation and recognize
+the assignment-owned first operand by identity. Do not reparent that
+operand to the binary operation. The schema is unchanged. Old serialized
+trees without sharing must be regenerated. No parity claim for arbitrary
+assignment expressions in the managed or Rust compiler.
+
+Run bin/vfe_cpp_tests in the Ubuntu Clang 19 Release build (120/120),
+cargo nextest run --manifest-path rust/Cargo.toml --locked --test uhdm_tests
+(40/40), and dotnet test csharp/tests/Vfe.FuzzTests --filter
+FullyQualifiedName~IndexedUpdateTests (1/1, SDK 11.0.101). C++ and Rust
+verify the packed round trip. C# checks the in-memory graph. Instrumenting
+elaborator.cpp as in SVA-018, 120 tests passed with 8644/12396 lines
+and 4849/9628 branches. LCOV lines 10235–10272 covered 35/35 lines
+and 18/18 branches. Rust and C# coverage was unmeasured. See VeloSim
+verification/m10/indexed-updates.json for the two-state consumer,
+mutation check and runtime limits.

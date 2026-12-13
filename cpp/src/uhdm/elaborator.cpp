@@ -10237,7 +10237,8 @@ private:
                     op->parent = asgn;
                     set_loc(op, expr, sm);
                     op->set_int("VpiOpType", comp_op);
-                    op->add_list_ref("Operands", lower_expr(bin->left, scope, op, sm));
+                    // The assignment owns the lvalue. Reuse its identity for the implicit read.
+                    op->add_list_ref("Operands", lhs);
                     op->add_list_ref("Operands", rhs);
                     rhs = op;
                 }
@@ -10258,11 +10259,13 @@ private:
                 asgn->parent = parent;
                 set_loc(asgn, expr, sm);
                 asgn->set_bool("VpiBlocking", true);
-                asgn->set_ref("Lhs", lower_expr(operand, scope, asgn, sm));
+                // Both phases of an update address the same evaluated selection.
+                auto* lhs = lower_expr(operand, scope, asgn, sm);
+                asgn->set_ref("Lhs", lhs);
                 UhdmNode* op = db_.create(UhdmObjectType::Operation);
                 op->parent = asgn;
                 op->set_int("VpiOpType", is_inc ? UhdmVpi::VpiAddOp : UhdmVpi::VpiSubOp);
-                op->add_list_ref("Operands", lower_expr(operand, scope, op, sm));
+                op->add_list_ref("Operands", lhs);
                 op->add_list_ref("Operands", make_uint_const(1));
                 asgn->set_ref("Rhs", op);
                 return asgn;

@@ -399,7 +399,8 @@ public sealed partial class UhdmElaborator
                     op.Parent = asgn;
                     SetLoc(op, expr, sm);
                     op.SetInt("VpiOpType", compOp);
-                    op.AddListRef("Operands", LowerExpr(bin.Left, scope, op, sm));
+                    // The assignment owns the lvalue. Reuse its identity for the implicit read.
+                    op.AddListRef("Operands", lhs);
                     op.AddListRef("Operands", rhs);
                     rhs = op;
                 }
@@ -416,11 +417,12 @@ public sealed partial class UhdmElaborator
                 asgn.Parent = parent;
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", true);
-                asgn.SetRef("Lhs", LowerExpr(operand, scope, asgn, sm));
+                var lhs = LowerExpr(operand, scope, asgn, sm);
+                asgn.SetRef("Lhs", lhs);
                 var op = db.Create(UhdmObjectType.Operation);
                 op.Parent = asgn;
                 op.SetInt("VpiOpType", isInc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
-                op.AddListRef("Operands", LowerExpr(operand, scope, op, sm));
+                op.AddListRef("Operands", lhs);
                 op.AddListRef("Operands", MakeUIntConst(1));
                 asgn.SetRef("Rhs", op);
                 return asgn;

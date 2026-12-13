@@ -10766,11 +10766,20 @@ impl<'a> ElaboratorImpl<'a> {
                     self.db.node_mut(a).parent = Some(parent);
                     self.set_loc(a, expr, sm);
                     self.db.node_mut(a).set_bool("VpiBlocking", is_blocking);
-                    if compound_op != 0 {
-                        self.db.node_mut(a).set_int("VpiOpType", compound_op as i64);
-                    }
                     let lhs = self.lower_expr(&b.left, scope, a, sm);
-                    let rhs = self.lower_expr(&b.right, scope, a, sm);
+                    // Share the assignment-owned lvalue with the implicit read, as in C++ and C#.
+                    let rhs = if compound_op != 0 {
+                        let op = self.db.create(UhdmObjectType::Operation);
+                        self.db.node_mut(op).parent = Some(a);
+                        self.set_loc(op, expr, sm);
+                        self.db.node_mut(op).set_int("VpiOpType", compound_op as i64);
+                        let value = self.lower_expr(&b.right, scope, op, sm);
+                        self.db.node_mut(op).add_list_ref("Operands", lhs);
+                        self.db.node_mut(op).add_list_ref("Operands", value);
+                        op
+                    } else {
+                        self.lower_expr(&b.right, scope, a, sm)
+                    };
                     self.db.node_mut(a).set_ref("Lhs", lhs);
                     self.db.node_mut(a).set_ref("Rhs", rhs);
                     return Some(a);
@@ -10841,10 +10850,9 @@ impl<'a> ElaboratorImpl<'a> {
                             VPI_SUB_OP as i64
                         },
                     );
-                    let lhs2 = self.lower_expr(&pu.operand, scope, op, sm);
                     let one = self.make_int_const(1, 32);
                     self.db.node_mut(one).parent = Some(op);
-                    self.db.node_mut(op).add_list_ref("Operands", lhs2);
+                    self.db.node_mut(op).add_list_ref("Operands", lhs);
                     self.db.node_mut(op).add_list_ref("Operands", one);
                     self.db.node_mut(a).set_ref("Lhs", lhs);
                     self.db.node_mut(a).set_ref("Rhs", op);
@@ -10872,10 +10880,9 @@ impl<'a> ElaboratorImpl<'a> {
                             VPI_SUB_OP as i64
                         },
                     );
-                    let lhs2 = self.lower_expr(&pu.operand, scope, op, sm);
                     let one = self.make_int_const(1, 32);
                     self.db.node_mut(one).parent = Some(op);
-                    self.db.node_mut(op).add_list_ref("Operands", lhs2);
+                    self.db.node_mut(op).add_list_ref("Operands", lhs);
                     self.db.node_mut(op).add_list_ref("Operands", one);
                     self.db.node_mut(a).set_ref("Lhs", lhs);
                     self.db.node_mut(a).set_ref("Rhs", op);

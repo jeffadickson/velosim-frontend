@@ -130,3 +130,20 @@ public sealed class ConcurrentActionTests
         Assert.Contains(":2 ", error);
     }
 }
+
+/// <summary>Check explicit identity for updates without merging independent evaluations.</summary>
+public sealed class IndexedUpdateTests
+{
+    /// <summary>Only the three read-modify-write operations should share their LHS.</summary>
+    [Fact]
+    public void IndexedUpdateIdentity()
+    {
+        var tree = SyntaxTree.FromText("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var assignments = result.Database.GetFactory(UhdmObjectType.Assignment);
+        Assert.Equal(4, assignments.Count);
+        Assert.Equal(3, assignments.Count(a => ReferenceEquals(a.GetFieldRef("Lhs"),
+            a.GetFieldRef("Rhs")!.GetFieldList("Operands")[0])));
+    }
+}
