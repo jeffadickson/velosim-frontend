@@ -9364,6 +9364,17 @@ private:
                     node->set_ref("VpiStmt", body);
                 return node;
             }
+            case SyntaxKind::WaitStatement: {
+                // The wait controls one statement, even when that body is empty.
+                const auto* wait = static_cast<const WaitStatementSyntax*>(stmt);
+                auto* node = db_.create(UhdmObjectType::WaitStmt);
+                node->parent = parent;
+                set_loc(node, wait, sm);
+                node->set_ref("VpiCondition", lower_expr(wait->expr, scope, node, sm));
+                if (auto* body = lower_stmt(wait->statement, scope, node, sm))
+                    node->set_ref("VpiStmt", body);
+                return node;
+            }
             case SyntaxKind::DoWhileStatement: {
                 const auto* dw = static_cast<const DoWhileStatementSyntax*>(stmt);
                 UhdmNode* node = db_.create(UhdmObjectType::DoWhile);

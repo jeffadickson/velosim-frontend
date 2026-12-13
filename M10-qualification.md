@@ -470,3 +470,23 @@ lines and 4870/9642 branches. Rust and C# coverage remains unmeasured.
 Rebuild consumers with VFE_UHDM_FORK_CONTROLS from the vfe_cpp target.
 Regenerate packed trees from source. Dropped controls cannot be restored
 by changing the downstream scheduler.
+
+## VFE-M10-WAIT-022 conditional wait
+
+At 54bbd3e each new regression failed to find the two WaitStmt nodes.
+All three ports now preserve the predicate and body using the existing
+schema. Regenerate previously elaborated inputs. Missing statements
+cannot be recovered by a consumer. The C++ and Rust tests check packed
+reload and C# checks the in-memory graph. Empty bodies may be represented
+by a null statement or an absent body. The WaitStmt itself is required.
+
+Windows cargo nextest run --manifest-path rust/Cargo.toml --locked
+--test uhdm_tests --no-fail-fast passed 42/42. SDK 11.0.101 dotnet test
+csharp/tests/Vfe.FuzzTests --no-restore --filter FullyQualifiedName~ConditionalWaitTests
+passed 1/1. Ubuntu Clang 19 test_main.cpp and elaborator.cpp built with
+-O0 -DNDEBUG -march=native -std=c++26 against the remaining Release
+library passed 122/122. With -fprofile-instr-generate and -fcoverage-mapping
+on elaborator.cpp, LLVM 19 measured 8669/12414 lines and 4875/9646
+branches. C# packed reload and Rust and C# coverage remain unmeasured.
+No independent frontend fuzz campaign. See VeloSim VSIM-M10-QUAL-063
+for the runtime contract.

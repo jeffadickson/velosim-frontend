@@ -294,3 +294,15 @@ nodes with parent and source location. Trace to lower_stmt in elaborator.cpp
 and elaborator.rs, LowerStmt in UhdmElaborator.Statements.cs, fork_join_modes,
 ForkJoinModes and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-WAIT-022
+STATUS: Draft
+TITLE: Conditional wait suspension and body
+STATEMENT: >>>
+Preserve a conditional wait as WaitStmt with its VpiCondition and
+controlled statement under VpiStmt. An empty body shall not erase the
+suspension. Trace to lower_stmt in elaborator.cpp and elaborator.rs,
+LowerStmt in UhdmElaborator.Statements.cs, conditional_wait,
+ConditionalWait and M10-qualification.md.
+<<<

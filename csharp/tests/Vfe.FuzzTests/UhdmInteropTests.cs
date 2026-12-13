@@ -166,3 +166,20 @@ public sealed class ForkJoinTests
         Assert.Equal(2L, Assert.Single(named).GetFieldInt("VpiJoinType"));
     }
 }
+
+/// <summary>Preserve conditional suspension, including empty bodies.</summary>
+public sealed class ConditionalWaitTests
+{
+    /// <summary>Keep the predicate and controlled assignment on the wait node.</summary>
+    [Fact]
+    public void ConditionalWait()
+    {
+        var tree = SyntaxTree.FromText("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var waits = result.Database.GetFactory(UhdmObjectType.WaitStmt);
+        Assert.Equal(2, waits.Count);
+        Assert.All(waits, w => Assert.NotNull(w.GetFieldRef("VpiCondition")));
+        Assert.NotNull(waits[0].GetFieldRef("VpiStmt"));
+    }
+}

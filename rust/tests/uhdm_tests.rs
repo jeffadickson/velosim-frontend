@@ -2985,3 +2985,17 @@ fn fork_join_modes() {
         assert_eq!(restored.all_nodes().iter().filter(|n| n.object_type() == kind).count(), 1);
     }
 }
+
+// Both a controlled assignment and an empty wait must survive packing.
+#[test]
+fn conditional_wait() {
+    let tree = parse_ok("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let waits: Vec<_> = restored.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::WaitStmt).collect();
+    assert_eq!(waits.len(), 2);
+    assert!(waits.iter().all(|w| w.get_ref_field("VpiCondition").is_some()));
+    let body = restored.node(waits[0].get_ref_field("VpiStmt").unwrap());
+    assert_eq!(body.object_type(), UhdmObjectType::Assignment);
+}

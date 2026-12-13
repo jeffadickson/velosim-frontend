@@ -9693,6 +9693,18 @@ impl<'a> ElaboratorImpl<'a> {
                 }
                 Some(node)
             }
+            SyntaxNode::WaitStatement(wait) => {
+                // Empty bodies still suspend on the predicate.
+                let node = self.db.create(UhdmObjectType::WaitStmt);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, stmt, sm);
+                let condition = self.lower_expr(&wait.expr, scope, node, sm);
+                self.db.node_mut(node).set_ref("VpiCondition", condition);
+                if let Some(body) = self.lower_stmt(&wait.statement, scope, node, sm) {
+                    self.db.node_mut(node).set_ref("VpiStmt", body);
+                }
+                Some(node)
+            }
             SyntaxNode::DoWhileStatement(dw) => {
                 let node = self.db.create(UhdmObjectType::DoWhile);
                 self.db.node_mut(node).parent = Some(parent);

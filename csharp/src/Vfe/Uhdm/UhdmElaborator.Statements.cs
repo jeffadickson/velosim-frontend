@@ -319,6 +319,17 @@ public sealed partial class UhdmElaborator
                     if (LowerStmt(lp.Statement, scope, node, sm) is { } body) node.SetRef("VpiStmt", body);
                     return node;
                 }
+                case WaitStatementSyntax wait:
+                {
+                    // Preserve the suspension point independently of the body.
+                    var node = db.Create(UhdmObjectType.WaitStmt);
+                    node.Parent = parent;
+                    SetLoc(node, wait, sm);
+                    node.SetRef("VpiCondition", LowerExpr(wait.Expr, scope, node, sm));
+                    if (LowerStmt(wait.Statement, scope, node, sm) is { } body)
+                        node.SetRef("VpiStmt", body);
+                    return node;
+                }
                 case DoWhileStatementSyntax dw:
                 {
                     var node = db.Create(UhdmObjectType.DoWhile);

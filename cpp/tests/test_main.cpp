@@ -3731,6 +3731,19 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("conditional_wait", [&]() {
+        auto tree = parse_ok("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "wait must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto waits = db.get_factory(UhdmObjectType::WaitStmt);
+        assert_true(waits.size() == 2, "wait disappeared");
+        for (auto* w : waits)
+            assert_true(w->get_field_ref("VpiCondition") && w->line_no, "lost predicate or source");
+        auto* body = waits[0]->get_field_ref("VpiStmt");
+        assert_true(body && body->object_type() == UhdmObjectType::Assignment, "lost wait body");
+    });
+
     run_test("fork_join_modes", [&]() {
         auto tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
         auto result = UhdmElaborator::elaborate(tree);
