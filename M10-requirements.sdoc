@@ -190,3 +190,15 @@ width and order. Diagnose duplicate, missing, nonconstant and invalid
 indices. Trace to lower_indexed_pattern, indexed_pattern_roundtrip,
 invalid_indexed_patterns and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-014
+STATUS: Draft
+TITLE: Preserve coordinates for checked accesses
+STATEMENT: >>>
+When the native consumer requests checked multidimensional indices,
+preserve each selector once with its signed lower bound and dimension
+length in declaration order. Keep the default arithmetic representation
+for consumers without this option. Trace to ElaborationOptions,
+lower_flattened_array_index, checked_flattening_roundtrip and M10-qualification.md.
+<<<

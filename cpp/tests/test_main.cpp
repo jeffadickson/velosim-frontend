@@ -3706,6 +3706,26 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("checked_flattening_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int a[2][-1:1]; int j; int dst; "
+                             "initial begin dst=a[0][2]; a[1][j]=7; end endmodule");
+        ElaborationOptions opts;
+        opts.checked_multidim_indices = true;
+        auto elab = UhdmElaborator::elaborate(tree, opts);
+        assert_true(elab.ok(), "checked index");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 2, "retain both constant and dynamic coordinates");
+        for (auto* call : calls) {
+            auto args = call->get_field_list("Tf_call_args");
+            assert_true(call->name() == "$vfe$checked_index" && args.size() == 6, "two triples");
+            assert_eq_str(args[1]->get_field_string("VpiValue"), "INT:0");
+            assert_eq_str(args[2]->get_field_string("VpiValue"), "UINT:2");
+            assert_eq_str(args[4]->get_field_string("VpiValue"), "INT:-1");
+            assert_eq_str(args[5]->get_field_string("VpiValue"), "UINT:3");
+        }
+    });
+
     run_test("indexed_pattern_roundtrip", [&]() {
         auto tree = parse_ok("module top; int d[3:2]; int a,b; initial d='{2:b,3:a}; endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

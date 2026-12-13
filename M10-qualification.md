@@ -274,3 +274,21 @@ elements. Declaration initializers, type keys, nested patterns and
 constant evaluation need additional work. See
 [issue 14](https://github.com/jeffadickson/velosim-frontend/issues/14)
 for C# and Rust.
+
+## VFE-M10-INDEX-014
+
+The compiler opts into checked_multidim_indices. When array flattening
+is enabled, the index expression is a synthetic FuncCall named
+`$vfe$checked_index` without a Function binding. Tf_call_args repeats
+(selector, signed 64-bit low, unsigned 64-bit length) for every axis.
+A consumer must validate each coordinate before using a linear address.
+Existing consumers retain the old arithmetic by default and can still
+alias neighboring rows. Rebuild consumers after the options change.
+
+Disabling the new branch in a separate build failed the new packed
+roundtrip and passed 108 other tests. All 109 C++ tests passed with
+the branch enabled for the new test. The INDEX-005 instrumentation
+measured 68.19% lines and 48.81% branches in elaborator.cpp.
+See VeloSim checked_index.sv for both modes. C# and Rust
+[issue 15](https://github.com/jeffadickson/velosim-frontend/issues/15)
+tracks the unchecked arithmetic in both ports.

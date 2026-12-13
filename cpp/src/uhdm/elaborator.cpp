@@ -11318,6 +11318,25 @@ private:
                                           std::span<const ElementSelectSyntax* const> dim_sels,
                                           ScopeContext& scope, UhdmNode* parent,
                                           const text::SourceManager* sm) {
+        // Linearizing first would let an invalid column alias a valid
+        // neighbor. Keep the original expressions exactly once, including
+        // constants with X/Z, for the native compiler's checked path.
+        if (options_.checked_multidim_indices) {
+            auto* call = db_.create(UhdmObjectType::FuncCall);
+            call->parent = parent;
+            set_loc(call, dim_sels.front(), sm);
+            call->set_string("VpiName", "$vfe$checked_index");
+            for (size_t i = 0; i < adi.dims.size(); ++i) {
+                const auto* bs = static_cast<const BitSelectSyntax*>(dim_sels[i]->selector);
+                call->add_list_ref("Tf_call_args", lower_expr(bs->expr, scope, call, sm));
+                auto* low = make_uint_const(adi.dims[i].low, 64, true);
+                auto* count = make_uint_const(adi.dims[i].length, 64);
+                low->parent = count->parent = call;
+                call->add_list_ref("Tf_call_args", low);
+                call->add_list_ref("Tf_call_args", count);
+            }
+            return call;
+        }
         // Fast path: all indices constant -> single folded constant
         bool all_const = true;
         int64_t flat_const = 0;
