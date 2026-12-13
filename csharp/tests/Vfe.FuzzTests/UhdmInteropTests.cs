@@ -155,9 +155,11 @@ public sealed class ForkJoinTests
     [Fact]
     public void ForkJoinModes()
     {
-        var tree = SyntaxTree.FromText("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any endmodule");
+        var tree = SyntaxTree.FromText("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
         var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
         Assert.True(result.Ok);
+        Assert.Single(result.Database.GetFactory(UhdmObjectType.WaitFork));
+        Assert.Single(result.Database.GetFactory(UhdmObjectType.DisableFork));
         var plain = result.Database.GetFactory(UhdmObjectType.ForkStmt);
         var named = result.Database.GetFactory(UhdmObjectType.NamedFork);
         Assert.Equal(new long[] { 0, 1 }, plain.Select(n => n.GetFieldInt("VpiJoinType")));

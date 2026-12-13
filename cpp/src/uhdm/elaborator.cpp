@@ -8961,8 +8961,13 @@ private:
     UhdmNode* lower_stmt(const StatementSyntax* stmt, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!stmt) return nullptr;
         switch (stmt->kind) {
+            // Child synchronization and cancellation are observable even
+            // though neither statement has an operand.
+            case SyntaxKind::WaitForkStatement:
+            case SyntaxKind::DisableForkStatement:
             case SyntaxKind::EmptyStatement: {
-                UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
+                UhdmNode* n = db_.create(stmt->kind == SyntaxKind::WaitForkStatement ? UhdmObjectType::WaitFork :
+                    stmt->kind == SyntaxKind::DisableForkStatement ? UhdmObjectType::DisableFork : UhdmObjectType::NullStmt);
                 n->parent = parent;
                 set_loc(n, stmt, sm);
                 return n;

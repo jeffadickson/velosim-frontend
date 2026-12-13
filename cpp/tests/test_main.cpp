@@ -3732,10 +3732,12 @@ module top; endmodule
     });
 
     run_test("fork_join_modes", [&]() {
-        auto tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any endmodule");
+        auto tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
         auto result = UhdmElaborator::elaborate(tree);
         assert_true(result.ok(), "fork modes must elaborate");
         auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        assert_true(db.get_factory(UhdmObjectType::WaitFork).size() == 1 &&
+                    db.get_factory(UhdmObjectType::DisableFork).size() == 1, "lost child control");
         auto plain = db.get_factory(UhdmObjectType::ForkStmt);
         auto named = db.get_factory(UhdmObjectType::NamedFork);
         assert_true(plain.size() == 2 && named.size() == 1, "parallel block identity");

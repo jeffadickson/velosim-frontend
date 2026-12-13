@@ -283,3 +283,14 @@ or join_any (2). Preserve the policy across packed serialization.
 Trace to elaborator.cpp, UhdmElaborator.Statements.cs, elaborator.rs,
 fork_join_modes, ForkJoinModes and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-FORK-021
+STATUS: Draft
+TITLE: Operand-free child process controls
+STATEMENT: >>>
+Preserve wait fork and disable fork as distinct WaitFork and DisableFork
+nodes with parent and source location. Trace to lower_stmt in elaborator.cpp
+and elaborator.rs, LowerStmt in UhdmElaborator.Statements.cs, fork_join_modes,
+ForkJoinModes and M10-qualification.md.
+<<<

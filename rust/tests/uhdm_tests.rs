@@ -2969,7 +2969,7 @@ fn indexed_update_identity() {
 // A fork must survive packing as a parallel block with its own barrier.
 #[test]
 fn fork_join_modes() {
-    let tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any endmodule");
+    let tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
     let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
     let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
     // Packed zero fields may be absent. Check the source policy explicitly.
@@ -2981,4 +2981,7 @@ fn fork_join_modes() {
         .map(|n| n.get_int_field("VpiJoinType").unwrap_or(0)).collect::<Vec<_>>();
     assert_eq!(modes(UhdmObjectType::ForkStmt), [0, 1]);
     assert_eq!(modes(UhdmObjectType::NamedFork), [2]);
+    for kind in [UhdmObjectType::WaitFork, UhdmObjectType::DisableFork] {
+        assert_eq!(restored.all_nodes().iter().filter(|n| n.object_type() == kind).count(), 1);
+    }
 }

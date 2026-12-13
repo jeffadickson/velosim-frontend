@@ -9383,6 +9383,18 @@ impl<'a> ElaboratorImpl<'a> {
     ) -> Option<UhdmNodeId> {
         match stmt {
             SyntaxNode::EmptyStatement(_) => None,
+            // Operand-free child controls still affect parent execution.
+            SyntaxNode::WaitForkStatement(_) | SyntaxNode::DisableForkStatement(_) => {
+                let kind = if matches!(stmt, SyntaxNode::WaitForkStatement(_)) {
+                    UhdmObjectType::WaitFork
+                } else {
+                    UhdmObjectType::DisableFork
+                };
+                let node = self.db.create(kind);
+                self.db.node_mut(node).parent = Some(parent);
+                self.set_loc(node, stmt, sm);
+                Some(node)
+            }
             SyntaxNode::BlockStatement(bs) => {
                 let is_named = bs.block_name.is_some() || bs.label.is_some();
                 // Parallel block identity and its barrier must survive packing.

@@ -453,3 +453,20 @@ Windows cargo nextest run --manifest-path rust/Cargo.toml --locked
 csharp/tests/Vfe.FuzzTests --no-restore --filter FullyQualifiedName~ForkJoinTests
 passed 1/1 in memory. XPlat Code Coverage collector unavailable.
 Rust and C# coverage and C# packing unmeasured. No new fuzz campaign.
+
+## VFE-M10-FORK-021 child controls
+
+The expanded FORK-020 case failed on f86cbc0 in all three ports because
+the child controls were missing. C++ and Rust verify both nodes after
+packing and C# verifies the in-memory graph. This checks identity only.
+Location and parent are assigned but lack independent assertions.
+
+The Windows commands above passed 41/41 Rust UHDM tests and 1/1 filtered
+C# test. The Ubuntu test_main.cpp and elaborator.cpp built with Clang 19
+-O0 -DNDEBUG -march=native -std=c++26 linked against the remaining
+Release library. All 121 passed. With -fprofile-instr-generate and
+-fcoverage-mapping on elaborator.cpp, LLVM 19 measured 8659/12404
+lines and 4870/9642 branches. Rust and C# coverage remains unmeasured.
+Rebuild consumers with VFE_UHDM_FORK_CONTROLS from the vfe_cpp target.
+Regenerate packed trees from source. Dropped controls cannot be restored
+by changing the downstream scheduler.

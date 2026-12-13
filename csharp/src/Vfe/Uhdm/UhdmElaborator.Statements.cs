@@ -20,9 +20,17 @@ public sealed partial class UhdmElaborator
             if (stmt is null) return null;
             switch (stmt)
             {
+                // Preserve operand-free child controls for scheduler consumers.
+                case WaitForkStatementSyntax:
+                case DisableForkStatementSyntax:
                 case EmptyStatementSyntax:
                 {
-                    var n = db.Create(UhdmObjectType.NullStmt);
+                    var n = db.Create(stmt.Kind switch
+                    {
+                        SyntaxKind.WaitForkStatement => UhdmObjectType.WaitFork,
+                        SyntaxKind.DisableForkStatement => UhdmObjectType.DisableFork,
+                        _ => UhdmObjectType.NullStmt,
+                    });
                     n.Parent = parent;
                     SetLoc(n, stmt, sm);
                     return n;
