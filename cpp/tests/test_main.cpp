@@ -3731,6 +3731,23 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("package_self_type_missing", [&]() {
+        auto tree = parse_ok("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(!result.ok() && !result.errors.empty() &&
+                    result.errors.front().starts_with("VFE_PACKAGE_TYPE "), "expected missing package type");
+    });
+
+    run_test("package_self_type", [&]() {
+        auto tree = parse_ok("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "package alias failed");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto vars = db.get_factory(UhdmObjectType::LogicVar);
+        assert_true(vars.size() == 1 && vars[0]->name() == "a", "lost alias variable");
+        assert_eq(vars[0]->get_field_int("VpiSize"), int64_t{12});
+    });
+
     run_test("partial_stream_errors", [&]() {
         auto tree = parse_ok("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
         auto result = UhdmElaborator::elaborate(tree);

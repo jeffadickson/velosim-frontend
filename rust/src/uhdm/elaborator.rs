@@ -5229,14 +5229,26 @@ impl<'a> ElaboratorImpl<'a> {
                                 _ => None,
                             };
                             if let Some(sname) = sname {
-                                if !self.pkg_typedefs.contains_key(pn)
-                                    && self.packages.contains_key(pn)
-                                {
-                                    let mut tmp = ScopeContext::default();
-                                    self.import_package_into(pn, "*", &mut tmp);
-                                }
-                                if let Some(m) = self.pkg_typedefs.get(pn) {
-                                    found = m.get(sname).copied();
+                                // The export cache is only complete after the body.
+                                // Looking up P::T within P must not re-enter elaboration.
+                                if let Some(package) = parent.filter(|&id| {
+                                    let node = self.db.node(id);
+                                    node.object_type() == UhdmObjectType::Package
+                                        && node.get_string_field("VpiName") == Some(pn)
+                                }) {
+                                    found = scope.typedefs.get(sname).copied();
+                                    if found.is_none() {
+                                        let node = self.db.node(package);
+                                        let message = format!("VFE_PACKAGE_TYPE {}:{} unknown package type {pn}::{sname}",
+                                                              node.file, node.line_no);
+                                        self.db.add_elaboration_error(message);
+                                    }
+                                } else {
+                                    if !self.pkg_typedefs.contains_key(pn) && self.packages.contains_key(pn) {
+                                        let mut tmp = ScopeContext::default();
+                                        self.import_package_into(pn, "*", &mut tmp);
+                                    }
+                                    found = self.pkg_typedefs.get(pn).and_then(|m| m.get(sname)).copied();
                                 }
                             }
                         }
@@ -5682,6 +5694,9 @@ impl<'a> ElaboratorImpl<'a> {
         let all = item_name.is_empty() || item_name == "*";
         if !self.pkg_params.contains_key(pkg_name) {
             if let Some(&pdef) = self.packages.get(pkg_name) {
+                // Mark the package in progress before resolving dependencies.
+                // The complete parameter table replaces this entry after the body.
+                self.pkg_params.insert(pkg_name.to_string(), FxHashMap::default());
                 let mut pscope = ScopeContext::default();
                 let mut pfuncs: HashMap<String, &'a FunctionDeclarationSyntax> = HashMap::new();
                 let mut pprops: HashMap<String, std::rc::Rc<PropertyDeclarationSyntax>> =
@@ -5692,6 +5707,7 @@ impl<'a> ElaboratorImpl<'a> {
                 let mut pcheckers: HashSet<String> = HashSet::new();
                 let pnode = self.db.create(UhdmObjectType::Package);
                 self.db.node_mut(pnode).parent = Some(self.design_id);
+                self.set_loc_token(pnode, &pdef.decl.header.name, pdef.sm);
                 self.db.node_mut(pnode).set_string("VpiName", pkg_name);
                 self.db
                     .node_mut(self.design_id)

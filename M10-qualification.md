@@ -512,3 +512,27 @@ Both StrictDoc exports passed. See VeloSim VSIM-M10-QUAL-066 and
 verification/m10/partial-stream.json for runtime and mutation evidence.
 Multiple operands, multidimensional and negative ranges, nonconstant
 sizes, expression side effects and four-state runtime remain unqualified.
+
+## VFE-M10-PKG-024 self-qualified package aliases
+
+At 69f0994 a 12-bit alias of P::word_t declared within P became a single
+bit in C++ and C#. The Rust test process aborted with stack overflow
+0xc00000fd. Consult earlier declarations directly while the package
+is under construction. Preserve existing typespec names on reuse.
+The Rust package parameter cache also marks construction in progress.
+Re-elaborate affected inputs. Missing aliases report VFE_PACKAGE_TYPE
+at the package location. Cyclic cross-package references remain unqualified.
+
+Ubuntu clang++-19 Release vfe_cpp_tests passed 126/126. LLVM 19
+instrumentation on elaborator.cpp alone measured 8707/12452 lines and
+4905/9674 branches. Lines 5624 through 5636 hit 11/11 lines and 11/14
+branches. Windows cargo nextest run --manifest-path rust/Cargo.toml
+--locked --test uhdm_tests --no-fail-fast passed 46/46 after switching
+the package location to its name token. SDK 11.0.101 dotnet test
+csharp/tests/Vfe.FuzzTests --no-restore --filter FullyQualifiedName~PackageSelfTypeTests
+passed 2/2. C# and Rust coverage unmeasured. No randomized parser fuzz.
+See VeloSim VSIM-M10-QUAL-068 for the finite width sweep and mutation.
+
+C++ also handles a nonparameterized class alias in this scope.
+[C# and Rust class parity](https://github.com/jeffadickson/velosim-frontend/issues/19)
+is open. Qualified parameterized classes still require specialization.

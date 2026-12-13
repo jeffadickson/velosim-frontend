@@ -3024,3 +3024,22 @@ fn partial_stream_errors() {
     assert_eq!(db.elaboration_errors().len(), 3);
     assert!(db.elaboration_errors().iter().all(|e| e.starts_with("VFE_STREAM_SLICE ") && e.contains(":1 ")));
 }
+
+// Qualification within P must not recursively elaborate the same package.
+#[test]
+fn package_self_type() {
+    let tree = parse_ok("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let var = restored.all_nodes().iter().find(|n| n.object_type() == UhdmObjectType::LogicVar
+        && n.get_string_field("VpiName") == Some("a")).unwrap();
+    assert_eq!(var.get_int_field("VpiSize"), Some(12));
+}
+
+// Missing package members must fail without recursive elaboration.
+#[test]
+fn package_self_type_missing() {
+    let tree = parse_ok("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().iter().any(|e| e.starts_with("VFE_PACKAGE_TYPE ")));
+}

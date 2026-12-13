@@ -247,6 +247,15 @@ public sealed partial class UhdmElaborator
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;
                     if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
                     {
+                        // During package construction consult earlier local declarations
+                        // directly. A parent scope cannot supply a qualified name.
+                        if (owner is { ObjectType: UhdmObjectType.Package } && owner == scope.ScopeNode &&
+                            owner.Name == pkg.Identifier.ValueText)
+                        {
+                            if (scope.Typedefs.TryGetValue(sym.Identifier.ValueText, out var earlier)) return earlier;
+                            AddError($"VFE_PACKAGE_TYPE {owner.File}:{owner.LineNo} unknown package type {owner.Name}::{sym.Identifier.ValueText}");
+                            return info;
+                        }
                         var tmp = new ScopeContext();
                         ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
                         if (tmp.LookupTypedef(sym.Identifier.ValueText) is TypeInfo td2) return td2;
@@ -420,7 +429,8 @@ public sealed partial class UhdmElaborator
                         var ti = ResolveDataType(td.Type, pscope, pnode, def.Sm);
                         if (ti.Typespec is not null)
                         {
-                            ti.Typespec.SetString("VpiName", tname);
+                            // Adding an alias must not rename the shared typespec.
+                            if (ti.Typespec.Name.Length == 0) ti.Typespec.SetString("VpiName", tname);
                             pnode.AddListRef("Typespecs", ti.Typespec);
                         }
                         pscope.Typedefs[tname] = ti;

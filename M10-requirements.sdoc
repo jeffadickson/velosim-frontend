@@ -321,3 +321,16 @@ Trace to StreamingConcatenationExpression lowering in elaborator.cpp,
 elaborator.rs and UhdmElaborator.Expressions.cs, partial_stream,
 partial_stream_errors, PartialStreamTests and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-PKG-024
+STATUS: Draft
+TITLE: Earlier package members in self-qualified typedefs
+STATEMENT: >>>
+Within a package body, an alias naming an earlier local packed type
+through the package name shall preserve the declared type without
+recursively importing that package. A missing name shall produce
+VFE_PACKAGE_TYPE. Trace to resolve_data_type, ResolveDataType and
+lower_typespec, package_self_type, package_self_type_missing,
+PackageSelfTypeTests and M10-qualification.md.
+<<<

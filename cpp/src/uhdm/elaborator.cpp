@@ -5621,6 +5621,15 @@ private:
                         sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
                         std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
                         std::string tn(static_cast<const IdentifierNameSyntax*>(sc->right)->identifier.value_text());
+                        // While P is being elaborated its export table is incomplete.
+                        // A self-qualified type must bind locally, never to a $unit homonym.
+                        if (owner && owner == scope.scope_node && owner->object_type() == UhdmObjectType::Package &&
+                            owner->name() == pn) {
+                            if (auto it = scope.typedefs.find(tn); it != scope.typedefs.end()) return it->second;
+                            add_error("VFE_PACKAGE_TYPE " + owner->file + ":" + std::to_string(owner->line_no) +
+                                      " unknown package type " + pn + "::" + tn);
+                            return info;
+                        }
                         ScopeContext tmp;
                         import_package_into(pn, "*", tmp);
                         if (const auto* td = tmp.lookup_typedef(tn)) return *td;
@@ -6248,7 +6257,9 @@ private:
                 TypeInfo ti = resolve_data_type(td->type, pkg_scope, pnode, def.sm);
                 for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
                 if (ti.typespec) {
-                    ti.typespec->set_string("VpiName", tname);
+                    // A typedef can share its declarations' typespec. Keep the
+                    // original identity when adding a second name to the scope.
+                    if (ti.typespec->name().empty()) ti.typespec->set_string("VpiName", tname);
                     pnode->add_list_ref("Typespecs", ti.typespec);
                 }
                 pkg_scope.typedefs[tname] = ti;

@@ -218,3 +218,28 @@ public sealed class PartialStreamTests
         }
     }
 }
+
+/// <summary>Resolve earlier declarations in the current package.</summary>
+public sealed class PackageSelfTypeTests
+{
+    /// <summary>Do not manufacture a one-bit type for a missing alias.</summary>
+    [Fact]
+    public void MissingType()
+    {
+        var tree = SyntaxTree.FromText("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.Contains(result.Database.Errors, e => e.StartsWith("VFE_PACKAGE_TYPE ", StringComparison.Ordinal));
+    }
+
+    /// <summary>Qualification must preserve the original packed width.</summary>
+    [Fact]
+    public void PackageSelfType()
+    {
+        var tree = SyntaxTree.FromText("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var variable = Assert.Single(result.Database.GetFactory(UhdmObjectType.LogicVar));
+        Assert.Equal("a", variable.Name);
+        Assert.Equal(12L, variable.GetFieldInt("VpiSize"));
+    }
+}
