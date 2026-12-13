@@ -490,3 +490,25 @@ on elaborator.cpp, LLVM 19 measured 8669/12414 lines and 4875/9646
 branches. C# packed reload and Rust and C# coverage remain unmeasured.
 No independent frontend fuzz campaign. See VeloSim VSIM-M10-QUAL-063
 for the runtime contract.
+
+## VFE-M10-STREAM-023 packed reverse streaming
+
+Baseline 5434d8d emitted zero of six required PartSelect nodes on all
+three ports. Regenerate packed databases. Ascending and offset ranges
+need translated indices even when groups divide evenly. Source widths
+that cannot be resolved, nonpositive constant sizes, more than 64 groups
+and unsupported partial expressions now fail single-source reversal
+with VFE_STREAM_SLICE. Do not consume a database with errors.
+
+Ubuntu Clang 19 Release vfe_cpp_tests passed 124/124 including packed
+reload. Instrumenting elaborator.cpp alone at -O0 with LLVM 19 measured
+8700/12445 lines and 4892/9660 branches. Windows cargo-nextest 0.9.152
+cargo nextest run --manifest-path rust/Cargo.toml --locked --test uhdm_tests
+--no-fail-fast passed 44/44. .NET SDK 11.0.101 dotnet test
+csharp/tests/Vfe.FuzzTests --no-restore --filter FullyQualifiedName~PartialStreamTests
+passed 2/2. Rust checked packed reload and C# checked the in-memory graph.
+No Rust or C# coverage measurement or independent parser fuzz campaign.
+Both StrictDoc exports passed. See VeloSim VSIM-M10-QUAL-066 and
+verification/m10/partial-stream.json for runtime and mutation evidence.
+Multiple operands, multidimensional and negative ranges, nonconstant
+sizes, expression side effects and four-state runtime remain unqualified.

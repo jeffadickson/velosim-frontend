@@ -306,3 +306,18 @@ suspension. Trace to lower_stmt in elaborator.cpp and elaborator.rs,
 LowerStmt in UhdmElaborator.Statements.cs, conditional_wait,
 ConditionalWait and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-STREAM-023
+STATUS: Draft
+TITLE: Reversed packed stream groups
+STATEMENT: >>>
+For a single packed vector identifier and positive constant slice,
+emit low groups first with a short high group last, using declared
+indices in each PartSelect. In single-source reverse streams, diagnose
+nonpositive constant sizes, unknown source width, over 64 groups and
+unsupported partial expressions with a located VFE_STREAM_SLICE error.
+Trace to StreamingConcatenationExpression lowering in elaborator.cpp,
+elaborator.rs and UhdmElaborator.Expressions.cs, partial_stream,
+partial_stream_errors, PartialStreamTests and M10-qualification.md.
+<<<

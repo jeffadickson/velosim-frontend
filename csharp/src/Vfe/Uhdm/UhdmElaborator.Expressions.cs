@@ -581,26 +581,52 @@ public sealed partial class UhdmElaborator
                     if (items.Count == 0) return MakeUIntConst(0, 0, false);
                     if (isReverse && items.Count == 1)
                     {
+                        // Keep a located error node so unsupported reversals cannot pass as identity.
+                        UhdmNode RejectStream(string reason)
+                        {
+                            var node = db.Create(UhdmObjectType.Operation);
+                            node.Parent = parent;
+                            SetLoc(node, stc, sm);
+                            AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
+                            return node;
+                        }
                         long sliceW = 1;
                         if (stc.SliceSize is not null)
                         {
-                            if (EvalConst(stc.SliceSize, scope) is long sv && sv > 0) sliceW = sv;
+                            if (EvalConst(stc.SliceSize, scope) is long sv)
+                            {
+                                if (sv <= 0) return RejectStream("slice size must be positive");
+                                sliceW = sv;
+                            }
                             else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
                         }
-                        if (EvalBitsOfExpr(items[0], scope) is long totalW &&
-                            totalW > sliceW && totalW % sliceW == 0 && totalW / sliceW <= 64)
+                        if (EvalBitsOfExpr(items[0], scope) is not long totalW || totalW <= 0)
+                            return RejectStream("unknown packed source width");
+                        if (totalW > sliceW)
                         {
-                            long nSlices = totalW / sliceW;
+                            if ((totalW - 1) / sliceW >= 64) return RejectStream("more than 64 groups unsupported");
+                            if (totalW % sliceW != 0 && items[0] is not IdentifierNameSyntax)
+                                return RejectStream("partial groups require a single identifier");
+                            // Include the short high group without rounding overflow.
+                            // Only extend support to identifiers, safe to read repeatedly.
+                            long nSlices = 1 + (totalW - 1) / sliceW;
                             var op = db.Create(UhdmObjectType.Operation);
                             op.Parent = parent;
                             SetLoc(op, stc, sm);
                             op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
                             string bname = items[0] is IdentifierNameSyntax id0 ? id0.Identifier.ValueText : string.Empty;
                             var bactual = bname.Length > 0 ? scope.LookupDecl(bname) : null;
+                            // Translate offsets from the LSB to declared packed indices.
+                            var decl = scope.LookupDeclType(bname);
+                            long IndexOfBit(long offset) =>
+                                decl is { HasExplicitRange: true } t && t.PackedDims is not { Length: >= 2 }
+                                    ? (t.Left < t.Right ? t.Right - offset : t.Right + offset)
+                                    : offset;
                             for (long s = 0; s < nSlices; s++)
                             {
-                                long lo = s * sliceW;
-                                long hi = lo + sliceW - 1;
+                                long start = s * sliceW;
+                                long lo = IndexOfBit(start);
+                                long hi = IndexOfBit(s + 1 == nSlices ? totalW - 1 : start + sliceW - 1);
                                 var ps = db.Create(UhdmObjectType.PartSelect);
                                 ps.Parent = op;
                                 SetLoc(ps, stc, sm);

@@ -2999,3 +2999,28 @@ fn conditional_wait() {
     let body = restored.node(waits[0].get_ref_field("VpiStmt").unwrap());
     assert_eq!(body.object_type(), UhdmObjectType::Assignment);
 }
+
+// Preserve group order and translate packed indices across a packed reload.
+#[test]
+fn partial_stream() {
+    let tree = parse_ok("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let parts: Vec<_> = restored.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::PartSelect).collect();
+    assert_eq!(parts.len(), 6);
+    for (i, bound) in [2,0,3,3,1,3,0,0,6,4,7,7].iter().enumerate() {
+        let key = if i % 2 == 0 { "Left_range" } else { "Right_range" };
+        let c = restored.node(parts[i / 2].get_ref_field(key).unwrap());
+        assert_eq!(c.get_string_field("VpiValue").unwrap(), format!("UINT:{bound}"));
+    }
+}
+
+// Reject invalid or unsupported reversals with their original location.
+#[test]
+fn partial_stream_errors() {
+    let tree = parse_ok("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert_eq!(db.elaboration_errors().len(), 3);
+    assert!(db.elaboration_errors().iter().all(|e| e.starts_with("VFE_STREAM_SLICE ") && e.contains(":1 ")));
+}

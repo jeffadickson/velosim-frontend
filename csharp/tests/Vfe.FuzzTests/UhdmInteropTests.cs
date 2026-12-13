@@ -183,3 +183,38 @@ public sealed class ConditionalWaitTests
         Assert.NotNull(waits[0].GetFieldRef("VpiStmt"));
     }
 }
+
+/// <summary>Check reversed streaming with a short high group.</summary>
+public sealed class PartialStreamTests
+{
+    /// <summary>Never silently accept invalid or unsupported reversals.</summary>
+    [Fact]
+    public void PartialStreamErrors()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.Equal(3, result.Database.Errors.Count);
+        Assert.All(result.Database.Errors, msg =>
+        {
+            Assert.StartsWith("VFE_STREAM_SLICE ", msg);
+            Assert.Contains(":1 ", msg);
+        });
+    }
+
+    /// <summary>Preserve declared direction and offset when grouping low bits first.</summary>
+    [Fact]
+    public void PartialStream()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var parts = result.Database.GetFactory(UhdmObjectType.PartSelect);
+        Assert.Equal(6, parts.Count);
+        int[] bounds = [2, 0, 3, 3, 1, 3, 0, 0, 6, 4, 7, 7];
+        for (int i = 0; i < bounds.Length; ++i)
+        {
+            var key = i % 2 == 0 ? "Left_range" : "Right_range";
+            Assert.Equal($"UINT:{bounds[i]}", parts[i / 2].GetFieldRef(key)!.GetFieldString("VpiValue"));
+        }
+    }
+}

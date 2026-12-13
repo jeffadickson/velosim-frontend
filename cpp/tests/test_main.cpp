@@ -3731,6 +3731,33 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("partial_stream_errors", [&]() {
+        auto tree = parse_ok("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        const auto& errors = result.database.elaboration_errors();
+        assert_true(!result.ok() && errors.size() == 3, "expected three rejected streams");
+        for (const auto& msg : errors)
+            assert_true(msg.starts_with("VFE_STREAM_SLICE ") && msg.find(":1 ") != std::string::npos,
+                        "expected located stream error");
+    });
+
+    run_test("partial_stream", [&]() {
+        auto tree = parse_ok("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "stream must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto parts = db.get_factory(UhdmObjectType::PartSelect);
+        assert_true(parts.size() == 6, "each stream needs both groups");
+        // The short high group follows the three low bits in concat order.
+        size_t i = 0;
+        for (int bound : {2,0,3,3,1,3,0,0,6,4,7,7}) {
+            auto* c = parts[i / 2]->get_field_ref(i % 2 ? "Right_range" : "Left_range");
+            assert_true(c != nullptr, "missing stream bound");
+            assert_eq_str(c->get_field_string("VpiValue"), "UINT:" + std::to_string(bound));
+            ++i;
+        }
+    });
+
     run_test("conditional_wait", [&]() {
         auto tree = parse_ok("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
         auto result = UhdmElaborator::elaborate(tree);

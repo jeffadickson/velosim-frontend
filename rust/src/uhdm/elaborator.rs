@@ -13035,24 +13035,40 @@ impl<'a> ElaboratorImpl<'a> {
                     return z;
                 }
                 if is_reverse && items.len() == 1 {
+                    // Keep a located error node instead of accepting an identity operation.
+                    let reject_stream = |this: &mut Self, reason: &str| {
+                        let node = this.db.create(UhdmObjectType::Operation);
+                        this.db.node_mut(node).parent = Some(parent);
+                        this.set_loc(node, expr, sm);
+                        let n = this.db.node(node);
+                        let message = format!("VFE_STREAM_SLICE {}:{} {reason}", n.file, n.line_no);
+                        this.db.add_elaboration_error(message);
+                        node
+                    };
                     let mut slice_w = 1i64;
                     if let Some(ss) = &sce.slice_size {
                         if let Some(sv) = self.eval_const(ss, scope) {
-                            if sv > 0 {
-                                slice_w = sv;
+                            if sv <= 0 {
+                                return reject_stream(self, "slice size must be positive");
                             }
+                            slice_w = sv;
                         } else if let Some(bw) = self.eval_bits_of_expr(ss, scope) {
                             if bw > 0 {
                                 slice_w = bw;
                             }
                         }
                     }
-                    if let Some(total_w) = self.eval_bits_of_expr(items[0], scope) {
-                        if total_w > slice_w
-                            && total_w % slice_w == 0
-                            && total_w / slice_w <= 64
-                        {
-                            let n_slices = total_w / slice_w;
+                    match self.eval_bits_of_expr(items[0], scope) {
+                        Some(total_w) if total_w > slice_w => {
+                            if (total_w - 1) / slice_w >= 64 {
+                                return reject_stream(self, "more than 64 groups unsupported");
+                            }
+                            if total_w % slice_w != 0 && !matches!(items[0], SyntaxNode::IdentifierName(_)) {
+                                return reject_stream(self, "partial groups require a single identifier");
+                            }
+                            // Include the short high group without rounding overflow.
+                            // Extend repeated reads only to simple identifiers.
+                            let n_slices = 1 + (total_w - 1) / slice_w;
                             let op = self.db.create(UhdmObjectType::Operation);
                             self.db.node_mut(op).parent = Some(parent);
                             self.set_loc(op, expr, sm);
@@ -13067,9 +13083,16 @@ impl<'a> ElaboratorImpl<'a> {
                                 } else {
                                     (String::new(), None)
                                 };
+                            // PartSelect bounds use the declared indices of a packed vector.
+                            let (left, right) = scope.lookup_var_typespec(&bname)
+                                .filter(|&ts| self.db.node(ts).get_list_field("Ranges").len() == 1)
+                                .map(|ts| self.typespec_bounds(ts))
+                                .unwrap_or((total_w - 1, 0));
+                            let index = |offset| if left < right { right - offset } else { right + offset };
                             for s in 0..n_slices {
-                                let lo = s * slice_w;
-                                let hi = lo + slice_w - 1;
+                                let start = s * slice_w;
+                                let lo = index(start);
+                                let hi = index(if s + 1 == n_slices { total_w - 1 } else { start + slice_w - 1 });
                                 let ps = self.db.create(UhdmObjectType::PartSelect);
                                 self.db.node_mut(ps).parent = Some(op);
                                 self.set_loc(ps, expr, sm);
@@ -13090,6 +13113,8 @@ impl<'a> ElaboratorImpl<'a> {
                             }
                             return op;
                         }
+                        Some(width) if width > 0 => {} // A single group is unchanged.
+                        _ => return reject_stream(self, "unknown packed source width"),
                     }
                 }
                 if items.len() == 1 {

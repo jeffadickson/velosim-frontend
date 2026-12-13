@@ -11397,14 +11397,33 @@ private:
                 }
                 if (items.empty()) return make_uint_const(0, 0, false);
                 if (is_reverse && items.size() == 1) {
+                    // Preserve the error location and fail elaboration instead of
+                    // turning an unsupported reversal into an identity operation.
+                    auto reject_stream = [&](const char* reason) {
+                        auto* node = db_.create(UhdmObjectType::Operation);
+                        node->parent = parent;
+                        set_loc(node, sce, sm);
+                        add_error("VFE_STREAM_SLICE " + node->file + ":" + std::to_string(node->line_no) + " " + reason);
+                        return node;
+                    };
                     int64_t slice_w = 1;
                     if (sce->sliceSize) {
-                        if (auto sv = eval_const(sce->sliceSize, scope); sv && *sv > 0) slice_w = *sv;
+                        if (auto sv = eval_const(sce->sliceSize, scope)) {
+                            if (*sv <= 0) return reject_stream("slice size must be positive");
+                            slice_w = *sv;
+                        }
                         else if (auto bw = eval_bits_of_expr(sce->sliceSize, scope); bw && *bw > 0) slice_w = *bw;
                     }
-                    if (auto total_w = eval_bits_of_expr(items[0], scope);
-                        total_w && *total_w > slice_w && (*total_w % slice_w == 0) && (*total_w / slice_w <= 64)) {
-                        int64_t n_slices = *total_w / slice_w;
+                    const auto total_w = eval_bits_of_expr(items[0], scope);
+                    if (!total_w || *total_w <= 0) return reject_stream("unknown packed source width");
+                    if (*total_w > slice_w) {
+                        if ((*total_w - 1) / slice_w >= 64) return reject_stream("more than 64 groups unsupported");
+                        if (*total_w % slice_w != 0 && items[0]->kind != SyntaxKind::IdentifierName)
+                            return reject_stream("partial groups require a single identifier");
+                        // Consume complete groups from the LSB, then the short
+                        // high group. Avoid rounding up by addition or repeating
+                        // evaluation of a newly supported effectful expression.
+                        const int64_t n_slices = 1 + (*total_w - 1) / slice_w;
                         UhdmNode* op = db_.create(UhdmObjectType::Operation);
                         op->parent = parent;
                         set_loc(op, sce, sm);
@@ -11415,9 +11434,16 @@ private:
                             bname = std::string(static_cast<const IdentifierNameSyntax*>(items[0])->identifier.value_text());
                             bactual = scope.lookup_decl(bname);
                         }
+                        // PartSelect bounds are declared indices, not bit offsets.
+                        const auto* decl = scope.lookup_decl_type(bname);
+                        auto index = [&](int64_t offset) {
+                            if (!decl || !decl->has_explicit_range || !decl->packed_dims.empty()) return offset;
+                            return decl->left < decl->right ? decl->right - offset : decl->right + offset;
+                        };
                         for (int64_t s = 0; s < n_slices; ++s) {
-                            int64_t lo = s * slice_w;
-                            int64_t hi = lo + slice_w - 1;
+                            const int64_t start = s * slice_w;
+                            const int64_t lo = index(start);
+                            const int64_t hi = index(s + 1 == n_slices ? *total_w - 1 : start + slice_w - 1);
                             UhdmNode* ps = db_.create(UhdmObjectType::PartSelect);
                             ps->parent = op;
                             set_loc(ps, sce, sm);
