@@ -40,6 +40,7 @@ struct TypeInfo {
     std::vector<std::pair<int64_t, int64_t>> packed_dims; // populated when >= 2 packed dimensions
     std::vector<const VariableDimensionSyntax*> typedef_udims; // unpacked dims of `typedef T name[dims]` (applied to every variable of the type)
     UhdmNode* elem_struct_ts = nullptr;                   // underlying struct typespec for packed arrays of structs
+    size_t type_instance = 0; // one-based index for specialized class aliases
 };
 
 struct EnumConstInfo {
@@ -5242,6 +5243,119 @@ private:
         return std::nullopt;
     }
 
+    // Typedef-only classes need no new runtime ClassDefn. Bind actuals
+    // in the caller, then evaluate dependent defaults in declaration order.
+    // Keep one immutable member table per alias, separate from the template.
+    std::unordered_map<UhdmNode*, const ClassDeclarationSyntax*> type_templates_;
+    std::vector<std::unordered_map<std::string, TypeInfo>> type_instances_;
+    std::unordered_set<UhdmNode*> resolving_types_;
+
+    std::optional<TypeInfo> specialize_types(const ClassNameSyntax* name, ScopeContext& caller,
+                                             UhdmNode* owner, const text::SourceManager* sm) {
+        const auto* base = caller.lookup_typedef(std::string(name->identifier.value_text()));
+        if (!base || base->var_kind != UhdmObjectType::ClassVar || !base->typespec || !name->parameters)
+            return std::nullopt;
+        auto* cd = base->typespec->get_field_ref("Class_defn");
+        auto found = type_templates_.find(cd);
+        if (found == type_templates_.end()) return std::nullopt;
+        const auto* cls = found->second;
+        auto invalid = [&](const char* reason) -> std::optional<TypeInfo> {
+            add_error("VFE_CLASS_TYPE " + cd->file + ":" + std::to_string(cd->line_no) +
+                      " " + cd->name() + ": " + reason);
+            return std::nullopt;
+        };
+        if (!resolving_types_.insert(cd).second) return invalid("recursive specialization");
+        struct Guard {
+            std::unordered_set<UhdmNode*>& active;
+            UhdmNode* key;
+            ~Guard() { active.erase(key); }
+        } guard{resolving_types_, cd};
+
+        std::vector<const ExpressionSyntax*> ordered;
+        std::unordered_map<std::string, const ExpressionSyntax*> named;
+        for (auto* arg : name->parameters->parameters) {
+            if (arg->kind == SyntaxKind::OrderedParamAssignment)
+                ordered.push_back(static_cast<const OrderedParamAssignmentSyntax*>(arg)->expr);
+            else if (arg->kind == SyntaxKind::NamedParamAssignment) {
+                auto* n = static_cast<const NamedParamAssignmentSyntax*>(arg);
+                if (!named.emplace(std::string(n->name.value_text()), n->expr).second)
+                    return invalid("duplicate named parameter");
+            } else return invalid("unsupported argument");
+        }
+        if (!ordered.empty() && !named.empty()) return invalid("mixed parameter styles");
+        size_t pos = 0;
+        auto take = [&](const std::string& key, bool local) -> const ExpressionSyntax* {
+            if (local) return nullptr;
+            if (pos < ordered.size()) return ordered[pos++];
+            auto arg = named.extract(key);
+            return arg.empty() ? nullptr : arg.mapped();
+        };
+        ScopeContext instance;
+        instance.parent = &root_scope_;
+        instance.scope_node = cd;
+        instance.hier_path = cd->full_name();
+        for (auto* formal : cls->parameters->declarations) {
+            if (formal->kind == SyntaxKind::ParameterDeclaration) {
+                auto* pd = static_cast<const ParameterDeclarationSyntax*>(formal);
+                for (auto* d : pd->declarators) {
+                    std::string key(d->name.value_text());
+                    auto* arg = take(key, pd->keyword.kind == TokenKind::LocalParamKeyword);
+                    auto val = arg ? eval_const(arg, caller) :
+                        d->initializer ? eval_const(d->initializer->expr, instance) : std::nullopt;
+                    if (!val) return invalid("unresolved constant parameter");
+                    if (*val < INT32_MIN || *val > INT32_MAX) return invalid("parameter outside signed 32-bit range");
+                    instance.params[key] = *val;
+                    instance.wide_params[key] = ConstBits::from_i64(*val, 32, true);
+                }
+            } else if (formal->kind == SyntaxKind::TypeParameterDeclaration) {
+                auto* pd = static_cast<const TypeParameterDeclarationSyntax*>(formal);
+                for (auto* d : pd->declarators) {
+                    std::string key(d->name.value_text());
+                    auto* arg = take(key, pd->keyword.kind == TokenKind::LocalParamKeyword);
+                    if (arg) {
+                        auto ti = try_resolve_type_expr(arg, caller, owner, sm);
+                        if (!ti) return invalid("unresolved type argument");
+                        instance.typedefs[key] = *ti;
+                    } else if (d->assignment && d->assignment->type)
+                        instance.typedefs[key] = resolve_data_type(d->assignment->type, instance, cd, sm);
+                    else return invalid("missing type argument");
+                }
+            } else return invalid("unsupported formal parameter");
+        }
+        if (pos != ordered.size() || !named.empty()) return invalid("unknown or extra parameter");
+        for (auto* item : cls->items) {
+            const SyntaxNode* decl = item;
+            if (item->kind == SyntaxKind::ClassPropertyDeclaration)
+                decl = static_cast<const ClassPropertyDeclarationSyntax*>(item)->declaration;
+            if (!decl || decl->kind != SyntaxKind::TypedefDeclaration) return std::nullopt;
+            auto* td = static_cast<const TypedefDeclarationSyntax*>(decl);
+            TypeInfo ti = resolve_data_type(td->type, instance, cd, sm);
+            for (auto* dim : td->dimensions) ti.typedef_udims.push_back(dim);
+            instance.typedefs[std::string(td->name.value_text())] = ti;
+        }
+        TypeInfo specialized = *base;
+        type_instances_.push_back(std::move(instance.typedefs));
+        specialized.type_instance = type_instances_.size();
+        return specialized;
+    }
+
+    std::optional<TypeInfo> class_member_type(const ScopedNameSyntax* sc, ScopeContext& scope,
+                                              UhdmNode* owner, const text::SourceManager* sm) {
+        if (!sc->left || !sc->right || sc->right->kind != SyntaxKind::IdentifierName) return std::nullopt;
+        std::optional<TypeInfo> actual;
+        if (sc->left->kind == SyntaxKind::ClassName)
+            actual = specialize_types(static_cast<const ClassNameSyntax*>(sc->left), scope, owner, sm);
+        else if (sc->left->kind == SyntaxKind::IdentifierName) {
+            if (auto* alias = scope.lookup_typedef(extract_name_text(sc->left))) actual = *alias;
+        }
+        if (!actual || !actual->type_instance) return std::nullopt;
+        const auto& members = type_instances_.at(actual->type_instance - 1);
+        if (auto it = members.find(extract_name_text(sc->right)); it != members.end()) return it->second;
+        // An expression may be a value member, not a type. Leave it to
+        // ordinary expression resolution rather than inventing a type.
+        return std::nullopt;
+    }
+
     TypeInfo resolve_data_type(const DataTypeSyntax* dt, ScopeContext& scope, UhdmNode* owner, const text::SourceManager* sm) {
         TypeInfo info;
         if (!dt) {
@@ -5479,6 +5593,11 @@ private:
                     if (info.packed_dims.size() >= 2) packed_dims_by_ts_[pts] = info.packed_dims;
                     return info;
                 }
+                if (nt->name && nt->name->kind == SyntaxKind::ClassName) {
+                    if (auto ti = specialize_types(static_cast<const ClassNameSyntax*>(nt->name), scope, owner, sm)) return *ti;
+                } else if (nt->name && nt->name->kind == SyntaxKind::ScopedName) {
+                    if (auto ti = class_member_type(static_cast<const ScopedNameSyntax*>(nt->name), scope, owner, sm)) return *ti;
+                }
                 std::string tname = extract_name_text(nt->name);
                 if (const auto* td = scope.lookup_typedef(tname)) return *td;
                 // Check package::type
@@ -5568,6 +5687,7 @@ private:
         }
         if (expr->kind == SyntaxKind::ScopedName) {
             const auto* sc = static_cast<const ScopedNameSyntax*>(expr);
+            if (auto ti = class_member_type(sc, scope, owner, sm)) return ti;
             if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
                 sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
                 std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
@@ -5648,6 +5768,19 @@ private:
         cti.is_two_state = true;
         cti.var_kind = UhdmObjectType::ClassVar;
         scope.typedefs[cname] = cti;
+        // Only replay the declarations for which this scope is complete.
+        // Methods, inheritance and class-body constants need full elaboration.
+        if (&scope == &root_scope_ && cls->parameters && !cls->extendsClause &&
+            !cls->implementsClause && !cls->items.empty()) {
+            bool types_only = true;
+            for (const auto* item : cls->items) {
+                const SyntaxNode* decl = item;
+                if (item && item->kind == SyntaxKind::ClassPropertyDeclaration)
+                    decl = static_cast<const ClassPropertyDeclarationSyntax*>(item)->declaration;
+                if (!decl || decl->kind != SyntaxKind::TypedefDeclaration) types_only = false;
+            }
+            if (types_only) type_templates_[cd] = cls;
+        }
 
         ScopeContext cscope;
         cscope.parent = &scope;

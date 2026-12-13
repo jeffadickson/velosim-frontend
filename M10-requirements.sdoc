@@ -215,3 +215,18 @@ substituting packed element width for runtime extent. Trace to
 emit_signal_decl, lower_sequence_pattern, sequence_rank,
 nested_sequence_roundtrip, empty_sequence_declaration and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-TYPE-016
+STATUS: Draft
+TITLE: Independent class member type specializations
+STATEMENT: >>>
+Resolve direct and aliased member typedefs in compilation-unit,
+typedef-only parameterized classes. Evaluate integer width arguments
+and type arguments in the caller, dependent type defaults in formal
+order and member declarations in the specialized class. Preserve
+separate widths across instances and packed UHDM serialization. Reject
+unknown, extra and duplicate arguments. Trace to specialize_types,
+class_member_type, specialized_class_typedefs, specialized_type_width_property,
+specialized_class_bad_arguments and M10-qualification.md.
+<<<

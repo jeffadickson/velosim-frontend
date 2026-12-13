@@ -315,3 +315,32 @@ case is VeloSim tests/native/nested_sequences.cmake.
 
 C# and Rust currently use different dimension lowering. Both remain
 open under [issue 16](https://github.com/jeffadickson/velosim-frontend/issues/16).
+
+## VFE-M10-TYPE-016 — class member typedefs
+
+The C++ elaborator retains the canonical class and creates a separate
+member type table for each use of a supported specialization. A copied
+alias retains its table index. The member types, including packed
+structures, are resolved before module override binding. This targets
+simple integer width arguments in signed 32-bit range and type arguments.
+It does not provide full typed integral conversion, inherited classes,
+package specializations, class-body parameters or method dispatch.
+[C# and Rust parity](https://github.com/jeffadickson/velosim-frontend/issues/17)
+remains open. Their scoped type argument paths currently consult packages.
+
+Use the configured Ubuntu 24.04 Clang 19 integration build. Build
+vfe_cpp_tests with cmake --build and run bin/vfe_cpp_tests. Before
+correction, specialized_class_typedefs read 1 instead of 16. An intermediate
+build accepted bad arguments. The instrumented run passed 115 tests
+including malformed arguments and 24 generated packed-width cases using
+std::mt19937 seed 2238. Forcing all specializations to use table 1
+failed the test with 10 instead of 16. This is one mutation, not a
+mutation score. No general parser fuzz campaign was run.
+
+Compile elaborator.cpp at -O0 with -fprofile-instr-generate and
+-fcoverage-mapping. Merge profiles for the tests and --cc generation
+of v5.050 t_mod_param_class_typedef1 through 5 with llvm-profdata-19.
+llvm-cov-19 report measured 8,559/12,301 lines and 4,784/9,550 branches.
+specialize_types covered 83/86 lines and 46/66 branches. class_member_type
+covered 12/13 lines and 12/18 branches. These metrics exclude the ports
+and do not establish language conformance.

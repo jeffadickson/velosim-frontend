@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -3728,6 +3729,68 @@ module top; endmodule
         assert_true(assigns.size() == 2, "both rank queries");
         assert_eq_str(assigns[0]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:3");
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
+    });
+
+    run_test("specialized_class_typedefs", [&]() {
+        auto tree = parse_ok(R"(
+class C #(parameter W=2, localparam type T=logic [W-1:0]);
+  typedef struct packed { T a,b; } pair_t;
+endclass
+module sink #(parameter type T=logic);
+  localparam int actual_width=$bits(T);
+endmodule
+module top;
+  typedef C#(5) five;
+  typedef five::pair_t pair5;
+  sink #(C#(8)::pair_t) a();
+  sink #(.T(pair5)) b();
+  sink #(.T(C#(.W(3))::pair_t)) c();
+endmodule
+)");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class typedef elaboration");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* p : graph.get_factory(UhdmObjectType::Parameter)) {
+            if (p->name() != "actual_width") continue;
+            auto name = p->parent->name();
+            auto value = p->get_field_string("VpiValue");
+            assert_eq_str(value, name == "a" ? "INT:16" : name == "b" ? "INT:10" : "INT:6");
+            ++seen;
+        }
+        assert_true(seen == 3, "all parameter overrides must survive serialization");
+    });
+
+    run_test("specialized_type_width_property", [&]() {
+        // An independently chosen width must survive both type arguments
+        // and packing. Include widths beyond a machine word.
+        std::mt19937 widths(2238);
+        for (unsigned i = 0; i < 24; ++i) {
+            const unsigned w = 1 + widths() % 129;
+            auto tree = parse_ok("class Box #(parameter type T=logic); "
+                "typedef struct packed { T a, b; bit flag; } payload; endclass "
+                "module top; typedef logic [" + std::to_string(w - 1) + ":0] word_t; "
+                "typedef Box#(word_t)::payload pair_t; localparam int n=$bits(pair_t); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(result.ok(), "type parameter specialization");
+            bool seen = false;
+            for (auto* p : result.database.get_factory(UhdmObjectType::Parameter)) {
+                if (p->name() != "n") continue;
+                assert_eq_str(p->get_field_string("VpiValue"), "INT:" + std::to_string(2 * w + 1),
+                              "payload width for W=" + std::to_string(w));
+                seen = true;
+            }
+            assert_true(seen, "width parameter must be emitted");
+        }
+    });
+
+    run_test("specialized_class_bad_arguments", [&]() {
+        for (const std::string args : {".BAD(5)", ".W(4),.W(5)", "3,4"}) {
+            auto tree = parse_ok("class C #(parameter W=2); typedef logic [W-1:0] word_t; endclass "
+                                 "module top; typedef C#(" + args + ")::word_t bad_t; bad_t x; endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok(), "invalid specialization cannot fall back to one bit");
+        }
     });
 
     run_test("nested_sequence_roundtrip", [&]() {
