@@ -110,3 +110,23 @@ public sealed class UhdmInteropTests
         finally { Directory.Delete(dir, true); }
     }
 }
+
+/// <summary>Checks action transport without depending on external UHDM tools.</summary>
+public sealed class ConcurrentActionTests
+{
+    /// <summary>Preserve assertion actions and report unrepresentable assumption actions.</summary>
+    [Fact]
+    public void ConcurrentActionSchema()
+    {
+        var valid = SyntaxTree.FromText("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
+        var result = UhdmElaborator.Elaborate(valid, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var assertion = Assert.Single(result.Database.GetFactory(UhdmObjectType.AssertStmt));
+        Assert.NotNull(assertion.GetFieldRef("Else_stmt"));
+        var bad = SyntaxTree.FromText("module t(input bit clk); int n;\nassume property (@(posedge clk) clk) else n++; endmodule");
+        var rejected = UhdmElaborator.Elaborate(bad, new ElaborationOptions());
+        var error = Assert.Single(rejected.Errors);
+        Assert.StartsWith("VFE_UNSUPPORTED_SVA_ELSE ", error);
+        Assert.Contains(":2 ", error);
+    }
+}

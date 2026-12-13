@@ -244,3 +244,17 @@ Trace to elaborate_interface_ansi_port, collect_target_iface_ports,
 elaborate_module, elaborate_instantiation, nested_interface_specializations,
 forwarded_interface_width_property, wrong_interface_actual and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SVA-018
+STATUS: Draft
+TITLE: Preserve or explicitly reject concurrent failure actions
+STATEMENT: >>>
+All three elaborators shall preserve a concurrent assert failure action
+in Else_stmt and accept a plain concurrent assumption. Where the pinned
+UHDM class cannot transport the failure action, report VFE_UNSUPPORTED_SVA_ELSE
+with source file and line. Never silently drop it or throw a schema exception.
+Trace to the concurrent assertion lowerers in elaborator.cpp, elaborator.rs,
+UhdmElaborator.Sva.cs, concurrent_action_schema, ConcurrentActionSchema and
+M10-qualification.md.
+<<<

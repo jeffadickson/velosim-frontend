@@ -3731,6 +3731,22 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("concurrent_action_schema", [&]() {
+        auto valid = parse_ok("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
+        auto result = UhdmElaborator::elaborate(valid);
+        assert_true(result.ok(), "plain assume and assert action must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto asserts = db.get_factory(UhdmObjectType::AssertStmt);
+        assert_true(asserts.size() == 1 && asserts[0]->get_field_ref("Else_stmt"),
+                    "assert failure action must survive serialization");
+        auto bad = parse_ok("module t(input bit clk); int n;\nassume property (@(posedge clk) clk) else n++; endmodule");
+        auto rejected = UhdmElaborator::elaborate(bad);
+        assert_true(rejected.errors.size() == 1 &&
+                    rejected.errors.front().starts_with("VFE_UNSUPPORTED_SVA_ELSE ") &&
+                    rejected.errors.front().find(":2 ") != std::string::npos,
+                    "assume failure action requires a located diagnostic");
+    });
+
     run_test("nested_interface_specializations", [&]() {
         auto tree = parse_ok(R"(
 interface leaf #(parameter int W=1) ();

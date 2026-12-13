@@ -2934,3 +2934,18 @@ endmodule
         assert!(found, "lost SVA op '{label}' (VpiOpType={code}) after Cap'n Proto roundtrip");
     }
 }
+
+#[test]
+fn concurrent_action_schema() {
+    let valid = parse_ok("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
+    let db = UhdmElaborator::elaborate(&[&valid], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    assert!(restored.all_nodes().iter().any(|n|
+        n.object_type() == UhdmObjectType::AssertStmt && n.get_ref_field("Else_stmt").is_some()));
+    let bad = parse_ok("module t(input bit clk); int n;\nassume property (@(posedge clk) clk) else n++; endmodule");
+    let rejected = UhdmElaborator::elaborate(&[&bad], &ElaborationOptions::new());
+    let errors = rejected.elaboration_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("VFE_UNSUPPORTED_SVA_ELSE ") && errors[0].contains(":2 "));
+}

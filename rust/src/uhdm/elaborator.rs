@@ -9917,6 +9917,19 @@ impl<'a> ElaboratorImpl<'a> {
                 }
             }
         }
+        if let Some(ec) = &cas.action.else_clause {
+            // Only assert_stmt has a failure slot in the pinned concurrent UHDM layout.
+            if ot != UhdmObjectType::AssertStmt {
+                let n = self.db.node(node);
+                let message = format!(
+                    "VFE_UNSUPPORTED_SVA_ELSE {}:{} concurrent failure action requires UHDM Else_stmt support",
+                    n.file, n.line_no
+                );
+                self.db.add_elaboration_error(message);
+            } else if let Some(es) = self.lower_stmt(&ec.clause, scope, node, sm) {
+                self.db.node_mut(node).set_ref("Else_stmt", es);
+            }
+        }
         node
     }
 

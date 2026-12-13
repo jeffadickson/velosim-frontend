@@ -375,3 +375,39 @@ Instrument elaborator.cpp at -O0 with -fprofile-instr-generate and
 8750/12392 lines and 4946/9628 branches. The ANSI interface port routine
 covered 95/109 lines and 35/56 branches. The target port collector
 covered 58/61 lines and 44/66 branches. These metrics exclude other ports.
+
+## VFE-M10-SVA-018 concurrent failure actions
+
+At 458f7b4 the C++ concurrent_action_schema regression caught an
+invalid_argument writing Else_stmt to assume. Rust and C# failed the
+assertion preservation check. The pinned data/uhdm_schema.txt assigns
+Else_stmt to assert_stmt alone among concurrent assertions. All ports
+now use that slot only for assert_stmt and diagnose the unsupported
+failure action on assume. Plain assume and immediate assertions retain
+their existing representation. Supporting assume failure actions still
+requires transport and runtime qualification. This is a crash and
+silent-loss correction only.
+
+* Ubuntu 24.04 Clang 19 Release, build target vfe_cpp_tests and run
+  bin/vfe_cpp_tests. Before 118 passed and one failed. After 119 passed,
+  including the packed round trip. Recompile elaborator.cpp at -O0 with
+  -fprofile-instr-generate -fcoverage-mapping, relink the tests and merge
+  the profile with llvm-profdata-19 merge -sparse. Instrumented 119 passed.
+  llvm-cov-19 reported 8642/12395 lines and 4846/9628 branches for the
+  translation unit. LCOV lines 9507–9553 covered 37/40 lines and 30/42
+  branches. Replacing the new object-kind guard with false in a scratch
+  copy failed concurrent_action_schema.
+* Windows cargo nextest run --manifest-path rust/Cargo.toml --locked
+  --test uhdm_tests passed 39/39 including packed transport. Windows
+  dotnet test csharp/tests/Vfe.FuzzTests --filter FullyQualifiedName~ConcurrentActionTests
+  passed 1/1 with SDK 11.0.101. C# checks the in-memory graph only.
+  Rust and C# coverage and mutation scores were not measured.
+* VeloSim 9622e5e integration with --cc --verilator-compat rejected all
+  24 single-line assume property failure actions at line 1. Bash 5.2.21
+  RANDOM seed 2238, draw increment 1+RANDOM%31 then use negedge for odd
+  RANDOM and posedge otherwise, body n <= n + increment. An omitted
+  statement after else produced parser errors and status 1. This is a
+  bounded input variation check. No general fuzz campaign ran.
+  Pinned v5.050 t_property_fail_1 and t_property_sexpr now stop with
+  elaboration status 1 at t_property.v line 40 and t_property_sexpr.v
+  lines 134 and 139. Neither receives qualification credit.

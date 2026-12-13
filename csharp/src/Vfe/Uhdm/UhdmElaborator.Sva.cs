@@ -207,6 +207,14 @@ public sealed partial class UhdmElaborator
             if (cas.Action?.Statement is not null and not EmptyStatementSyntax &&
                 LowerStmt(cas.Action.Statement, scope, node, sm) is { } st)
                 node.SetRef("Stmt", st);
+            // Only assert_stmt has a failure slot in the pinned concurrent UHDM layout.
+            if (cas.Action?.ElseClause?.Clause is StatementSyntax es)
+            {
+                if (ot != UhdmObjectType.AssertStmt)
+                    AddError($"VFE_UNSUPPORTED_SVA_ELSE {node.File}:{node.LineNo} concurrent failure action requires UHDM Else_stmt support");
+                else if (LowerStmt(es, scope, node, sm) is { } failure)
+                    node.SetRef("Else_stmt", failure);
+            }
             return node;
         }
 

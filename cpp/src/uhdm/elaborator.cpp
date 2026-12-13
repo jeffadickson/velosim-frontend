@@ -9541,8 +9541,12 @@ private:
             if (UhdmNode* s = lower_stmt(cas->action->statement, scope, node, sm))
                 node->set_ref("Stmt", s);
         }
-        if (cas->action && ot != UhdmObjectType::Cover && cas->action->elseClause && cas->action->elseClause->clause) {
-            if (UhdmNode* es = lower_stmt(static_cast<const StatementSyntax*>(cas->action->elseClause->clause), scope, node, sm))
+        if (cas->action && cas->action->elseClause && cas->action->elseClause->clause) {
+            // Only assert_stmt has a failure slot in the pinned concurrent UHDM layout.
+            if (ot != UhdmObjectType::AssertStmt)
+                add_error("VFE_UNSUPPORTED_SVA_ELSE " + node->file + ":" + std::to_string(node->line_no) +
+                          " concurrent failure action requires UHDM Else_stmt support");
+            else if (UhdmNode* es = lower_stmt(static_cast<const StatementSyntax*>(cas->action->elseClause->clause), scope, node, sm))
                 node->set_ref("Else_stmt", es);
         }
         return node;
