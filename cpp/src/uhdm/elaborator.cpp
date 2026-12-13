@@ -1849,6 +1849,28 @@ private:
                                 }
                             }
                         }
+                        // Dynamic extents are runtime values, but the rank
+                        // is known from the nested declaration nodes.
+                        if (auto* axis = scope.lookup_decl(nm); axis &&
+                            axis->object_type() == UhdmObjectType::ArrayVar &&
+                            (axis->get_field_int("VpiArrayType") == UhdmVpi::VpiDynamicArray ||
+                             axis->get_field_int("VpiArrayType") == UhdmVpi::VpiQueueArray)) {
+                            if (fn != "$dimensions" && fn != "$unpacked_dimensions") return std::nullopt;
+                            int64_t rank = 0;
+                            while (axis->object_type() == UhdmObjectType::ArrayVar) {
+                                ++rank;
+                                auto children = axis->get_field_list("Variables");
+                                if (children.size() != 1) return std::nullopt;
+                                axis = children.front();
+                            }
+                            if (fn == "$dimensions") {
+                                const auto* type = scope.lookup_decl_type(nm);
+                                if (!type) return std::nullopt;
+                                rank += type->packed_dims.empty() ? (type->width > 1 || type->has_explicit_range ? 1 : 0)
+                                                                 : static_cast<int64_t>(type->packed_dims.size());
+                            }
+                            return rank;
+                        }
                         if (const auto* adi = scope.lookup_array_dims(nm)) {
                             if (fn == "$unpacked_dimensions") return static_cast<int64_t>(adi->dims.size());
                             if (fn == "$dimensions") {
@@ -8543,6 +8565,25 @@ private:
         return v;
     }
 
+    // Unpacked sequence boundaries carry shape. Never simplify a one-item
+    // row to its item or an empty row to a zero-width scalar concatenation.
+    UhdmNode* lower_sequence_pattern(const ExpressionSyntax* expr, size_t rank, ScopeContext& scope,
+                                     UhdmNode* parent, const text::SourceManager* sm) {
+        if (rank && expr->kind == SyntaxKind::AssignmentPatternExpression) {
+            auto* pattern = static_cast<const AssignmentPatternExpressionSyntax*>(expr)->pattern;
+            if (pattern && pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
+                auto* op = db_.create(UhdmObjectType::Operation);
+                op->parent = parent;
+                set_loc(op, expr, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiAssignmentPatternOp);
+                for (auto* item : static_cast<const SimpleAssignmentPatternSyntax*>(pattern)->items)
+                    op->add_list_ref("Operands", lower_sequence_pattern(item, rank - 1, scope, op, sm));
+                return op;
+            }
+        }
+        return lower_expr(expr, scope, parent, sm);
+    }
+
     UhdmNode* emit_signal_decl(ScopeContext& scope, UhdmNode* owner, const std::string& name,
                                const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl,
                                bool is_port, const text::SourceManager* sm) {
@@ -8586,9 +8627,29 @@ private:
                     scope.array_dims[name] = std::move(adi);
                 }
             }
-            UhdmNode* elem = create_var_node(ti, name, arr, sm);
+            // A dynamic outer axis cannot be represented by a fixed flat
+            // stride. Describe each inner domain before the scalar leaf.
+            const bool nested = all_dims.size() > 1 &&
+                (arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray);
+            UhdmNode* container = arr;
+            if (nested) {
+                for (size_t i = 1; i < all_dims.size(); ++i) {
+                    auto* inner = db_.create(UhdmObjectType::ArrayVar);
+                    inner->parent = container;
+                    set_loc(inner, all_dims[i], sm);
+                    auto domain = tag_array_domain(ti, inner, scope, sm, {all_dims[i]}, false);
+                    if (domain == UhdmVpi::VpiStaticArray) {
+                        if (auto bounds = eval_dim_range(all_dims[i], scope))
+                            inner->add_list_ref("Ranges", make_range(bounds->first, bounds->second, inner));
+                        else add_error("unresolved nested sequence dimension for " + name);
+                    }
+                    container->add_list_ref("Variables", inner);
+                    container = inner;
+                }
+            }
+            UhdmNode* elem = create_var_node(ti, name, container, sm);
             set_loc(elem, decl, sm);
-            arr->add_list_ref("Variables", elem);
+            container->add_list_ref("Variables", elem);
             if (!is_port && decl && decl->initializer && decl->initializer->expr) {
                 const bool saved_uarr = pat_uarr_target_;
                 pat_uarr_target_ = (arr_type == UhdmVpi::VpiStaticArray || arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray);
@@ -8596,7 +8657,9 @@ private:
                 // assignment. Otherwise structured keys collapse to a scalar.
                 const bool saved_assoc = pat_assoc_target_;
                 pat_assoc_target_ = arr_type == UhdmVpi::VpiAssocArray;
-                arr->set_ref("Expr", lower_expr(decl->initializer->expr, scope, arr, sm));
+                arr->set_ref("Expr", nested
+                    ? lower_sequence_pattern(decl->initializer->expr, all_dims.size(), scope, arr, sm)
+                    : lower_expr(decl->initializer->expr, scope, arr, sm));
                 pat_assoc_target_ = saved_assoc;
                 pat_uarr_target_ = saved_uarr;
             }
@@ -10929,8 +10992,11 @@ private:
                 if (!ape->pattern) return make_uint_const(0);
                 if (ape->pattern->kind == SyntaxKind::SimpleAssignmentPattern) {
                     const auto* sp = static_cast<const SimpleAssignmentPatternSyntax*>(ape->pattern);
-                    if (pat_assoc_target_ && sp->items.empty()) {
-                        // '{} on an associative array: an empty pattern operation (clears the map)
+                    const bool sequence_decl = parent && parent->object_type() == UhdmObjectType::ArrayVar &&
+                        (parent->get_field_int("VpiArrayType") == UhdmVpi::VpiQueueArray ||
+                         parent->get_field_int("VpiArrayType") == UhdmVpi::VpiDynamicArray);
+                    if ((pat_assoc_target_ || sequence_decl) && sp->items.empty()) {
+                        // An empty container pattern has no elements, not one zero.
                         UhdmNode* eop = db_.create(UhdmObjectType::Operation);
                         eop->parent = parent;
                         set_loc(eop, ape, sm);

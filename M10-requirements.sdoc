@@ -202,3 +202,16 @@ length in declaration order. Keep the default arithmetic representation
 for consumers without this option. Trace to ElaborationOptions,
 lower_flattened_array_index, checked_flattening_roundtrip and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-015
+STATUS: Draft
+TITLE: Nested sequence declaration domains
+STATEMENT: >>>
+For a dynamic array or queue declaration, preserve each inner domain,
+fixed bounds and integral element type in UHDM. Retain positional
+initializer rows including zero and one element, and fold rank without
+substituting packed element width for runtime extent. Trace to
+emit_signal_decl, lower_sequence_pattern, sequence_rank,
+nested_sequence_roundtrip, empty_sequence_declaration and M10-qualification.md.
+<<<

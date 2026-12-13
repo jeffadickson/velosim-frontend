@@ -3706,6 +3706,56 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("empty_sequence_declaration", [&]() {
+        auto tree = parse_ok("module top; int a[] = '{}; int b[$] = '{}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "empty sequence declarations");
+        auto arrays = result.database.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 2, "queue and dynamic array");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp &&
+                        init->get_field_list("Operands").empty(), "empty sequence has no fabricated element");
+        }
+    });
+
+    run_test("sequence_rank", [&]() {
+        auto tree = parse_ok("module top; int a[][$][]; int x; int y; initial begin "
+                             "x=$unpacked_dimensions(a); y=$dimensions(a); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "sequence rank");
+        auto assigns = result.database.get_factory(UhdmObjectType::Assignment);
+        assert_true(assigns.size() == 2, "both rank queries");
+        assert_eq_str(assigns[0]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:3");
+        assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
+    });
+
+    run_test("nested_sequence_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int rows[][$] = '{'{}, '{4}, '{5,6}}; "
+                             "int fixed_rows[$][2] = '{}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "nested declarations");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 4, "retain two axes per declaration");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            if (!init) continue;
+            auto* inner = array->get_field_list("Variables").front();
+            assert_true(inner->object_type() == UhdmObjectType::ArrayVar, "nested array element");
+            assert_true(init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp, "outer pattern");
+            auto rows = init->get_field_list("Operands");
+            if (array->name() == "rows") {
+                assert_true(inner->get_field_int("VpiArrayType") == UhdmVpi::VpiQueueArray, "queue row");
+                assert_true(rows.size() == 3, "retain all rows");
+                for (size_t i = 0; i < rows.size(); ++i)
+                    assert_true(rows[i]->get_field_list("Operands").size() == i, "preserve row length");
+            } else {
+                assert_true(rows.empty() && inner->get_field_list("Ranges").size() == 1, "empty outer and fixed shape");
+            }
+        }
+    });
+
     run_test("checked_flattening_roundtrip", [&]() {
         auto tree = parse_ok("module top; int a[2][-1:1]; int j; int dst; "
                              "initial begin dst=a[0][2]; a[1][j]=7; end endmodule");

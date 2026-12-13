@@ -292,3 +292,26 @@ measured 68.19% lines and 48.81% branches in elaborator.cpp.
 See VeloSim checked_index.sv for both modes. C# and Rust
 [issue 15](https://github.com/jeffadickson/velosim-frontend/issues/15)
 tracks the unchecked arithmetic in both ports.
+
+## VFE-M10-INDEX-015
+
+The C++ port emits nested ArrayVar nodes under Variables when an
+outer queue or dynamic dimension has inner axes. Each simple pattern
+has its own operation node. An empty sequence declaration has zero
+operands. Consumers must walk to the leaf for element type information.
+Compile-time rank queries count the declaration axes. Runtime extents
+remain for the consumer. This does not implement general nested access.
+
+On Ubuntu 24.04, build the VeloSim integration target vfe_cpp_tests
+with Clang 19 and run bin/vfe_cpp_tests. The old elaborator failed
+nested_sequence_roundtrip and passed 109 tests. A disposable mutation
+lowering only levels above rank one also failed the row length check.
+The final suite passed all 112 tests. With elaborator.cpp compiled
+at -O0 -fprofile-instr-generate -fcoverage-mapping, llvm-profdata-19
+merge -sparse and llvm-cov-19 report measured 8,319/12,173 lines
+and 4,622/9,424 branches. The new pattern helper covered 15/15 lines
+and 7/10 branches. No new parser fuzz campaign. The native integration
+case is VeloSim tests/native/nested_sequences.cmake.
+
+C# and Rust currently use different dimension lowering. Both remain
+open under [issue 16](https://github.com/jeffadickson/velosim-frontend/issues/16).
