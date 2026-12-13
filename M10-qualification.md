@@ -344,3 +344,34 @@ llvm-cov-19 report measured 8,559/12,301 lines and 4,784/9,550 branches.
 specialize_types covered 83/86 lines and 46/66 branches. class_member_type
 covered 12/13 lines and 12/18 branches. These metrics exclude the ports
 and do not establish language conformance.
+
+## VFE-M10-TYPE-017 — interface instance members
+
+The C++ elaborator exports types after evaluating local constants and
+nested interfaces. Actual paths are rebound to formal names before
+body typedef registration. Ordered connections preserve ordinary port
+positions. Whole-array parameter transport assumes the shared overrides
+of one declaration. This does not resolve arbitrary forward references,
+per-element parameter differences or unpacked array members in patterns.
+Only directly identified interface types are checked for mismatches.
+C# and Rust still need equivalent handling in their module elaborators,
+tracked in [issue 18](https://github.com/jeffadickson/velosim-frontend/issues/18).
+
+Run bin/vfe_cpp_tests after building the vfe_cpp_tests target in the
+Ubuntu 24.04 Clang 19 integration build. Initially the first instance
+produced 0 instead of 60806. An intermediate version lost the second
+instance after an ordinary port (0 instead of 141614) and accepted an
+unrelated interface. The release and instrumented suites each passed
+118 tests after correction. The forwarded-width property exercised 20
+widths from std::mt19937 seed 2238. Disabling bound type installation
+in a disposable source copy failed both positive tests with 10106
+instead of 60806 and 106 instead of 210. This was a targeted mutation,
+not a general fuzz campaign or a mutation score.
+
+Instrument elaborator.cpp at -O0 with -fprofile-instr-generate and
+-fcoverage-mapping. Merge frontend test profiles and --cc
+--verilator-compat --timing generation for t_lparam_dep_iface0 through
+16 with llvm-profdata-19 merge -sparse. llvm-cov-19 report measured
+8750/12392 lines and 4946/9628 branches. The ANSI interface port routine
+covered 95/109 lines and 35/56 branches. The target port collector
+covered 58/61 lines and 44/66 branches. These metrics exclude other ports.

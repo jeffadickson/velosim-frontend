@@ -230,3 +230,17 @@ unknown, extra and duplicate arguments. Trace to specialize_types,
 class_member_type, specialized_class_typedefs, specialized_type_width_property,
 specialized_class_bad_arguments and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-TYPE-017
+STATUS: Draft
+TITLE: Instance-specific interface parameter and type transport
+STATEMENT: >>>
+For already elaborated typed interface actuals, preserve local constants,
+nested typedef aliases and distinct sibling widths across named, ordered
+and forwarded connections. Count ordinary ports in positional indexing.
+Reject direct actuals whose declared interface differs from the formal.
+Trace to elaborate_interface_ansi_port, collect_target_iface_ports,
+elaborate_module, elaborate_instantiation, nested_interface_specializations,
+forwarded_interface_width_property, wrong_interface_actual and M10-qualification.md.
+<<<

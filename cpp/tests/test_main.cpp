@@ -3731,6 +3731,74 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("nested_interface_specializations", [&]() {
+        auto tree = parse_ok(R"(
+interface leaf #(parameter int W=1) ();
+  localparam int N=2*W;
+  typedef logic [N-1:0] word_t;
+endinterface
+interface bus #(parameter int W=2) ();
+  leaf #(W) data();
+  leaf #(W+1) check();
+  typedef data.word_t alias_t;
+endinterface
+module sink(input logic valid, bus io);
+  typedef io.alias_t payload;
+  typedef io.check.word_t checksum;
+  localparam int result = 10000*$bits(payload)+100*$bits(checksum)+io.data.N;
+endmodule
+module top;
+  bus #(3) x();
+  bus #(7) y();
+  sink a(.valid(1'b1),.io(x));
+  sink b(1'b1,y);
+  typedef x.check.word_t parent_t;
+  initial $display("%0d", $bits(parent_t));
+endmodule
+)");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "interface binding");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* p : graph.get_factory(UhdmObjectType::Parameter)) {
+            if (p->name() != "result") continue;
+            assert_eq_str(p->get_field_string("VpiValue"), p->parent->name() == "a" ? "INT:60806" : "INT:141614");
+            ++seen;
+        }
+        assert_true(seen == 2, "independent nested interface specializations");
+    });
+
+    run_test("forwarded_interface_width_property", [&]() {
+        std::mt19937 widths(2238);
+        for (unsigned i = 0; i < 20; ++i) {
+            const unsigned w = 2 + widths() % 127;
+            auto tree = parse_ok("interface bus #(parameter W=1) (); localparam int N=W+1; "
+                "typedef logic [N-1:0] word_t; endinterface "
+                "module sink(bus port); typedef port.word_t item_t; "
+                "localparam int n=$bits(item_t)+port.N; endmodule "
+                "module relay(bus io); sink s(io); endmodule "
+                "module top; bus #(" + std::to_string(w) + ") actual(); relay r(actual); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(result.ok(), "forwarded interface");
+            int seen = 0;
+            for (auto* p : result.database.get_factory(UhdmObjectType::Parameter)) {
+                if (p->name() != "n") continue;
+                assert_eq_str(p->get_field_string("VpiValue"), "INT:" + std::to_string(2 * (w + 1)));
+                ++seen;
+            }
+            assert_true(seen == 1, "missing forwarded parameter");
+        }
+    });
+
+    run_test("wrong_interface_actual", [&]() {
+        auto tree = parse_ok("interface bus; typedef logic [3:0] word_t; endinterface "
+                             "interface other; typedef logic [6:0] word_t; endinterface "
+                             "module sink(bus io); typedef io.word_t t; endmodule "
+                             "module top; other bad(); sink s(bad); endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(!result.ok(), "unrelated interface cannot supply same-named member type");
+    });
+
     run_test("specialized_class_typedefs", [&]() {
         auto tree = parse_ok(R"(
 class C #(parameter W=2, localparam type T=logic [W-1:0]);
