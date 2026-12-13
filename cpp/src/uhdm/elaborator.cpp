@@ -9815,6 +9815,87 @@ private:
         return call;
     }
 
+    // Resolve explicit indices against the outer dimension, never the
+    // physical storage order. Struct names and associative keys use
+    // their own lowering. Only expand a complete bounded pattern.
+    UhdmNode* lower_indexed_pattern(const BinaryExpressionSyntax* bin, ScopeContext& scope,
+                                    UhdmNode* parent, const text::SourceManager* sm) {
+        if (!bin->left || bin->left->kind != SyntaxKind::IdentifierName || !bin->right ||
+            bin->right->kind != SyntaxKind::AssignmentPatternExpression || pat_assoc_target_) return nullptr;
+        const auto* ap = static_cast<const AssignmentPatternExpressionSyntax*>(bin->right);
+        if (ap->type || !ap->pattern || ap->pattern->kind != SyntaxKind::StructuredAssignmentPattern)
+            return nullptr;
+        const std::string name(static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text());
+        const auto* ti = scope.lookup_decl_type(name);
+        if (!ti) return nullptr;
+        int64_t left, right;
+        if (pat_uarr_target_) {
+            const auto* domain = scope.lookup_array_dims(name);
+            if (!domain || domain->dims.size() != 1) return nullptr;
+            left = domain->dims.front().left;
+            right = domain->dims.front().right;
+        } else if (ti->packed_dims.size() >= 2) {
+            left = ti->packed_dims.front().first;
+            right = ti->packed_dims.front().second;
+        } else return nullptr;
+
+        const auto* pat = static_cast<const StructuredAssignmentPatternSyntax*>(ap->pattern);
+        bool indexed = false;
+        for (const auto* item : pat->items)
+            if (item && item->key && item->key->kind != SyntaxKind::DefaultPatternKeyExpression)
+                indexed = true;
+        if (!indexed) return nullptr;
+        auto* op = db_.create(UhdmObjectType::Operation);
+        op->parent = parent;
+        set_loc(op, ap, sm);
+        op->set_int("VpiOpType", pat_uarr_target_ ? UhdmVpi::VpiAssignmentPatternOp : UhdmVpi::VpiConcatOp);
+        auto reject = [&](const char* reason) {
+            add_error("VFE_PATTERN_INDEX " + op->file + ":" + std::to_string(op->line_no) + " " + reason);
+            return op;
+        };
+        const uint64_t span = static_cast<uint64_t>(std::max(left, right)) -
+                              static_cast<uint64_t>(std::min(left, right));
+        if (span >= 65536) return reject("unsupported indexed pattern size");
+        const int64_t count = static_cast<int64_t>(span + 1);
+        std::vector<const ExpressionSyntax*> values(static_cast<size_t>(count));
+        const ExpressionSyntax* fallback = nullptr;
+        for (const auto* item : pat->items) {
+            if (!item || !item->key || !item->expr) return reject("missing key or expression");
+            if (item->key->kind == SyntaxKind::DefaultPatternKeyExpression) {
+                if (fallback) return reject("duplicate default");
+                fallback = item->expr;
+                continue;
+            }
+            auto index = eval_const(item->key, scope);
+            if (!index || *index < std::min(left, right) || *index > std::max(left, right))
+                return reject("expected a constant index within the declared bounds");
+            auto& value = values[static_cast<size_t>(left <= right ? *index - left : left - *index)];
+            if (value) return reject("duplicate index");
+            value = item->expr;
+        }
+        for (auto* value : values)
+            if (!value && !fallback) return reject("missing index without default");
+        const bool unpacked = pat_uarr_target_;
+        pat_uarr_target_ = false;
+        for (auto* value : values) {
+            const auto* element = value ? value : fallback;
+            // Packed concatenation is self-sized. Apply the target element
+            // width before joining the fields, including unsized literals.
+            if (unpacked) op->add_list_ref("Operands", lower_expr(element, scope, op, sm));
+            else {
+                auto* cast = db_.create(UhdmObjectType::Operation);
+                cast->parent = op;
+                set_loc(cast, element, sm);
+                cast->set_int("VpiOpType", UhdmVpi::VpiCastOp);
+                cast->set_int("VpiSize", ti->width / count);
+                cast->add_list_ref("Operands", lower_expr(element, scope, cast, sm));
+                op->add_list_ref("Operands", cast);
+            }
+        }
+        pat_uarr_target_ = unpacked;
+        return op;
+    }
+
     UhdmNode* lower_expr_as_stmt(const ExpressionSyntax* expr, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!expr) return nullptr;
         switch (expr->kind) {
@@ -9855,7 +9936,8 @@ private:
                     if (UhdmNode* ad = scope.lookup_decl(ln); ad && ad->object_type() == UhdmObjectType::ArrayVar &&
                         ad->get_field_int("VpiArrayType") != UhdmVpi::VpiAssocArray) pat_uarr_target_ = true;
                 }
-                UhdmNode* rhs = lower_expr(bin->right, scope, asgn, sm);
+                UhdmNode* rhs = lower_indexed_pattern(bin, scope, asgn, sm);
+                if (!rhs) rhs = lower_expr(bin->right, scope, asgn, sm);
                 pat_target_ts_ = saved_pat_ts;
                 pat_assoc_target_ = saved_pat_assoc;
                 pat_uarr_target_ = saved_pat_uarr;

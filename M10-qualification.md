@@ -259,3 +259,18 @@ Method qualifiers remain distinct from module function lifetimes.
 The packed test covers a single fixed dimension. Multidimensional
 simulation and unresolved parameter dimensions are unqualified.
 [C# and Rust issue 13](https://github.com/jeffadickson/velosim-frontend/issues/13).
+
+## VFE-M10-INDEX-013
+
+On b1fbb4a both new tests failed with 106 other passes. The updated
+C++ suite passed 108/108. The packed reload checks descending bounds.
+Negative cases cover a repeated key, a key beyond the range, a missing
+element and a runtime variable used as the key. INDEX-005 instrumentation
+on elaborator.cpp measured 68.15% line and 48.79% branch coverage.
+VeloSim indexed_pattern.sv additionally checks ascending packed sizing,
+negative indices, default fill and aliasing. The implementation applies
+to direct assignments to simple names and expands at most 65,536
+elements. Declaration initializers, type keys, nested patterns and
+constant evaluation need additional work. See
+[issue 14](https://github.com/jeffadickson/velosim-frontend/issues/14)
+for C# and Rust.

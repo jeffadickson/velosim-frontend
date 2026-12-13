@@ -3706,6 +3706,33 @@ module top; endmodule
                     "cursor must not alias outer int");
     });
 
+    run_test("indexed_pattern_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int d[3:2]; int a,b; initial d='{2:b,3:a}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "indexed assignment");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto assigns = graph.get_factory(UhdmObjectType::Assignment);
+        assert_true(assigns.size() == 1, "one assignment");
+        auto* rhs = assigns.front()->get_field_ref("Rhs");
+        assert_true(rhs && rhs->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp,
+                    "preserve two elements");
+        auto items = rhs->get_field_list("Operands");
+        assert_true(items.size() == 2 && items[0]->name() == "a" && items[1]->name() == "b",
+                    "declaration order after reload");
+    });
+
+    run_test("invalid_indexed_patterns", [&]() {
+        for (const char* keys : {"1:4,1:5", "1:4,3:5", "1:4", "i:4,2:5"}) {
+            auto tree = parse_ok(std::string("module top; int i; int d[1:2]; initial d='{") +
+                                 keys + "}; endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            bool diagnosed = false;
+            for (const auto& msg : elab.database.elaboration_errors())
+                if (msg.find("VFE_PATTERN_INDEX") != std::string::npos) diagnosed = true;
+            assert_true(diagnosed, keys);
+        }
+    });
+
     run_test("static_counter_roundtrip", [&]() {
         auto tree = parse_ok("module top; int result; function automatic int next(); "
                              "static int count=4; int tmp; ++count; tmp=count; return tmp; "

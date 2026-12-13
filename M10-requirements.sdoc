@@ -177,3 +177,16 @@ results across packed reload. Declarator dimensions enclose typedef
 dimensions. Trace to emit_signal_decl, tag_container_return,
 fixed_result_roundtrip and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INDEX-013
+STATUS: Draft
+TITLE: Index-directed assignment patterns
+STATEMENT: >>>
+For an untyped structured assignment to a named fixed one-dimensional
+unpacked array or multidimensional packed vector, resolve explicit
+constant indices against the declared outer bounds. Preserve element
+width and order. Diagnose duplicate, missing, nonconstant and invalid
+indices. Trace to lower_indexed_pattern, indexed_pattern_roundtrip,
+invalid_indexed_patterns and M10-qualification.md.
+<<<
