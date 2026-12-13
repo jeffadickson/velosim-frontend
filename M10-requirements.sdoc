@@ -271,3 +271,15 @@ remain distinct. Trace to lower_expr_as_stmt in elaborator.cpp and
 elaborator.rs, UhdmElaborator.Statements.cs, indexed_update_identity,
 IndexedUpdateIdentity and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-FORK-020
+STATUS: Draft
+TITLE: Fork block identity and synchronization
+STATEMENT: >>>
+Preserve anonymous and named parallel blocks as ForkStmt and NamedFork.
+Record VpiJoinType from the closing token as join (0), join_none (1)
+or join_any (2). Preserve the policy across packed serialization.
+Trace to elaborator.cpp, UhdmElaborator.Statements.cs, elaborator.rs,
+fork_join_modes, ForkJoinModes and M10-qualification.md.
+<<<

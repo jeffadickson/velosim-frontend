@@ -3731,6 +3731,19 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("fork_join_modes", [&]() {
+        auto tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "fork modes must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto plain = db.get_factory(UhdmObjectType::ForkStmt);
+        auto named = db.get_factory(UhdmObjectType::NamedFork);
+        assert_true(plain.size() == 2 && named.size() == 1, "parallel block identity");
+        assert_true(plain[0]->get_field_int("VpiJoinType") == 0 &&
+                    plain[1]->get_field_int("VpiJoinType") == 1 &&
+                    named[0]->get_field_int("VpiJoinType") == 2, "lost join policy");
+    });
+
     run_test("indexed_update_identity", [&]() {
         auto tree = parse_ok("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
         auto result = UhdmElaborator::elaborate(tree);

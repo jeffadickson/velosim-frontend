@@ -433,3 +433,23 @@ and 4849/9628 branches. LCOV lines 10235–10272 covered 35/35 lines
 and 18/18 branches. Rust and C# coverage was unmeasured. See VeloSim
 verification/m10/indexed-updates.json for the two-state consumer,
 mutation check and runtime limits.
+
+## VFE-M10-FORK-020 parallel block identity
+
+At e321424 the three new regressions failed. The C++ and C# graphs lost
+join_none and Rust generated sequential blocks. All three elaborators now
+read the terminator. The C++ CMake target advertises VFE_UHDM_FORK_JOIN_MODES
+to dependent builds. Regenerate old graphs because the old missing field
+is indistinguishable from an ordinary zero-valued join. Rust explicitly
+checks the in-memory value before the packed reader defaults missing
+zero fields. This change preserves metadata only.
+
+Ubuntu Clang 19 Release bin/vfe_cpp_tests passed 121/121. Rebuilding
+elaborator.cpp with -O0 -fprofile-instr-generate -fcoverage-mapping
+and linking the Release test object and library passed 121/121.
+LLVM 19 measured 8650/12401 lines and 4863/9634 branches in that file.
+Windows cargo nextest run --manifest-path rust/Cargo.toml --locked
+--test uhdm_tests --no-fail-fast passed 41/41. SDK 11.0.101 dotnet test
+csharp/tests/Vfe.FuzzTests --no-restore --filter FullyQualifiedName~ForkJoinTests
+passed 1/1 in memory. XPlat Code Coverage collector unavailable.
+Rust and C# coverage and C# packing unmeasured. No new fuzz campaign.

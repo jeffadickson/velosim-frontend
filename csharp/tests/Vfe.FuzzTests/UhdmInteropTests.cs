@@ -147,3 +147,20 @@ public sealed class IndexedUpdateTests
             a.GetFieldRef("Rhs")!.GetFieldList("Operands")[0])));
     }
 }
+
+/// <summary>Parallel blocks must retain their actual barrier policy.</summary>
+public sealed class ForkJoinTests
+{
+    /// <summary>Check both named and anonymous fork nodes.</summary>
+    [Fact]
+    public void ForkJoinModes()
+    {
+        var tree = SyntaxTree.FromText("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var plain = result.Database.GetFactory(UhdmObjectType.ForkStmt);
+        var named = result.Database.GetFactory(UhdmObjectType.NamedFork);
+        Assert.Equal(new long[] { 0, 1 }, plain.Select(n => n.GetFieldInt("VpiJoinType")));
+        Assert.Equal(2L, Assert.Single(named).GetFieldInt("VpiJoinType"));
+    }
+}

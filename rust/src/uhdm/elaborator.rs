@@ -9385,11 +9385,22 @@ impl<'a> ElaboratorImpl<'a> {
             SyntaxNode::EmptyStatement(_) => None,
             SyntaxNode::BlockStatement(bs) => {
                 let is_named = bs.block_name.is_some() || bs.label.is_some();
-                let b = self.db.create(if is_named {
-                    UhdmObjectType::NamedBegin
-                } else {
-                    UhdmObjectType::Begin
+                // Parallel block identity and its barrier must survive packing.
+                let parallel = bs.kind == SyntaxKind::ParallelBlockStatement;
+                let b = self.db.create(match (parallel, is_named) {
+                    (true, true) => UhdmObjectType::NamedFork,
+                    (true, false) => UhdmObjectType::ForkStmt,
+                    (false, true) => UhdmObjectType::NamedBegin,
+                    (false, false) => UhdmObjectType::Begin,
                 });
+                if parallel {
+                    let mode = match bs.end.kind {
+                        TokenKind::JoinNoneKeyword => VPI_JOIN_NONE,
+                        TokenKind::JoinAnyKeyword => VPI_JOIN_ANY,
+                        _ => VPI_JOIN,
+                    };
+                    self.db.node_mut(b).set_int("VpiJoinType", mode as i64);
+                }
                 self.db.node_mut(b).parent = Some(parent);
                 self.set_loc(b, stmt, sm);
                 if let Some(bn) = &bs.block_name {

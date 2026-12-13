@@ -8978,6 +8978,12 @@ private:
                 UhdmNode* b = db_.create(kind);
                 b->parent = parent;
                 set_loc(b, blk, sm);
+                // The terminator determines when the parent may resume.
+                if (is_fork) {
+                    const auto end = blk->end.kind;
+                    b->set_int("VpiJoinType", end == TokenKind::JoinNoneKeyword ? UhdmVpi::VpiJoinNone :
+                               end == TokenKind::JoinAnyKeyword ? UhdmVpi::VpiJoinAny : UhdmVpi::VpiJoin);
+                }
                 if (has_name)
                     b->set_string("VpiName", std::string(blk->blockName->name.value_text()));
                 ScopeContext blk_scope;

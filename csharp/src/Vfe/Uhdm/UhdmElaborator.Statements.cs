@@ -37,6 +37,14 @@ public sealed partial class UhdmElaborator
                     var b = db.Create(kind);
                     b.Parent = parent;
                     SetLoc(b, blk, sm);
+                    // Preserve the parent barrier independently of the block name.
+                    if (isFork)
+                        b.SetInt("VpiJoinType", blk.End.Kind switch
+                        {
+                            TokenKind.JoinNoneKeyword => UhdmVpi.VpiJoinNone,
+                            TokenKind.JoinAnyKeyword => UhdmVpi.VpiJoinAny,
+                            _ => UhdmVpi.VpiJoin,
+                        });
                     if (hasName) b.SetString("VpiName", blk.BlockName!.Name.ValueText);
                     var blkScope = new ScopeContext
                     {

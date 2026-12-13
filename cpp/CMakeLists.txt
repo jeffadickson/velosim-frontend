@@ -84,6 +84,9 @@ if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.29" AND NOT MSVC)
     target_compile_features(vfe_cpp PUBLIC cxx_std_26)
 endif()
 
+# Older graphs defaulted every fork to join. Consumers must be able to
+# reject those frontends before treating a zero join type as a barrier.
+target_compile_definitions(vfe_cpp INTERFACE VFE_UHDM_FORK_JOIN_MODES=1)
 target_include_directories(vfe_cpp PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
