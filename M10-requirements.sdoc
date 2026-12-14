@@ -347,3 +347,15 @@ property shall produce a located diagnostic. Trace to static_owner and
 replay_type in cpp/src/uhdm/elaborator.cpp, class_static_identity,
 VSIM-M10-QUAL-069 and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-EXTERN-026
+STATUS: Draft
+TITLE: Specialized extern method declarations and parameter identity
+STATEMENT: >>>
+The frontend shall bind each out-of-line method to the specialized
+prototype, preserve scalar string data through UHDM serialization,
+and convert a declared byte parameter before sharing static storage.
+Trace to static_owner, elaborate_class_decl, class_extern_specialization,
+VSIM-M10-QUAL-070 and M10-qualification.md.
+<<<

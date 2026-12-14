@@ -563,3 +563,27 @@ type specialization and extern body replay remain open. For example,
 One#(string)::create previously used an integer field. This now reports
 VFE_STATIC_TYPE. C# and Rust parity is tracked at
 https://github.com/jeffadickson/velosim-frontend/issues/20.
+
+## VFE-M10-EXTERN-026 — specialized extern methods
+
+The C++ elaborator retains out-of-line definitions by declaring class
+and binds each body to its specialized prototype. Scalar string has one
+type identity. Matching int defaults and class-valued arguments retain
+their own identities. The single integral argument path converts byte,
+shortint, integer, int, bit and logic formals up to 32 bits before
+looking up the class. Module-local declarations participate in replay.
+
+Rebuild vfe_cpp_tests in the paired CMake tree and run it. Ubuntu 24.04,
+Clang 19.1.1 Release passed 128/128, including class_extern_specialization
+after packed reload. VeloSim compiler_extern_specialization verifies live
+data and rejects an unsupported real argument. The instrumented directed
+test covered 1529/12654 lines and 1064/9936 branches in elaborator.cpp
+under LLVM 19. A 512-observation byte oracle exercised 256 distinct
+keys and 256 seeded aliases. See VeloSim verification/m10/extern-specialization.json.
+
+This does not qualify late extern definitions that appear after a
+specialization was already requested, arbitrary module captures,
+type arguments with unpacked dimensions, general primitive conversions
+or four-state constant evaluation. The C# and Rust elaborators lack the
+corresponding class replay. Track their tests and implementation in
+https://github.com/jeffadickson/velosim-frontend/issues/21.

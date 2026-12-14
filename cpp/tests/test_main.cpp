@@ -3731,6 +3731,60 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("class_extern_specialization", [&]() {
+        auto tree = parse_ok(R"SV(
+class Box #(type T=int unsigned);
+ T data;
+ extern static function Box#(T) create(T value);
+endclass
+function Box#(Box::T) Box::create(T value);
+ Box#(T) b=new();
+ b.data=value;
+ return b;
+endfunction
+module t;
+ class Bank #(byte N=0);
+   static int count;
+   static function int bump(); return ++count; endfunction
+ endclass
+ initial begin
+   Box#(string) a,b;
+   Box#(int unsigned) number;
+   string payload;
+   payload="long-prefix-Atail";
+   a=Box#(string)::create("Atail");
+   b=Box#(string)::create("Btail");
+   number=Box#(int unsigned)::create(73);
+   $display("%s %s %0d",a.data,b.data,number.data);
+   a=Box#(string)::create(payload);
+   $display("%s %s",a.data,b.data);
+   $display("%0d",Bank#(-1)::bump());
+   $display("%0d",Bank#(255)::bump());
+   $display("%0d",Bank#(0)::bump());
+ end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class type and byte specialization");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> factories, counters;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "create") factories.push_back(fn);
+            if (fn && fn->name() == "bump") counters.push_back(fn);
+        }
+        assert_true(factories.size() == 4 && factories[0] == factories[1] &&
+                    factories[0] == factories[3] && factories[0] != factories[2],
+                    "specialized extern prototype identity");
+        bool string_field = false;
+        for (auto* field : factories[0]->parent->many(UhdmVpi::VpiVariables))
+            if (field->name() == "data" && field->object_type() == UhdmObjectType::StringVar)
+                string_field = true;
+        assert_true(string_field, "string specialization retained integer storage");
+        assert_true(counters.size() == 3 && counters[0] == counters[1] && counters[0] != counters[2],
+                    "normalized byte parameter identity");
+    });
+
     run_test("class_static_identity", [&]() {
         auto tree = parse_ok(R"SV(
 class Bank #(parameter N=1);
