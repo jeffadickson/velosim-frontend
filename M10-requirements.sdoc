@@ -596,3 +596,15 @@ advance the cursor. Trace elaborator.cpp to integral_foreach_roundtrip
 and VeloSim verification/m10/associative-random.json.
 C# and Rust parity is tracked in issue 30.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-046
+STATUS: Draft
+TITLE: Preserve expressions in index-dependent hard reductions
+STATEMENT: >>>
+The frontend shall preserve supported item and item.index expressions
+in a distinct serialized reduction selector. It shall reject an
+unsupported conjunction without emitting a weaker plain reduction.
+Trace elaborator.cpp to index_reduction_terms and VSIM-M10-QUAL-101.
+C# and Rust parity is tracked in issue 31.
+<<<

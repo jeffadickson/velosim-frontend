@@ -6269,6 +6269,7 @@ private:
             Target other{};
             int64_t offset = 0;
             int hex_width = 0;
+            UhdmNode* projection = nullptr;
         };
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
@@ -6289,6 +6290,66 @@ private:
                 if (n->name.value_text() == method) return id(n->left);
             }
             return {};
+        };
+        // Keep the index selector distinct from plain reductions so older
+        // consumers cannot accidentally drop a with expression. Admit only
+        // side-effect-free operations whose widths the solver can verify.
+        auto iterator_expr = [&](auto&& self, const ExpressionSyntax* e, bool& index, int depth) -> UhdmNode* {
+            if (!e || depth>48) return nullptr;
+            if (e->kind == SyntaxKind::ParenthesizedExpression)
+                return self(self, static_cast<const ParenthesizedExpressionSyntax*>(e)->expression, index, depth+1);
+            if (auto n = decimal(e)) return make_uint_const(*n, 32, true);
+            if (id(e)=="item") return make_ref_obj("item", nullptr, nullptr);
+            if (e->kind!=SyntaxKind::InvocationExpression && method_base(e, "index")=="item") {
+                index = true;
+                return make_ref_obj("item.index", nullptr, nullptr);
+            }
+            std::vector<const ExpressionSyntax*> children;
+            auto code = binary_vpi_op(e->kind);
+            switch (e->kind) {
+                case SyntaxKind::CastExpression: {
+                    const auto* c = static_cast<const CastExpressionSyntax*>(e);
+                    if (!c->left || c->left->kind!=SyntaxKind::IntType || !c->right ||
+                        id(c->right->expression)!="item") return nullptr;
+                    const auto* type = static_cast<const IntegerTypeSyntax*>(c->left);
+                    if (!type->dimensions.empty() || !type->signing.raw_text.empty()) return nullptr;
+                    code = UhdmVpi::VpiCastOp;
+                    children = {c->right->expression};
+                    break;
+                }
+                case SyntaxKind::ConditionalExpression: {
+                    const auto* c = static_cast<const ConditionalExpressionSyntax*>(e);
+                    if (!c->predicate || c->predicate->conditions.size()!=1 || !c->attributes.empty()) return nullptr;
+                    const auto* p = c->predicate->conditions.first_node();
+                    if (!p || p->matchesClause) return nullptr;
+                    code = UhdmVpi::VpiConditionOp;
+                    children = {p->expr, c->left, c->right};
+                    break;
+                }
+                case SyntaxKind::AddExpression: case SyntaxKind::SubtractExpression:
+                case SyntaxKind::MultiplyExpression: case SyntaxKind::ModExpression:
+                case SyntaxKind::BinaryXorExpression: case SyntaxKind::BinaryAndExpression:
+                case SyntaxKind::BinaryOrExpression: case SyntaxKind::LessThanExpression:
+                case SyntaxKind::GreaterThanExpression: case SyntaxKind::EqualityExpression:
+                case SyntaxKind::InequalityExpression: case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanEqualExpression: {
+                    const auto* b = static_cast<const BinaryExpressionSyntax*>(e);
+                    if (!b->attributes.empty()) return nullptr;
+                    children = {b->left, b->right};
+                    break;
+                }
+                default: return nullptr;
+            }
+            auto* op = db_.create(UhdmObjectType::Operation);
+            set_loc(op, e, sm);
+            op->set_int("VpiOpType", code);
+            for (auto* child : children) {
+                auto* arg = self(self, child, index, depth+1);
+                if (!arg) return nullptr;
+                arg->parent = op;
+                op->add_list_ref("Operands", arg);
+            }
+            return op;
         };
         std::string loop, iterator;
         auto target = [&](const ExpressionSyntax* e) -> Target {
@@ -6368,6 +6429,24 @@ private:
                 default: return false;
             }
             auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+            if (loop.empty() && bin->left && bin->left->kind==SyntaxKind::ArrayOrRandomizeMethodExpression) {
+                const auto* aw = static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(bin->left);
+                auto limit = decimal(bin->right);
+                if (!limit || aw->constraints || !aw->method || aw->method->kind!=SyntaxKind::InvocationExpression ||
+                    !aw->args || aw->args->expressions.size()!=1) return false;
+                for (const char* method : {"sum", "product", "and", "or", "xor"}) {
+                    auto name = method_base(aw->method, method);
+                    if (name.empty()) continue;
+                    bool uses_index = false;
+                    auto* result = iterator_expr(iterator_expr, aw->args->expressions.first_node(), uses_index, 0);
+                    if (!result || !uses_index) return false;
+                    Term t{e, {name, std::string("index.") + method}, {{*limit,*limit}}};
+                    t.projection = result;
+                    terms.push_back(std::move(t));
+                    return true;
+                }
+                return false;
+            }
             // Normalize both orientations to reduction(array) == result.
             // Never strip a with-clause or resolve a side-effecting method.
             if (loop.empty() && (e->kind == SyntaxKind::EqualityExpression ||
@@ -6462,7 +6541,12 @@ private:
             set_loc(op, term.source, sm);
             const bool inside = term.source->kind == SyntaxKind::InsideExpression;
             op->set_int("VpiOpType", inside ? UhdmVpi::VpiInsideOp : binary_vpi_op(term.source->kind));
-            op->add_list_ref("Operands", operand(op, term.field, term.hex_width));
+            auto* selector = operand(op, term.field, term.hex_width);
+            if (term.projection) {
+                term.projection->parent = selector;
+                selector->add_list_ref("Tf_call_args", term.projection);
+            }
+            op->add_list_ref("Operands", selector);
             if (!term.other.name.empty()) {
                 if (term.offset) {
                     auto* sum = db_.create(UhdmObjectType::Operation);

@@ -3879,6 +3879,35 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("index_reduction_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand int a[4];
+  constraint legal { a.sum() with (item.index * 2 + item) <= 20; }
+  constraint bad { a.sum() with (item.index + unknown()) == 0; }
+endclass
+)SV");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "iterator syntax");
+        auto db = UhdmDatabase::load(elab.database.to_packed_bytes());
+        int valid = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = block->get_field_list("Constraint_items");
+            if (block->name()=="bad") {
+                assert_true(terms.empty(), "reject arbitrary iterator calls");
+                continue;
+            }
+            assert_true(terms.size()==1, "retain indexed fold");
+            auto args = terms.front()->get_field_list("Operands");
+            assert_true(args.size()==2 && args[0]->name()=="vfe.array.index.sum", "distinct indexed selector");
+            auto parts = args[0]->get_field_list("Tf_call_args");
+            assert_true(parts.size()==2 && parts[1]->get_field_int("VpiOpType")==UhdmVpi::VpiAddOp,
+                        "retain arithmetic after serialization");
+            ++valid;
+        }
+        assert_true(valid==1, "one legal block");
+    });
+
     run_test("array_reduction_terms", [&]() {
         auto tree = parse_ok(R"SV(
 class P;
