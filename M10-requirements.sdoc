@@ -708,3 +708,16 @@ Unresolved types shall not acquire a scalar identity. Trace C++ type_identity
 to scalar_class_type_identity and scripts/svtests/scalar_identity.cpp.
 C# and Rust specialization remain open in issue 37.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-CALLBACK-001
+STATUS: Draft
+TITLE: Resolve sibling callback specializations
+STATEMENT: >>>
+A method may reference another binding of its own type template.
+Matching argument tuples shall share a published specialization.
+Unpublished cycles and excessive expansion shall report errors.
+Trace static_owner in cpp/src/uhdm/elaborator.cpp to
+nested_callback_type_identity and scripts/svtests/callback_identity.sv.
+C# and Rust remain open in issue 39.
+<<<

@@ -5992,6 +5992,9 @@ private:
     };
     std::unordered_map<UhdmNode*, StaticTemplate> static_templates_;
     std::unordered_set<UhdmNode*> building_static_;
+    // A type template can refer to another binding of itself. Bound the
+    // active replay chain separately from value-parameter recursion.
+    size_t type_replay_depth_ = 0;
 
     // Retain the original source manager for out-of-line definitions.
     // Resolve the declaration in the lexical scope containing the
@@ -6203,8 +6206,12 @@ private:
                     key.push_back(*identity);
                 }
             }
-            if (auto hit = spec.instances.find(key); hit != spec.instances.end()) return hit->second;
-            if (!building_static_.insert(cd).second) return fail("recursive class type specialization");
+            // The instance table is keyed by the complete tuple of type
+            // identities. Only an unpublished matching tuple is a cycle.
+            if (auto hit = spec.instances.find(key); hit != spec.instances.end())
+                return hit->second ? hit->second : fail("recursive use before class specialization publication");
+            if (type_replay_depth_ >= 32) return fail("class type specialization depth exceeds 32");
+            ++type_replay_depth_;
             ScopeContext instance;
             instance.parent = &root_scope_;
             instance.scope_node = cd->parent;
@@ -6215,7 +6222,7 @@ private:
             auto& slot = spec.instances[key];
             elaborate_class_decl(spec.syntax, instance, cd->parent, spec.sm, std::nullopt,
                                  &bindings, &slot, spec.instances.size(), cd);
-            building_static_.erase(cd);
+            --type_replay_depth_;
             return slot;
         }
         auto it = static_templates_.find(cd);

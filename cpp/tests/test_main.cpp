@@ -4245,6 +4245,48 @@ endmodule
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
     });
 
+    run_test("nested_callback_type_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+// A specialized callback may use another specialization of its own
+// template. The base callback is shared by all variants of a given T.
+class Root; endclass
+class Derived extends Root; endclass
+class Row; endclass
+class Family #(type T=Root, type CB=Root);
+  static int count;
+  static function int step();
+    count=count+1;
+    return count;
+  endfunction
+  static function int base_step();
+    return Family#(T,Root)::step();
+  endfunction
+endclass
+module t;
+  initial begin
+    if (Family#(Row,Derived)::base_step()!=1) $stop;
+    if (Family#(Row,Root)::step()!=2) $stop;
+    if (Family#(Row,Derived)::step()!=1) $stop;
+    if (Family#(Root,Root)::step()!=1) $stop;
+    if (Family#(Row,Derived)::base_step()!=3) $stop;
+    $display("callback identity 5");
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "different bindings of the same template are not a cycle");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> steps;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "step") {
+                if (std::find(steps.begin(), steps.end(), fn) == steps.end()) steps.push_back(fn);
+            }
+        }
+        assert_true(steps.size() == 3, "default, base and derived step targets must remain distinct");
+    });
+
     run_test("scalar_class_type_identity", [&]() {
         // A class default must not dictate the actual type of subsequent
         // specializations. Resolve identical scalars through aliases too.

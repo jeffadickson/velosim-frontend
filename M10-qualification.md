@@ -974,3 +974,26 @@ Coverlet 10.1.0 on sequence_actions.sv alone hit 152/510 lines and
 not collected. These are different scopes. No fresh full C# or Rust unit
 run, fuzz campaign or distribution qualification in this checkpoint.
 StrictDoc exported both draft requirement sets.
+
+## 2026-12-14 — VFE-M10-CLASS-CALLBACK-001
+
+The C++ static type cache already publishes each class before lowering
+methods. Checking only the active template incorrectly rejected a
+reference from Family#(Row,Derived) to Family#(Row,Root). Reuse the
+published tuple, reject an unpublished matching tuple, and limit
+nested type replays to 32. Value-parameter recursion is unchanged.
+
+On b91d890 the new nested_callback_type_identity test alone failed.
+With the change 157/157 C++ tests passed. LLVM 19 instrumented
+elaborator.cpp at 75.36% lines and 54.38% branches for this suite.
+StrictDoc exported the draft. In an empty build directory run
+`velosim_cc --binary --top t --Mdir model --verilator-compat callback_identity.sv`
+with the fixture from scripts/svtests. The 01d170d backend and new
+frontend produced model/Vt and printed callback identity 5.
+The original chapter 18.10 dynamic constraint and 18.13.1 urandom_1
+replays each lost the 18 recursive callback errors. Both still fail.
+
+C# and Rust on b91d890 had zero of the five top-level resolved
+method calls in reloaded models. See [issue 39](https://github.com/jeffadickson/velosim-frontend/issues/39).
+No new fuzz or mutation campaign or full managed or Rust suite for
+this C++ change. Depth exhaustion is not independently exercised.
