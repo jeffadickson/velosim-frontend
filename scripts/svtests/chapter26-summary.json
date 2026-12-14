@@ -1,0 +1,20 @@
+{
+  "revision": "cbdc38b61af0cfb86d8f572c41d60ebc7eb1d8e8",
+  "cases": 2,
+  "counts": {
+    "cpp/accepted": 2,
+    "cs/accepted": 2,
+    "rs/accepted": 2
+  },
+  "scope": "all",
+  "chapters": [
+    26
+  ],
+  "sha256": {
+    "cpp": "cec291fc5e054f3ed990c2096ea31cafd663028488a2936563db7017f7b76770",
+    "cs": "f261dbe9f3f0adb6d069eb860ac270c56267b51c89253ab3d0199c3452c697ff",
+    "rs": "4d42ab84b98213b99f64829d2d8889a5b148aa266499d8f224213655583b2fc4",
+    "vfe-cs.dll": "d5ce55d3cc2117ef7d7c1ad4cf8676c8154d8d4ff8583177b06aeea974bf32a0",
+    "Vfe.dll": "17203b94fb79cf823201c93835a12bde3a9756f853d07dfbf047402f8481e500"
+  }
+}

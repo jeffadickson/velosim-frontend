@@ -18,6 +18,8 @@ class Contracts(unittest.TestCase):
             text = (f"rc: {rc}\nshould_fail: {negative}\nmode: parsing\ntags: 12\n"
                     "should_fail_because: invalid\n\ncmd\nerror\n")
             self.assertEqual(classify(text)["outcome"], outcome)
+            warning = text + "warning: earlier message\nelaboration error: unresolved\ncontext\n"
+            self.assertEqual(classify(warning)["diagnostic"], ["elaboration error: unresolved", "context"])
 
     def test_modes(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VFE_PORT="cpp", VFE_EXE="vfe"):

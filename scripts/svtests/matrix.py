@@ -27,8 +27,12 @@ def classify(log):
         outcome = "rejected-review" if rc else "missed-negative"
     else:
         outcome = "rejected" if rc else "accepted"
+    # The upstream log starts with the invocation and may contain many
+    # warnings before the first actionable failure (especially UVM).
+    lines = body.splitlines()[1:]
+    first = next((i for i, line in enumerate(lines) if "error:" in line.lower()), 0)
     return dict(outcome=outcome, mode=fields["mode"], tags=fields["tags"],
-                reason=fields["should_fail_because"], rc=rc, diagnostic=body.splitlines()[1:3])
+                reason=fields["should_fail_because"], rc=rc, diagnostic=lines[first:first+2])
 
 
 def main():
@@ -95,8 +99,15 @@ def main():
         for row in pool.map(run, [(port, case) for case in cases for port in tools]):
             print(json.dumps(row), file=stream, flush=True)
             counts[row["port"] + "/" + row["outcome"]] += 1
+    # An apphost can be byte-identical across different managed builds.
+    artifacts = dict(tools)
+    for dll in ("vfe-cs.dll", "Vfe.dll"):
+        sibling = tools["cs"].with_name(dll)
+        if sibling.is_file():
+            artifacts[dll] = sibling
     summary = dict(revision=PIN, cases=len(cases), counts=counts, scope=args.scope,
-                   sha256={p: hashlib.sha256(t.read_bytes()).hexdigest() for p, t in tools.items()})
+                   chapters=args.chapter,
+                   sha256={p: hashlib.sha256(t.read_bytes()).hexdigest() for p, t in artifacts.items()})
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary))
     return int(any(k.endswith(("/infrastructure", "/abnormal")) for k in counts))

@@ -898,3 +898,23 @@ and 42/50 branches across matrix.py and Vfe.py with the tests and the
 chapter 26 sample. Rust coverage unmeasured. Dedicated C# and Rust
 unit suites and extended named-type permutations remain to be checked.
 No solver or simulator qualification is inferred.
+
+## sv-tests secondary baseline and diagnostic review
+
+On the 2575509 compiler sources, cargo test --offline --test uhdm_tests
+passed all 47 Rust cases and the C# Vfe.Tests Release executable
+passed 95/95. The final matrix adapter records managed DLL hashes and
+selects the first error ahead of incidental warnings. Three adapter tests
+and six chapter 26 invocations passed. coverage.py measured 116/122
+statements and 45/54 branches of the two adapter files for those runs.
+
+The 197 extras per port used the older 7e152d3 producers. See
+scripts/svtests/extras-summary.json. Each missed four negatives and
+rejected one negative requiring review. C++ accepted 181 positives and
+rejected 11 UVM testbenches. C# and Rust accepted 192 positives each.
+The first C++ error on all eleven was an unsupported class type argument
+at uvm_misc.svh line 308. The other ports accepting that source does
+not establish that they elaborated the specialization correctly.
+Baseline Vfe.dll SHA-256 was
+eb654b3b9c010ce026ba6e1d06730c4f474fd6b61003f8d6ac387f86c67ce10f.
+The chapter baseline is separate. No simulation passes are inferred.

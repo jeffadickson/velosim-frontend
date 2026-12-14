@@ -1,0 +1,22 @@
+{
+  "revision": "cbdc38b61af0cfb86d8f572c41d60ebc7eb1d8e8",
+  "cases": 197,
+  "counts": {
+    "cpp/accepted": 181,
+    "cs/accepted": 192,
+    "rs/accepted": 192,
+    "cpp/missed-negative": 4,
+    "cs/missed-negative": 4,
+    "rs/missed-negative": 4,
+    "cpp/rejected-review": 1,
+    "cs/rejected-review": 1,
+    "rs/rejected-review": 1,
+    "cpp/rejected": 11
+  },
+  "scope": "extras",
+  "sha256": {
+    "cpp": "d58e00e8e79bb1746db7928155e2671c8f1ffe273119d7dc025f6531dcef20e6",
+    "cs": "f261dbe9f3f0adb6d069eb860ac270c56267b51c89253ab3d0199c3452c697ff",
+    "rs": "e1253a207e3b4ec9063d4a521abb827765d42855608d5fdc9da3c7f2114da24e"
+  }
+}
