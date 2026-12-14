@@ -3879,6 +3879,44 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("symbolic_select_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand bit [1:0] idx;
+  rand bit [7:0] x[4];
+  rand bit [7:0] value;
+  constraint c {solve idx before value; value==x[idx]; foreach(x[i]) x[i] inside {[8'd10:8'd50]};}
+  constraint bad {solve idx before value; value==x[idx++];}
+  int q[$];
+  function new; q='{10{3}}; endfunction
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "symbolic select syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int repeats = 0;
+        for (auto* op : db.get_factory(UhdmObjectType::Operation))
+            for (auto* tag : op->get_field_list("Attributes"))
+                if (tag->name()=="vfe.pattern.repeat_one") ++repeats;
+        assert_true(repeats==1, "retain replicated pattern identity");
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "reject side effects and partial order");
+                continue;
+            }
+            assert_true(terms.size()==3, "preserve order, select and range");
+            auto* order = terms[0]->get_field_list("Operands").front();
+            auto* selection = terms[1]->get_field_list("Operands").front();
+            assert_true(order->name()=="vfe.array.before" && selection->name()=="vfe.array.select", "retain roles");
+            auto args = selection->get_field_list("Tf_call_args");
+            assert_true(args.size()==2 && args[0]->name()=="x" && args[1]->name()=="idx", "retain index");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete selection");
+    });
+
     run_test("occurrence_terms", [&]() {
         auto tree = parse_ok(R"SV(
 class C;

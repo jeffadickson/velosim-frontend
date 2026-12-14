@@ -6521,6 +6521,27 @@ private:
                             auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
                             if (r->op.raw_text != ":") return false;
                             auto lo = decimal(r->left), hi = decimal(r->right);
+                            if (!lo && !hi && term.field.kind=="each" && in->ranges->valueRanges.size()==1) {
+                                // Retain exact-width unsigned bounds. A different
+                                // width or mixed base requires expression sizing.
+                                auto sized = [&](const ExpressionSyntax* x) -> std::optional<int64_t> {
+                                    if (!x || x->kind!=SyntaxKind::IntegerVectorExpression) return {};
+                                    auto* lit = static_cast<const IntegerVectorExpressionSyntax*>(x);
+                                    auto w = parse_int_text(lit->size.raw_text);
+                                    auto digits = lit->value.raw_text;
+                                    if (!w || *w<1 || *w>31 || (term.hex_width && term.hex_width!=*w) ||
+                                        (lit->base.raw_text!="'d" && lit->base.raw_text!="'D") ||
+                                        digits.empty() || digits.size()>10 ||
+                                        digits.find_first_not_of("0123456789")!=std::string_view::npos) return {};
+                                    int64_t value = 0;
+                                    for (char digit : digits) value = value*10+digit-'0';
+                                    if (value>=(int64_t{1}<<*w)) return {};
+                                    term.hex_width = static_cast<int>(*w);
+                                    return value;
+                                };
+                                lo = sized(r->left);
+                                hi = sized(r->right);
+                            }
                             // Preserve [0 : iterator * scale] as a separate
                             // selector. A union with other ranges is not this domain.
                             if (term.field.kind=="each" && lo==0 && r->right &&
@@ -6553,6 +6574,31 @@ private:
                 default: return false;
             }
             auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+            // Normalize both orientations of a single symbolic subscript.
+            // Leave expressions with side effects and nested selects opaque.
+            if (loop.empty() && e->kind==SyntaxKind::EqualityExpression && bin->attributes.empty()) {
+                for (auto* side : {bin->left,bin->right}) {
+                    if (!side || side->kind!=SyntaxKind::IdentifierSelectName) continue;
+                    auto* sel = static_cast<const IdentifierSelectNameSyntax*>(side);
+                    if (sel->selectors.size()!=1 || !sel->selectors[0]) continue;
+                    auto* sub = sel->selectors[0]->selector;
+                    if (!sub || sub->kind!=SyntaxKind::BitSelect) continue;
+                    auto index = id(static_cast<const BitSelectSyntax*>(sub)->expr);
+                    if (index.empty()) continue;
+                    auto* rhs = side==bin->left ? bin->right : bin->left;
+                    Term t{e,{std::string(sel->identifier.value_text()),"select"},{}};
+                    t.projection = make_ref_obj(index,nullptr,nullptr);
+                    if (auto* add = binary(rhs,SyntaxKind::AddExpression)) {
+                        auto offset = decimal(add->right);
+                        if (!offset || !*offset || id(add->left)!=index) return false;
+                        t.offset = *offset;
+                        t.other.name = index;
+                    } else t.other.name = id(rhs);
+                    if (t.other.name.empty()) return false;
+                    terms.push_back(std::move(t));
+                    return true;
+                }
+            }
             if (loop.empty() && special_fold(bin)) return true;
             if (loop.empty() && bin->left && bin->left->kind==SyntaxKind::ArrayOrRandomizeMethodExpression) {
                 auto fold = [&](const ExpressionSyntax* expr, Target& out) -> UhdmNode* {
@@ -6648,6 +6694,17 @@ private:
                 if (loop.empty() || iterator.empty() || iterator == loop || !self(self, clause->constraints)) return false;
                 loop.clear();
                 iterator.clear();
+                return true;
+            }
+            if (loop.empty() && part->kind==SyntaxKind::SolveBeforeConstraint) {
+                auto* order = static_cast<const SolveBeforeConstraintSyntax*>(part);
+                if (order->beforeExpr.size()!=1 || order->afterExpr.size()!=1) return false;
+                auto* first = order->beforeExpr.first_node();
+                auto a = id(first), b = id(order->afterExpr.first_node());
+                if (a.empty() || b.empty() || a==b) return false;
+                Term t{first,{a,"before"},{}};
+                t.other.name = b;
+                terms.push_back(std::move(t));
                 return true;
             }
             if (!loop.empty() && part->kind==SyntaxKind::ImplicationConstraint) {
@@ -12710,6 +12767,14 @@ private:
                     UhdmNode* cnt = cnt_v ? make_uint_const(*cnt_v) : lower_expr(rp->countExpr, scope, op, sm);
                     cnt->parent = op;
                     op->add_list_ref("Operands", cnt);
+                    // Keep packed replication distinct when the consumer
+                    // resolves the destination as a sequence.
+                    if (cnt_v && rp->items.size()==1) {
+                        auto* tag = db_.create(UhdmObjectType::Attribute);
+                        tag->parent = op;
+                        tag->set_string("VpiName", "vfe.pattern.repeat_one");
+                        op->add_list_ref("Attributes", tag);
+                    }
                     op->add_list_ref("Operands", lower_concat_list(rp->items, ape, scope, op, sm));
                     return op;
                 }

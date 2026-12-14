@@ -632,3 +632,15 @@ and unbound iterators without publishing partial conjunctions.
 Trace elaborator.cpp to occurrence_terms and VSIM-M10-QUAL-103.
 C# and Rust parity is tracked in issue 33.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-049
+STATUS: Draft
+TITLE: Preserve symbolic subscript bindings
+STATEMENT: >>>
+Preserve the array, index, readback or positive offset, supported solve
+order and exact-width unsigned decimal foreach ranges. Distinguish
+replicated single-item assignment patterns from packed replication.
+Trace elaborator.cpp to symbolic_select_terms and VSIM-M10-QUAL-104.
+C# and Rust parity remain open in issues 34 and 35.
+<<<
