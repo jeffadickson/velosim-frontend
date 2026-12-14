@@ -729,3 +729,19 @@ generic_interface_binding, 135/136 passed. The intermediate version
 accepted t_interface_generic_modport_bad2. The final build diagnosed
 the write at line 17. See VeloSim verification/m10/generic-interfaces.json
 for command records and limitations.
+
+## VFE-M10-IFACE-035 — forwarded interface calls
+
+Clang 19.1.1 Linux release vfe_cpp_tests passed 138/138. The packed
+round trip checks both owners. Five negative examples require
+VFE_INTERFACE_CALL. LLVM 19 instrumented elaborator.cpp at -O0 with
+the same tests passed 138/138 and measured 9570/13087 lines (73.13%)
+and 5478/10280 branches (53.29%). This is whole-file coverage.
+VeloSim verification/m10/interface-calls.json records replay commands,
+32 visibility cases and a wrong-receiver mutation. C# and Rust remain
+unverified and tracked under issue #18 comment 7692661858.
+
+Scope is explicit scalar connections, simple named imports and ordered
+input arguments. No claim for array dispatch, prototypes, default
+arguments, output/ref copyback or suspending tasks. A named argument
+is diagnosed even where legal in SystemVerilog.

@@ -4163,6 +4163,73 @@ endmodule
         assert_true(seen == 2, "independent nested interface specializations");
     });
 
+    run_test("interface_call_targets", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bank #(parameter int Bias=0);
+  int value;
+  task automatic put(input int v); value=v+Bias; endtask
+  function automatic int get(); return value; endfunction
+  modport client(import put, get);
+endinterface
+module Access(interface.client port, input int d, output int ack);
+  initial begin
+    #1;
+    port.put(d);
+    ack=port.get();
+  end
+endmodule
+module Relay(interface link, input int d, output int reply);
+  Access a(.port(link),.d(d),.ack(reply));
+endmodule
+module t;
+  Bank #(2) x(); Bank #(5) y();
+  wire [31:0] a,b;
+  Relay first(x,10,a); Relay second(y,20,b);
+  initial begin
+    #2;
+    if(a!==12 || b!==25 || x.value!=12 || y.value!=25) $stop;
+    $display("readback %0d %0d",a,b);
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "forwarded interface calls");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        // Packing must preserve distinct receiver identities even for two
+        // specializations whose method names and signatures coincide.
+        auto check = [&](UhdmObjectType kind, const char* field, const char* name) {
+            std::vector<std::string> owners;
+            for (auto* call : db.get_factory(kind)) {
+                if (call->name() != name) continue;
+                auto* target = call->get_field_ref(field);
+                assert_true(target && target->parent && target->name() == name, "lost interface target");
+                owners.emplace_back(target->parent->name());
+            }
+            std::sort(owners.begin(), owners.end());
+            assert_true(owners == std::vector<std::string>{"x", "y"}, "wrong receiver");
+        };
+        check(UhdmObjectType::TaskCall, "Task", "put");
+        check(UhdmObjectType::FuncCall, "Function", "get");
+    });
+
+    run_test("interface_call_rejected", [&]() {
+        for (std::string stmt : {"p.put(3)", "x=p.put(3)", "p.get(4)", "p.missing()", "p.get(.v(2))"}) {
+            // Restrict only the first case. Forwarding through an unrestricted
+            // formal must not make put visible again.
+            std::string view = stmt == "p.put(3)" ? ".reader" : "";
+            auto tree = parse_ok("interface Bus; int v; task put(input int i); v=i; endtask "
+                "function int get(); return v; endfunction modport reader(import get); endinterface "
+                "module Leaf(interface p); int x; initial " + stmt + "; endmodule "
+                "module Relay(interface" + view + " q); Leaf l(q); endmodule "
+                "module top; Bus b(); Relay r(b); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_INTERFACE_CALL") != std::string::npos,
+                        "bad interface call accepted: " + stmt);
+        }
+    });
+
     run_test("generic_interface_binding", [&]() {
         auto tree = parse_ok(R"SV(
 interface One #(parameter W=1); int v; endinterface

@@ -867,7 +867,16 @@ struct LocalConstArray {
     }
 };
 
+using InterfaceMethods = std::unordered_map<std::string, UhdmNode*>;
+using InterfaceBindings = std::unordered_map<std::string, InterfaceMethods>;
+
 struct ScopeContext {
+    InterfaceBindings iface_methods;
+    const InterfaceMethods* lookup_iface_methods(const std::string& name) const {
+        if (decls.contains(name)) return nullptr;
+        if (auto it = iface_methods.find(name); it != iface_methods.end()) return &it->second;
+        return parent ? parent->lookup_iface_methods(name) : nullptr;
+    }
     UhdmNode* scope_node = nullptr; // module_inst, gen_scope, function, task, etc.
     ScopeContext* parent = nullptr;
     std::string hier_path;
@@ -4797,6 +4806,31 @@ private:
         for (auto& f : tail) let_arg_frames_.push_back(std::move(f));
     }
 
+    static void restrict_methods(InterfaceMethods& methods, const ModuleDef& iface_def,
+                                 std::string_view modport_name) {
+        // A modport exports only its imported method names. Empty
+        // import sets must not mean unrestricted visibility.
+        std::unordered_set<std::string> imported;
+        for (const auto* mem : iface_def.syntax->members) {
+            if (!mem || mem->kind != SyntaxKind::ModportDeclaration) continue;
+            for (auto* item : static_cast<const ModportDeclarationSyntax*>(mem)->items) {
+                if (!item || item->name.value_text() != modport_name || !item->ports) continue;
+                for (auto* p : item->ports->ports) {
+                    if (!p || p->kind != SyntaxKind::ModportSubroutinePortList) continue;
+                    auto* list = static_cast<const ModportSubroutinePortListSyntax*>(p);
+                    if (list->importExport.kind != TokenKind::ImportKeyword) continue;
+                    for (auto* entry : list->ports) {
+                        if (entry && entry->kind == SyntaxKind::ModportNamedPort)
+                            imported.emplace(static_cast<const ModportNamedPortSyntax*>(entry)->name.value_text());
+                    }
+                }
+            }
+        }
+        std::erase_if(methods, [&](const auto& method) {
+            return !imported.contains(method.first);
+        });
+    }
+
     static bool interface_has_modport(const ModuleDef& idef, std::string_view mp_name) {
         if (!idef.syntax) return false;
         for (const auto* mem : idef.syntax->members) {
@@ -4952,6 +4986,8 @@ private:
         for (const auto& [k, wb] : iface_scope.wide_params) scope.wide_params[pname + "." + k] = wb;
 
         auto mp_dirs = extract_modport_dirs(iface_def, modport_name);
+        if (modport_name && scope.iface_methods.contains(pname))
+            restrict_methods(scope.iface_methods.at(pname), iface_def, *modport_name);
         bool filter_by_mp = modport_name.has_value() && !mp_dirs.empty();
         if (filter_by_mp) {
             auto& mp_set = scope.iface_port_mp_members[pname];
@@ -6884,7 +6920,8 @@ private:
         const std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>>* iface_param_overrides = nullptr,
         ScopeContext* caller_scope = nullptr,
         const std::unordered_map<std::string, TypeInfo>* bound_iface_types = nullptr,
-        const std::unordered_map<std::string, std::string>* generic_bindings = nullptr)
+        const std::unordered_map<std::string, std::string>* generic_bindings = nullptr,
+        InterfaceBindings bound_methods = {})
     {
         if (depth > options_.max_depth) {
             add_error("module instantiation depth exceeded at " + hier_path);
@@ -6918,6 +6955,7 @@ private:
         // Body typedefs are predeclared before ANSI ports. Install the
         // actual interface's type environment before that first pass.
         if (bound_iface_types) scope.typedefs = *bound_iface_types;
+        scope.iface_methods = std::move(bound_methods);
 
         // 1. Package imports in module header
         for (const auto* imp : mod->header->imports) {
@@ -8937,6 +8975,7 @@ private:
             std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_port_param_ov;
             std::unordered_map<std::string, TypeInfo> bound_types;
             std::unordered_map<std::string, std::string> generic_bindings;
+            InterfaceBindings bound_methods;
             if (!target_iface_ports.empty()) {
                 auto bind_actual = [&](const ExpressionSyntax* inner, std::string type, const std::string& port) {
                     std::vector<std::string> parts;
@@ -8949,9 +8988,27 @@ private:
                         type = *actual_type;
                         generic_bindings[port] = type;
                     }
+                    std::optional<std::string> actual_view;
                     if (auto it = interfaces_.find(type); parts.size() > 1 && it != interfaces_.end() &&
-                        interface_has_modport(it->second, parts.back())) parts.pop_back();
+                        interface_has_modport(it->second, parts.back())) {
+                        actual_view = parts.back();
+                        parts.pop_back();
+                    }
                     const auto actual = join_dotted(parts);
+                    // Forward only the visible subset. Never widen a
+                    // restricted formal by looking up the definition again.
+                    if (const auto* forwarded = parent.lookup_iface_methods(actual)) {
+                        bound_methods[port] = *forwarded;
+                    } else if (parent.lookup_iface_inst_type(actual)) {
+                        for (auto* instance : parent_node->get_field_list("Modules")) {
+                            if (instance->name() != actual) continue;
+                            auto& methods = bound_methods[port];
+                            for (auto* tf : instance->get_field_list("Task_funcs")) methods[tf->name()] = tf;
+                            break;
+                        }
+                    }
+                    if (actual_view && bound_methods.contains(port))
+                        restrict_methods(bound_methods.at(port), interfaces_.at(type), *actual_view);
                     if (auto* declared = parent.lookup_iface_inst_type(actual); declared && *declared != type) {
                         add_error("VFE_INTERFACE_TYPE " + parent_node->file + ":" +
                                   std::to_string(parent_node->line_no) + " port " + port +
@@ -9014,7 +9071,8 @@ private:
                                                named_bits_overrides, ordered_bits_overrides,
                                                iface_port_param_ov.empty() ? nullptr : &iface_port_param_ov, &parent,
                                                bound_types.empty() ? nullptr : &bound_types,
-                                               generic_bindings.empty() ? nullptr : &generic_bindings);
+                                               generic_bindings.empty() ? nullptr : &generic_bindings,
+                                               std::move(bound_methods));
             if (!child) continue;
             parent_node->add_list_ref("Modules", child);
 
@@ -10780,6 +10838,44 @@ private:
         return op;
     }
 
+    // A formal interface has flattened signal ports, but its subroutines
+    // still belong to the concrete instance. Store the exact UHDM target
+    // so code generation cannot pick a same-named task in another scope.
+    UhdmNode* lower_interface_call(const MemberAccessExpressionSyntax* member,
+                                    const ArgumentListSyntax* args, bool statement,
+                                    ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
+        if (!member->left || member->left->kind != SyntaxKind::IdentifierName) return nullptr;
+        const auto receiver = extract_name_text(static_cast<const IdentifierNameSyntax*>(member->left));
+        const auto* methods = scope.lookup_iface_methods(receiver);
+        if (!methods) return nullptr;
+        const std::string name(member->name.value_text());
+        const auto it = methods->find(name);
+        auto* target = it == methods->end() ? nullptr : it->second;
+        const bool function = target && target->object_type() == UhdmObjectType::Function;
+        auto* call = db_.create(function ? UhdmObjectType::FuncCall : UhdmObjectType::TaskCall);
+        call->parent = parent;
+        set_loc(call, member, sm);
+        call->set_string("VpiName", name);
+        const auto reject = [&](const std::string& reason) {
+            add_error("VFE_INTERFACE_CALL " + call->file + ":" + std::to_string(call->line_no) + ":" +
+                      std::to_string(call->column_no) + " " + receiver + "." + name + " " + reason);
+            return call;
+        };
+        if (!target) return reject("missing or not imported by modport");
+        if (!statement && !function) return reject("task used as a value");
+        call->set_ref(function ? "Function" : "Task", target);
+        size_t count = 0;
+        if (args) for (auto* arg : args->parameters) {
+            if (!arg || arg->kind != SyntaxKind::OrderedArgument) return reject("requires positional arguments");
+            const auto* expr = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr);
+            if (!expr) return reject("missing argument");
+            call->add_list_ref("Tf_call_args", lower_expr(expr, scope, call, sm));
+            ++count;
+        }
+        if (count != target->get_field_list("Io_decls").size()) return reject("requires all formal arguments");
+        return call;
+    }
+
     UhdmNode* lower_expr_as_stmt(const ExpressionSyntax* expr, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!expr) return nullptr;
         switch (expr->kind) {
@@ -10909,6 +11005,7 @@ private:
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
                 if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression) {
                     const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
+                    if (auto* bound = lower_interface_call(mae, inv->arguments, true, scope, parent, sm)) return bound;
                     std::string mname(mae->name.value_text());
                     UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
                     call->parent = parent;
@@ -11006,6 +11103,8 @@ private:
                 return n;
             }
             case SyntaxKind::MemberAccessExpression: {
+                if (auto* bound = lower_interface_call(static_cast<const MemberAccessExpressionSyntax*>(expr),
+                                                       nullptr, true, scope, parent, sm)) return bound;
                 // A parenthesis-free array method statement (`q.sort;`, `q.reverse;`, IEEE 1800 7.12): a
                 // MethodTaskCall with no arguments, like `q.sort()` or `obj.reset()`.
                 const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(expr);
@@ -11609,6 +11708,10 @@ private:
                         pop_assertion_args();
                         return out;
                     }
+                }
+                if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression) {
+                    auto* member = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
+                    if (auto* bound = lower_interface_call(member, inv->arguments, false, scope, parent, sm)) return bound;
                 }
                 if (auto bv = try_fold_const_call(inv, scope, nullptr, 0)) {
                     UhdmNode* c = make_bits_const(*bv);
