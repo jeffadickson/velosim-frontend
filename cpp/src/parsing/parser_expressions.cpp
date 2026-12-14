@@ -576,6 +576,10 @@ RangeListSyntax* Parser::parse_range_list() {
         if (auto comma = base_.consume_if(TokenKind::Comma)) ranges.emplace_back(*comma);
         else break;
     }
+    // The node-only iterator hides a dangling separator. Preserve it for
+    // round-tripping but reject the missing operand before elaboration.
+    if (ranges.empty() || !ranges.back().is_node())
+        base_.add_diag(DiagCode::ExpectedExpression, base_.peek().location);
     return make<RangeListSyntax>(ob, make_sep_list(ranges), base_.expect(TokenKind::CloseBrace));
 }
 

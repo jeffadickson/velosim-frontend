@@ -3852,6 +3852,56 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("membership_missing_operand", [] {
+        for (auto list : {"{}", "{1,}"}) {
+            auto sv = std::string("module t; int x; initial if(x inside ") + list + ") $finish; endmodule";
+            auto tree = SyntaxTree::from_text(sv);
+            assert_true(tree.diagnostics().has_errors(), "missing membership value");
+            assert_eq_str(tree.to_source_string(), sv);
+        }
+    });
+
+    run_test("hard_membership_ranges", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand bit [3:0] x;
+  constraint a {x inside {4, [1:5], 4}; x>1;}
+  constraint opaque {x inside {3, [1:x]}; x==2;}
+endclass
+module t;
+  C c;
+  initial if (c.randomize() with {x inside {1,2};}) $finish;
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "membership block");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto tags = block->get_field_list("Attributes");
+            auto terms = block->get_field_list("Constraint_items");
+            assert_true(tags.size() == 1, "one version tag");
+            if (block->name() == "opaque") {
+                assert_true(tags.front()->name() == "vfe.unsolved_constraint" && terms.empty(), "no partial terms");
+                continue;
+            }
+            assert_true(tags.front()->name() == "vfe.hard_intervals.2" && !terms.empty(), "typed membership");
+            auto values = terms.front()->get_field_list("Operands");
+            assert_true(terms.front()->get_field_int("VpiOpType") == UhdmVpi::VpiInsideOp &&
+                        values.size() >= 3 && values.front()->name() == "x", "set shape");
+            if (block->name() == "a") {
+                auto* range = values[2];
+                assert_true(values.size() == 4 && terms.size() == 2 && range->object_type() == UhdmObjectType::Range &&
+                            range->get_field_ref("Left_expr") && range->get_field_ref("Right_expr") &&
+                            range->get_field_ref("Left_expr")->get_field_string("VpiValue") == "INT:1" &&
+                            range->get_field_ref("Right_expr")->get_field_string("VpiValue") == "INT:5",
+                            "closed bounds retained through packed transport");
+            }
+            ++count;
+        }
+        assert_true(count == 2, "class and inline membership");
+    });
+
     run_test("weighted_branches", [&]() {
         auto tree = parse_ok("module t; int x; initial randcase 0: ; 2: x=3; endcase endmodule");
         auto result = UhdmElaborator::elaborate(tree);

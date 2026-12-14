@@ -531,3 +531,17 @@ constraint block to the call through With. Unsupported terms shall prevent
 execution, including mixed hard and soft blocks. Trace elaborator.cpp to
 random_field_metadata, inline_constraint_fuzz.cpp and VSIM-M10-QUAL-094.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-041
+STATUS: Draft
+TITLE: Preserve constant membership sets in hard constraints
+STATEMENT: >>>
+For supported object constraints the frontend shall serialize a complete
+inside expression as a field reference followed by closed ranges in
+source order. It shall preserve singleton entries and duplicates. Empty
+or incomplete lists shall produce a parser error without losing source
+text. Unsupported constraint terms shall never leave a partial solve.
+Trace parser_expressions.cpp and elaborator.cpp to hard_membership_ranges,
+membership_missing_operand and VSIM-M10-QUAL-095.
+<<<

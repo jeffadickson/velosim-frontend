@@ -811,3 +811,14 @@ libFuzzer runs with seed 2238 and max_len 24. Only the harness was
 compiled with fuzzer instrumentation. This is bounded testing, with no
 sanitizer claim. C# and Rust parity remains open in
 [issue 25](https://github.com/jeffadickson/velosim-frontend/issues/25).
+
+## VFE-M10-CONSTRAINT-041 (C++ port)
+
+The new hard_membership_ranges transport test failed against the prior
+library. The membership_missing_operand regression also covers the
+previously accepted dangling comma. The instrumented suite passed
+146/146. LLVM 19 line and branch coverage was 73.90% and 54.05% for
+elaborator.cpp and 77.71% and 63.76% for parser_expressions.cpp.
+Both StrictDoc exports succeeded. See VeloSim verification/m10/constant-membership.json
+for commands, the finite enumeration oracle and downstream negative checks.
+C# and Rust parity remains open in [issue 26](https://github.com/jeffadickson/velosim-frontend/issues/26).

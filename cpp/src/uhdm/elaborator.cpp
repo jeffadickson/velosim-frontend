@@ -6243,19 +6243,54 @@ private:
 
     // Class and call-local hard constraints have identical operand semantics.
     // Collect the complete conjunction before publishing any operations.
+    // Retain the original ranges for independent candidate validation.
+    // Reject the entire block before publishing a partial conjunction.
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                              const text::SourceManager* sm) {
-        bool complete = block != nullptr;
-        // Only publish a typed block if every item is a hard
-        // conjunction of field comparisons with signed int literals.
-        // Otherwise keep the entire declaration opaque.
-        std::vector<const BinaryExpressionSyntax*> terms;
+                              const text::SourceManager* sm, bool& has_sets) {
+        struct Term {
+            const ExpressionSyntax* source;
+            const IdentifierNameSyntax* field;
+            std::vector<std::pair<int64_t, int64_t>> ranges;
+        };
+        const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
+            if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
+            const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
+            if (raw.empty() || raw.size() > 10 || raw.find_first_not_of("0123456789") != std::string_view::npos ||
+                (raw.size() == 10 && raw > "2147483647")) return std::nullopt;
+            int64_t value = 0;
+            for (char digit : raw) value = value * 10 + (digit - '0');
+            return value;
+        };
+        std::vector<Term> terms;
         auto collect = [&](auto&& self, const ExpressionSyntax* e) -> bool {
             if (!e) return false;
             switch (e->kind) {
                 case SyntaxKind::LogicalAndExpression: {
                     auto* pair = static_cast<const BinaryExpressionSyntax*>(e);
                     return self(self, pair->left) && self(self, pair->right);
+                }
+                case SyntaxKind::InsideExpression: {
+                    const auto* in = static_cast<const InsideExpressionSyntax*>(e);
+                    if (!in->expr || in->expr->kind != SyntaxKind::IdentifierName || !in->ranges) return false;
+                    Term term{e, static_cast<const IdentifierNameSyntax*>(in->expr), {}};
+                    for (const auto* item : in->ranges->valueRanges) {
+                        if (!item) return false;
+                        if (item->kind == SyntaxKind::ValueRangeExpression) {
+                            const auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
+                            if (r->op.raw_text != ":") return false;
+                            auto lo = decimal(r->left), hi = decimal(r->right);
+                            if (!lo || !hi || *lo > *hi) return false;
+                            term.ranges.emplace_back(*lo, *hi);
+                        } else {
+                            auto value = decimal(item);
+                            if (!value) return false;
+                            term.ranges.emplace_back(*value, *value);
+                        }
+                    }
+                    if (term.ranges.empty()) return false;
+                    terms.push_back(std::move(term));
+                    has_sets = true;
+                    return true;
                 }
                 case SyntaxKind::EqualityExpression:
                 case SyntaxKind::LessThanExpression:
@@ -6265,35 +6300,44 @@ private:
                 default: return false;
             }
             auto* term = static_cast<const BinaryExpressionSyntax*>(e);
-            if (!term->left || term->left->kind != SyntaxKind::IdentifierName ||
-                !term->right || term->right->kind != SyntaxKind::IntegerLiteralExpression) return false;
-            const auto raw = static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text;
-            if (raw.empty() || raw.size() > 10 || raw.find_first_not_of("0123456789") != std::string_view::npos ||
-                (raw.size() == 10 && raw > "2147483647")) return false;
-            terms.push_back(term);
+            if (!term->left || term->left->kind != SyntaxKind::IdentifierName) return false;
+            auto value = decimal(term->right);
+            if (!value) return false;
+            terms.push_back({e, static_cast<const IdentifierNameSyntax*>(term->left), {{*value, *value}}});
             return true;
         };
-        if (complete) for (auto* part : block->items) {
-            if (!part || part->kind != SyntaxKind::ExpressionConstraint) { complete = false; break; }
+        if (!block) return false;
+        for (auto* part : block->items) {
+            if (!part || part->kind != SyntaxKind::ExpressionConstraint) return false;
             auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
-            if (!expr->soft.is_empty() || !collect(collect, expr->expr)) { complete = false; break; }
+            if (!expr->soft.is_empty() || !collect(collect, expr->expr)) return false;
         }
-        if (complete) for (auto* term : terms) {
+        for (const auto& term : terms) {
             auto* op = db_.create(UhdmObjectType::Operation);
             op->parent = constraint;
-            set_loc(op, term, sm);
-            op->set_int("VpiOpType", binary_vpi_op(term->kind));
-            auto* field = make_ref_obj(extract_name_text(static_cast<const IdentifierNameSyntax*>(term->left)), nullptr, op);
-            int64_t value = 0;
-            for (char digit : static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text)
-                value = value * 10 + (digit - '0');
-            auto* bound = make_uint_const(value, 32, true);
-            bound->parent = op;
-            op->add_list_ref("Operands", field);
-            op->add_list_ref("Operands", bound);
+            set_loc(op, term.source, sm);
+            const bool inside = term.source->kind == SyntaxKind::InsideExpression;
+            op->set_int("VpiOpType", inside ? UhdmVpi::VpiInsideOp : binary_vpi_op(term.source->kind));
+            op->add_list_ref("Operands", make_ref_obj(extract_name_text(term.field), nullptr, op));
+            for (const auto& [lo, hi] : term.ranges) {
+                auto* bound = make_uint_const(lo, 32, true);
+                if (inside) {
+                    auto* range = db_.create(UhdmObjectType::Range);
+                    range->parent = op;
+                    bound->parent = range;
+                    range->set_ref("Left_expr", bound);
+                    auto* right = make_uint_const(hi, 32, true);
+                    right->parent = range;
+                    range->set_ref("Right_expr", right);
+                    op->add_list_ref("Operands", range);
+                } else {
+                    bound->parent = op;
+                    op->add_list_ref("Operands", bound);
+                }
+            }
             constraint->add_list_ref("Constraint_items", op);
         }
-        return complete;
+        return true;
     }
 
     UhdmNode* elaborate_class_decl(const ClassDeclarationSyntax* cls, ScopeContext& scope,
@@ -6655,9 +6699,11 @@ private:
                 source->parent = constraint;
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
+                bool has_sets = false;
                 bool complete = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty() &&
-                    lower_hard_intervals(decl->block, constraint, sm);
-                source->set_string("VpiName", complete ? "vfe.hard_intervals.1" : "vfe.unsolved_constraint");
+                    lower_hard_intervals(decl->block, constraint, sm, has_sets);
+                source->set_string("VpiName", !complete ? "vfe.unsolved_constraint" :
+                                   has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
                 cd->add_list_ref("Constraints", constraint);
@@ -10903,7 +10949,8 @@ private:
                 if (member->left && member->name.value_text() == "randomize") {
                     auto* block = db_.create(UhdmObjectType::Constraint);
                     set_loc(block, aw->constraints, sm);
-                    if (lower_hard_intervals(aw->constraints, block, sm)) {
+                    bool has_sets = false;
+                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets)) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -10913,7 +10960,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", "vfe.hard_intervals.1");
+                        source->set_string("VpiName", has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);
@@ -10925,7 +10972,7 @@ private:
             bad->parent = parent;
             set_loc(bad, aw, sm);
             add_error("VFE_UNSUPPORTED_INLINE_CONSTRAINT " + bad->file + ":" + std::to_string(bad->line_no) +
-                      " randomize with requires an object and hard comparisons to decimal constants");
+                      " randomize with requires an object and hard comparisons or inside sets with decimal constants");
             return bad;
         }
         if (!aw->args || aw->args->expressions.empty()) return nullptr;
