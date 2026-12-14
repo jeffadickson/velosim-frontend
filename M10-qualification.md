@@ -822,3 +822,14 @@ elaborator.cpp and 77.71% and 63.76% for parser_expressions.cpp.
 Both StrictDoc exports succeeded. See VeloSim verification/m10/constant-membership.json
 for commands, the finite enumeration oracle and downstream negative checks.
 C# and Rust parity remains open in [issue 26](https://github.com/jeffadickson/velosim-frontend/issues/26).
+
+## Singleton unpacked concatenations (VFE-M10-CONSTRAINT-042)
+
+The packed round-trip test failed with the prior library. The instrumented
+and release C++ runs each passed 147/147. LLVM 19 measured 73.98% lines
+and 54.11% branches of elaborator.cpp in the frontend suite. The new
+sequence_fuzz.cpp harness ran 4,096 libFuzzer inputs with seed 2238,
+maximum length 24. Fuzzer instrumentation is limited to the harness.
+See VeloSim verification/m10/singleton-sequence.json for exact commands,
+reference limitations and downstream tests. [Issue 27](https://github.com/jeffadickson/velosim-frontend/issues/27)
+tracks C# and Rust parity.

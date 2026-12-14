@@ -11913,7 +11913,8 @@ private:
                     for (const auto* e : ce->expressions)
                         if (e && !is_zero_width_expr(e, scope)) op->add_list_ref("Operands", lower_expr(e, scope, op, sm));
                     pat_uarr_target_ = true;
-                    if (op->many(UhdmVpi::VpiOperand).size() == 1) return op->many(UhdmVpi::VpiOperand)[0];
+                    // A single element still constructs an unpacked sequence.
+                    // Keep the operation for splicing and preserve parent links.
                     return op;
                 }
                 return lower_concat_list(ce->expressions, ce, scope, parent, sm);

@@ -545,3 +545,14 @@ text. Unsupported constraint terms shall never leave a partial solve.
 Trace parser_expressions.cpp and elaborator.cpp to hard_membership_ranges,
 membership_missing_operand and VSIM-M10-QUAL-095.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-042
+STATUS: Draft
+TITLE: Retain singleton unpacked concatenations
+STATEMENT: >>>
+The frontend shall preserve a single operand and its owning concat
+operation for recognized unpacked sequence targets through packed
+transport. Trace elaborator.cpp to singleton_unpacked_concat and
+VSIM-M10-QUAL-096. C# and Rust parity is tracked in issue 27.
+<<<

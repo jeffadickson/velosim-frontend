@@ -4599,6 +4599,24 @@ endmodule
         }
     });
 
+    run_test("singleton_unpacked_concat", [&]() {
+        // Both a single element and a single spliced sequence require
+        // an outer concatenation even after packed database transport.
+        auto tree = parse_ok("module top; int q[$] = {13}; int d[] = {q}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "singleton concatenations");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 2, "queue and dynamic array");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiConcatOp,
+                        "retain unpacked concatenation");
+            auto items = init->get_field_list("Operands");
+            assert_true(items.size() == 1 && items.front()->parent == init, "one owned operand");
+        }
+    });
+
     run_test("nested_sequence_roundtrip", [&]() {
         auto tree = parse_ok("module top; int rows[][$] = '{'{}, '{4}, '{5,6}}; "
                              "int fixed_rows[$][2] = '{}; endmodule");
