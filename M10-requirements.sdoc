@@ -519,3 +519,15 @@ and an unsigned result. Reject unsupported projections and incompatible
 alias views. Trace cpp/src/uhdm/elaborator.cpp to explicit_modport_alias_forwarding,
 explicit_modport_projections and VSIM-M10-QUAL-093. Parity issue 24 remains open.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-040
+STATUS: Draft
+TITLE: Serialize complete call-local hard integer constraints
+STATEMENT: >>>
+For object randomize calls in both statement and expression contexts,
+the frontend shall preserve the receiver and attach a complete supported
+constraint block to the call through With. Unsupported terms shall prevent
+execution, including mixed hard and soft blocks. Trace elaborator.cpp to
+random_field_metadata, inline_constraint_fuzz.cpp and VSIM-M10-QUAL-094.
+<<<

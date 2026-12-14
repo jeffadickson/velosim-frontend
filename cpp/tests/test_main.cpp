@@ -3830,6 +3830,21 @@ module t; Derived obj; endmodule
                                  "if (c.randomize() with { x == 1; }) $finish;"}) {
             auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
                                  call + " end endmodule");
+            auto accepted = UhdmElaborator::elaborate(test);
+            assert_true(accepted.ok(), "inline hard comparison");
+            auto packed = UhdmDatabase::load(accepted.database.to_packed_bytes());
+            auto calls = packed.get_factory(call[0] == 'c' ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+            assert_true(calls.size() == 1 && calls.front()->get_field_ref("Prefix"), "inline object receiver");
+            auto* with = calls.front()->get_field_ref("With");
+            assert_true(with && with->object_type() == UhdmObjectType::Constraint && with->line_no &&
+                        with->get_field_list("Constraint_items").size() == 1 &&
+                        with->get_field_list("Attributes").size() == 1, "packed call-local interval");
+        }
+        for (const auto* call : {"c.randomize() with { x == 1; x != 2; };",
+                                 "if (c.randomize() with { soft x == 1; }) $finish;",
+                                 "if (c.randomize(x) with { x == 1; }) $finish;"}) {
+            auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
+                                 call + " end endmodule");
             auto rejected = UhdmElaborator::elaborate(test);
             const auto& errors = rejected.database.elaboration_errors();
             assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_INLINE_CONSTRAINT") != std::string::npos,

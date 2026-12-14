@@ -790,3 +790,24 @@ instrumented runs. The O0 elaborator.cpp run covered 9653/13151 lines
 isolated copy caused only named_event_trigger_diagnostic to fail.
 C# and Rust parity remains open on #18 comment 7699335196. See VeloSim
 verification/m10/armed-waits.json for commands and cases.
+
+## VFE-M10-CONSTRAINT-040
+
+A supported object randomize invocation owns a Constraint in With.
+The receiver remains in Prefix for both task and function calls. The
+same complete-block check as VFE-M10-CONSTRAINT-031 runs before
+publishing terms. A nonempty variable selection, explicit scope list,
+soft item, expression outside the hard interval subset or unsupported
+receiver form cannot silently discard the constraint. Field eligibility
+and static visibility are checked by the paired VeloSim backend under
+VSIM-M10-QUAL-094. Consumers predating that backend may ignore With.
+Use the paired versions in VeloSim verification/m10/inline-intervals.json.
+
+The previous frontend library failed the new random_field_metadata
+check. The instrumented frontend passed 144 tests. LLVM 19 coverage of
+elaborator.cpp was 9823/13319 lines and 5650/10470 branches in that run.
+The token harness cpp/tests/inline_constraint_fuzz.cpp completed 2048
+libFuzzer runs with seed 2238 and max_len 24. Only the harness was
+compiled with fuzzer instrumentation. This is bounded testing, with no
+sanitizer claim. C# and Rust parity remains open in
+[issue 25](https://github.com/jeffadickson/velosim-frontend/issues/25).

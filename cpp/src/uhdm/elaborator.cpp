@@ -6241,6 +6241,61 @@ private:
         return slot;
     }
 
+    // Class and call-local hard constraints have identical operand semantics.
+    // Collect the complete conjunction before publishing any operations.
+    bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
+                              const text::SourceManager* sm) {
+        bool complete = block != nullptr;
+        // Only publish a typed block if every item is a hard
+        // conjunction of field comparisons with signed int literals.
+        // Otherwise keep the entire declaration opaque.
+        std::vector<const BinaryExpressionSyntax*> terms;
+        auto collect = [&](auto&& self, const ExpressionSyntax* e) -> bool {
+            if (!e) return false;
+            switch (e->kind) {
+                case SyntaxKind::LogicalAndExpression: {
+                    auto* pair = static_cast<const BinaryExpressionSyntax*>(e);
+                    return self(self, pair->left) && self(self, pair->right);
+                }
+                case SyntaxKind::EqualityExpression:
+                case SyntaxKind::LessThanExpression:
+                case SyntaxKind::GreaterThanExpression:
+                case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanEqualExpression: break;
+                default: return false;
+            }
+            auto* term = static_cast<const BinaryExpressionSyntax*>(e);
+            if (!term->left || term->left->kind != SyntaxKind::IdentifierName ||
+                !term->right || term->right->kind != SyntaxKind::IntegerLiteralExpression) return false;
+            const auto raw = static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text;
+            if (raw.empty() || raw.size() > 10 || raw.find_first_not_of("0123456789") != std::string_view::npos ||
+                (raw.size() == 10 && raw > "2147483647")) return false;
+            terms.push_back(term);
+            return true;
+        };
+        if (complete) for (auto* part : block->items) {
+            if (!part || part->kind != SyntaxKind::ExpressionConstraint) { complete = false; break; }
+            auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
+            if (!expr->soft.is_empty() || !collect(collect, expr->expr)) { complete = false; break; }
+        }
+        if (complete) for (auto* term : terms) {
+            auto* op = db_.create(UhdmObjectType::Operation);
+            op->parent = constraint;
+            set_loc(op, term, sm);
+            op->set_int("VpiOpType", binary_vpi_op(term->kind));
+            auto* field = make_ref_obj(extract_name_text(static_cast<const IdentifierNameSyntax*>(term->left)), nullptr, op);
+            int64_t value = 0;
+            for (char digit : static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text)
+                value = value * 10 + (digit - '0');
+            auto* bound = make_uint_const(value, 32, true);
+            bound->parent = op;
+            op->add_list_ref("Operands", field);
+            op->add_list_ref("Operands", bound);
+            constraint->add_list_ref("Constraint_items", op);
+        }
+        return complete;
+    }
+
     UhdmNode* elaborate_class_decl(const ClassDeclarationSyntax* cls, ScopeContext& scope,
                                    UhdmNode* owner, const text::SourceManager* sm,
                                    std::optional<int64_t> static_value = std::nullopt,
@@ -6598,56 +6653,10 @@ private:
                 constraint->set_bool("VpiIsConstraintEnabled", true);
                 auto* source = db_.create(UhdmObjectType::Attribute);
                 source->parent = constraint;
-                // Only publish a typed block if every item is a hard
-                // conjunction of field comparisons with signed int literals.
-                // Otherwise keep the entire declaration opaque.
-                std::vector<const BinaryExpressionSyntax*> terms;
-                auto collect = [&](auto&& self, const ExpressionSyntax* e) -> bool {
-                    if (!e) return false;
-                    switch (e->kind) {
-                        case SyntaxKind::LogicalAndExpression: {
-                            auto* pair = static_cast<const BinaryExpressionSyntax*>(e);
-                            return self(self, pair->left) && self(self, pair->right);
-                        }
-                        case SyntaxKind::EqualityExpression:
-                        case SyntaxKind::LessThanExpression:
-                        case SyntaxKind::GreaterThanExpression:
-                        case SyntaxKind::LessThanEqualExpression:
-                        case SyntaxKind::GreaterThanEqualExpression: break;
-                        default: return false;
-                    }
-                    auto* term = static_cast<const BinaryExpressionSyntax*>(e);
-                    if (!term->left || term->left->kind != SyntaxKind::IdentifierName ||
-                        !term->right || term->right->kind != SyntaxKind::IntegerLiteralExpression) return false;
-                    const auto raw = static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text;
-                    if (raw.empty() || raw.size() > 10 || raw.find_first_not_of("0123456789") != std::string_view::npos ||
-                        (raw.size() == 10 && raw > "2147483647")) return false;
-                    terms.push_back(term);
-                    return true;
-                };
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
-                bool complete = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
-                if (complete) for (auto* part : decl->block->items) {
-                    if (!part || part->kind != SyntaxKind::ExpressionConstraint) { complete = false; break; }
-                    auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
-                    if (!expr->soft.is_empty() || !collect(collect, expr->expr)) { complete = false; break; }
-                }
-                if (complete) for (auto* term : terms) {
-                    auto* op = db_.create(UhdmObjectType::Operation);
-                    op->parent = constraint;
-                    set_loc(op, term, sm);
-                    op->set_int("VpiOpType", binary_vpi_op(term->kind));
-                    auto* field = make_ref_obj(extract_name_text(static_cast<const IdentifierNameSyntax*>(term->left)), nullptr, op);
-                    int64_t value = 0;
-                    for (char digit : static_cast<const LiteralExpressionSyntax*>(term->right)->literal.raw_text)
-                        value = value * 10 + (digit - '0');
-                    auto* bound = make_uint_const(value, 32, true);
-                    bound->parent = op;
-                    op->add_list_ref("Operands", field);
-                    op->add_list_ref("Operands", bound);
-                    constraint->add_list_ref("Constraint_items", op);
-                }
+                bool complete = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty() &&
+                    lower_hard_intervals(decl->block, constraint, sm);
                 source->set_string("VpiName", complete ? "vfe.hard_intervals.1" : "vfe.unsolved_constraint");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
@@ -10878,18 +10887,45 @@ private:
     // is the lowered `e`. The iterator (default `item`) is a variable typed as the array element; its decl is the
     // parent is the call (it is not listed in any field); refs to it in `e` carry it as Actual_group, so codegen
     // finds it there and binds it per element. `it.index` is not modelled.
-    // Returns nullptr when the expression is not an array-method `with` call (randomize ... with is left alone).
+    // Dispatch constrained object calls before array iterators.
     UhdmNode* lower_array_with_call(const ArrayOrRandomizeMethodExpressionSyntax* aw, ScopeContext& scope,
                                     UhdmNode* parent, const text::SourceManager* sm, bool as_task) {
         if (!aw || !aw->method) return nullptr;
         if (aw->constraints) {
-            // Both the statement and expression callers otherwise lose
-            // the with block, either dropping the call or solving less.
+            // A with block is a property of this invocation only. It must
+            // never be appended to the class or treated as an array filter.
+            const auto* invoke = aw->method->kind == SyntaxKind::InvocationExpression
+                ? static_cast<const InvocationExpressionSyntax*>(aw->method) : nullptr;
+            const auto* target = invoke ? invoke->left : aw->method;
+            if (!aw->args && (!invoke || !invoke->arguments || invoke->arguments->parameters.empty()) &&
+                target && target->kind == SyntaxKind::MemberAccessExpression) {
+                const auto* member = static_cast<const MemberAccessExpressionSyntax*>(target);
+                if (member->left && member->name.value_text() == "randomize") {
+                    auto* block = db_.create(UhdmObjectType::Constraint);
+                    set_loc(block, aw->constraints, sm);
+                    if (lower_hard_intervals(aw->constraints, block, sm)) {
+                        auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+                        call->parent = parent;
+                        set_loc(call, aw, sm);
+                        call->set_string("VpiName", "randomize");
+                        call->set_ref("Prefix", lower_expr(member->left, scope, call, sm));
+                        block->parent = call;
+                        block->set_bool("VpiIsConstraintEnabled", true);
+                        auto* source = db_.create(UhdmObjectType::Attribute);
+                        source->parent = block;
+                        source->set_string("VpiName", "vfe.hard_intervals.1");
+                        source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
+                        block->add_list_ref("Attributes", source);
+                        call->set_ref("With", block);
+                        return call;
+                    }
+                }
+            }
             auto* bad = db_.create(as_task ? UhdmObjectType::UnsupportedStmt : UhdmObjectType::UnsupportedExpr);
             bad->parent = parent;
             set_loc(bad, aw, sm);
             add_error("VFE_UNSUPPORTED_INLINE_CONSTRAINT " + bad->file + ":" + std::to_string(bad->line_no) +
-                      " randomize with requires inline constraint lowering");
+                      " randomize with requires an object and hard comparisons to decimal constants");
             return bad;
         }
         if (!aw->args || aw->args->expressions.empty()) return nullptr;
