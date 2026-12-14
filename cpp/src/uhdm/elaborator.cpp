@@ -907,6 +907,9 @@ struct ScopeContext {
         return parent ? parent->is_gen_array(name) : false;
     }
     std::unordered_map<std::string, std::unordered_set<std::string>> iface_port_mp_members;
+    // Public labels are local to a view. Equal labels on different views
+    // need not denote the same backing signal or the same slice.
+    std::unordered_map<std::string, std::pair<std::string, bool>> iface_port_views;
     // `defparam inst.P = v;` in this scope: instance name -> (param name -> value expression), IEEE 1800 23.10.1
     std::unordered_map<std::string, std::vector<std::pair<std::string, const ExpressionSyntax*>>> defparams;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params;
@@ -1035,10 +1038,14 @@ struct ScopeContext {
 
 struct IfacePortInfo {
     std::string iface_name;
+    std::string view;
+    bool has_aliases = false;
     std::optional<std::vector<int64_t>> indices;
     struct MemberPort {
         std::optional<int64_t> idx;
-        std::string mname;
+        std::string mname; // Name visible through the formal view.
+        std::string backing; // Path relative to the concrete interface instance.
+        std::optional<int64_t> input_shift; // Slice only at the concrete boundary.
         UhdmNode* port = nullptr;
     };
     std::vector<MemberPort> expanded;
@@ -4889,8 +4896,32 @@ private:
         return false;
     }
 
-    static std::unordered_map<std::string, TokenKind>
-    extract_modport_dirs(const ModuleDef& idef, const std::optional<std::string>& modport_name) {
+    struct ModportAlias {
+        std::string visible, backing;
+        std::optional<std::pair<int64_t, int64_t>> range;
+    };
+    using ModportAliases = std::vector<ModportAlias>;
+
+    // A static input projection is an unsigned packed value. Writable
+    // selections require a distinct lvalue lowering and are rejected.
+    std::optional<ModportAlias> input_alias_range(const ExpressionSyntax* expr, TokenKind dir,
+                                                 const std::string& visible, const ScopeContext& scope) {
+        if (dir != TokenKind::InputKeyword || !expr || expr->kind != SyntaxKind::IdentifierSelectName)
+            return std::nullopt;
+        const auto* name = static_cast<const IdentifierSelectNameSyntax*>(expr);
+        if (name->selectors.size() != 1 || !name->selectors[0]) return std::nullopt;
+        const auto* sel = name->selectors[0]->selector;
+        if (!sel || sel->kind != SyntaxKind::SimpleRangeSelect) return std::nullopt;
+        const auto* range = static_cast<const RangeSelectSyntax*>(sel);
+        auto l = eval_const(range->left, scope);
+        auto r = eval_const(range->right, scope);
+        if (!l || !r) return std::nullopt;
+        return ModportAlias{visible, std::string(name->identifier.value_text()), std::pair{*l, *r}};
+    }
+
+    std::unordered_map<std::string, TokenKind>
+    extract_modport_dirs(const ModuleDef& idef, const std::optional<std::string>& modport_name,
+                         const ScopeContext& iface_scope, ModportAliases& aliases) {
         std::unordered_map<std::string, TokenKind> dirs;
         if (!idef.syntax || !modport_name) return dirs;
         for (const auto* mem : idef.syntax->members) {
@@ -4905,9 +4936,30 @@ private:
                             for (const auto* mp : spl->ports) {
                                 if (!mp) continue;
                                 if (mp->kind == SyntaxKind::ModportNamedPort) {
-                                    dirs[std::string(static_cast<const ModportNamedPortSyntax*>(mp)->name.value_text())] = dir;
+                                    const auto* named = static_cast<const ModportNamedPortSyntax*>(mp);
+                                    const std::string visible(named->name.value_text());
+                                    if (!dirs.emplace(visible, dir).second)
+                                        add_error("VFE_MODPORT_EXPRESSION duplicate member " + visible);
                                 } else if (mp->kind == SyntaxKind::ModportExplicitPort) {
-                                    dirs[std::string(static_cast<const ModportExplicitPortSyntax*>(mp)->name.value_text())] = dir;
+                                    const auto* ep = static_cast<const ModportExplicitPortSyntax*>(mp);
+                                    const std::string visible(ep->name.value_text());
+                                    const auto loc = ep->name.location;
+                                    const auto where = idef.sm && loc.valid()
+                                        ? std::string(idef.sm->get_file_name(loc)) + ":" +
+                                          std::to_string(idef.sm->get_line_number(loc)) + " "
+                                        : std::string{};
+                                    std::vector<std::string> parts;
+                                    if (collect_dotted_parts_eval(ep->expr, iface_scope, parts) && !parts.empty()) {
+                                        aliases.push_back({visible, join_dotted(parts), std::nullopt});
+                                    } else if (auto slice = input_alias_range(ep->expr, dir, visible, iface_scope)) {
+                                        aliases.push_back(*slice);
+                                    } else {
+                                        add_error("VFE_MODPORT_EXPRESSION " + where + *modport_name + "." + visible +
+                                                  " requires a direct member path or constant input range");
+                                        continue;
+                                    }
+                                    if (!dirs.emplace(visible, dir).second)
+                                        add_error("VFE_MODPORT_EXPRESSION " + where + "duplicate " + visible);
                                 }
                             }
                         }
@@ -5030,11 +5082,13 @@ private:
         for (const auto& [k, v] : iface_scope.params) scope.params[pname + "." + k] = v;
         for (const auto& [k, wb] : iface_scope.wide_params) scope.wide_params[pname + "." + k] = wb;
 
-        auto mp_dirs = extract_modport_dirs(iface_def, modport_name);
+        ModportAliases aliases;
+        auto mp_dirs = extract_modport_dirs(iface_def, modport_name, iface_scope, aliases);
         if (modport_name && scope.iface_methods.contains(pname))
             restrict_methods(scope.iface_methods.at(pname), iface_def, *modport_name);
         bool filter_by_mp = modport_name.has_value() && !mp_dirs.empty();
         if (filter_by_mp) {
+            scope.iface_port_views[pname] = {*modport_name, !aliases.empty()};
             auto& mp_set = scope.iface_port_mp_members[pname];
             for (const auto& [mk, _] : mp_dirs) mp_set.insert(mk);
         }
@@ -5051,6 +5105,8 @@ private:
 
         IfacePortInfo info;
         info.iface_name = iface_name;
+        info.view = modport_name.value_or("");
+        info.has_aliases = !aliases.empty();
         info.indices = indices;
 
         std::vector<std::pair<std::optional<int64_t>, std::string>> prefixes;
@@ -5062,15 +5118,53 @@ private:
         }
 
         for (const auto& [opt_idx, pfx] : prefixes) {
-            auto add_member_port = [&](const std::string& mname, const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl) {
-                if (filter_by_mp && mp_dirs.find(mname) == mp_dirs.end()) return;
+            auto expose = [&](const std::string& mname, const std::string& backing,
+                              const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl,
+                              std::optional<int64_t> shift = std::nullopt) {
                 TokenKind dir_tok = TokenKind::InOutKeyword;
                 if (auto it = mp_dirs.find(mname); it != mp_dirs.end()) dir_tok = it->second;
                 std::string flat_name = pfx + "." + mname;
                 UhdmNode* sig = emit_signal_decl(scope, mod_id, flat_name, ti, is_net, decl, /*is_port=*/true, sm);
                 UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
                 if (sig && dir_tok == TokenKind::InputKeyword) modport_inputs_.insert(sig);
-                info.expanded.push_back(IfacePortInfo::MemberPort{opt_idx, mname, port});
+                info.expanded.push_back(IfacePortInfo::MemberPort{opt_idx, mname, backing, shift, port});
+            };
+            // A declaration can supply multiple aliases, including separate
+            // read and write views. An alias can also shadow a raw member.
+            std::unordered_set<std::string> bound;
+            auto add_member_port = [&](const std::string& raw, const TypeInfo& ti, bool is_net, const DeclaratorSyntax* decl) {
+                bool shadowed = false;
+                for (const auto& [visible, backing, range] : aliases) {
+                    if (visible == raw) shadowed = true;
+                    if (backing != raw) continue;
+                    if (!range) {
+                        expose(visible, backing, ti, is_net, decl);
+                    } else {
+                        const auto [l, r] = *range;
+                        const auto in_bounds = [&](int64_t i) {
+                            return i >= std::min(ti.left, ti.right) && i <= std::max(ti.left, ti.right);
+                        };
+                        if (!ti.has_explicit_range || !ti.packed_dims.empty() || !ti.typedef_udims.empty() ||
+                            (decl && !decl->dimensions.empty()) || !in_bounds(l) || !in_bounds(r) ||
+                            (l != r && (l < r) != (ti.left < ti.right)) ||
+                            (ti.var_kind != UhdmObjectType::LogicVar && ti.var_kind != UhdmObjectType::BitVar))
+                            continue; // Report the unbound alias below.
+                        TypeInfo projected;
+                        projected.width = std::abs(l - r) + 1;
+                        projected.left = projected.width - 1;
+                        projected.has_explicit_range = true;
+                        projected.is_two_state = ti.is_two_state;
+                        projected.var_kind = ti.var_kind;
+                        projected.typespec = db_.create(ti.is_two_state ? UhdmObjectType::BitTypespec
+                                                                        : UhdmObjectType::LogicTypespec);
+                        projected.typespec->parent = mod_id;
+                        projected.typespec->add_list_ref("Ranges", make_range(projected.left, 0, projected.typespec));
+                        expose(visible, backing, projected, is_net, decl, std::abs(r - ti.right));
+                    }
+                    bound.insert(visible);
+                }
+                if (!shadowed && (!filter_by_mp || mp_dirs.contains(raw)))
+                    expose(raw, raw, ti, is_net, decl);
             };
             // Interface header ports (`interface i(input logic clk)`) are members too: `port.clk` (Phase 1d).
             // A modport rarely lists them, so they are exposed regardless of the modport filter.
@@ -5135,6 +5229,10 @@ private:
                 }
             };
             add_members(add_members, iface_def.syntax->members, iface_def, iface_scope, std::string(), 0);
+            for (const auto& alias : aliases)
+                if (!bound.contains(alias.visible))
+                    add_error("VFE_MODPORT_EXPRESSION " + mod_id->file + ":" + std::to_string(mod_id->line_no) +
+                              " unresolved or invalid range " + pfx + "." + alias.visible + " -> " + alias.backing);
         }
         return info;
     }
@@ -5186,6 +5284,17 @@ private:
             size_t br = base_parts[0].find('[');
             std::string base_root = (br == std::string::npos) ? base_parts[0] : base_parts[0].substr(0, br);
             allowed_mp_members = scope.lookup_iface_port_mp_members(base_root);
+            for (const auto* context = &scope; context && allowed_mp_members; context = context->parent) {
+                const auto view = context->iface_port_views.find(base_root);
+                if (view == context->iface_port_views.end()) continue;
+                if ((ifinfo.has_aliases || view->second.second) && view->second.first != ifinfo.view) {
+                    add_error("VFE_MODPORT_EXPRESSION " + (scope.scope_node ? scope.scope_node->file : std::string{}) + ":" +
+                              std::to_string(scope.scope_node ? scope.scope_node->line_no : 0) + " cannot rebind " + base_root +
+                              " from " + view->second.first + " to " + ifinfo.view);
+                    return;
+                }
+                break;
+            }
         }
         for (const auto& mp : ifinfo.expanded) {
             if (allowed_mp_members && allowed_mp_members->find(mp.mname) == allowed_mp_members->end())
@@ -5199,10 +5308,12 @@ private:
                     }
                 }
             }
-            // nested-interface members are dotted (`i1.var1`): one path element per name
+            // Only a concrete instance uses the backing path. When a
+            // restricted port is forwarded, its public name is already bound.
+            const auto& member = allowed_mp_members ? mp.mname : mp.backing;
             for (size_t p0 = 0;;) {
-                size_t d = mp.mname.find('.', p0);
-                full_parts.push_back(mp.mname.substr(p0, d == std::string::npos ? std::string::npos : d - p0));
+                size_t d = member.find('.', p0);
+                full_parts.push_back(member.substr(p0, d == std::string::npos ? std::string::npos : d - p0));
                 if (d == std::string::npos) break;
                 p0 = d + 1;
             }
@@ -5220,7 +5331,19 @@ private:
                 }
                 hp->add_list_ref("Path_elems", ro);
             }
-            mp.port->set_ref("High_conn", hp);
+            if (mp.input_shift && !allowed_mp_members) {
+                // Match slice_array_conn's hierarchical rvalue convention.
+                // The fixed-width formal truncates the logical shift result.
+                auto* op = db_.create(UhdmObjectType::Operation);
+                op->parent = mp.port;
+                op->set_int("VpiOpType", UhdmVpi::VpiRShiftOp);
+                hp->parent = op;
+                op->add_list_ref("Operands", hp);
+                op->add_list_ref("Operands", make_uint_const(*mp.input_shift));
+                mp.port->set_ref("High_conn", op);
+            } else {
+                mp.port->set_ref("High_conn", hp);
+            }
         }
     }
 

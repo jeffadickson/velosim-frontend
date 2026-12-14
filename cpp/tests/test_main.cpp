@@ -4349,6 +4349,98 @@ endmodule
         }
     });
 
+    run_test("explicit_modport_alias_forwarding", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus #(parameter W=4);
+  logic [W-1:0] source, sink;
+  modport view(input .read_data(source), output .write_data(sink));
+endinterface
+module Leaf(Bus.view p);
+  assign p.write_data = p.read_data ^ 8'h5a;
+endmodule
+module Relay(Bus.view link);
+  Leaf child(link);
+endmodule
+module t;
+  Bus #(8) b();
+  Relay relay(b);
+  initial begin
+    b.source = 8'ha5;
+    #1;
+    if (b.sink !== 8'hff) $fatal;
+    b.source = 8'h6d;
+    #1;
+    if (b.sink !== 8'h37) $fatal;
+    $display("alias %0h", b.sink);
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "explicit aliases elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::unordered_map<std::string, std::string> paths;
+        for (auto* port : db.get_factory(UhdmObjectType::Port))
+            if (auto* high = port->get_field_ref("High_conn"))
+                paths[port->name()] = high->get_field_string("VpiFullName");
+        assert_true(paths["link.read_data"] == "b.source" && paths["link.write_data"] == "b.sink" &&
+                    paths["p.read_data"] == "link.read_data" && paths["p.write_data"] == "link.write_data",
+                    "bind backing names only at concrete instance");
+        for (const auto& [expr, code] : std::vector<std::pair<std::string, std::string>>{
+                 {"x", "VFE_MODPORT_INPUT_WRITE"}, {"x + 1", "VFE_MODPORT_EXPRESSION"},
+                 {"absent", "VFE_MODPORT_EXPRESSION"}}) {
+            auto bad = parse_ok("interface I; int x; modport m(input .v(" + expr +
+                                ")); endinterface module L(I.m a); assign a.v=0; endmodule "
+                                "module top; I b(); L child(b); endmodule");
+            auto rejected = UhdmElaborator::elaborate(bad);
+            assert_true(!rejected.ok() && rejected.errors.front().find(code) != std::string::npos,
+                        "reject invalid alias " + expr);
+        }
+    });
+
+    run_test("explicit_modport_projections", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Window;
+  logic [2:17] raw;
+  logic [7:0] d;
+  modport tap(input .d(raw[2:9]));
+endinterface
+module Capture(Window.tap bus); endmodule
+module top; Window w(); Capture c(w); endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "part select shadows raw name");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* port : db.get_factory(UhdmObjectType::Port)) {
+            if (port->name() != "bus.d") continue;
+            ++count;
+            auto* high = port->get_field_ref("High_conn");
+            assert_true(port->get_field_int("VpiSize") == 8 && high &&
+                        high->object_type() == UhdmObjectType::Operation, "unsigned 8-bit input projection");
+        }
+        assert_true(count == 1, "single public port");
+        for (auto form : {"input .d(raw[20:13])", "input .d(raw[9:2])", "output .d(raw[2:9])"}) {
+            auto invalid = parse_ok(std::string("interface I; logic [2:17] raw; modport m(") + form +
+                                    "); endinterface module L(I.m a); endmodule module t; I b(); L c(b); endmodule");
+            auto bad = UhdmElaborator::elaborate(invalid);
+            assert_true(!bad.ok() && bad.errors.front().find("VFE_MODPORT_EXPRESSION") != std::string::npos, form);
+        }
+        auto cross = parse_ok(R"SV(
+interface I;
+  logic a,b;
+  modport first(input .val(a));
+  modport second(input .val(b));
+endinterface
+module Leaf(I.first p); endmodule
+module Relay(I.second q); Leaf l(q); endmodule
+module top; I x(); Relay r(x); endmodule
+)SV");
+        auto rejected = UhdmElaborator::elaborate(cross);
+        assert_true(!rejected.ok() && rejected.errors.front().find("cannot rebind") != std::string::npos,
+                    "do not confuse equal names on different views");
+    });
+
     run_test("forwarded_interface_width_property", [&]() {
         std::mt19937 widths(2238);
         for (unsigned i = 0; i < 20; ++i) {

@@ -505,3 +505,17 @@ VFE_UNSUPPORTED_EVENT_TRIGGER diagnostic and preserve the blocking flag
 on the failed statement. Trace elaborator.cpp to named_event_trigger_diagnostic
 and VSIM-M10-QUAL-091.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-MODPORT-039
+STATUS: Draft
+TITLE: Separate public modport names from backing storage
+STATEMENT: >>>
+The frontend shall preserve the visible member name, direction and backing
+path of explicit modport aliases across packed UHDM transport. Forwarding
+the same view shall retain the public name until the concrete binding.
+Supported constant input slices shall use the declared index direction
+and an unsigned result. Reject unsupported projections and incompatible
+alias views. Trace cpp/src/uhdm/elaborator.cpp to explicit_modport_alias_forwarding,
+explicit_modport_projections and VSIM-M10-QUAL-093. Parity issue 24 remains open.
+<<<
