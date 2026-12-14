@@ -454,6 +454,7 @@ public sealed partial class UhdmElaborator
                             string name = decl.Name.ValueText;
                             var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm);
                             AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
+                            AttachDriverDelay(net, nd.Delay, scope, sm, true);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(inst, net, name, ie, sm));
                         }
@@ -588,6 +589,27 @@ public sealed partial class UhdmElaborator
             scope.LookupStringParam(name) is not null ||
             scope.LookupIfaceArray(name) is not null ||
             interfaces.ContainsKey(name);
+
+        // Net declaration controls belong to Exprs. Driver controls
+        // have their own Delay slot and may coexist with net delays.
+        private void AttachDriverDelay(UhdmNode owner, TimingControlSyntax? delay,
+                                       ScopeContext scope, SourceManager sm, bool net)
+        {
+            if (delay is null) return;
+            var control = db.Create(UhdmObjectType.DelayControl);
+            control.Parent = owner;
+            SetLoc(control, delay, sm);
+            if (net && owner.ObjectType != UhdmObjectType.LogicNet)
+            {
+                AddError($"VFE_UNSUPPORTED_NET_DELAY {control.File}:{control.LineNo} requires a packed logic net");
+                return;
+            }
+            control.SetString("VpiDelay", new SyntaxPrinter().Print(delay).ToString().TrimStart());
+            if (delay is DelaySyntax dc)
+                control.SetRef("Delay", LowerExpr(dc.DelayValue, scope, control, sm));
+            if (net) owner.AddListRef("Exprs", control);
+            else owner.SetRef("Delay", control);
+        }
 
         private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
             UhdmNode scopeNode, SourceManager sm)
@@ -759,6 +781,7 @@ public sealed partial class UhdmElaborator
                                 var ca = db.Create(UhdmObjectType.ContAssign);
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);
+                                AttachDriverDelay(ca, caSyn.Delay, scope, sm, false);
                                 ca.SetRef("Lhs", LowerExpr(bin.Left, scope, ca, sm));
                                 ca.SetRef("Rhs", LowerExpr(bin.Right, scope, ca, sm));
                                 scopeNode.AddListRef("Cont_assigns", ca);
@@ -1015,6 +1038,7 @@ public sealed partial class UhdmElaborator
                         {
                             string n = d.Name.ValueText;
                             var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm);
+                            AttachDriverDelay(net, nd.Delay, scope, sm, true);
                             if (d.Initializer?.Expr is { } ie)
                             {
                                 var ca = db.Create(UhdmObjectType.ContAssign);

@@ -7347,6 +7347,7 @@ private:
                         std::string name(decl->name.value_text());
                         UhdmNode* net = emit_signal_decl(scope, inst, name, ti, /*is_net=*/true, decl, false, sm);
                         attach_attributes(net, nd->attributes, scope, sm);
+                        attach_driver_delay(net, nd->delay, scope, sm);
                         if (decl->initializer && decl->initializer->expr) {
                             pending_net_inits_.push_back({inst, net, name, decl->initializer->expr, sm});
                         }
@@ -7513,6 +7514,33 @@ private:
                scope.lookup_string_param(name).has_value() ||
                scope.lookup_iface_array(name).has_value() ||
                interfaces_.contains(name);
+    }
+
+    // Net has no dedicated Delay slot. Keep its control in Exprs so
+    // a separate continuous driver's delay survives packed reload too.
+    void attach_driver_delay(UhdmNode* owner, const TimingControlSyntax* delay,
+                             ScopeContext& scope, const text::SourceManager* sm) {
+        if (!delay) return;
+        auto* control = db_.create(UhdmObjectType::DelayControl);
+        control->parent = owner;
+        set_loc(control, delay, sm);
+        if (owner->object_type() != UhdmObjectType::ContAssign &&
+            owner->object_type() != UhdmObjectType::LogicNet) {
+            add_error("VFE_UNSUPPORTED_NET_DELAY " + control->file + ":" +
+                      std::to_string(control->line_no) + " requires a packed logic net");
+            return;
+        }
+        // Exclude leading trivia on the hash token from the delay literal.
+        auto text = SyntaxPrinter::print_node(*delay, sm);
+        if (auto first = text.find_first_not_of(" \t\r\n"); first != std::string::npos)
+            text.erase(0, first);
+        control->set_string("VpiDelay", text);
+        if (delay->kind == SyntaxKind::DelayControl) {
+            auto* value = static_cast<const DelaySyntax*>(delay)->delayValue;
+            if (value) control->set_ref("Delay", lower_expr(value, scope, control, sm));
+        }
+        if (owner->object_type() == UhdmObjectType::ContAssign) owner->set_ref("Delay", control);
+        else owner->add_list_ref("Exprs", control);
     }
 
     void ensure_implicit_net_expr(const ExpressionSyntax* expr, ScopeContext& scope,
@@ -7692,6 +7720,7 @@ private:
                             UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
                             ca->parent = scope_node;
                             set_loc(ca, ca_syn, sm);
+                            attach_driver_delay(ca, ca_syn->delay, scope, sm);
                             UhdmNode* lhs = lower_expr(bin->left, scope, ca, sm);
                             UhdmNode* rhs = lower_expr(bin->right, scope, ca, sm);
                             ca->set_ref("Lhs", lhs);
@@ -8106,6 +8135,7 @@ private:
                 for (const auto* d : nd->declarators) {
                     std::string n(d->name.value_text());
                     UhdmNode* net = emit_signal_decl(scope, gs, n, ti, true, d, false, sm);
+                    attach_driver_delay(net, nd->delay, scope, sm);
                     if (d->initializer && d->initializer->expr) {
                         UhdmNode* ca = db_.create(UhdmObjectType::ContAssign);
                         ca->parent = gs;

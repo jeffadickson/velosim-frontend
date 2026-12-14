@@ -3360,6 +3360,24 @@ RunTest("uhdm_integration_suite_parity_regressions", () =>
     AssertTrue(hasPkgParam, "expected MUBI_TRUE Parameter (size 4) on Package node");
 });
 
+RunTest("driver_delay_slots", () =>
+{
+    var tree = SyntaxTree.FromText("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    int nets = 0, drivers = 0;
+    foreach (var net in db!.GetFactory(UhdmObjectType.LogicNet))
+        foreach (var ctrl in net.GetFieldList("Exprs"))
+            if (ctrl.GetFieldString("VpiDelay") == "#3") ++nets;
+    foreach (var ca in db.GetFactory(UhdmObjectType.ContAssign))
+        if (ca.GetFieldRef("Delay")?.GetFieldString("VpiDelay") == "#2") ++drivers;
+    AssertTrue(nets == 2 && drivers == 1, $"controls {nets} {drivers}");
+    var array = SyntaxTree.FromText("module t; wire [3:0] #5 n[2]; endmodule");
+    var rejected = UhdmElaborator.ElaborateResult([array], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!rejected.TryGetValue(out _, out var failure) &&
+        failure?.Message.Contains("VFE_UNSUPPORTED_NET_DELAY") == true, "expected array delay error");
+});
+
 RunTest("uhdm_packed_union_localparam_regression", () =>
 {
     var tree = SyntaxTree.FromText("""

@@ -373,3 +373,15 @@ with a located diagnostic. Trace to static_owner, class_argument,
 bind_extern_body, dependent_class_defaults, VSIM-M10-QUAL-072 and
 M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DRIVER-028
+STATUS: Draft
+TITLE: Distinct declaration and continuous assignment delay controls
+STATEMENT: >>>
+Each packed logic net declarator shall retain its delay in a DelayControl
+in Exprs, separately from a continuous assignment's Delay reference.
+Unpacked arrays shall produce VFE_UNSUPPORTED_NET_DELAY. Trace to
+attach_driver_delay or AttachDriverDelay and driver_delay_slots in all
+three ports, M10-qualification.md and VeloSim VSIM-M10-QUAL-078.
+<<<

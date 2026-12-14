@@ -3731,6 +3731,26 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("driver_delay_slots", [&]() {
+        auto tree = parse_ok("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "delayed drivers");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int nets = 0, drivers = 0;
+        for (auto* net : db.get_factory(UhdmObjectType::LogicNet))
+            for (auto* ctrl : net->get_field_list("Exprs"))
+                if (ctrl->get_field_string("VpiDelay") == "#3") ++nets;
+        for (auto* ca : db.get_factory(UhdmObjectType::ContAssign))
+            if (auto* ctrl = ca->get_field_ref("Delay"))
+                if (ctrl->get_field_string("VpiDelay") == "#2") ++drivers;
+        assert_true(nets == 2 && drivers == 1, "independent net and driver controls");
+        auto array = parse_ok("module t; wire [3:0] #5 n[2]; endmodule");
+        auto rejected = UhdmElaborator::elaborate(array);
+        const auto& errors = rejected.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_NET_DELAY") != std::string::npos,
+                    "diagnose unpacked net without writing an invalid Exprs field");
+    });
+
     run_test("dependent_class_defaults", [&]() {
         auto tree = parse_ok(R"SV(
 interface Bus #(int unsigned W=16); endinterface

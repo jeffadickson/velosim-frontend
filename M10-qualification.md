@@ -606,3 +606,22 @@ test was 1538/12758 lines and 1066/10038 branches. For the commands
 and limits see VeloSim verification/m10/dependent-types.json.
 The C# and Rust elaborators still lack this class path. Port work is
 tracked at https://github.com/jeffadickson/velosim-frontend/issues/22.
+
+## VFE-M10-DRIVER-028
+
+The net schema lacks a dedicated delay slot. Store a DelayControl in
+Exprs on each logic net, and a separate DelayControl in ContAssign.Delay.
+A declaration initializer is identified by VpiNetDeclAssign. Consumers
+must distinguish this from a separate driver. Regenerate old databases
+to recover previously discarded delay syntax.
+
+driver_delay_slots checks both controls and malformed schema use in
+C++, C# and Rust. Before guarding array nets the first replay threw an
+invalid_argument for an array_var Exprs write. All three ports now reject
+that case. C++ also checks the packed reload. C++ release passed 130/130
+on Ubuntu 24.04. Windows .NET 11 passed 94/94 and cargo-nextest passed
+47/47 UHDM tests. LLVM 19 covered 9180/12784 lines and 5246/10052 branches
+of C++ elaborator.cpp. Coverlet 10.1.0 covered 16370/33463 lines and
+10115/31538 branches of Vfe. cargo-llvm-cov 0.9.3 reported 16556/50730
+lines across the Rust run with no branch data. These scopes differ.
+See VeloSim verification/m10/inertial.json for commands and limitations.

@@ -2457,6 +2457,24 @@ endmodule
 }
 
 #[test]
+fn driver_delay_slots() {
+    let tree = SyntaxTree::from_text("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
+    assert!(tree.diagnostics().is_empty());
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let nets = db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::LogicNet)
+        .flat_map(|n| n.get_list_field("Exprs"))
+        .filter(|&&id| db.node(id).get_string_field("VpiDelay") == Some("#3")).count();
+    let drivers = db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::ContAssign)
+        .filter_map(|n| n.get_ref_field("Delay"))
+        .filter(|&id| db.node(id).get_string_field("VpiDelay") == Some("#2")).count();
+    assert_eq!((nets, drivers), (2, 1));
+    let array = SyntaxTree::from_text("module t; wire [3:0] #5 n[2]; endmodule");
+    let rejected = UhdmElaborator::elaborate(&[&array], &ElaborationOptions::new());
+    assert!(rejected.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_NET_DELAY")));
+}
+
+#[test]
 fn uhdm_packed_union_localparam_regression() {
     let src = r#"
 module union_lp_test (

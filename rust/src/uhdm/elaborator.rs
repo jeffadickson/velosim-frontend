@@ -7846,6 +7846,35 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    // Net controls use Exprs and driver controls use Delay. Preserve
+    // both stages, including unsupported multi-value syntax for diagnostics.
+    fn attach_driver_delay(
+        &mut self, owner: UhdmNodeId, delay: Option<&SyntaxNode>,
+        scope: &mut ScopeContext, sm: &SourceManager, net: bool,
+    ) {
+        let Some(delay) = delay else { return };
+        let control = self.db.create(UhdmObjectType::DelayControl);
+        self.db.node_mut(control).parent = Some(owner);
+        self.set_loc(control, delay, sm);
+        if net && self.db.node(owner).object_type() != UhdmObjectType::LogicNet {
+            let n = self.db.node(control);
+            let message = format!("VFE_UNSUPPORTED_NET_DELAY {}:{} requires a packed logic net",
+                                  n.file, n.line_no);
+            self.db.add_elaboration_error(message);
+            return;
+        }
+        self.db.node_mut(control).set_string("VpiDelay", delay.to_source_string().trim_start());
+        if let SyntaxNode::Delay(dc) = delay {
+            let value = self.lower_expr(&dc.delay_value, scope, control, sm);
+            self.db.node_mut(control).set_ref("Delay", value);
+        }
+        if net {
+            self.db.node_mut(owner).add_list_ref("Exprs", control);
+        } else {
+            self.db.node_mut(owner).set_ref("Delay", control);
+        }
+    }
+
     fn elaborate_net_decl(
         &mut self,
         nd: &NetDeclarationSyntax,
@@ -7867,6 +7896,7 @@ impl<'a> ElaboratorImpl<'a> {
                 sm,
             );
             self.attach_attributes(sig, &nd.attributes, scope, sm);
+            self.attach_driver_delay(sig, nd.delay.as_deref(), scope, sm, true);
             if let Some(init) = &decl.initializer {
                 self.pending_net_inits.push((
                     parent,
@@ -7895,6 +7925,7 @@ impl<'a> ElaboratorImpl<'a> {
             let ca = self.db.create(UhdmObjectType::ContAssign);
             self.db.node_mut(ca).parent = Some(owner);
             self.set_loc_token(ca, &loc_tok, sm);
+            self.db.node_mut(ca).set_bool("VpiNetDeclAssign", true);
             let lhs = self.db.create(UhdmObjectType::RefObj);
             self.db.node_mut(lhs).parent = Some(ca);
             self.db.node_mut(lhs).set_string("VpiName", &name);
@@ -8321,6 +8352,7 @@ impl<'a> ElaboratorImpl<'a> {
                         let node = self.db.create(UhdmObjectType::ContAssign);
                         self.db.node_mut(node).parent = Some(parent);
                         self.set_loc(node, expr, sm);
+                        self.attach_driver_delay(node, ca.delay.as_deref(), scope, sm, false);
                         let lhs = self.lower_expr(&b.left, scope, node, sm);
                         let rhs = self.lower_expr(&b.right, scope, node, sm);
                         self.db.node_mut(node).set_ref("Lhs", lhs);
