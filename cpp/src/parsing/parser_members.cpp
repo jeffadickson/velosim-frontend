@@ -1249,16 +1249,30 @@ MemberSyntax* Parser::parse_constraint_declaration(SyntaxList<AttributeInstanceS
 ConstraintBlockSyntax* Parser::parse_constraint_block() {
     auto ob = base_.expect(TokenKind::OpenBrace);
     std::vector<ConstraintItemSyntax*> items;
-    while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace)
+    while (!base_.is_at_end() && base_.peek_kind() != TokenKind::CloseBrace) {
+        const auto before = base_.consumed_count();
         items.push_back(parse_constraint_item());
+        // A missing expression and semicolon may both be synthetic.
+        if (before == base_.consumed_count()) base_.skip_token();
+    }
     auto cb = base_.expect(TokenKind::CloseBrace);
     return make<ConstraintBlockSyntax>(ob, make_list(items), cb);
 }
 
 ConstraintItemSyntax* Parser::parse_constraint_item() {
+    // A constraint set contains terminated items. A concatenation
+    // closes before its expression's semicolon. Balance nested braces.
+    if (base_.peek_kind() == TokenKind::OpenBrace) {
+        size_t depth = 1;
+        for (size_t i = 1; depth; ++i) {
+            auto kind = base_.peek_kind_at(i);
+            if (kind == TokenKind::EndOfFile || kind == TokenKind::Semicolon ||
+                (i == 1 && kind == TokenKind::CloseBrace)) return parse_constraint_block();
+            if (kind == TokenKind::OpenBrace) ++depth;
+            if (kind == TokenKind::CloseBrace) --depth;
+        }
+    }
     switch (base_.peek_kind()) {
-        case TokenKind::OpenBrace:
-            return parse_constraint_block();
         case TokenKind::SolveKeyword: {
             auto solve = base_.consume();
             auto before_exprs = parse_expression_list(TokenKind::BeforeKeyword);

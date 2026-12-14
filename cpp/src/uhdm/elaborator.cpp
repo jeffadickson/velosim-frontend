@@ -6347,19 +6347,23 @@ private:
         std::vector<const FunctionDeclarationSyntax*> methods;
         for (const auto* item : cls->items) {
             if (!item) continue;
-            if (item->kind == SyntaxKind::ConstraintDeclaration) {
+            if (item->kind == SyntaxKind::ConstraintDeclaration || item->kind == SyntaxKind::ConstraintPrototype) {
+                // A prototype may have an out-of-class definition. Never
+                // treat its missing local body as an unconstrained class.
                 // The solver does not yet lower constraint items. Preserve
                 // the block as opaque source so it cannot become vacuous.
-                const auto* decl = static_cast<const ConstraintDeclarationSyntax*>(item);
+                const auto* name = item->kind == SyntaxKind::ConstraintPrototype
+                    ? static_cast<const ConstraintPrototypeSyntax*>(item)->name
+                    : static_cast<const ConstraintDeclarationSyntax*>(item)->name;
                 auto* constraint = db_.create(UhdmObjectType::Constraint);
                 constraint->parent = cd;
-                set_loc(constraint, decl, sm);
-                constraint->set_string("VpiName", extract_name_text(decl->name));
+                set_loc(constraint, item, sm);
+                constraint->set_string("VpiName", extract_name_text(name));
                 constraint->set_bool("VpiIsConstraintEnabled", true);
                 auto* source = db_.create(UhdmObjectType::Attribute);
                 source->parent = constraint;
                 source->set_string("VpiName", "vfe.unsolved_constraint");
-                source->set_string("VpiValue", SyntaxPrinter::print_node(*decl, sm));
+                source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
                 cd->add_list_ref("Constraints", constraint);
                 continue;

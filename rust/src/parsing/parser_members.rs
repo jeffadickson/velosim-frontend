@@ -2190,7 +2190,12 @@ impl<'a> Parser<'a> {
         let open_brace = self.base.expect(TokenKind::OpenBrace);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseBrace {
+            let before = self.base.consumed_count();
             items.push(self.parse_constraint_item());
+            // Recovery may synthesize both expression and semicolon.
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
+            }
         }
         let close_brace = self.base.expect(TokenKind::CloseBrace);
         ConstraintBlockSyntax {
@@ -2201,8 +2206,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_constraint_item(&mut self) -> SyntaxNode {
+        // A concatenation closes before its statement terminator.
+        if self.base.peek_kind() == TokenKind::OpenBrace {
+            let mut depth = 1usize;
+            for i in 1.. {
+                match self.base.peek_kind_at(i) {
+                    TokenKind::EndOfFile | TokenKind::Semicolon => return self.parse_constraint_block().into(),
+                    TokenKind::CloseBrace if i == 1 => return self.parse_constraint_block().into(),
+                    TokenKind::OpenBrace => depth += 1,
+                    TokenKind::CloseBrace => {
+                        depth -= 1;
+                        if depth == 0 { break; }
+                    }
+                    _ => {}
+                }
+            }
+        }
         match self.base.peek_kind() {
-            TokenKind::OpenBrace => self.parse_constraint_block().into(),
             TokenKind::SolveKeyword => {
                 let solve = self.base.consume();
                 let before_expr = self.parse_expression_list(TokenKind::BeforeKeyword);

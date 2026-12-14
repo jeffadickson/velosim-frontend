@@ -398,3 +398,15 @@ zero-argument class calls in statement position. Trace to elaborator.cpp,
 random_field_metadata, class_statement_calls, VSIM-M10-QUAL-080 and
 M10-qualification.md. C# and Rust parity is open in issue 23.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-030
+STATUS: Draft
+TITLE: Constraint parsing and recovery
+STATEMENT: >>>
+All parsers shall distinguish concatenated expressions from nested
+constraint sets and consume input on malformed constraint block items.
+Class metadata shall retain extern constraint prototypes through reload.
+Trace parser_members, Parser.Members, elaborator.cpp, constraint_braces_progress,
+random_field_metadata and M10-qualification.md. Issue 23 tracks port parity.
+<<<

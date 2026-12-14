@@ -3731,6 +3731,18 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("constraint_braces_progress", [] {
+        parse_ok("class C; rand bit a,b; constraint c { {a,b} != 0; if(a) { {b,a} == 2; } else {a,b} != 1; } endclass");
+        auto bad = SyntaxTree::from_text("class C; constraint c { , ) ; } endclass");
+        assert_true(!bad.diagnostics().empty(), "expected constraint recovery diagnostic");
+        auto tree = parse_ok("class C; rand int x; extern constraint k; endclass constraint C::k {x==3;} module t; C c; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "constraint prototype");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        const auto blocks = db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size() == 1 && blocks.front()->name() == "k", "missing constraint prototype");
+    });
+
     run_test("class_statement_calls", [&]() {
         auto tree = parse_ok(R"SV(
 class C;

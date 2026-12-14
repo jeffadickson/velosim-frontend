@@ -19,6 +19,13 @@ fn parse_ok(src: &str) -> SyntaxTree {
 }
 
 #[test]
+fn constraint_braces_progress() {
+    parse_ok("class C; rand bit a,b; constraint c { {a,b} != 0; if(a) { {b,a} == 2; } else {a,b} != 1; } endclass");
+    let bad = SyntaxTree::from_text("class C; constraint c { , ) ; } endclass");
+    assert!(!bad.diagnostics().is_empty());
+}
+
+#[test]
 fn test_expression_precedence_and_literals() {
     let t = SyntaxTree::parse_expression("a + b * c ** 2");
     assert!(t.diagnostics().is_empty());

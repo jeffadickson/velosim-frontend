@@ -644,3 +644,24 @@ branches of elaborator.cpp in the instrumented test run. See VeloSim
 verification/m10/object-random.json for reproduction commands. C# and
 Rust lack the equivalent class elaboration path. Both defects are tracked
 at https://github.com/jeffadickson/velosim-frontend/issues/23.
+
+## VFE-M10-CONSTRAINT-030
+
+The two former timeouts t_constraint_operators and
+t_constraint_global_randmode_subobj now reach an explicit unsupported
+constraint solver diagnostic. t_constraint_extern also stops at generation.
+These are failures. Packed C++ prototype ownership prevents an unconstrained
+draw for externally defined constraints. C# and Rust metadata remain open
+in [issue 23](https://github.com/jeffadickson/velosim-frontend/issues/23).
+
+Three ports exercise nested sets, concatenations and malformed items.
+Clang 19 Ubuntu 24.04 C++ 133/133, Windows .NET 11.0.101 C# 95/95,
+Windows nextest parser tests 13/13. Covered lines and branches respectively
+were 1874/2365 and 891/1390 for parser_members.cpp, 9260/12823 and
+5284/10072 for elaborator.cpp (LLVM 19), 16432/33472 and 10136/31554
+for Vfe (Coverlet 10.1.0), 10865/50765 lines for Rust (cargo llvm-cov
+0.9.3, no branches reported). These scopes differ. The C++ libFuzzer
+harness cpp/tests/constraint_fuzz.cpp with parser_members.cpp instrumented
+completed 1000 inputs at seed 8501, max_len 24, timeout 3 seconds.
+This checks termination on sampled inputs, not grammar conformance.
+See VeloSim verification/m10/object-random.json for command records.

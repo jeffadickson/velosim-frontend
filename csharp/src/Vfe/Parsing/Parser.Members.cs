@@ -1186,16 +1186,32 @@ public sealed partial class Parser
         var ob = Base.Expect(TokenKind.OpenBrace);
         List<ConstraintItemSyntax> items = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
+        {
+            long before = Base.ConsumedCount;
             items.Add(ParseConstraintItem());
+            // Recovery may synthesize both expression and semicolon.
+            if (Base.ConsumedCount == before) Base.SkipToken();
+        }
         return new ConstraintBlockSyntax(ob, new SyntaxList<ConstraintItemSyntax>(items), Base.Expect(TokenKind.CloseBrace));
     }
 
     private ConstraintItemSyntax ParseConstraintItem()
     {
+        // A concatenation closes before its statement terminator.
+        if (Base.PeekKind() == TokenKind.OpenBrace)
+        {
+            int depth = 1;
+            for (int i = 1; depth > 0; ++i)
+            {
+                var kind = Base.PeekKindAt(i);
+                if (kind is TokenKind.EndOfFile or TokenKind.Semicolon ||
+                    (i == 1 && kind == TokenKind.CloseBrace)) return ParseConstraintBlock();
+                if (kind == TokenKind.OpenBrace) ++depth;
+                if (kind == TokenKind.CloseBrace) --depth;
+            }
+        }
         switch (Base.PeekKind())
         {
-            case TokenKind.OpenBrace:
-                return ParseConstraintBlock();
             case TokenKind.SolveKeyword:
                 return new SolveBeforeConstraintSyntax(
                     Base.Consume(),

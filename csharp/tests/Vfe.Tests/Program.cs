@@ -3360,6 +3360,13 @@ RunTest("uhdm_integration_suite_parity_regressions", () =>
     AssertTrue(hasPkgParam, "expected MUBI_TRUE Parameter (size 4) on Package node");
 });
 
+RunTest("constraint_braces_progress", () =>
+{
+    ParseOk("class C; rand bit a,b; constraint c { {a,b} != 0; if(a) { {b,a} == 2; } else {a,b} != 1; } endclass");
+    var bad = SyntaxTree.FromText("class C; constraint c { , ) ; } endclass");
+    AssertTrue(bad.Diagnostics.HasErrors, "expected constraint recovery diagnostic");
+});
+
 RunTest("driver_delay_slots", () =>
 {
     var tree = SyntaxTree.FromText("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
