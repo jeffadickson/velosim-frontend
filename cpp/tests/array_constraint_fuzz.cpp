@@ -12,8 +12,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     if (size > 24) return 0;
     constexpr const char* tokens[] = {"q", "[", "i", "]", "inside", "{", "1", "}", ";",
                                      ".size()", "==", "0", "j", "foreach(q[i])", "-",
-                                     ">", "(", ")", "+", "8'hff"};
-    std::string source = "class C; rand int q[$]; constraint k { q.size()==3; ";
+                                     ">", "(", ")", "+", "8'hff", ".sum()", ".product()",
+                                     ".or()", ".xor()", ".and()", "with", "item", "r"};
+    std::string source = "class C; rand int q[$]; rand int r; constraint k { q.size()==3; ";
     for (size_t i=0; i<size; ++i) {
         source += tokens[bytes[i] % std::size(tokens)];
         source += ' ';

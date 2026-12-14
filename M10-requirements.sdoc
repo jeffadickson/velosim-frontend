@@ -570,3 +570,16 @@ shall never produce a partial solve. Bounded queues shall not be tagged
 as unbounded. Trace elaborator.cpp to array_constraint_terms and
 VSIM-M10-QUAL-098. C# and Rust parity is tracked in issue 28.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-044
+STATUS: Draft
+TITLE: Preserve unfiltered array reduction predicates
+STATEMENT: >>>
+The frontend shall normalize supported hard equality constraints with
+sum, product, and, or or xor calls to an array operand and a result
+field or decimal constant. It shall mark resolved single fixed axes
+separately and retain no partial solve for unsupported iterator clauses.
+Trace elaborator.cpp to array_reduction_terms and VSIM-M10-QUAL-099.
+C# and Rust parity is tracked in issue 29.
+<<<

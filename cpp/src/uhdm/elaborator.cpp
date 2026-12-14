@@ -6274,7 +6274,7 @@ private:
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
             return std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
         };
-        auto size_name = [&](const ExpressionSyntax* e) -> std::string {
+        auto method_base = [&](const ExpressionSyntax* e, std::string_view method) -> std::string {
             if (e && e->kind == SyntaxKind::InvocationExpression) {
                 auto* call = static_cast<const InvocationExpressionSyntax*>(e);
                 if (!call->arguments || !call->arguments->parameters.empty() || !call->attributes.empty()) return {};
@@ -6282,11 +6282,11 @@ private:
             }
             if (e && e->kind == SyntaxKind::ScopedName) {
                 auto* n = static_cast<const ScopedNameSyntax*>(e);
-                if (n->separator.raw_text == "." && id(n->right) == "size") return id(n->left);
+                if (n->separator.raw_text == "." && id(n->right) == method) return id(n->left);
             }
             if (e && e->kind == SyntaxKind::MemberAccessExpression) {
                 auto* n = static_cast<const MemberAccessExpressionSyntax*>(e);
-                if (n->name.value_text() == "size") return id(n->left);
+                if (n->name.value_text() == method) return id(n->left);
             }
             return {};
         };
@@ -6295,7 +6295,7 @@ private:
             if (!e) return {};
             if (loop.empty()) {
                 if (auto name = id(e); !name.empty()) return {name, {}};
-                if (auto name = size_name(e); !name.empty()) return {name, "size"};
+                if (auto name = method_base(e, "size"); !name.empty()) return {name, "size"};
             }
             if (e->kind != SyntaxKind::IdentifierSelectName) return {};
             auto* sel = static_cast<const IdentifierSelectNameSyntax*>(e);
@@ -6311,7 +6311,7 @@ private:
             if (auto value = decimal(sub)) return {name, "at", *value};
             if (sub && sub->kind == SyntaxKind::SubtractExpression) {
                 auto* diff = static_cast<const BinaryExpressionSyntax*>(sub);
-                if (size_name(diff->left) == name && decimal(diff->right) == 1) return {name, "last"};
+                if (method_base(diff->left, "size") == name && decimal(diff->right) == 1) return {name, "last"};
             }
             return {};
         };
@@ -6368,6 +6368,27 @@ private:
                 default: return false;
             }
             auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+            // Normalize both orientations to reduction(array) == result.
+            // Never strip a with-clause or resolve a side-effecting method.
+            if (loop.empty() && (e->kind == SyntaxKind::EqualityExpression ||
+                                 e->kind == SyntaxKind::InequalityExpression)) {
+                for (auto* expression : {bin->left, bin->right}) {
+                    if (!expression || expression->kind != SyntaxKind::InvocationExpression) continue;
+                    for (const char* method : {"sum", "product", "and", "or", "xor"}) {
+                        auto name = method_base(expression, method);
+                        if (name.empty()) continue;
+                        const auto* rhs = expression == bin->left ? bin->right : bin->left;
+                        Term reduction{e, {name, method}, {}};
+                        if (auto value = decimal(rhs)) reduction.ranges.emplace_back(*value, *value);
+                        else {
+                            reduction.other.name = id(rhs);
+                            if (reduction.other.name.empty()) return false;
+                        }
+                        terms.push_back(std::move(reduction));
+                        return true;
+                    }
+                }
+            }
             Term term{e, target(bin->left), {}};
             if (term.field.name.empty()) return false;
             if (auto value = decimal(bin->right)) {
@@ -9777,6 +9798,15 @@ private:
             arr->set_int("VpiArrayType", UhdmVpi::VpiStaticArray);
 
             const auto arr_type = tag_array_domain(ti, arr, scope, sm, all_dims, false);
+            // A flattened multidimensional array is not one fixed axis.
+            // Require a resolved dimension before exposing it to draws.
+            if (owner->object_type() == UhdmObjectType::ClassDefn && all_dims.size()==1 &&
+                arr_type==UhdmVpi::VpiStaticArray && eval_dim_range(all_dims[0], scope)) {
+                auto* shape = db_.create(UhdmObjectType::Attribute);
+                shape->parent = arr;
+                shape->set_string("VpiName", "vfe.fixed_sequence.1");
+                arr->add_list_ref("Attributes", shape);
+            }
             // VpiQueueArray alone loses the distinction between [$] and
             // [$:limit]. Permit resizing only for known unbounded axes.
             if (owner->object_type() == UhdmObjectType::ClassDefn && all_dims.size() == 1 &&

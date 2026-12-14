@@ -850,3 +850,17 @@ vfe.unbounded_sequence.1 attribute. A consumer must reject unknown shapes
 and unsupported relations. See VeloSim verification/m10/array-constraints.json
 for downstream verification and [issue 28](https://github.com/jeffadickson/velosim-frontend/issues/28)
 for C# and Rust parity.
+
+## Reduction operands (VFE-M10-CONSTRAINT-044)
+
+The packed transport test failed against cd2dcc6. The instrumented and release C++ suites then passed 149/149. LLVM 19 measured 74.47% line and 54.43%
+branch coverage in elaborator.cpp. Expanded array_constraint_fuzz.cpp
+ran 4,096 libFuzzer inputs, seed 2238 and maximum length 24 with fuzz
+instrumentation on the harness. StrictDoc HTML export succeeded.
+
+The vfe.array.sum, product, and, or and xor selectors retain one field
+reference. A resolved single fixed dimension has the vfe.fixed_sequence.1
+attribute. Unknown selectors must be rejected by older consumers.
+See VeloSim verification/m10/array-reductions.json and
+[issue 29](https://github.com/jeffadickson/velosim-frontend/issues/29)
+for pending C# and Rust parity.

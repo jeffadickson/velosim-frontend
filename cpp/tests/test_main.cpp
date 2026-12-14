@@ -3861,6 +3861,44 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("array_reduction_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand int a[];
+  rand bit [7:0] b[3];
+  rand int r;
+  constraint k { a.sum()==200; r==a.xor(); b.or()!=0; r==a.product(); r==a.and(); }
+  constraint opaque { a.size()==4; a.sum() with (item * 2) == 3; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "reduction class");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int found = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = block->get_field_list("Constraint_items");
+            if (block->name()=="opaque") {
+                assert_true(terms.empty(), "no partial reduction solve");
+                continue;
+            }
+            const char* kinds[] = {"sum","xor","or","product","and"};
+            assert_true(terms.size()==5, "retain all reduction terms");
+            size_t i=0;
+            for (auto* op : terms) {
+                auto args = op->get_field_list("Operands");
+                assert_true(args.size()==2 && args[0]->name()==std::string("vfe.array.")+kinds[i++],
+                            "normalized reduction name");
+            }
+            ++found;
+        }
+        assert_true(found==1, "one typed block");
+        bool fixed=false;
+        for (auto* array : db.get_factory(UhdmObjectType::ArrayVar))
+            for (auto* tag : array->get_field_list("Attributes"))
+                if (array->name()=="b" && tag->name()=="vfe.fixed_sequence.1") fixed=true;
+        assert_true(fixed, "one resolved fixed axis");
+    });
+
     run_test("array_constraint_terms", [&]() {
         auto tree = parse_ok(R"SV(
 class P;
