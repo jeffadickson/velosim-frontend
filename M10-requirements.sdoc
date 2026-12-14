@@ -359,3 +359,17 @@ and convert a declared byte parameter before sharing static storage.
 Trace to static_owner, elaborate_class_decl, class_extern_specialization,
 VSIM-M10-QUAL-070 and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DEFAULTS-027
+STATUS: Draft
+TITLE: Dependent class defaults and package method binding
+STATEMENT: >>>
+The frontend shall evaluate trailing type defaults with prior actual
+bindings, preserve equivalent class identity through serialization,
+and bind a qualified package method definition to its class prototype.
+Unknown interfaces and missing package method prototypes shall fail
+with a located diagnostic. Trace to static_owner, class_argument,
+bind_extern_body, dependent_class_defaults, VSIM-M10-QUAL-072 and
+M10-qualification.md.
+<<<

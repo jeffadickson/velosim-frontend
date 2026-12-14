@@ -41,6 +41,7 @@ struct TypeInfo {
     std::vector<const VariableDimensionSyntax*> typedef_udims; // unpacked dims of `typedef T name[dims]` (applied to every variable of the type)
     UhdmNode* elem_struct_ts = nullptr;                   // underlying struct typespec for packed arrays of structs
     size_t type_instance = 0; // one-based index for specialized class aliases
+    UhdmNode* identity_only = nullptr; // canonical argument key without runtime storage support
 };
 
 struct EnumConstInfo {
@@ -1148,49 +1149,7 @@ public:
                     const auto* fd = static_cast<const FunctionDeclarationSyntax*>(member);
                     std::string fname = fd->prototype ? extract_name_text(fd->prototype->name) : std::string();
                     if (!fname.empty() && fname.find("::") != std::string::npos) {
-                        // Out-of-line `extern` class method (`function int Cls::foo();`)
-                        auto pos = fname.rfind("::");
-                        std::string cname = fname.substr(0, pos);
-                        std::string mname = fname.substr(pos + 2);
-                        const TypeInfo* cti = root_scope_.lookup_typedef(cname);
-                        if (!cti) {
-                            if (auto p2 = cname.rfind("::"); p2 != std::string::npos)
-                                cti = root_scope_.lookup_typedef(cname.substr(p2 + 2));
-                        }
-                        if (cti && cti->typespec && cti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
-                            if (UhdmNode* cd = cti->typespec->get_field_ref("Class_defn")) {
-                                ScopeContext cscope;
-                                cscope.parent = &root_scope_;
-                                cscope.scope_node = cd;
-                                cscope.hier_path = cname;
-                                for (UhdmNode* v : cd->many(UhdmVpi::VpiVariables))
-                                    if (v && !v->name().empty()) cscope.decls[v->name()] = v;
-                                for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc))
-                                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
-                                for (UhdmNode* tf : cd->get_field_list("Task_funcs"))
-                                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
-                                if (!cscope.functions.count(mname)) {
-                                    bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
-                                    UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
-                                    tf->parent = cd;
-                                    set_loc(tf, fd, sm);
-                                    tf->set_string("VpiName", mname);
-                                    tf->set_string("VpiFullName", cname + "::" + mname);
-                                    // Out-of-line definitions of members declared only here default to instance methods.
-                                    tf->set_bool("VpiAutomatic", true);
-                                    cd->add_list_ref("Task_funcs", tf);
-                                    cscope.functions[mname] = tf;
-                                }
-                                // An extern body belongs to every specialization. Keep
-                                // its syntax, never reuse already-bound formal nodes.
-                                extern_bodies_[cd].push_back({fd, sm, mname});
-                                if (auto aliases = cls_typedefs_.find(cd); aliases != cls_typedefs_.end())
-                                    cscope.typedefs = aliases->second;
-                                // Temporarily look up by mname in elaborate_function_body via alias
-                                cscope.functions[fname] = cscope.functions[mname];
-                                elaborate_function_body(fd, cscope, sm);
-                            }
-                        }
+                        bind_extern_body(fd, fname, root_scope_, sm);
                     } else if (!fname.empty()) {
                         bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
                         UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
@@ -5555,6 +5514,17 @@ private:
             }
             case SyntaxKind::NamedType: {
                 const auto* nt = static_cast<const NamedTypeSyntax*>(dt);
+                // An identity-only actual can distinguish static pools, but
+                // it cannot be lowered as an ordinary runtime variable.
+                if (nt->name && nt->name->kind == SyntaxKind::IdentifierName) {
+                    const auto* bound = scope.lookup_typedef(extract_name_text(nt->name));
+                    if (bound && bound->identity_only) {
+                        auto* where = scope.scope_node ? scope.scope_node : bound->identity_only;
+                        add_error("VFE_STATIC_TYPE " + where->file + ":" + std::to_string(where->line_no) +
+                                  " unsupported class type argument in storage declaration");
+                        return *bound;
+                    }
+                }
                 const IdentifierSelectNameSyntax* sel_name = nullptr;
                 const TypeInfo* btd_sel = nullptr;
                 ScopeContext pkg_tmp;
@@ -5727,6 +5697,8 @@ private:
             }
             return std::nullopt;
         }
+        if (expr->kind == SyntaxKind::ClassName)
+            return replay_type(static_cast<const ClassNameSyntax*>(expr), scope);
         if (expr->kind == SyntaxKind::StringType || is_data_type_kind(expr->kind)) {
             return resolve_data_type(static_cast<const DataTypeSyntax*>(expr), scope, owner, sm);
         }
@@ -5781,6 +5753,64 @@ private:
     std::unordered_set<UhdmNode*> building_static_;
 
     // Retain the original source manager for out-of-line definitions.
+    // Resolve the declaration in the lexical scope containing the
+    // definition. Package methods must update their existing prototype.
+    void bind_extern_body(const FunctionDeclarationSyntax* fd, const std::string& fname,
+                          ScopeContext& enclosing, const text::SourceManager* sm) {
+        const bool package = enclosing.scope_node &&
+            enclosing.scope_node->object_type() == UhdmObjectType::Package;
+        auto missing = [&] {
+            auto* node = enclosing.scope_node;
+            add_error("VFE_EXTERN " + node->file + ":" + std::to_string(node->line_no) +
+                      " missing class prototype for " + fname);
+        };
+        auto pos = fname.rfind("::");
+        std::string cname = fname.substr(0, pos);
+        std::string mname = fname.substr(pos + 2);
+        const TypeInfo* cti = enclosing.lookup_typedef(cname);
+        if (!cti && !package) {
+            if (auto p2 = cname.rfind("::"); p2 != std::string::npos)
+                cti = enclosing.lookup_typedef(cname.substr(p2 + 2));
+        }
+        if (cti && cti->typespec && cti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
+            if (UhdmNode* cd = cti->typespec->get_field_ref("Class_defn")) {
+                ScopeContext cscope;
+                cscope.parent = &enclosing;
+                cscope.scope_node = cd;
+                cscope.hier_path = cname;
+                for (UhdmNode* v : cd->many(UhdmVpi::VpiVariables))
+                    if (v && !v->name().empty()) cscope.decls[v->name()] = v;
+                for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc))
+                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
+                for (UhdmNode* tf : cd->get_field_list("Task_funcs"))
+                    if (tf && !tf->name().empty()) cscope.functions[tf->name()] = tf;
+                if (!cscope.functions.count(mname)) {
+                    if (package) { missing(); return; }
+                    bool is_task = (fd->kind == SyntaxKind::TaskDeclaration);
+                    UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
+                    tf->parent = cd;
+                    set_loc(tf, fd, sm);
+                    tf->set_string("VpiName", mname);
+                    tf->set_string("VpiFullName", cname + "::" + mname);
+                    // Out-of-line definitions of members declared only here default to instance methods.
+                    tf->set_bool("VpiAutomatic", true);
+                    cd->add_list_ref("Task_funcs", tf);
+                    cscope.functions[mname] = tf;
+                }
+                // An extern body belongs to every specialization. Keep
+                // its syntax, never reuse already-bound formal nodes.
+                extern_bodies_[cd].push_back({fd, sm, mname});
+                if (auto aliases = cls_typedefs_.find(cd); aliases != cls_typedefs_.end())
+                    cscope.typedefs = aliases->second;
+                // Temporarily look up by mname in elaborate_function_body via alias
+                cscope.functions[fname] = cscope.functions[mname];
+                elaborate_function_body(fd, cscope, sm);
+                return;
+            }
+        }
+        if (package) missing();
+    }
+
     struct ExternBody {
         const FunctionDeclarationSyntax* syntax;
         const text::SourceManager* sm;
@@ -5792,6 +5822,7 @@ private:
     // typespec, and the unique scalar string type a reserved null key.
     static std::optional<UhdmNode*> type_identity(const TypeInfo& ti) {
         if (!ti.typespec || !ti.typedef_udims.empty()) return std::nullopt;
+        if (ti.identity_only) return ti.identity_only;
         if (ti.var_kind == UhdmObjectType::StringVar) return static_cast<UhdmNode*>(nullptr);
         if (ti.var_kind == UhdmObjectType::ClassVar) {
             if (auto* cls = ti.typespec->get_field_ref("Class_defn")) return cls;
@@ -5800,12 +5831,60 @@ private:
         return std::nullopt;
     }
 
+    // Use one canonical key per scalar real or interface specialization.
+    // The underlying typespec still belongs to its original declaration.
+    std::map<std::pair<std::string, int64_t>, UhdmNode*> argument_keys_;
+
+    std::optional<TypeInfo> class_argument(const ExpressionSyntax* expr, ScopeContext& caller,
+                                           UhdmNode* cd, const text::SourceManager* sm) {
+        if (!expr) return std::nullopt;
+        std::string name;
+        int64_t value = 0;
+        if (expr->kind == SyntaxKind::VirtualInterfaceType) {
+            const auto* vit = static_cast<const VirtualInterfaceTypeSyntax*>(expr);
+            name = std::string(vit->name.value_text());
+            auto it = interfaces_.find(name);
+            if (it == interfaces_.end() || vit->modport) return std::nullopt;
+            auto* params = it->second.syntax->header->parameters;
+            const auto count = vit->parameters ? vit->parameters->parameters.size() : 0;
+            if (!params) {
+                if (count) return std::nullopt;
+            } else {
+                if (params->declarations.size() != 1 || count > 1) return std::nullopt;
+                auto* decl = *params->declarations.begin();
+                if (!decl || decl->kind != SyntaxKind::ParameterDeclaration) return std::nullopt;
+                const auto* pd = static_cast<const ParameterDeclarationSyntax*>(decl);
+                if (!pd->type || pd->type->kind != SyntaxKind::IntType || pd->declarators.size() != 1)
+                    return std::nullopt;
+                auto* d = *pd->declarators.begin();
+                const ExpressionSyntax* arg = d && d->initializer ? d->initializer->expr : nullptr;
+                if (count) {
+                    auto* assignment = *vit->parameters->parameters.begin();
+                    if (!assignment || assignment->kind != SyntaxKind::OrderedParamAssignment) return std::nullopt;
+                    arg = static_cast<const OrderedParamAssignmentSyntax*>(assignment)->expr;
+                }
+                if (!arg) return std::nullopt;
+                auto v = eval_const(arg, count ? caller : root_scope_);
+                if (!v) return std::nullopt;
+                value = static_cast<uint32_t>(*v);
+            }
+        } else if (expr->kind != SyntaxKind::RealType) {
+            return try_resolve_type_expr(expr, caller, cd, sm);
+        }
+        auto actual = resolve_data_type(static_cast<const DataTypeSyntax*>(expr), caller, cd, sm);
+        auto& key = argument_keys_[{name, value}];
+        if (!key) key = actual.typespec;
+        actual.identity_only = key;
+        return actual;
+    }
+
     struct TypeReplay {
         const ClassDeclarationSyntax* syntax;
         const text::SourceManager* sm;
         std::vector<std::string> formals;
         std::unordered_map<std::string, TypeInfo> visible;
         std::map<std::vector<UhdmNode*>, UhdmNode*> instances;
+        std::vector<const DataTypeSyntax*> defaults;
     };
     std::unordered_map<UhdmNode*, TypeReplay> type_replays_;
 
@@ -5828,7 +5907,7 @@ private:
                 if (arg->kind != SyntaxKind::OrderedParamAssignment || key.size() >= spec.formals.size())
                     return fail("expected positional class type arguments");
                 const auto* expr = static_cast<const OrderedParamAssignmentSyntax*>(arg)->expr;
-                auto actual = try_resolve_type_expr(expr, caller, cd, spec.sm);
+                auto actual = class_argument(expr, caller, cd, spec.sm);
                 auto identity = actual ? type_identity(*actual) : std::nullopt;
                 if (!identity) return fail("unsupported class type argument");
                 if (*identity && (*identity)->object_type() == UhdmObjectType::IntTypespec) {
@@ -5841,7 +5920,38 @@ private:
                 bindings.emplace(spec.formals[key.size()], *actual);
                 key.push_back(*identity);
             }
-            if (key.size() != spec.formals.size()) return fail("incomplete class argument list");
+            // Evaluate omitted defaults in declaration order. A default
+            // may refer to a prior actual, including inside a class type.
+            if (key.size() < spec.formals.size()) {
+                ScopeContext defaults;
+                defaults.parent = &root_scope_;
+                defaults.scope_node = cd->parent;
+                defaults.typedefs = spec.visible;
+                for (const auto& [formal, ti] : bindings) defaults.typedefs[formal] = ti;
+                while (key.size() < spec.formals.size()) {
+                    const size_t i = key.size();
+                    // A plain alias propagates the key without requesting
+                    // storage, including for identity-only arguments.
+                    const auto* dt = spec.defaults[i];
+                    const auto* named = dt->kind == SyntaxKind::NamedType
+                        ? static_cast<const NamedTypeSyntax*>(dt)->name : nullptr;
+                    const auto* prior = named && named->kind == SyntaxKind::IdentifierName
+                        ? defaults.lookup_typedef(extract_name_text(named)) : nullptr;
+                    auto ti = prior ? *prior : resolve_data_type(dt, defaults, cd, spec.sm);
+                    auto identity = type_identity(ti);
+                    if (!identity) return fail("unsupported dependent class default");
+                    if (*identity && (*identity)->object_type() == UhdmObjectType::IntTypespec) {
+                        auto* original = cls_typedefs_.at(cd).at(spec.formals[i]).typespec;
+                        if (original->object_type() != UhdmObjectType::IntTypespec ||
+                            original->get_field_bool("VpiSigned") != ti.is_signed)
+                            return fail("incompatible dependent integer default");
+                        identity = original;
+                    }
+                    defaults.typedefs[spec.formals[i]] = ti;
+                    bindings.emplace(spec.formals[i], ti);
+                    key.push_back(*identity);
+                }
+            }
             if (auto hit = spec.instances.find(key); hit != spec.instances.end()) return hit->second;
             if (!building_static_.insert(cd).second) return fail("recursive class type specialization");
             ScopeContext instance;
@@ -6049,6 +6159,7 @@ private:
                       owner->object_type() == UhdmObjectType::ModuleInst)) {
             std::vector<std::string> formals;
             std::vector<UhdmNode*> defaults;
+            std::vector<const DataTypeSyntax*> default_syntax;
             bool eligible = true;
             for (auto* formal : cls->parameters->declarations) {
                 if (formal->kind != SyntaxKind::TypeParameterDeclaration) { eligible = false; break; }
@@ -6062,12 +6173,15 @@ private:
                         eligible = false;
                         break;
                     }
+                    if (!d->assignment || !d->assignment->type) { eligible = false; break; }
+                    default_syntax.push_back(d->assignment->type);
                     formals.push_back(key);
                     defaults.push_back(*identity);
                 }
             }
             if (eligible && !defaults.empty())
-                type_replays_.emplace(cd, TypeReplay{cls, sm, std::move(formals), scope.typedefs, {{defaults, cd}}});
+                type_replays_.emplace(cd, TypeReplay{cls, sm, std::move(formals), scope.typedefs,
+                                                    {{defaults, cd}}, std::move(default_syntax)});
         }
 
         // VFE-M10-CLASS-003. Class_typespecs starts with the canonical
@@ -6501,7 +6615,9 @@ private:
             } else if (m->kind == SyntaxKind::FunctionDeclaration || m->kind == SyntaxKind::TaskDeclaration) {
                 const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
                 std::string fname = extract_name_text(fd->prototype->name);
-                if (!fname.empty()) {
+                if (fname.find("::") != std::string::npos) {
+                    bind_extern_body(fd, fname, pkg_scope, def.sm);
+                } else if (!fname.empty()) {
                     bool is_task = (m->kind == SyntaxKind::TaskDeclaration);
                     UhdmNode* tf = db_.create(is_task ? UhdmObjectType::Task : UhdmObjectType::Function);
                     tf->parent = pnode;

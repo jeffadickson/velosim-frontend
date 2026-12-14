@@ -587,3 +587,22 @@ type arguments with unpacked dimensions, general primitive conversions
 or four-state constant evaluation. The C# and Rust elaborators lack the
 corresponding class replay. Track their tests and implementation in
 https://github.com/jeffadickson/velosim-frontend/issues/21.
+
+## VFE-M10-DEFAULTS-027
+
+The C++ elaborator binds trailing defaults in declaration order and
+reuses the same class graph for explicit and implicit arguments.
+Scalar real and virtual interface arguments have identity keys only.
+A supported interface has no parameters or one int with a constant
+value. The default expression resolves outside the calling class.
+Using these arguments for runtime data remains unsupported.
+Package-scope extern definitions now populate their class methods.
+
+On Ubuntu 24.04 with Clang 19.1.1 the release vfe_cpp_tests executable
+passed 129/129 including dependent_class_defaults after packed reload.
+VeloSim compiler_dependent_types checks the live task and static counts.
+LLVM 19 instrumented coverage of elaborator.cpp from this directed
+test was 1538/12758 lines and 1066/10038 branches. For the commands
+and limits see VeloSim verification/m10/dependent-types.json.
+The C# and Rust elaborators still lack this class path. Port work is
+tracked at https://github.com/jeffadickson/velosim-frontend/issues/22.

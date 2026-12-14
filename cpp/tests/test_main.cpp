@@ -3731,6 +3731,66 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("dependent_class_defaults", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus #(int unsigned W=16); endinterface
+package lib;
+ class Reader;
+   int data;
+   extern virtual task read(output int status,output longint value);
+ endclass
+ task Reader::read(output int status,output longint value);
+   status=3;
+   value=data;
+ endtask
+endpackage
+class Item; endclass
+class Tag #(type T=int); endclass
+class Pool #(type T=int,type U=T);
+ static int n;
+ static function int inc(); return ++n; endfunction
+endclass
+class Nested #(type T=int,type V=Tag#(T));
+ static int n;
+ static function int inc(); return ++n; endfunction
+endclass
+module t;
+ import lib::*;
+ initial begin
+   Reader r;
+   int status, value;
+   r=new;
+   r.data=81;
+   r.read(status,value);
+   $display("%0d %0d",status,value);
+   $display("%0d",Pool#(Item)::inc());
+   $display("%0d",Pool#(Item,Item)::inc());
+   $display("%0d",Pool#(Item,int)::inc());
+   $display("%0d",Nested#(Item)::inc());
+   $display("%0d",Nested#(Item,Tag#(Item))::inc());
+   $display("%0d",Pool#(real)::inc());
+   $display("%0d",Pool#(real,real)::inc());
+   $display("%0d",Pool#(virtual Bus#(8),int)::inc());
+   $display("%0d",Pool#(virtual Bus#(),int)::inc());
+   $display("%0d",Pool#(virtual Bus#(16),int)::inc());
+ end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "specialized class declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> calls;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "inc") calls.push_back(fn);
+        }
+        assert_true(calls.size() == 10, "missing bound count calls");
+        assert_true(calls[0] == calls[1] && calls[1] != calls[2], "dependent alias default");
+        assert_true(calls[3] == calls[4], "nested class default");
+        assert_true(calls[5] == calls[6] && calls[5] != calls[0], "real key");
+        assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
+    });
+
     run_test("class_extern_specialization", [&]() {
         auto tree = parse_ok(R"SV(
 class Box #(type T=int unsigned);
