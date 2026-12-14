@@ -669,3 +669,16 @@ with Surelog and Slang. Missing evidence or disagreement between
 references shall preclude a match. Trace the three UHDM elaborators
 to scripts/svtests/ports.cpp, Differential.cs, packed.sv and origins.sv.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-PACKED-001
+STATUS: Draft
+TITLE: Share static storage by matching packed type
+STATEMENT: >>>
+For supported packed bit and logic class arguments, names of typedefs
+shall not affect specialization identity. Preserve sign, state domain
+and each declared packed bound in the key. Keep unsupported types
+distinct from valid packed types. Trace cpp/src/uhdm/elaborator.cpp to
+packed_class_type_identity and VSIM-M10-QUAL-106. C# and Rust parity
+remain open in issue 37.
+<<<

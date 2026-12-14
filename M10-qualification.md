@@ -918,3 +918,17 @@ not establish that they elaborated the specialization correctly.
 Baseline Vfe.dll SHA-256 was
 eb654b3b9c010ce026ba6e1d06730c4f474fd6b61003f8d6ac387f86c67ce10f.
 The chapter baseline is separate. No simulation passes are inferred.
+
+## Packed integral type arguments (VFE-M10-CLASS-PACKED-001)
+
+C++ class replay keys now use the integral state domain, signedness
+and ordered bounds for explicitly dimensioned bit and logic types.
+The matching key shares one instance across aliases. Unpacked arrays,
+struct elements and unresolved scalar placeholders are excluded.
+The new packed_class_type_identity test failed on 2575509 with an
+unsupported specialization and passed after correction. The entire
+C++ binary passed 155/155. LLVM 19 measured 75.29% lines and 54.55%
+branches for elaborator.cpp on the new unit binary alone. StrictDoc
+HTML export passed. No general UVM qualification is inferred.
+[C# and Rust parity](https://github.com/jeffadickson/velosim-frontend/issues/37)
+remains open.

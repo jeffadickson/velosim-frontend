@@ -6057,7 +6057,12 @@ private:
 
     // Class arguments use their declaration, integral defaults their
     // typespec, and the unique scalar string type a reserved null key.
-    static std::optional<UhdmNode*> type_identity(const TypeInfo& ti) {
+    // Class parameters require matching types. Distinct typedef nodes
+    // with the same integral kind, sign and ordered bounds share storage.
+    using PackedKey = std::pair<std::pair<bool, bool>, std::vector<std::pair<int64_t, int64_t>>>;
+    std::map<PackedKey, UhdmNode*> packed_argument_keys_;
+
+    std::optional<UhdmNode*> type_identity(const TypeInfo& ti) {
         if (!ti.typespec || !ti.typedef_udims.empty()) return std::nullopt;
         if (ti.identity_only) return ti.identity_only;
         if (ti.var_kind == UhdmObjectType::StringVar) return static_cast<UhdmNode*>(nullptr);
@@ -6065,6 +6070,18 @@ private:
             if (auto* cls = ti.typespec->get_field_ref("Class_defn")) return cls;
         }
         if (ti.typespec->object_type() == UhdmObjectType::IntTypespec) return ti.typespec;
+        const auto kind = ti.typespec->object_type();
+        if (!ti.elem_struct_ts && (kind == UhdmObjectType::LogicTypespec ||
+                                   kind == UhdmObjectType::BitTypespec)) {
+            PackedKey key{{ti.is_two_state, ti.is_signed}, ti.packed_dims};
+            if (key.second.empty() && ti.has_explicit_range)
+                key.second.emplace_back(ti.left, ti.right);
+            // Synthetic flattened representations do not establish identity.
+            // Unresolved named types also use scalar logic placeholders.
+            // Accept only ranges with concrete source-level dimensions.
+            if (key.second.empty()) return std::nullopt;
+            return packed_argument_keys_.try_emplace(std::move(key), ti.typespec).first->second;
+        }
         return std::nullopt;
     }
 

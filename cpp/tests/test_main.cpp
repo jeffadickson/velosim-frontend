@@ -4239,6 +4239,44 @@ endmodule
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
     });
 
+    run_test("packed_class_type_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+typedef logic signed [7:0] octet_t;
+typedef logic signed [7:0] twin_t;
+typedef logic signed [0:7] reverse_t;
+typedef logic [7:0] unsigned_t;
+typedef logic signed [1:0][3:0] matrix_t;
+typedef bit signed [7:0] bits_t;
+class Slot #(type T=int);
+  static int count;
+  static function int step(); return ++count; endfunction
+endclass
+module t;
+  initial begin
+    $display("%0d", Slot#(octet_t)::step());
+    $display("%0d", Slot#(twin_t)::step());
+    $display("%0d", Slot#(reverse_t)::step());
+    $display("%0d", Slot#(unsigned_t)::step());
+    $display("%0d", Slot#(matrix_t)::step());
+    $display("%0d", Slot#(bits_t)::step());
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "packed specialization rejected");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> methods;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name()=="step") methods.push_back(fn);
+        }
+        assert_true(methods.size()==6, "missing packed specialization");
+        assert_true(methods[0]==methods[1], "matching typedefs must share a specialization");
+        for (size_t i=2; i<methods.size(); ++i)
+            for (size_t j=0; j<i; ++j)
+                assert_true(methods[i]!=methods[j], "distinct packed type keys merged");
+    });
+
     run_test("class_extern_specialization", [&]() {
         auto tree = parse_ok(R"SV(
 class Box #(type T=int unsigned);
