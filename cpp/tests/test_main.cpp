@@ -3731,6 +3731,72 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("class_statement_calls", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  int n;
+  function void reset(); n = 7; endfunction
+  function void run(); reset; endfunction
+endclass
+module t; C c; initial begin c = new; c.run; end endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class statement calls");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool bare = false, explicit_handle = false;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall))
+            if (call->name() == "reset" && call->get_field_ref("Function") &&
+                call->get_field_ref("Function")->name() == "reset") bare = true;
+        for (auto* call : db.get_factory(UhdmObjectType::MethodTaskCall))
+            if (call->name() == "run" && call->get_field_ref("Prefix")) explicit_handle = true;
+        assert_true(bare && explicit_handle, "lost zero argument side effect");
+    });
+
+    run_test("random_field_metadata", [&]() {
+        auto tree = parse_ok(R"SV(
+class Base;
+  rand byte x, z;
+  randc bit [2:0] y;
+  int keep;
+  constraint impossible { x == 1; x == 2; }
+endclass
+class Derived extends Base;
+  rand int other;
+endclass
+module t; Derived obj; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "random property declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned checked = 0, blocks = 0;
+        for (auto* c : db.get_factory(UhdmObjectType::ClassDefn)) {
+            for (auto* v : c->get_field_list("Variables")) {
+                const int expected = v->name() == "keep" ? 1 : v->name() == "y" ? 3 : 2;
+                assert_true(v->get_field_int("VpiRandType") == expected &&
+                            v->get_field_bool("VpiIsRandomized") == (expected != 1), "field qualifier");
+                ++checked;
+            }
+            for (auto* block : c->get_field_list("Constraints")) {
+                const auto attrs = block->get_field_list("Attributes");
+                assert_true(c->name() == "Base" && block->name() == "impossible" &&
+                            block->line_no && block->get_field_bool("VpiIsConstraintEnabled") &&
+                            attrs.size() == 1 && attrs.front()->get_field_string("VpiValue").find("x == 2") != std::string::npos,
+                            "constraint ownership and source after reload");
+                ++blocks;
+            }
+        }
+        assert_true(checked == 5 && blocks == 1, "field or constraint missing after reload");
+        for (const auto* call : {"c.randomize() with { x == 1; };",
+                                 "if (c.randomize() with { x == 1; }) $finish;"}) {
+            auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
+                                 call + " end endmodule");
+            auto rejected = UhdmElaborator::elaborate(test);
+            const auto& errors = rejected.database.elaboration_errors();
+            assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_INLINE_CONSTRAINT") != std::string::npos,
+                        "inline constraint must not disappear");
+        }
+    });
+
     run_test("driver_delay_slots", [&]() {
         auto tree = parse_ok("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
         auto result = UhdmElaborator::elaborate(tree);

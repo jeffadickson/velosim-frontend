@@ -625,3 +625,22 @@ of C++ elaborator.cpp. Coverlet 10.1.0 covered 16370/33463 lines and
 10115/31538 branches of Vfe. cargo-llvm-cov 0.9.3 reported 16556/50730
 lines across the Rust run with no branch data. These scopes differ.
 See VeloSim verification/m10/inertial.json for commands and limitations.
+
+## VFE-M10-RAND-029
+
+C++ labels class definitions with vfe.random_fields version 1. Rebuild
+older databases before enabling object randomization. Field VpiRandType
+is 1 for ordinary, 2 for rand, 3 for randc. Named blocks carry source in
+vfe.unsolved_constraint on the Constraint node. These are opaque blocks.
+An empty Constraint_items list cannot be interpreted as true.
+VFE_UNSUPPORTED_INLINE_CONSTRAINT rejects a previously dropped with
+block in either a statement or expression. Zero-argument class function
+statements now retain the function binding across packed reload. A task
+slot lost the reference on reload during initial testing.
+
+C++ release passed 132/132 tests including random_field_metadata and
+class_statement_calls. LLVM 19 measured 9258/12821 lines and 5280/10068
+branches of elaborator.cpp in the instrumented test run. See VeloSim
+verification/m10/object-random.json for reproduction commands. C# and
+Rust lack the equivalent class elaboration path. Both defects are tracked
+at https://github.com/jeffadickson/velosim-frontend/issues/23.

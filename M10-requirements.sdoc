@@ -385,3 +385,16 @@ Unpacked arrays shall produce VFE_UNSUPPORTED_NET_DELAY. Trace to
 attach_driver_delay or AttachDriverDelay and driver_delay_slots in all
 three ports, M10-qualification.md and VeloSim VSIM-M10-QUAL-078.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-RAND-029
+STATUS: Draft
+TITLE: Random field and constraint provenance
+STATEMENT: >>>
+The frontend shall distinguish ordinary, rand and randc fields after
+packed reload, preserve named constraint ownership and source, reject
+unsupported inline constraints, and preserve side effects of bound
+zero-argument class calls in statement position. Trace to elaborator.cpp,
+random_field_metadata, class_statement_calls, VSIM-M10-QUAL-080 and
+M10-qualification.md. C# and Rust parity is open in issue 23.
+<<<

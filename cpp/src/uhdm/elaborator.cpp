@@ -6187,6 +6187,13 @@ private:
         // VFE-M10-CLASS-003. Class_typespecs starts with the canonical
         // self type. Additional references preserve declared interface
         // identities without using the concrete Extends slot or reparenting.
+        // Packed consumers must distinguish older graphs that silently
+        // omitted constraints from a genuinely unconstrained class.
+        auto* rand_tag = db_.create(UhdmObjectType::Attribute);
+        rand_tag->parent = cd;
+        rand_tag->set_string("VpiName", "vfe.random_fields");
+        rand_tag->set_string("VpiValue", "1");
+        cd->add_list_ref("Attributes", rand_tag);
         const bool interface_class = cls->virtualOrInterface.kind == TokenKind::InterfaceKeyword;
         if (interface_class) {
             cd->set_bool("VpiVirtual", true);
@@ -6340,10 +6347,31 @@ private:
         std::vector<const FunctionDeclarationSyntax*> methods;
         for (const auto* item : cls->items) {
             if (!item) continue;
+            if (item->kind == SyntaxKind::ConstraintDeclaration) {
+                // The solver does not yet lower constraint items. Preserve
+                // the block as opaque source so it cannot become vacuous.
+                const auto* decl = static_cast<const ConstraintDeclarationSyntax*>(item);
+                auto* constraint = db_.create(UhdmObjectType::Constraint);
+                constraint->parent = cd;
+                set_loc(constraint, decl, sm);
+                constraint->set_string("VpiName", extract_name_text(decl->name));
+                constraint->set_bool("VpiIsConstraintEnabled", true);
+                auto* source = db_.create(UhdmObjectType::Attribute);
+                source->parent = constraint;
+                source->set_string("VpiName", "vfe.unsolved_constraint");
+                source->set_string("VpiValue", SyntaxPrinter::print_node(*decl, sm));
+                constraint->add_list_ref("Attributes", source);
+                cd->add_list_ref("Constraints", constraint);
+                continue;
+            }
             if (item->kind == SyntaxKind::ClassPropertyDeclaration) {
                 const auto* prop = static_cast<const ClassPropertyDeclarationSyntax*>(item);
+                // sv_vpi_user.h vpiNotRand, vpiRand and vpiRandC.
+                int rand_type = 1;
                 bool is_static = false;
                 for (const auto& q : prop->qualifiers) {
+                    if (q.kind == TokenKind::RandKeyword) rand_type = 2;
+                    if (q.kind == TokenKind::RandCKeyword) rand_type = 3;
                     if (q.kind == TokenKind::StaticKeyword) is_static = true;
                 }
                 if (prop->declaration && prop->declaration->kind == SyntaxKind::DataDeclaration) {
@@ -6353,6 +6381,8 @@ private:
                         std::string vname(d->name.value_text());
                         if (UhdmNode* v = emit_signal_decl(cscope, cd, vname, vti, false, d, false, sm)) {
                             v->set_bool("VpiAutomatic", !is_static);
+                            v->set_int("VpiRandType", rand_type);
+                            v->set_bool("VpiIsRandomized", rand_type != 1);
                         }
                     }
                 } else if (prop->declaration && prop->declaration->kind == SyntaxKind::TypedefDeclaration) {
@@ -10465,7 +10495,18 @@ private:
     // Returns nullptr when the expression is not an array-method `with` call (randomize ... with is left alone).
     UhdmNode* lower_array_with_call(const ArrayOrRandomizeMethodExpressionSyntax* aw, ScopeContext& scope,
                                     UhdmNode* parent, const text::SourceManager* sm, bool as_task) {
-        if (!aw || !aw->method || aw->constraints || !aw->args || aw->args->expressions.empty()) return nullptr;
+        if (!aw || !aw->method) return nullptr;
+        if (aw->constraints) {
+            // Both the statement and expression callers otherwise lose
+            // the with block, either dropping the call or solving less.
+            auto* bad = db_.create(as_task ? UhdmObjectType::UnsupportedStmt : UhdmObjectType::UnsupportedExpr);
+            bad->parent = parent;
+            set_loc(bad, aw, sm);
+            add_error("VFE_UNSUPPORTED_INLINE_CONSTRAINT " + bad->file + ":" + std::to_string(bad->line_no) +
+                      " randomize with requires inline constraint lowering");
+            return bad;
+        }
+        if (!aw->args || aw->args->expressions.empty()) return nullptr;
         const ExpressionSyntax* m = aw->method;
         const InvocationExpressionSyntax* inv = nullptr;
         const MemberAccessExpressionSyntax* mae = nullptr;
@@ -10791,15 +10832,20 @@ private:
                 return n;
             }
             case SyntaxKind::IdentifierName: {
-                // A parenthesis-free task call statement such as `ttask;`.
+                // A class function invoked as a statement can have side
+                // effects even when its return value is discarded. The
+                // packed Task slot cannot reference a Function.
                 const auto* id = static_cast<const IdentifierNameSyntax*>(expr);
                 std::string fn(id->identifier.value_text());
-                if (UhdmNode* td = scope.lookup_function(fn); td && td->object_type() == UhdmObjectType::Task) {
-                    UhdmNode* call = db_.create(UhdmObjectType::TaskCall);
+                if (UhdmNode* td = scope.lookup_function(fn); td &&
+                    (td->object_type() == UhdmObjectType::Task ||
+                     (td->parent && td->parent->object_type() == UhdmObjectType::ClassDefn))) {
+                    const bool function = td->object_type() == UhdmObjectType::Function;
+                    UhdmNode* call = db_.create(function ? UhdmObjectType::FuncCall : UhdmObjectType::TaskCall);
                     call->parent = parent;
                     set_loc(call, expr, sm);
                     call->set_string("VpiName", fn);
-                    call->set_ref("Task", td);
+                    call->set_ref(function ? "Function" : "Task", td);
                     return call;
                 }
                 UhdmNode* n = db_.create(UhdmObjectType::NullStmt);
@@ -10817,15 +10863,14 @@ private:
             }
             case SyntaxKind::MemberAccessExpression: {
                 // A parenthesis-free array method statement (`q.sort;`, `q.reverse;`, IEEE 1800 7.12): a
-                // MethodTaskCall with no arguments, like `q.sort()`. Other prefixes (class handles) keep the
-                // default lowering below.
+                // MethodTaskCall with no arguments, like `q.sort()` or `obj.reset()`.
                 const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(expr);
                 if (mae->left && mae->left->kind == SyntaxKind::IdentifierName) {
                     const std::string an(static_cast<const IdentifierNameSyntax*>(mae->left)->identifier.value_text());
                     // array methods (`q.sort;`) and hierarchical task calls on an instance (`u_mon.accessor;`, the
-                    // prefix is not a declared variable); class handles keep the default lowering.
+                    // prefix is not a declared variable), or a declared class handle.
                     UhdmNode* ad = scope.lookup_decl(an);
-                    if ((ad && ad->object_type() == UhdmObjectType::ArrayVar) || !ad) {
+                    if (!ad || ad->object_type() == UhdmObjectType::ArrayVar || ad->object_type() == UhdmObjectType::ClassVar) {
                         UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
                         call->parent = parent;
                         set_loc(call, expr, sm);
