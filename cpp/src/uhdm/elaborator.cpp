@@ -9601,6 +9601,21 @@ private:
     UhdmNode* lower_stmt(const StatementSyntax* stmt, ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm) {
         if (!stmt) return nullptr;
         switch (stmt->kind) {
+            case SyntaxKind::BlockingEventTriggerStatement:
+            case SyntaxKind::NonblockingEventTriggerStatement: {
+                // An event occurrence has no persistent logic value. Until
+                // the target has named-event storage and region-aware wakeup,
+                // do not drop the trigger or substitute a bit assignment.
+                auto* event = db_.create(UhdmObjectType::EventStmt);
+                event->parent = parent;
+                set_loc(event, stmt, sm);
+                const bool blocking = stmt->kind == SyntaxKind::BlockingEventTriggerStatement;
+                event->set_bool("VpiBlocking", blocking);
+                add_error("VFE_UNSUPPORTED_EVENT_TRIGGER " + event->file + ":" +
+                          std::to_string(event->line_no) + ":" + std::to_string(event->column_no) +
+                          (blocking ? " ->" : " ->>") + " requires named-event scheduling");
+                return event;
+            }
             // Child synchronization and cancellation are observable even
             // though neither statement has an operand.
             case SyntaxKind::WaitForkStatement:

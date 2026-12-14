@@ -4163,6 +4163,21 @@ endmodule
         assert_true(seen == 2, "independent nested interface specializations");
     });
 
+    run_test("named_event_trigger_diagnostic", [&]() {
+        for (std::string op : {"->", "->>", "->> #2"}) {
+            auto tree = parse_ok("module t; event done; initial @done $stop;\n"
+                                 "initial begin " + op + " done; end endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_UNSUPPORTED_EVENT_TRIGGER") != std::string::npos,
+                        "event trigger disappeared");
+            auto events = result.database.get_factory(UhdmObjectType::EventStmt);
+            assert_true(events.size() == 1 && events.front()->line_no == 2 &&
+                        events.front()->get_field_bool("VpiBlocking") == (op == "->"),
+                        "lost event trigger location or region");
+        }
+    });
+
     run_test("virtual_interface_identity", [&]() {
         auto tree = parse_ok(R"SV(
 interface Bus; logic value; modport reader(input value); endinterface

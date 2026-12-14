@@ -493,3 +493,15 @@ flag and identify a resolved nonparameterized definition. An explicit
 specialization shall not be marked as that plain definition. Trace
 elaborator.cpp to virtual_interface_identity and VSIM-M10-QUAL-088.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-EVENT-038
+STATUS: Draft
+TITLE: Diagnose unsupported named event triggers
+STATEMENT: >>>
+Until scheduling supports named event identity and wakeups, elaboration
+shall reject blocking and nonblocking triggers with a source-located
+VFE_UNSUPPORTED_EVENT_TRIGGER diagnostic and preserve the blocking flag
+on the failed statement. Trace elaborator.cpp to named_event_trigger_diagnostic
+and VSIM-M10-QUAL-091.
+<<<

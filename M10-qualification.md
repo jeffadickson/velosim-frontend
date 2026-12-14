@@ -775,3 +775,18 @@ accepted a write to an input-only view when this metadata was absent.
 See VeloSim verification/m10/virtual-inputs.json. No runtime handle
 storage, modport access implementation or specialization records are
 claimed here. C# and Rust remain open under #18 comment 7696072636.
+
+## VFE-M10-EVENT-038 — named event triggers
+
+The earlier elaborator dropped -> and ->>. A model with an armed stop
+and a nonblocking trigger generated a binary that exited zero. The
+corrected elaborator rejects both forms and delayed ->> instead of
+emitting an executable with no trigger. This is a diagnostic-only
+change. Named event storage, aliasing and wakeups remain open.
+
+Linux Clang 19.1.1 vfe_cpp_tests passed 142/142 in release and LLVM 19
+instrumented runs. The O0 elaborator.cpp run covered 9653/13151 lines
+(73.40%) and 5560/10350 branches (53.72%). Removing the cases in an
+isolated copy caused only named_event_trigger_diagnostic to fail.
+C# and Rust parity remains open on #18 comment 7699335196. See VeloSim
+verification/m10/armed-waits.json for commands and cases.
