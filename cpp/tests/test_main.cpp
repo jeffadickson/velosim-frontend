@@ -3794,6 +3794,11 @@ module t; Derived obj; endmodule
                             block->line_no && block->get_field_bool("VpiIsConstraintEnabled") &&
                             attrs.size() == 1 && attrs.front()->get_field_string("VpiValue").find("x == 2") != std::string::npos,
                             "constraint ownership and source after reload");
+                auto terms = block->get_field_list("Constraint_items");
+                assert_true(attrs.front()->name() == "vfe.hard_intervals.1" && terms.size() == 2 &&
+                            terms[1]->get_field_list("Operands").size() == 2 &&
+                            terms[1]->get_field_list("Operands")[1]->get_field_string("VpiValue") == "INT:2",
+                            "hard conjunction survives reload");
                 ++blocks;
             }
         }

@@ -410,3 +410,14 @@ Class metadata shall retain extern constraint prototypes through reload.
 Trace parser_members, Parser.Members, elaborator.cpp, constraint_braces_progress,
 random_field_metadata and M10-qualification.md. Issue 23 tracks port parity.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-031
+STATUS: Draft
+TITLE: Preserve hard integer comparisons
+STATEMENT: >>>
+The frontend shall serialize supported hard integral conjunctions as
+ordered UHDM operations with reference and signed integer operands.
+A mixed block shall remain entirely opaque. Trace elaborator.cpp to
+random_field_metadata, VSIM-M10-QUAL-081 and M10-qualification.md.
+<<<

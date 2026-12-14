@@ -665,3 +665,17 @@ harness cpp/tests/constraint_fuzz.cpp with parser_members.cpp instrumented
 completed 1000 inputs at seed 8501, max_len 24, timeout 3 seconds.
 This checks termination on sampled inputs, not grammar conformance.
 See VeloSim verification/m10/object-random.json for command records.
+
+## VFE-M10-CONSTRAINT-031
+
+The C++ packed contract vfe.hard_intervals.1 labels complete blocks of
+simple field comparisons against nonnegative signed int decimal constants.
+Constraint_items stores ordered operations. Unsupported terms, prototypes
+and soft constraints keep the entire source opaque. C# and Rust parity
+is tracked in [issue 23](https://github.com/jeffadickson/velosim-frontend/issues/23).
+
+Ubuntu 24.04 Clang 19 release and LLVM-instrumented vfe_cpp_tests
+each passed 133/133, including random_field_metadata after packed reload.
+LLVM 19 elaborator.cpp coverage was 9325/12893 lines and 5323/10140
+branches. VeloSim object_random.cmake also rejected mixed and oversized
+declarations. See VeloSim verification/m10/intervals.json for commands.
