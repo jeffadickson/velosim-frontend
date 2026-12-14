@@ -4163,6 +4163,39 @@ endmodule
         assert_true(seen == 2, "independent nested interface specializations");
     });
 
+    run_test("generic_interface_binding", [&]() {
+        auto tree = parse_ok(R"SV(
+interface One #(parameter W=1); int v; endinterface
+interface Two #(parameter W=2); int z; endinterface
+module Leaf(input logic en, interface io);
+  localparam int actual=io.W;
+endmodule
+module Relay(interface data); Leaf leaf(1'b1,data); endmodule
+module top;
+  One #(7) x(); Two #(13) y();
+  Relay a(.data(x)); Relay b(y);
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "generic forwarding");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<std::string> values;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "actual") values.emplace_back(p->get_field_string("VpiValue"));
+        assert_true(values == std::vector<std::string>{"INT:7", "INT:13"}, "instance-local parameter binding");
+        for (auto* form : {"module use_it(interface.mp p); initial p.v=1; endmodule",
+                           "module use_it(interface.mp p); assign p.v=1; endmodule",
+                           "module use_it(interface.missing p); endmodule"}) {
+            auto bad = parse_ok(std::string("interface Bus; int v; modport mp(input v); endinterface ") +
+                                form + " module t; Bus b(); use_it u(b); endmodule");
+            auto rejected = UhdmElaborator::elaborate(bad);
+            const auto code = std::string_view(form).find("missing") != std::string_view::npos
+                ? "VFE_GENERIC_INTERFACE" : "VFE_MODPORT_INPUT_WRITE";
+            assert_true(!rejected.ok() && !rejected.errors.empty() &&
+                        rejected.errors.front().find(code) != std::string::npos, form);
+        }
+    });
+
     run_test("forwarded_interface_width_property", [&]() {
         std::mt19937 widths(2238);
         for (unsigned i = 0; i < 20; ++i) {

@@ -710,3 +710,22 @@ each passed 135/135. LLVM 19 elaborator.cpp coverage was 9401/12936
 lines and 5348/10146 branches. See VeloSim verification/m10/constructors.json
 for commands. Full named binding and C# and Rust class elaboration
 remain open in [issue 2](https://github.com/jeffadickson/velosim-frontend/issues/2).
+
+## VFE-M10-IFACE-034
+
+C++ generic ANSI formals use the actual instance's interface definition
+before port expansion. Parameter and typedef forwarding reuse the
+existing typed interface path. The packed test binds different concrete
+definitions to the same relay and checks 7 and 13 separately. Direct
+procedural and continuous writes are checked by declaration identity.
+Indirect targets, multidimensional arrays, implicit connections and
+method forwarding are not covered by this result. C# and Rust parity
+is tracked in [issue 18](https://github.com/jeffadickson/velosim-frontend/issues/18).
+
+Ubuntu Clang 19 release and instrumented suites each passed 136/136.
+LLVM 19 elaborator.cpp coverage was 9438/12977 lines and 5383/10184
+branches. Clearing generic bindings in an isolated copy failed
+generic_interface_binding, 135/136 passed. The intermediate version
+accepted t_interface_generic_modport_bad2. The final build diagnosed
+the write at line 17. See VeloSim verification/m10/generic-interfaces.json
+for command records and limitations.

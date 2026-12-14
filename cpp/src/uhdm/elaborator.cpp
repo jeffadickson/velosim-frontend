@@ -1305,6 +1305,21 @@ public:
             }
         }
 
+        // Check both continuous and procedural direct writes after binding.
+        // Reads through the same RefObj remain legal.
+        if (!modport_inputs_.empty()) {
+            for (auto kind : {UhdmObjectType::Assignment, UhdmObjectType::ContAssign}) {
+                for (auto* assignment : db_.get_factory(kind)) {
+                    auto* lhs = assignment->get_field_ref("Lhs");
+                    if (lhs && lhs->object_type() == UhdmObjectType::RefObj &&
+                        modport_inputs_.contains(lhs->get_field_ref("Actual_group"))) {
+                        add_error("VFE_MODPORT_INPUT_WRITE " + lhs->file + ":" +
+                                  std::to_string(lhs->line_no) + " cannot assign to " + lhs->name());
+                    }
+                }
+            }
+        }
+
         return ElaborationResult{std::move(db_), std::move(errors_)};
     }
 
@@ -4973,6 +4988,7 @@ private:
                 std::string flat_name = pfx + "." + mname;
                 UhdmNode* sig = emit_signal_decl(scope, mod_id, flat_name, ti, is_net, decl, /*is_port=*/true, sm);
                 UhdmNode* port = create_port(mod_id, flat_name, token_to_vpi_dir(dir_tok), sig, ti, port_idx++, loc_syn, sm);
+                if (sig && dir_tok == TokenKind::InputKeyword) modport_inputs_.insert(sig);
                 info.expanded.push_back(IfacePortInfo::MemberPort{opt_idx, mname, port});
             };
             // Interface header ports (`interface i(input logic clk)`) are members too: `port.clk` (Phase 1d).
@@ -6867,7 +6883,8 @@ private:
         const std::vector<std::optional<ConstBits>>& ordered_bits_overrides = {},
         const std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>>* iface_param_overrides = nullptr,
         ScopeContext* caller_scope = nullptr,
-        const std::unordered_map<std::string, TypeInfo>* bound_iface_types = nullptr)
+        const std::unordered_map<std::string, TypeInfo>* bound_iface_types = nullptr,
+        const std::unordered_map<std::string, std::string>* generic_bindings = nullptr)
     {
         if (depth > options_.max_depth) {
             add_error("module instantiation depth exceeded at " + hier_path);
@@ -7117,6 +7134,21 @@ private:
                         std::optional<std::string> modport_name;
                         if (iph->modport) modport_name = std::string(iph->modport->member.value_text());
                         std::string pname(iap->declarator->name.value_text());
+                        // A generic formal acquires its interface definition
+                        // from this instance's actual, never from a sibling.
+                        if (iface_name == "interface") {
+                            if (!generic_bindings || !generic_bindings->contains(pname)) {
+                                add_error("VFE_GENERIC_INTERFACE " + inst->file + ":" + std::to_string(inst->line_no) +
+                                          " unresolved interface actual for " + pname);
+                                continue;
+                            }
+                            iface_name = generic_bindings->at(pname);
+                            if (modport_name && !interface_has_modport(interfaces_.at(iface_name), *modport_name)) {
+                                add_error("VFE_GENERIC_INTERFACE " + inst->file + ":" + std::to_string(inst->line_no) +
+                                          " unknown modport " + *modport_name + " for " + iface_name);
+                                continue;
+                            }
+                        }
                         if (auto iit = interfaces_.find(iface_name); iit != interfaces_.end()) {
                             const auto* pov = (iface_param_overrides && iface_param_overrides->count(pname))
                                 ? &iface_param_overrides->at(pname) : nullptr;
@@ -8506,7 +8538,7 @@ private:
                 const auto* iap = static_cast<const ImplicitAnsiPortSyntax*>(pm);
                 if (iap->header && iap->header->kind == SyntaxKind::InterfacePortHeader) {
                     std::string iname(static_cast<const InterfacePortHeaderSyntax*>(iap->header)->nameOrKeyword.value_text());
-                    if (interfaces_.contains(iname))
+                    if (iname == "interface" || interfaces_.contains(iname))
                         res.back() = {std::string(iap->declarator->name.value_text()), std::move(iname)};
                 } else if (iap->header && iap->header->kind == SyntaxKind::VariablePortHeader) {
                     const auto* vph = static_cast<const VariablePortHeaderSyntax*>(iap->header);
@@ -8904,10 +8936,19 @@ private:
             auto slice_hc = [&](UhdmNode* hc, const ExpressionSyntax* e, UhdmNode* port) { return slice_array_conn(hc, e, port, parent, marr.size(), ek); };
             std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_port_param_ov;
             std::unordered_map<std::string, TypeInfo> bound_types;
+            std::unordered_map<std::string, std::string> generic_bindings;
             if (!target_iface_ports.empty()) {
-                auto bind_actual = [&](const ExpressionSyntax* inner, const std::string& type, const std::string& port) {
+                auto bind_actual = [&](const ExpressionSyntax* inner, std::string type, const std::string& port) {
                     std::vector<std::string> parts;
                     if (!collect_dotted_parts_eval(inner, parent, parts) || parts.empty()) return;
+                    if (type == "interface") {
+                        // Resolve before expanding the child ports so that
+                        // widths, member names and forwarded parameters agree.
+                        const auto* actual_type = parent.lookup_iface_inst_type(join_dotted(parts));
+                        if (!actual_type || !interfaces_.contains(*actual_type)) return;
+                        type = *actual_type;
+                        generic_bindings[port] = type;
+                    }
                     if (auto it = interfaces_.find(type); parts.size() > 1 && it != interfaces_.end() &&
                         interface_has_modport(it->second, parts.back())) parts.pop_back();
                     const auto actual = join_dotted(parts);
@@ -8972,7 +9013,8 @@ private:
                                                named_str_overrides, ordered_str_overrides,
                                                named_bits_overrides, ordered_bits_overrides,
                                                iface_port_param_ov.empty() ? nullptr : &iface_port_param_ov, &parent,
-                                               bound_types.empty() ? nullptr : &bound_types);
+                                               bound_types.empty() ? nullptr : &bound_types,
+                                               generic_bindings.empty() ? nullptr : &generic_bindings);
             if (!child) continue;
             parent_node->add_list_ref("Modules", child);
 
@@ -13101,6 +13143,8 @@ private:
     std::vector<std::unordered_map<std::string, const SyntaxNode*>> let_arg_frames_;
     size_t let_depth_ = 0;
     int eval_const_depth_ = 0;
+    // Track declaration identity, not the dotted spelling, across instances.
+    std::unordered_set<const UhdmNode*> modport_inputs_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, IfacePortInfo>> iface_ports_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params_by_hier_;
     std::unordered_map<UhdmNode*, std::vector<LogicalPort>> logical_ports_;

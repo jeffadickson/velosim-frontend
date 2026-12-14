@@ -445,3 +445,16 @@ be mistaken for positional arguments it shall bind the original formal
 slots or report a source diagnostic. Trace elaborator.cpp to
 base_constructor_slots, M10-qualification.md and VSIM-M10-QUAL-084.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-IFACE-034
+STATUS: Draft
+TITLE: Resolve generic ANSI interface formals from actuals
+STATEMENT: >>>
+The elaborator shall resolve explicit generic ANSI interface connections
+per instance before expanding ports, preserve actual parameters and
+ordinary positional slots, and diagnose unresolved actuals, missing
+modports and direct assignments to input-only members. Trace
+elaborator.cpp to generic_interface_binding, M10-qualification.md and
+VSIM-M10-QUAL-085.
+<<<
