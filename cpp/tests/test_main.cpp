@@ -3731,6 +3731,39 @@ module top; endmodule
         assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
     });
 
+    run_test("class_static_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+class Bank #(parameter N=1);
+  static int count;
+  static function int inc();
+    int fresh = 1;
+    static int persistent = 2;
+    return ++count;
+  endfunction
+endclass
+module t;
+  int a,b,c;
+  initial begin
+    a=Bank#(1)::inc();
+    b=Bank#(2)::inc();
+    c=Bank#(.N(2))::inc();
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "static specialization elaboration");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls = db.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 3, "expected three calls");
+        auto* one = calls[0]->get_field_ref("Function");
+        auto* two = calls[1]->get_field_ref("Function");
+        assert_true(one && two && one != two && one->parent != two->parent, "specializations share a declaration");
+        assert_true(calls[2]->get_field_ref("Function") == two, "equivalent arguments split storage");
+        auto vars = two->get_field_list("Variables");
+        assert_true(vars.size() == 2 && vars[0]->get_field_bool("VpiAutomatic") &&
+                    !vars[1]->get_field_bool("VpiAutomatic"), "method local lifetime lost");
+    });
+
     run_test("package_self_type_missing", [&]() {
         auto tree = parse_ok("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
         auto result = UhdmElaborator::elaborate(tree);

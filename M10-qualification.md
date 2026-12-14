@@ -536,3 +536,30 @@ See VeloSim VSIM-M10-QUAL-068 for the finite width sweep and mutation.
 C++ also handles a nonparameterized class alias in this scope.
 [C# and Rust class parity](https://github.com/jeffadickson/velosim-frontend/issues/19)
 is open. Qualified parameterized classes still require specialization.
+
+## VFE-M10-STATIC-025 — class specialization and lifetime
+
+C++ elaboration now retains the declaring property in Actual_group and
+uses the specialized graph for calls and inherited lookups. A static
+method has no implicit receiver. Its ordinary local data still has
+automatic lifetime. VFE_UHDM_METHOD_LOCAL_LIFETIME advertises this
+distinction to consumers. Use the paired VeloSim generator from
+VSIM-M10-QUAL-069.
+
+On Ubuntu 24.04 the original graph aliased distinct Bank arguments.
+The instrumented C++ test executable passed 127/127 after the change,
+including class_static_identity with packed reload. From a configured
+CMake build with the C++ tests enabled, build and run vfe_cpp_tests.
+VeloSim compiler_static_identity exercises live properties and rejects
+an instance property accessed without an object. LLVM 19 coverage of
+elaborator.cpp from that directed simulator test alone was 1861/12601
+lines and 1287/9888 branches. See verification/m10/static-identity.json
+in VeloSim for hashes, commands and integration evidence.
+
+Scope includes one signed int or inferred signed 32-bit parameter on
+simple compilation-unit classes and positional class-valued arguments
+with class defaults on eligible declarations. Mixed lists, primitive
+type specialization and extern body replay remain open. For example,
+One#(string)::create previously used an integer field. This now reports
+VFE_STATIC_TYPE. C# and Rust parity is tracked at
+https://github.com/jeffadickson/velosim-frontend/issues/20.

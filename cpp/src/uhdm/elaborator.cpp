@@ -5605,6 +5605,7 @@ private:
                 }
                 if (nt->name && nt->name->kind == SyntaxKind::ClassName) {
                     if (auto ti = specialize_types(static_cast<const ClassNameSyntax*>(nt->name), scope, owner, sm)) return *ti;
+                    if (auto ti = replay_type(nt->name, scope)) return *ti;
                 } else if (nt->name && nt->name->kind == SyntaxKind::ScopedName) {
                     std::vector<std::string> path;
                     if (collect_dotted_parts_eval(nt->name, scope, path)) {
@@ -5746,11 +5747,132 @@ private:
         return {};
     }
 
+    // Variables, base types and scoped properties use one specialization table.
+    std::optional<TypeInfo> replay_type(const NameSyntax* name, ScopeContext& caller) {
+        const auto* base = caller.lookup_typedef(extract_name_text(name));
+        if (!base || base->var_kind != UhdmObjectType::ClassVar || !base->typespec) return std::nullopt;
+        auto* cd = base->typespec->get_field_ref("Class_defn");
+        if (!static_templates_.count(cd) && !type_replays_.count(cd)) return std::nullopt;
+        TypeInfo result = *base;
+        auto* actual = static_owner(name, caller);
+        if (!actual || actual->get_field_list("Class_typespecs").empty()) return std::nullopt;
+        result.typespec = actual->get_field_list("Class_typespecs").front();
+        return result;
+    }
+
+    // Each distinct integral argument needs its own class graph. Keep
+    // declaration identity in the key so shadowed names cannot share state.
+    struct StaticTemplate {
+        const ClassDeclarationSyntax* syntax;
+        const text::SourceManager* sm;
+        std::string formal;
+        std::map<int64_t, UhdmNode*> instances;
+        bool inferred;
+    };
+    std::unordered_map<UhdmNode*, StaticTemplate> static_templates_;
+    std::unordered_set<UhdmNode*> building_static_;
+
+    // A type argument is identified by its class declaration, not its
+    // spelling. In particular two typedef aliases may share one static pool.
+    struct TypeReplay {
+        const ClassDeclarationSyntax* syntax;
+        const text::SourceManager* sm;
+        std::vector<std::string> formals;
+        std::unordered_map<std::string, TypeInfo> visible;
+        std::map<std::vector<UhdmNode*>, UhdmNode*> instances;
+    };
+    std::unordered_map<UhdmNode*, TypeReplay> type_replays_;
+
+    UhdmNode* static_owner(const NameSyntax* name, ScopeContext& caller) {
+        const auto* ti = caller.lookup_typedef(extract_name_text(name));
+        if (!ti || !ti->typespec || ti->typespec->object_type() != UhdmObjectType::ClassTypespec) return nullptr;
+        auto* cd = ti->typespec->get_field_ref("Class_defn");
+        if (!cd || name->kind != SyntaxKind::ClassName) return cd;
+        const auto* ref = static_cast<const ClassNameSyntax*>(name);
+        if (!ref->parameters || ref->parameters->parameters.empty()) return cd;
+        auto fail = [&](const char* reason) -> UhdmNode* {
+            add_error("VFE_STATIC_TYPE " + cd->file + ":" + std::to_string(cd->line_no) + " " + reason);
+            return nullptr;
+        };
+        if (auto types = type_replays_.find(cd); types != type_replays_.end()) {
+            auto& spec = types->second;
+            std::vector<UhdmNode*> key;
+            std::unordered_map<std::string, TypeInfo> bindings;
+            for (auto* arg : ref->parameters->parameters) {
+                if (arg->kind != SyntaxKind::OrderedParamAssignment || key.size() >= spec.formals.size())
+                    return fail("expected positional class type arguments");
+                const auto* expr = static_cast<const OrderedParamAssignmentSyntax*>(arg)->expr;
+                auto actual = try_resolve_type_expr(expr, caller, cd, spec.sm);
+                if (!actual || actual->var_kind != UhdmObjectType::ClassVar || !actual->typespec)
+                    return fail("expected a class handle type");
+                auto* identity = actual->typespec->get_field_ref("Class_defn");
+                if (!identity) return fail("missing type argument declaration");
+                bindings.emplace(spec.formals[key.size()], *actual);
+                key.push_back(identity);
+            }
+            if (key.size() != spec.formals.size()) return fail("incomplete class argument list");
+            if (auto hit = spec.instances.find(key); hit != spec.instances.end()) return hit->second;
+            if (!building_static_.insert(cd).second) return fail("recursive class type specialization");
+            ScopeContext instance;
+            instance.parent = &root_scope_;
+            instance.scope_node = cd->parent;
+            instance.typedefs = spec.visible;
+            if (cd->parent->object_type() == UhdmObjectType::Package) instance.hier_path = cd->parent->name();
+            // Publish the declaration before lowering its own methods. A
+            // self reference resolves to this node, without another replay.
+            auto& slot = spec.instances[key];
+            elaborate_class_decl(spec.syntax, instance, cd->parent, spec.sm, std::nullopt,
+                                 &bindings, &slot, spec.instances.size());
+            building_static_.erase(cd);
+            return slot;
+        }
+        auto it = static_templates_.find(cd);
+        if (it == static_templates_.end()) return fail("unsupported explicit static class specialization");
+        auto& spec = it->second;
+        const ExpressionSyntax* expr = nullptr;
+        for (auto* arg : ref->parameters->parameters) {
+            if (expr) return fail("extra static class argument");
+            if (arg->kind == SyntaxKind::OrderedParamAssignment)
+                expr = static_cast<const OrderedParamAssignmentSyntax*>(arg)->expr;
+            else if (arg->kind == SyntaxKind::NamedParamAssignment) {
+                const auto* named = static_cast<const NamedParamAssignmentSyntax*>(arg);
+                if (named->name.value_text() != spec.formal) return fail("unknown static class parameter");
+                expr = named->expr;
+            }
+            if (!expr) return fail("missing static class argument");
+        }
+        auto value = expr ? eval_const(expr, caller) : std::nullopt;
+        if (!value || *value < INT32_MIN || *value > INT32_MAX)
+            return fail("expected signed int constant for static class argument");
+        // Untyped parameters inherit the actual's type. A value-only
+        // cache is sound here only within the same signed 32-bit domain.
+        if (spec.inferred) {
+            auto bits = eval_const_bits(expr, caller, nullptr, 0);
+            if (!bits || bits->width != 32 || !bits->is_signed)
+                return fail("expected signed 32-bit inferred class argument");
+        }
+        if (auto hit = spec.instances.find(*value); hit != spec.instances.end()) return hit->second;
+        if (!building_static_.insert(cd).second) return fail("recursive static specialization");
+        // Replay in the declaration environment, never the calling module.
+        ScopeContext instance;
+        instance.parent = &root_scope_;
+        instance.scope_node = design_;
+        auto* created = elaborate_class_decl(spec.syntax, instance, design_, spec.sm, *value);
+        building_static_.erase(cd);
+        spec.instances.emplace(*value, created);
+        return created;
+    }
+
     UhdmNode* elaborate_class_decl(const ClassDeclarationSyntax* cls, ScopeContext& scope,
-                                   UhdmNode* owner, const text::SourceManager* sm) {
+                                   UhdmNode* owner, const text::SourceManager* sm,
+                                   std::optional<int64_t> static_value = std::nullopt,
+                                   const std::unordered_map<std::string, TypeInfo>* bound_types = nullptr,
+                                   UhdmNode** slot = nullptr, size_t serial = 0) {
         if (!cls) return nullptr;
         std::string cname(cls->name.value_text());
         if (cname.empty()) return nullptr;
+        if (static_value) cname += "#(" + std::to_string(*static_value) + ")";
+        if (bound_types) cname += "#(type" + std::to_string(serial) + ")";
         std::string full_name = scope.hier_path.empty() ? cname : (scope.hier_path + "::" + cname);
 
         UhdmNode* cd = nullptr;
@@ -5791,6 +5913,7 @@ private:
         cti.is_two_state = true;
         cti.var_kind = UhdmObjectType::ClassVar;
         scope.typedefs[cname] = cti;
+        if (slot) *slot = cd;
         // Only replay the declarations for which this scope is complete.
         // Methods, inheritance and class-body constants need full elaboration.
         if (&scope == &root_scope_ && cls->parameters && !cls->extendsClause &&
@@ -5835,20 +5958,61 @@ private:
                         if (d->initializer && d->initializer->expr) {
                             if (auto v = eval_const(d->initializer->expr, cscope)) val = *v;
                         }
-                        add_cls_param(pname, val);
+                        const bool inferred = is_empty_implicit_type(pd->type);
+                        const bool signed_int = pd->type && pd->type->kind == SyntaxKind::IntType &&
+                            static_cast<const IntegerTypeSyntax*>(pd->type)->signing.kind != TokenKind::UnsignedKeyword;
+                        // Limit replay to one signed int or an equivalent inferred default.
+                        if (&scope == &root_scope_ && !cls->extendsClause && !cls->implementsClause &&
+                            cls->parameters->declarations.size() == 1 && pd->declarators.size() == 1 &&
+                            pd->keyword.kind != TokenKind::LocalParamKeyword && (signed_int || inferred) &&
+                            d->initializer && d->initializer->expr && eval_const(d->initializer->expr, cscope) &&
+                            val >= INT32_MIN && val <= INT32_MAX) {
+                            auto bits = eval_const_bits(d->initializer->expr, cscope, nullptr, 0);
+                            if (signed_int || (bits && bits->width == 32 && bits->is_signed))
+                                static_templates_.emplace(cd, StaticTemplate{cls, sm, pname, {{val, cd}}, inferred});
+                        }
+                        add_cls_param(pname, static_value.value_or(val));
                     }
                 } else if (pd_base->kind == SyntaxKind::TypeParameterDeclaration) {
                     const auto* tpd = static_cast<const TypeParameterDeclarationSyntax*>(pd_base);
                     for (const auto* d : tpd->declarators) {
                         std::string pname(d->name.value_text());
                         if (d->assignment && d->assignment->type) {
-                            TypeInfo tti = resolve_data_type(d->assignment->type, cscope, cd, sm);
+                            TypeInfo tti = bound_types ? bound_types->at(pname)
+                                                       : resolve_data_type(d->assignment->type, cscope, cd, sm);
                             cscope.typedefs[pname] = tti;
                             cls_typedefs_[cd][pname] = tti;
                         }
                     }
                 }
             }
+        }
+
+        // Only replay class-valued formals with complete class defaults.
+        // Other type families need canonical keys for their own type domains.
+        if (!bound_types && !static_value && cls->parameters && !cls->implementsClause &&
+            owner && (owner == design_ || owner->object_type() == UhdmObjectType::Package)) {
+            std::vector<std::string> formals;
+            std::vector<UhdmNode*> defaults;
+            bool eligible = true;
+            for (auto* formal : cls->parameters->declarations) {
+                if (formal->kind != SyntaxKind::TypeParameterDeclaration) { eligible = false; break; }
+                auto* pd = static_cast<const TypeParameterDeclarationSyntax*>(formal);
+                if (pd->keyword.kind == TokenKind::LocalParamKeyword) { eligible = false; break; }
+                for (auto* d : pd->declarators) {
+                    std::string key(d->name.value_text());
+                    auto it = cscope.typedefs.find(key);
+                    if (it == cscope.typedefs.end() || it->second.var_kind != UhdmObjectType::ClassVar ||
+                        !it->second.typespec || !it->second.typespec->get_field_ref("Class_defn")) {
+                        eligible = false;
+                        break;
+                    }
+                    formals.push_back(key);
+                    defaults.push_back(it->second.typespec->get_field_ref("Class_defn"));
+                }
+            }
+            if (eligible && !defaults.empty())
+                type_replays_.emplace(cd, TypeReplay{cls, sm, std::move(formals), scope.typedefs, {{defaults, cd}}});
         }
 
         // VFE-M10-CLASS-003. Class_typespecs starts with the canonical
@@ -5904,6 +6068,10 @@ private:
             std::string bname = extract_name_text(base_name_syn);
             // `class Bar #(type T = Foo) extends T`: the base may be one of the class's own type parameters
             const TypeInfo* bti = cscope.typedefs.count(bname) ? &cscope.typedefs[bname] : scope.lookup_typedef(bname);
+            std::optional<TypeInfo> specialized_base;
+            if (base_name_syn->kind == SyntaxKind::ClassName)
+                specialized_base = replay_type(base_name_syn, cscope);
+            if (specialized_base) bti = &*specialized_base;
             // Keep package lookup storage alive through Extends construction.
             ScopeContext imported_base;
             if (!bti && bname.find("::") != std::string::npos) {
@@ -7633,7 +7801,10 @@ private:
                     auto* declared = emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
                     if (declared) {
                         // The declaration modifier overrides the function lifetime.
-                        bool automatic = fd->prototype->lifetime.kind == TokenKind::AutomaticKeyword;
+                        // Method staticness selects the receiver. Method data is
+                        // automatic unless the declaration itself says static.
+                        bool automatic = (tf->parent && tf->parent->object_type() == UhdmObjectType::ClassDefn) ||
+                                         fd->prototype->lifetime.kind == TokenKind::AutomaticKeyword;
                         for (const auto& mod : dd->modifiers) {
                             if (mod.kind == TokenKind::StaticKeyword) automatic = false;
                             if (mod.kind == TokenKind::AutomaticKeyword) automatic = true;
@@ -10839,7 +11010,26 @@ private:
                             return r;
                         }
                 }
-                UhdmNode* r = make_ref_obj(extract_name_text(static_cast<const NameSyntax*>(expr)), nullptr, parent);
+                // Bind the property itself so a following dotted suffix
+                // starts with a typed handle, even for an inherited field.
+                UhdmNode* property = nullptr;
+                if (sc->left && sc->right && sc->right->kind == SyntaxKind::IdentifierName) {
+                    const auto member = extract_name_text(sc->right);
+                    std::unordered_set<UhdmNode*> seen;
+                    for (auto* cd = static_owner(sc->left, scope); cd && seen.insert(cd).second;) {
+                        for (auto* v : cd->get_field_list("Variables"))
+                            if (v && v->name() == member) { property = v; break; }
+                        if (property) break;
+                        auto* ext = cd->get_field_ref("Extends");
+                        auto* ts = ext ? ext->get_field_ref("Class_typespec") : nullptr;
+                        if (ts && ts->object_type() == UhdmObjectType::RefTypespec) ts = ts->get_field_ref("Actual_typespec");
+                        cd = ts ? ts->get_field_ref("Class_defn") : nullptr;
+                    }
+                    if (property && property->get_field_bool("VpiAutomatic"))
+                        add_error("VFE_STATIC_TYPE " + property->file + ":" + std::to_string(property->line_no) +
+                                  " instance property requires an object");
+                }
+                UhdmNode* r = make_ref_obj(extract_name_text(static_cast<const NameSyntax*>(expr)), property, parent);
                 set_loc(r, expr, sm);
                 return r;
             }
@@ -11073,12 +11263,9 @@ private:
                                 pkg_target_fn = fit->second;
                         }
                         if (!pkg_target_fn) {
-                            if (const TypeInfo* cti = scope.lookup_typedef(pn);
-                                cti && cti->typespec && cti->typespec->object_type() == UhdmObjectType::ClassTypespec) {
-                                if (UhdmNode* cd = cti->typespec->get_field_ref("Class_defn")) {
-                                    for (UhdmNode* tf : cd->many(UhdmVpi::VpiTaskFunc)) {
-                                        if (tf && tf->name() == fn) { pkg_target_fn = tf; break; }
-                                    }
+                            if (auto* cd = static_owner(sc->left, scope)) {
+                                for (UhdmNode* tf : cd->get_field_list("Task_funcs")) {
+                                    if (tf && tf->name() == fn) { pkg_target_fn = tf; break; }
                                 }
                             }
                             if (!pkg_target_fn) fn = pn + "::" + fn;

@@ -334,3 +334,16 @@ VFE_PACKAGE_TYPE. Trace to resolve_data_type, ResolveDataType and
 lower_typespec, package_self_type, package_self_type_missing,
 PackageSelfTypeTests and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-STATIC-025
+STATUS: Draft
+TITLE: Static class identity and method variable lifetime
+STATEMENT: >>>
+Elaboration shall bind static references to their declaring specialization,
+preserve declaration identity through serialization and distinguish method
+receiver kind from local lifetime. Class-qualified access to an instance
+property shall produce a located diagnostic. Trace to static_owner and
+replay_type in cpp/src/uhdm/elaborator.cpp, class_static_identity,
+VSIM-M10-QUAL-069 and M10-qualification.md.
+<<<
