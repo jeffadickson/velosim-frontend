@@ -1,0 +1,46 @@
+"""Exercise the actual sv-tests runner protocol and negative-result boundaries."""
+import os
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from matrix import classify
+from Vfe import Vfe
+
+
+class Contracts(unittest.TestCase):
+    def test_verdict(self):
+        self.assertEqual(classify("")["outcome"], "incompatible")
+        for rc, negative, outcome in [(0, 0, "accepted"), (0, 1, "missed-negative"),
+                                      (1, 0, "rejected"), (1, 1, "rejected-review"),
+                                      (128, 1, "abnormal"), (-9, 1, "abnormal")]:
+            text = (f"rc: {rc}\nshould_fail: {negative}\nmode: parsing\ntags: 12\n"
+                    "should_fail_because: invalid\n\ncmd\nerror\n")
+            self.assertEqual(classify(text)["outcome"], outcome)
+
+    def test_modes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VFE_PORT="cpp", VFE_EXE="vfe"):
+            runner = Vfe()
+            params = dict(files=[__file__], top_module="dut", incdirs=["a b"], defines=["W=7"])
+            for mode, flag in [("elaboration", "--uhdm"), ("parsing", "--parse-only"), ("preprocessing", "-E")]:
+                runner.prepare_run_cb(tmp, dict(params, mode=mode))
+                self.assertIn(flag, runner.cmd)
+                self.assertEqual(runner.cmd[-5:], ["-I", "a b", "-D", "W=7", __file__])
+            with self.assertRaises(ValueError):
+                runner.prepare_run_cb(tmp, dict(params, mode="parsing", files=[]))
+
+    def test_missing_model_and_crash(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VFE_PORT="rs", VFE_EXE="vfe"):
+            runner = Vfe()
+            runner.artifact = Path(tmp) / "design.uhdm"
+            for status, expected in [(0, 128), (71, 128), (-11, 128), (1, 1)]:
+                with patch("BaseRunner.BaseRunner.run_subprocess", return_value=("log", status)):
+                    self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration"})[1], expected)
+            runner.artifact.write_bytes(b"x")
+            with patch("BaseRunner.BaseRunner.run_subprocess", return_value=("log", 0)):
+                self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration"})[1], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

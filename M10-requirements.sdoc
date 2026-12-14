@@ -644,3 +644,28 @@ replicated single-item assignment patterns from packed replication.
 Trace elaborator.cpp to symbolic_select_terms and VSIM-M10-QUAL-104.
 C# and Rust parity remain open in issues 34 and 35.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SVTESTS-001
+STATUS: Draft
+TITLE: Independent frontend checks
+STATEMENT: >>>
+Use the pinned sv-tests runner on each of the C++, C# and Rust
+frontends. Preserve upstream modes and negative expectations.
+Track unavailable inputs, abnormal exits and rejected negative tests
+separately from accepted positives. No result implies simulation.
+Trace scripts/svtests/Vfe.py and matrix.py to test_matrix.py.
+<<<
+
+[REQUIREMENT]
+UID: VFE-M10-UHDM-AXES-001
+STATUS: Draft
+TITLE: Retain declared packed dimensions on logic types
+STATEMENT: >>>
+Serialize each resolved packed range in declaration order, preserving
+its bounds and direction independently of the flattened storage width.
+Compare ordered port names, directions, signedness, widths and axes
+with Surelog and Slang. Missing evidence or disagreement between
+references shall preclude a match. Trace the three UHDM elaborators
+to scripts/svtests/ports.cpp, Differential.cs, packed.sv and origins.sv.
+<<<

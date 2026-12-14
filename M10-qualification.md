@@ -864,3 +864,37 @@ attribute. Unknown selectors must be rejected by older consumers.
 See VeloSim verification/m10/array-reductions.json and
 [issue 29](https://github.com/jeffadickson/velosim-frontend/issues/29)
 for pending C# and Rust parity.
+
+## Three-port sv-tests and packed typespecs, 2026-12-14
+
+See [reproduction and scope](scripts/svtests/README.md) for
+VFE-M10-SVTESTS-001 and VFE-M10-UHDM-AXES-001. Before (7e152d3),
+12/18 port-probe comparisons matched, with all three readers showing
+flat typespecs on packed.sv and origins.sv. After, all 18 matched.
+The extra range on a C++ variable did not repair a flattened typespec
+for readers inspecting types. Preserve both. VeloSim extract_range reads
+variable ranges first and ts_width multiplies all dimensions.
+
+A rollback of just C++ on packed.sv produced one mismatch with the two
+unchanged ports matching. A malformed port declaration produced zero
+matches. Surelog exited 139 on that input, recorded as unresolved
+reference evidence. See baseline.jsonl, verified.jsonl and negative.jsonl
+under scripts/svtests. This is a finite structural comparison.
+
+C++ frontend tests 154/154. C++ libFuzzer harness packed_fuzz.cpp
+completed 4096 executions, seed 2238, lengths up to four, with a two-byte
+seed 10 30 hex. Only the harness had fuzzer instrumentation. Three Python
+contract tests passed. The revised matrix also ran the two chapter 26
+fixtures on all ports with six acceptances. The all-fixture baseline
+runs separately on pre-fix binaries with no simulator credit.
+
+Coverage is line/branch percent within each listed scope. LLVM 19
+measured 75.28/54.52 in elaborator.cpp for the C++ unit binary alone
+and 92.75/68.52 for ports.cpp in the initial comparison. The combined
+CLI profile had mismatched functions and is excluded. dotnet-coverage
+18.12.0 measured 91.57/68.57 in Differential and 8.59/4.46 in Vfe on
+the final six probes. coverage.py 7.10.7 measured 109/115 statements
+and 42/50 branches across matrix.py and Vfe.py with the tests and the
+chapter 26 sample. Rust coverage unmeasured. Dedicated C# and Rust
+unit suites and extended named-type permutations remain to be checked.
+No solver or simulator qualification is inferred.

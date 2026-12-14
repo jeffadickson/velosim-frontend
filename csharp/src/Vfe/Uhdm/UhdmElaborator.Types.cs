@@ -226,13 +226,16 @@ public sealed partial class UhdmElaborator
                         }
                         if (btd.PackedDims is { Length: > 0 })
                             allDims.AddRange(btd.PackedDims);
+                        else if (btd.HasExplicitRange)
+                            allDims.Add((btd.Left, btd.Right));
                         else if (baseW > 1)
                             allDims.Add((baseW - 1, 0));
                         long tw = 1;
                         foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
                         var pts = db.Create(UhdmObjectType.LogicTypespec);
                         pts.Parent = owner;
-                        pts.AddListRef("Ranges", MakeRange(tw - 1, 0, pts));
+                        foreach (var (left, right) in allDims)
+                            pts.AddListRef("Ranges", MakeRange(left, right, pts));
                         info.Typespec = pts;
                         info.Width = tw;
                         info.IsSigned = btd.IsSigned;
@@ -317,7 +320,9 @@ public sealed partial class UhdmElaborator
                 info.PackedDims = [.. dims];
                 packedDimsByTs[ts] = info.PackedDims;
                 ts.SetBool("VpiVector", true);
-                ts.AddListRef("Ranges", MakeRange(totalWidth - 1, 0, ts));
+                // Keep the declared axes available to downstream UHDM readers.
+                foreach (var (left, right) in dims)
+                    ts.AddListRef("Ranges", MakeRange(left, right, ts));
             }
         }
 

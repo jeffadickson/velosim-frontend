@@ -5102,12 +5102,11 @@ impl<'a> ElaboratorImpl<'a> {
                         let rng = self.make_range(l, r, Some(ts));
                         self.db.node_mut(ts).add_list_ref("Ranges", rng);
                     } else if dims.len() >= 2 {
-                        let mut total_w = 1i64;
+                        // Serialize axes in declaration order, preserving their orientation.
                         for &(l, r) in &dims {
-                            total_w = total_w.saturating_mul((l - r).abs() + 1);
+                            let rng = self.make_range(l, r, Some(ts));
+                            self.db.node_mut(ts).add_list_ref("Ranges", rng);
                         }
-                        let rng = self.make_range(total_w - 1, 0, Some(ts));
-                        self.db.node_mut(ts).add_list_ref("Ranges", rng);
                         self.packed_dims_by_ts.insert(ts, dims);
                     }
                     ts
@@ -5154,12 +5153,11 @@ impl<'a> ElaboratorImpl<'a> {
                     let rng = self.make_range(l, r, Some(ts));
                     self.db.node_mut(ts).add_list_ref("Ranges", rng);
                 } else if dims.len() >= 2 {
-                    let mut total_w = 1i64;
+                    // Serialize axes in declaration order, preserving their orientation.
                     for &(l, r) in &dims {
-                        total_w = total_w.saturating_mul((l - r).abs() + 1);
+                        let rng = self.make_range(l, r, Some(ts));
+                        self.db.node_mut(ts).add_list_ref("Ranges", rng);
                     }
-                    let rng = self.make_range(total_w - 1, 0, Some(ts));
-                    self.db.node_mut(ts).add_list_ref("Ranges", rng);
                     self.packed_dims_by_ts.insert(ts, dims);
                 }
                 ts
@@ -5263,18 +5261,18 @@ impl<'a> ElaboratorImpl<'a> {
                     let mut all_dims = extra_dims;
                     if let Some(base_dims) = self.packed_dims_by_ts.get(&id).cloned() {
                         all_dims.extend(base_dims);
+                    } else if !self.db.node(id).get_list_field("Ranges").is_empty() {
+                        all_dims.push(self.typespec_bounds(id));
                     } else if base_w > 1 {
                         all_dims.push((base_w - 1, 0));
-                    }
-                    let mut tw = 1i64;
-                    for &(l, r) in &all_dims {
-                        tw = tw.saturating_mul((l - r).abs() + 1);
                     }
                     let ts = self.db.create(UhdmObjectType::LogicTypespec);
                     self.set_loc(ts, dt, sm);
                     self.db.node_mut(ts).parent = parent;
-                    let rng = self.make_range(tw - 1, 0, Some(ts));
-                    self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                    for &(l, r) in &all_dims {
+                        let rng = self.make_range(l, r, Some(ts));
+                        self.db.node_mut(ts).add_list_ref("Ranges", rng);
+                    }
                     if all_dims.len() >= 2 {
                         self.packed_dims_by_ts.insert(ts, all_dims);
                     }

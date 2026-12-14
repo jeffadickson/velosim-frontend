@@ -138,3 +138,8 @@ Measured on a 2 vCPU Intel Xeon @ 2.30 GHz (all three clean-room frontends produ
 | **C# NativeAOT (`csharp/`)** | 4.9 MB | 158.9 ms | 51.1 MB | 269.3 ms | 52.5 MB |
 | **Rust (`rust/`)** | 3.2 MB | 214.0 ms | 81.1 MB | 409.2 ms | 199.4 MB |
 | **C# JIT (.NET 11)** | — | 514.6 ms | 75.2 MB | 1,060.9 ms | 83.9 MB |
+
+## Cross-port qualification
+
+Run the [sv-tests adapter and UHDM differential checks](scripts/svtests/README.md)
+to compare C++, C# and Rust independently of simulator regression results.

@@ -5783,6 +5783,8 @@ private:
                     }
                     if (!btd_sel->packed_dims.empty()) {
                         all_dims.insert(all_dims.end(), btd_sel->packed_dims.begin(), btd_sel->packed_dims.end());
+                    } else if (btd_sel->has_explicit_range) {
+                        all_dims.emplace_back(btd_sel->left, btd_sel->right);
                     } else if (base_w > 1) {
                         all_dims.emplace_back(base_w - 1, 0);
                     }
@@ -5790,7 +5792,8 @@ private:
                     for (const auto& [l, r] : all_dims) tw *= std::abs(l - r) + 1;
                     UhdmNode* pts = db_.create(UhdmObjectType::LogicTypespec);
                     pts->parent = owner;
-                    pts->add_list_ref("Ranges", make_range(tw - 1, 0, pts));
+                    for (auto [left, right] : all_dims)
+                        pts->add_list_ref("Ranges", make_range(left, right, pts));
                     info.typespec = pts;
                     info.width = tw;
                     info.is_signed = btd_sel->is_signed;
@@ -5903,7 +5906,10 @@ private:
             info.packed_dims = std::move(dims);
             packed_dims_by_ts_[ts] = info.packed_dims;
             ts->set_bool("VpiVector", true);
-            ts->add_list_ref("Ranges", make_range(total_width - 1, 0, ts));
+            // Storage is flat, but the public typespec must preserve
+            // each packed axis, including its origin and direction.
+            for (auto [left, right] : info.packed_dims)
+                ts->add_list_ref("Ranges", make_range(left, right, ts));
         }
     }
 
