@@ -5733,6 +5733,13 @@ private:
                 ts->parent = owner;
                 set_loc(ts, dt, sm);
                 ts->set_string("VpiName", std::string(vit->name.value_text()));
+                // Only unparameterized definitions have an unambiguous
+                // identity without a parameter binding record. Preserve
+                // modport restrictions across packed database transport.
+                ts->set_bool("VpiIsModPort", vit->modport != nullptr);
+                if (auto it = interfaces_.find(ts->name()); !vit->parameters && it != interfaces_.end() &&
+                    it->second.syntax && it->second.syntax->header && !it->second.syntax->header->parameters)
+                    ts->set_string("VpiDefName", "work@" + ts->name());
                 info.typespec = ts;
                 info.width = 1;
                 info.var_kind = UhdmObjectType::LogicVar;

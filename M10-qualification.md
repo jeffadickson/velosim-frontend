@@ -763,3 +763,15 @@ Specialized layouts, other property types and longer member chains
 remain outside the demonstrated scope. See VeloSim verification/m10/
 class-widths.json for reproduction and pinned differential checks.
 C# and Rust parity remains open on #18 comment 7694295176.
+
+## VFE-M10-VIF-037 — virtual interface identity
+
+Clang 19.1.1 Linux release vfe_cpp_tests passed 141/141. The packed UHDM
+round trip distinguishes a plain definition, a restricted view and an
+explicit specialization. LLVM 19 -O0 elaborator.cpp with 141/141 passing
+measured 9637/13139 lines (73.35%) and 5551/10344 branches (53.66%).
+The consumer rejects restricted and unbound views. The original consumer
+accepted a write to an input-only view when this metadata was absent.
+See VeloSim verification/m10/virtual-inputs.json. No runtime handle
+storage, modport access implementation or specialization records are
+claimed here. C# and Rust remain open under #18 comment 7696072636.

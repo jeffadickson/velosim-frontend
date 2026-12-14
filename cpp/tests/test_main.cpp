@@ -4163,6 +4163,30 @@ endmodule
         assert_true(seen == 2, "independent nested interface specializations");
     });
 
+    run_test("virtual_interface_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus; logic value; modport reader(input value); endinterface
+interface Param #(parameter N=1); logic [N-1:0] value; endinterface
+module top;
+  virtual Bus plain;
+  virtual Bus.reader restricted;
+  virtual Param #(2) specialized;
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "virtual interface declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool plain = false, restricted = false, specialized = false;
+        for (auto* ts : db.get_factory(UhdmObjectType::InterfaceTypespec)) {
+            if (ts->name() == "Bus" && ts->def_name() == "work@Bus") {
+                if (ts->get_field_bool("VpiIsModPort")) restricted = true;
+                else plain = true;
+            }
+            if (ts->name() == "Param" && ts->def_name().empty()) specialized = true;
+        }
+        assert_true(plain && restricted && specialized, "lost virtual interface type or view");
+    });
+
     run_test("class_property_bits", [&]() {
         auto tree = parse_ok(R"SV(
 package dims; parameter OFFSET=3; endpackage

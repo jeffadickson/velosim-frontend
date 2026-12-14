@@ -482,3 +482,14 @@ declared class then its bases and diagnose missing properties and
 unsupported layouts. Trace elaborator.cpp to class_property_bits,
 class_property_bits_rejected, M10-qualification.md and VSIM-M10-QUAL-087.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-VIF-037
+STATUS: Draft
+TITLE: Preserve virtual interface identity and restrictions
+STATEMENT: >>>
+Packed InterfaceTypespec nodes shall retain the modport restriction
+flag and identify a resolved nonparameterized definition. An explicit
+specialization shall not be marked as that plain definition. Trace
+elaborator.cpp to virtual_interface_identity and VSIM-M10-QUAL-088.
+<<<
