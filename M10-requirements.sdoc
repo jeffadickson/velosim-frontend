@@ -433,3 +433,15 @@ statements and diagnose unsupported randsequence with source location.
 Trace elaborator.cpp to weighted_branches, VSIM-M10-QUAL-082 and
 M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CTOR-033
+STATUS: Draft
+TITLE: Preserve base constructor argument slots
+STATEMENT: >>>
+The frontend shall retain ordered extends arguments through packed
+reload. Before a named argument, empty slot or default forwarding can
+be mistaken for positional arguments it shall bind the original formal
+slots or report a source diagnostic. Trace elaborator.cpp to
+base_constructor_slots, M10-qualification.md and VSIM-M10-QUAL-084.
+<<<

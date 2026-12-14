@@ -3640,6 +3640,29 @@ module top; endmodule
         }
     });
 
+    run_test("base_constructor_slots", [&]() {
+        const std::string base = "class B; function new(int a=1,int b=2); endfunction endclass class C extends B";
+        for (const auto* form : {"(.b(4));", "(,4);", "; function new(); super.new(.b(4)); endfunction",
+                                 "; function new(); super.new(,4); endfunction",
+                                 "; function new(); super.new(default); endfunction"}) {
+            auto tree = parse_ok(base + form + " endclass module t; C c; endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_UNSUPPORTED_CTOR_ARGUMENT") != std::string::npos,
+                        std::string("lost constructor slot in ") + form);
+        }
+        auto tree = parse_ok(base + "(5,6); endclass module t; C c; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool checked = false;
+        for (auto* c : db.get_factory(UhdmObjectType::ClassDefn)) if (c->name() == "C") {
+            auto* ext = c->get_field_ref("Extends");
+            assert_true(ext && ext->get_field_list("Arguments").size() == 2, "base constructor slots after reload");
+            checked = true;
+        }
+        assert_true(checked && result.ok(), "ordered base constructor");
+    });
+
     run_test("interface_class_edges_roundtrip", [&]() {
         auto tree = parse_ok("module top; interface class I; endclass interface class J; endclass "
                              "interface class K extends I,J; endclass class B; endclass "

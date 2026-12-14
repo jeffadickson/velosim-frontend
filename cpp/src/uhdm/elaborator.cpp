@@ -6270,9 +6270,14 @@ private:
                         const ExpressionSyntax* e = nullptr;
                         if (a->kind == SyntaxKind::OrderedArgument)
                             e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
-                        else if (a->kind == SyntaxKind::NamedArgument)
-                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
-                        if (e) ext->add_list_ref("Arguments", lower_expr(e, scope, ext, sm));
+                        // Ordered UHDM lists cannot encode holes or formal names.
+                        if (!e) {
+                            add_error("VFE_UNSUPPORTED_CTOR_ARGUMENT " + ext->file + ":" +
+                                      std::to_string(ext->line_no) + ":" + std::to_string(ext->column_no) +
+                                      " use positional base constructor arguments without holes");
+                            break;
+                        }
+                        ext->add_list_ref("Arguments", lower_expr(e, scope, ext, sm));
                     }
                 }
                 cd->set_ref("Extends", ext);
@@ -10835,17 +10840,25 @@ private:
                         const ExpressionSyntax* e = nullptr;
                         if (a->kind == SyntaxKind::OrderedArgument)
                             e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
-                        else if (a->kind == SyntaxKind::NamedArgument)
-                            e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
-                        if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                        // Ordered UHDM lists cannot encode holes or formal names.
+                        if (!e) {
+                            add_error("VFE_UNSUPPORTED_CTOR_ARGUMENT " + call->file + ":" +
+                                      std::to_string(call->line_no) + ":" + std::to_string(call->column_no) +
+                                      " use positional base constructor arguments without holes");
+                            break;
+                        }
+                        call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
                     }
                 }
                 return call;
             }
             case SyntaxKind::SuperNewDefaultedArgsExpression: {
+                // Argument forwarding must not become a zero-argument call.
                 UhdmNode* call = db_.create(UhdmObjectType::MethodTaskCall);
                 call->parent = parent;
                 set_loc(call, expr, sm);
+                add_error("VFE_UNSUPPORTED_CTOR_ARGUMENT " + call->file + ":" +
+                          std::to_string(call->line_no) + " super.new(default) needs argument forwarding");
                 call->set_string("VpiName", "new");
                 call->set_ref("Prefix", make_ref_obj("super", nullptr, call));
                 return call;

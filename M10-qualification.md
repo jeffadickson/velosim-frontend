@@ -695,3 +695,18 @@ Ubuntu Clang 19 release and instrumented vfe_cpp_tests both passed
 for commands and the directed executable. C# and Rust follow-up for
 both statement lowering and constant evaluation is in
 [issue 23](https://github.com/jeffadickson/velosim-frontend/issues/23).
+
+## VFE-M10-CTOR-033
+
+With a=1 and b=2 defaults, the old pair emitted (1,2) for extends
+B(.b(4)) and (4,0) for super.new(.b(4)). Both should bind (1,4).
+The frontend now rejects these forms, omitted slots and
+super.new(default) before lossy serialization. Ordered extends
+arguments survive packed reload. The paired compiler executes
+positional super calls and trailing literal defaults.
+
+Ubuntu 24.04 Clang 19 release and LLVM-instrumented vfe_cpp_tests
+each passed 135/135. LLVM 19 elaborator.cpp coverage was 9401/12936
+lines and 5348/10146 branches. See VeloSim verification/m10/constructors.json
+for commands. Full named binding and C# and Rust class elaboration
+remain open in [issue 2](https://github.com/jeffadickson/velosim-frontend/issues/2).
