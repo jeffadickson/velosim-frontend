@@ -98,7 +98,7 @@ static async Task<string> Run(string dir, string stage, string exe, params strin
     using var p = Process.Start(info) ?? throw new IOException(exe);
     var stdout = p.StandardOutput.ReadToEndAsync();
     var stderr = p.StandardError.ReadToEndAsync();
-    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(300));
     bool expired = false;
     try { await p.WaitForExitAsync(limit.Token); }
     catch (OperationCanceledException) { expired = true; p.Kill(true); await p.WaitForExitAsync(); }

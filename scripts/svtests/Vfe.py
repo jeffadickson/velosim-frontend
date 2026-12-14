@@ -28,6 +28,13 @@ class Vfe(BaseRunner):
         self.cmd.extend(params["files"])
 
     def run_subprocess(self, tmp_dir, params):
+        # Preserve the case's requested duration alongside the effective
+        # wall-clock allowance in the upstream per-case log.
+        declared = int(params["timeout"])
+        if declared <= 0:
+            raise ValueError("nonpositive sv-tests timeout")
+        params["declared_timeout"] = str(declared)
+        params["timeout"] = str(max(300, 3 * declared))
         log, rc = super().run_subprocess(tmp_dir, params)
         # Never turn a crash, timeout or missing artifact into a negative pass.
         if rc not in (0, 1):

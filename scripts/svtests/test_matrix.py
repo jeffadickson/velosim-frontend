@@ -32,16 +32,26 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.prepare_run_cb(tmp, dict(params, mode="parsing", files=[]))
 
+    def test_busy_host_deadlines(self):
+        with patch.dict(os.environ, VFE_PORT="cs", VFE_EXE="vfe"), \
+                patch("BaseRunner.BaseRunner.run_subprocess", return_value=("log", 0)):
+            for requested, effective in [("30", "300"), ("300", "900"), ("600", "1800")]:
+                params = dict(mode="parsing", timeout=requested)
+                Vfe().run_subprocess(".", params)
+                self.assertEqual((params["declared_timeout"], params["timeout"]), (requested, effective))
+            with self.assertRaises(ValueError):
+                Vfe().run_subprocess(".", dict(mode="parsing", timeout="0"))
+
     def test_missing_model_and_crash(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VFE_PORT="rs", VFE_EXE="vfe"):
             runner = Vfe()
             runner.artifact = Path(tmp) / "design.uhdm"
             for status, expected in [(0, 128), (71, 128), (-11, 128), (1, 1)]:
                 with patch("BaseRunner.BaseRunner.run_subprocess", return_value=("log", status)):
-                    self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration"})[1], expected)
+                    self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration", "timeout": "30"})[1], expected)
             runner.artifact.write_bytes(b"x")
             with patch("BaseRunner.BaseRunner.run_subprocess", return_value=("log", 0)):
-                self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration"})[1], 0)
+                self.assertEqual(runner.run_subprocess(tmp, {"mode": "elaboration", "timeout": "30"})[1], 0)
 
 
 if __name__ == "__main__":

@@ -932,3 +932,13 @@ branches for elaborator.cpp on the new unit binary alone. StrictDoc
 HTML export passed. No general UVM qualification is inferred.
 [C# and Rust parity](https://github.com/jeffadickson/velosim-frontend/issues/37)
 remains open.
+
+## Busy-host execution
+
+With expanded deadlines the four adapter contracts passed. Coverage.py
+measured all 35 Vfe.py statements and 17 of 18 branches. The six directed
+probes on 2575509 matched on all 18 comparisons under the revised helper.
+dotnet-coverage measured 91.57% lines and 68.57% branches in Differential.
+The isolated sv-tests baseline adopted the new plugin for subsequent
+processes at 21:17 UTC, approximately 659 chapter rows into the run.
+Use per-test headers for exact provenance.

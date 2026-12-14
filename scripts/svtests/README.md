@@ -82,3 +82,12 @@ the variable first could miss this difference. No general simulation
 failure follows from that observation alone. The chapter 10 assignment
 negative also exposed a missing elaboration diagnostic across all ports.
 See [issue 36](https://github.com/jeffadickson/velosim-frontend/issues/36).
+
+## Busy host limits
+
+The plugin records declared_timeout and timeout in each upstream log.
+The effective wall-clock limit is the greater of 300 seconds and three
+times the declared value. The differential driver limits each producer
+and extractor to 300 seconds. A timeout cannot satisfy an expected
+failure. For historical comparison the older baseline began on upstream
+deadlines. Inspect declared_timeout to distinguish updated invocations.
