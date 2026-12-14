@@ -620,3 +620,15 @@ range to its own iterator. Do not publish a partial conjunction.
 Trace elaborator.cpp to coupled_iterator_terms and VSIM-M10-QUAL-102.
 C# and Rust parity is tracked in issue 32.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-048
+STATUS: Draft
+TITLE: Preserve aggregate count and mask operands
+STATEMENT: >>>
+Preserve supported multiplicity targets, per-index uniqueness
+implications and exact-width reduction masks. Reject unknown digits
+and unbound iterators without publishing partial conjunctions.
+Trace elaborator.cpp to occurrence_terms and VSIM-M10-QUAL-103.
+C# and Rust parity is tracked in issue 33.
+<<<

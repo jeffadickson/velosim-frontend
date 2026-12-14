@@ -3879,6 +3879,43 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("occurrence_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand byte x[6];
+  rand byte y;
+  constraint legal {
+    x.sum() with (int'(item == y)) == 2;
+    foreach (x[j]) x[j] != y -> x.sum() with (int'(item == x[j])) == 1;
+  }
+  constraint bad {
+    x.sum() with (int'(item == y)) == 2;
+    foreach (x[j]) x[j] != y -> x.sum() with (int'(item == x[k])) == 1;
+  }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "occurrence syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "do not discard foreign index");
+                continue;
+            }
+            assert_true(terms.size()==2, "retain count and uniqueness");
+            auto* count = terms[0]->get_field_list("Operands").front();
+            auto* unique = terms[1]->get_field_list("Operands").front();
+            assert_true(count->name()=="vfe.array.count" && unique->name()=="vfe.array.unique_except",
+                        "preserve distinct aggregate operations");
+            auto args = count->get_field_list("Tf_call_args");
+            assert_true(args.size()==2 && args[1]->name()=="y", "retain target field");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete occurrence constraint");
+    });
+
     run_test("coupled_iterator_terms", [&]() {
         auto tree = parse_ok(R"SV(
 class C;

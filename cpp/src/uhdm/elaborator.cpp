@@ -6394,6 +6394,103 @@ private:
             return {};
         };
         std::vector<Term> terms;
+        // Preserve aggregate predicates as typed selectors. Only a bound
+        // foreach variable can stand for the value at the current index.
+        auto unparen = [](const ExpressionSyntax* e) {
+            while (e && e->kind==SyntaxKind::ParenthesizedExpression)
+                e = static_cast<const ParenthesizedExpressionSyntax*>(e)->expression;
+            return e;
+        };
+        auto as_int = [&](const ExpressionSyntax* e) -> const ExpressionSyntax* {
+            if (!e || e->kind!=SyntaxKind::CastExpression) return nullptr;
+            const auto* c = static_cast<const CastExpressionSyntax*>(e);
+            if (!c->left || c->left->kind!=SyntaxKind::IntType || !c->right) return nullptr;
+            const auto* type = static_cast<const IntegerTypeSyntax*>(c->left);
+            if (!type->dimensions.empty() || !type->signing.raw_text.empty()) return nullptr;
+            return unparen(c->right->expression);
+        };
+        auto binary = [&](const ExpressionSyntax* e, SyntaxKind kind) -> const BinaryExpressionSyntax* {
+            e = unparen(e);
+            if (!e || e->kind!=kind) return nullptr;
+            auto* op = static_cast<const BinaryExpressionSyntax*>(e);
+            return op->attributes.empty() ? op : nullptr;
+        };
+        auto aggregate_body = [&](const ExpressionSyntax* e, const char* method, std::string& name)
+                -> const ExpressionSyntax* {
+            e = unparen(e);
+            if (!e || e->kind!=SyntaxKind::ArrayOrRandomizeMethodExpression) return nullptr;
+            const auto* aw = static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(e);
+            if (aw->constraints || !aw->method || aw->method->kind!=SyntaxKind::InvocationExpression ||
+                !aw->args || aw->args->expressions.size()!=1) return nullptr;
+            name = method_base(aw->method, method);
+            return name.empty() ? nullptr : unparen(aw->args->expressions.first_node());
+        };
+        // Reject unknown bits and values needing truncation. Accepted
+        // patterns fit in a positive signed UHDM integer.
+        auto hex = [&](const ExpressionSyntax* e, int& width) -> std::optional<int64_t> {
+            if (!e || e->kind!=SyntaxKind::IntegerVectorExpression) return {};
+            const auto* lit = static_cast<const IntegerVectorExpressionSyntax*>(e);
+            auto w = parse_int_text(lit->size.raw_text);
+            if (!w || *w<1 || *w>31 || (width && width!=*w) ||
+                (lit->base.raw_text!="'h" && lit->base.raw_text!="'H") ||
+                lit->value.raw_text.size()>8 ||
+                lit->value.raw_text.find_first_not_of("0123456789abcdefABCDEF")!=std::string_view::npos) return {};
+            auto value = parse_vector_literal_i64(lit);
+            if (!value || *value<0 || *value>=(int64_t{1}<<*w)) return {};
+            width = static_cast<int>(*w);
+            return value;
+        };
+        auto mask = [&](const ExpressionSyntax* e, int& width) -> std::optional<int64_t> {
+            auto* op = binary(e, SyntaxKind::BinaryAndExpression);
+            if (!op || id(op->left)!="item") return {};
+            return hex(op->right,width);
+        };
+        auto special_fold = [&](const BinaryExpressionSyntax* bin) -> bool {
+            if (!bin->attributes.empty()) return false;
+            auto limit = decimal(bin->right);
+            std::string name;
+            Term term{bin, {}, {}};
+            auto* sum = as_int(aggregate_body(bin->left,"sum",name));
+            if (auto* eq = binary(sum,SyntaxKind::EqualityExpression)) {
+                auto field = id(eq->right);
+                if (id(eq->left)!="item" || field.empty() || field=="item" ||
+                    !limit || bin->kind!=SyntaxKind::EqualityExpression) return false;
+                term.field = {name,"count"};
+                term.projection = make_ref_obj(field,nullptr,nullptr);
+            } else if (auto* ne = binary(sum,SyntaxKind::InequalityExpression)) {
+                if (!limit || decimal(ne->right)!=0) return false;
+                term.field = {name,"nonzero"};
+                if (id(ne->left)!="item") {
+                    auto bits = mask(ne->left,term.hex_width);
+                    if (!bits) return false;
+                    term.projection = make_uint_const(*bits,32,true);
+                }
+            } else if (auto* product = aggregate_body(bin->left,"product",name)) {
+                if (!limit || product->kind!=SyntaxKind::ConditionalExpression) return false;
+                auto* cond = static_cast<const ConditionalExpressionSyntax*>(product);
+                if (!cond->predicate || cond->predicate->conditions.size()!=1 || !cond->attributes.empty()) return false;
+                auto* p = cond->predicate->conditions.first_node();
+                if (!p || p->matchesClause) return false;
+                auto* ne = binary(p->expr,SyntaxKind::InequalityExpression);
+                if (!ne || id(ne->left)!="item" || decimal(ne->right)!=0 ||
+                    id(as_int(cond->left))!="item" || decimal(cond->right)!=1) return false;
+                term.field = {name,"nonzero_product"};
+            } else {
+                for (auto method : {"and","or"}) {
+                    auto bits = mask(aggregate_body(bin->left,method,name),term.hex_width);
+                    if (!bits) continue;
+                    limit = hex(bin->right,term.hex_width);
+                    if (!limit || bin->kind!=SyntaxKind::EqualityExpression) return false;
+                    term.field = {name,std::string("mask.")+method};
+                    term.projection = make_uint_const(*bits,32,true);
+                    break;
+                }
+                if (term.field.name.empty()) return false;
+            }
+            term.ranges.emplace_back(*limit,*limit);
+            terms.push_back(std::move(term));
+            return true;
+        };
         auto collect = [&](auto&& self, const ExpressionSyntax* e) -> bool {
             if (!e) return false;
             switch (e->kind) {
@@ -6456,6 +6553,7 @@ private:
                 default: return false;
             }
             auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+            if (loop.empty() && special_fold(bin)) return true;
             if (loop.empty() && bin->left && bin->left->kind==SyntaxKind::ArrayOrRandomizeMethodExpression) {
                 auto fold = [&](const ExpressionSyntax* expr, Target& out) -> UhdmNode* {
                     if (!expr || expr->kind!=SyntaxKind::ArrayOrRandomizeMethodExpression) return nullptr;
@@ -6550,6 +6648,24 @@ private:
                 if (loop.empty() || iterator.empty() || iterator == loop || !self(self, clause->constraints)) return false;
                 loop.clear();
                 iterator.clear();
+                return true;
+            }
+            if (!loop.empty() && part->kind==SyntaxKind::ImplicationConstraint) {
+                auto* imp = static_cast<const ImplicationConstraintSyntax*>(part);
+                auto* guard = binary(imp->left,SyntaxKind::InequalityExpression);
+                if (!guard || target(guard->left).kind!="each" || !imp->constraints ||
+                    imp->constraints->kind!=SyntaxKind::ExpressionConstraint) return false;
+                auto field = id(guard->right);
+                if (field.empty() || field==iterator || field==loop || iterator=="item") return false;
+                auto* consequence = static_cast<const ExpressionConstraintSyntax*>(imp->constraints);
+                auto* eq = binary(consequence->expr,SyntaxKind::EqualityExpression);
+                if (!consequence->soft.is_empty() || !eq || decimal(eq->right)!=1) return false;
+                std::string name;
+                auto* cmp = binary(as_int(aggregate_body(eq->left,"sum",name)),SyntaxKind::EqualityExpression);
+                if (!cmp || name!=loop || id(cmp->left)!="item" || target(cmp->right).kind!="each") return false;
+                Term unique{eq,{name,"unique_except"},{{1,1}}};
+                unique.projection = make_ref_obj(field,nullptr,nullptr);
+                terms.push_back(std::move(unique));
                 return true;
             }
             if (part->kind == SyntaxKind::ConstraintBlock) {
