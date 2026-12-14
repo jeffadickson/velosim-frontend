@@ -3879,6 +3879,38 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("coupled_iterator_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand int a[4];
+  constraint legal {
+    foreach(a[j]) a[j] inside {[0:j*2]};
+    a.sum() with ((item.index<2) ? item : 0) <= a.sum() with ((item.index>=2) ? item : 0);
+    a.sum() with (item) >= -3;
+  }
+  constraint bad { a.sum() with (item.index) == 1; foreach(a[j]) a[j] inside {[0:k*2]}; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "coupled iterator syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "foreign iterator rejects conjunction");
+                continue;
+            }
+            assert_true(terms.size()==3, "retain all three clauses");
+            auto pair = terms[1]->get_field_list("Operands");
+            assert_true(pair.size()==2 && pair[1]->name()=="vfe.array.index.sum", "retain rhs fold");
+            assert_true(terms[0]->get_field_list("Operands").front()->name()=="vfe.array.each_scaled",
+                        "preserve index-dependent range");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete block");
+    });
+
     run_test("index_reduction_terms", [&]() {
         auto tree = parse_ok(R"SV(
 class C;

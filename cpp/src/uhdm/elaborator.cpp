@@ -6270,6 +6270,8 @@ private:
             int64_t offset = 0;
             int hex_width = 0;
             UhdmNode* projection = nullptr;
+            UhdmNode* rhs_projection = nullptr;
+            bool negative_limit = false;
         };
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
@@ -6304,6 +6306,20 @@ private:
                 index = true;
                 return make_ref_obj("item.index", nullptr, nullptr);
             }
+            // Unary negation in this signed 32-bit subset is modular
+            // subtraction. Reuse the ordinary binary expression evaluator.
+            if (e->kind==SyntaxKind::UnaryMinusExpression) {
+                auto* child = self(self, static_cast<const PrefixUnaryExpressionSyntax*>(e)->operand, index, depth+1);
+                if (!child) return nullptr;
+                auto* op = db_.create(UhdmObjectType::Operation);
+                set_loc(op, e, sm);
+                op->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                auto* zero = make_uint_const(0, 32, true);
+                zero->parent = child->parent = op;
+                op->add_list_ref("Operands", zero);
+                op->add_list_ref("Operands", child);
+                return op;
+            }
             std::vector<const ExpressionSyntax*> children;
             auto code = binary_vpi_op(e->kind);
             switch (e->kind) {
@@ -6329,6 +6345,7 @@ private:
                 case SyntaxKind::AddExpression: case SyntaxKind::SubtractExpression:
                 case SyntaxKind::MultiplyExpression: case SyntaxKind::ModExpression:
                 case SyntaxKind::BinaryXorExpression: case SyntaxKind::BinaryAndExpression:
+                case SyntaxKind::LogicalAndExpression: case SyntaxKind::LogicalOrExpression:
                 case SyntaxKind::BinaryOrExpression: case SyntaxKind::LessThanExpression:
                 case SyntaxKind::GreaterThanExpression: case SyntaxKind::EqualityExpression:
                 case SyntaxKind::InequalityExpression: case SyntaxKind::LessThanEqualExpression:
@@ -6407,6 +6424,16 @@ private:
                             auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
                             if (r->op.raw_text != ":") return false;
                             auto lo = decimal(r->left), hi = decimal(r->right);
+                            // Preserve [0 : iterator * scale] as a separate
+                            // selector. A union with other ranges is not this domain.
+                            if (term.field.kind=="each" && lo==0 && r->right &&
+                                r->right->kind==SyntaxKind::MultiplyExpression &&
+                                in->ranges->valueRanges.size()==1) {
+                                const auto* mul = static_cast<const BinaryExpressionSyntax*>(r->right);
+                                if (id(mul->left)!=iterator || !mul->attributes.empty()) return false;
+                                hi = decimal(mul->right);
+                                term.field.kind = "each_scaled";
+                            }
                             if (!lo || !hi || *lo > *hi) return false;
                             term.ranges.emplace_back(*lo, *hi);
                         } else {
@@ -6430,22 +6457,39 @@ private:
             }
             auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
             if (loop.empty() && bin->left && bin->left->kind==SyntaxKind::ArrayOrRandomizeMethodExpression) {
-                const auto* aw = static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(bin->left);
-                auto limit = decimal(bin->right);
-                if (!limit || aw->constraints || !aw->method || aw->method->kind!=SyntaxKind::InvocationExpression ||
-                    !aw->args || aw->args->expressions.size()!=1) return false;
-                for (const char* method : {"sum", "product", "and", "or", "xor"}) {
-                    auto name = method_base(aw->method, method);
-                    if (name.empty()) continue;
-                    bool uses_index = false;
-                    auto* result = iterator_expr(iterator_expr, aw->args->expressions.first_node(), uses_index, 0);
-                    if (!result || !uses_index) return false;
-                    Term t{e, {name, std::string("index.") + method}, {{*limit,*limit}}};
-                    t.projection = result;
-                    terms.push_back(std::move(t));
-                    return true;
+                auto fold = [&](const ExpressionSyntax* expr, Target& out) -> UhdmNode* {
+                    if (!expr || expr->kind!=SyntaxKind::ArrayOrRandomizeMethodExpression) return nullptr;
+                    const auto* aw = static_cast<const ArrayOrRandomizeMethodExpressionSyntax*>(expr);
+                    if (aw->constraints || !aw->method || aw->method->kind!=SyntaxKind::InvocationExpression ||
+                        !aw->args || aw->args->expressions.size()!=1) return nullptr;
+                    for (const char* method : {"sum", "product", "and", "or", "xor"}) {
+                        auto name = method_base(aw->method, method);
+                        if (name.empty()) continue;
+                        bool uses_index = false;
+                        auto* body = aw->args->expressions.first_node();
+                        auto* result = iterator_expr(iterator_expr, body, uses_index, 0);
+                        if (!result || (!uses_index && id(body)!="item")) return nullptr;
+                        out = {name, std::string("index.") + method};
+                        return result;
+                    }
+                    return nullptr;
+                };
+                Term t{e, {}, {}};
+                t.projection = fold(bin->left, t.field);
+                if (!t.projection || !bin->right) return false;
+                if (bin->right->kind==SyntaxKind::ArrayOrRandomizeMethodExpression) {
+                    t.rhs_projection = fold(bin->right, t.other);
+                    if (!t.rhs_projection || t.field.name!=t.other.name) return false;
+                } else {
+                    const auto* rhs = bin->right;
+                    t.negative_limit = rhs->kind==SyntaxKind::UnaryMinusExpression;
+                    if (t.negative_limit) rhs = static_cast<const PrefixUnaryExpressionSyntax*>(rhs)->operand;
+                    auto limit = decimal(rhs);
+                    if (!limit) return false;
+                    t.ranges.emplace_back(*limit,*limit);
                 }
-                return false;
+                terms.push_back(std::move(t));
+                return true;
             }
             // Normalize both orientations to reduction(array) == result.
             // Never strip a with-clause or resolve a side-effecting method.
@@ -6557,10 +6601,26 @@ private:
                     arg->parent = sum;
                     sum->add_list_ref("Operands", arg);
                     op->add_list_ref("Operands", sum);
-                } else op->add_list_ref("Operands", operand(op, term.other, 0));
+                } else {
+                    auto* rhs = operand(op, term.other, 0);
+                    if (term.rhs_projection) {
+                        term.rhs_projection->parent = rhs;
+                        rhs->add_list_ref("Tf_call_args", term.rhs_projection);
+                    }
+                    op->add_list_ref("Operands", rhs);
+                }
             }
             for (const auto& [lo, hi] : term.ranges) {
                 auto* bound = make_uint_const(lo, 32, true);
+                if (term.negative_limit) {
+                    auto* neg = db_.create(UhdmObjectType::Operation);
+                    neg->set_int("VpiOpType", UhdmVpi::VpiSubOp);
+                    auto* zero = make_uint_const(0, 32, true);
+                    zero->parent = bound->parent = neg;
+                    neg->add_list_ref("Operands", zero);
+                    neg->add_list_ref("Operands", bound);
+                    bound = neg;
+                }
                 if (inside) {
                     auto* range = db_.create(UhdmObjectType::Range);
                     range->parent = op;

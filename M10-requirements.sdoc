@@ -608,3 +608,15 @@ unsupported conjunction without emitting a weaker plain reduction.
 Trace elaborator.cpp to index_reduction_terms and VSIM-M10-QUAL-101.
 C# and Rust parity is tracked in issue 31.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-047
+STATUS: Draft
+TITLE: Preserve paired reductions and scaled foreach bounds
+STATEMENT: >>>
+Retain both projection trees in same-array fold comparisons, negative
+limits, signed negation and logical predicates. Bind a scaled foreach
+range to its own iterator. Do not publish a partial conjunction.
+Trace elaborator.cpp to coupled_iterator_terms and VSIM-M10-QUAL-102.
+C# and Rust parity is tracked in issue 32.
+<<<
