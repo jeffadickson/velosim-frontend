@@ -4152,11 +4152,17 @@ endmodule
         for (auto* item : cases[0]->get_field_list("Case_items"))
             assert_true(item->get_field_list("VpiExprs").size() == 1 && item->get_field_ref("Stmt"),
                         "weight and action after reload");
-        auto unsupported = parse_ok("module t; initial randsequence (a) a : { $stop; }; endsequence endmodule");
+        auto actions = parse_ok("module t; initial randsequence (a) a : b b; b : { $stop; }; endsequence endmodule");
+        auto expanded = UhdmElaborator::elaborate(actions);
+        assert_true(expanded.ok(), "finite production must elaborate");
+        auto graph = UhdmDatabase::load(expanded.database.to_packed_bytes());
+        assert_true(graph.get_factory(UhdmObjectType::SysTaskCall).size() == 2,
+                    "each production invocation must preserve its action");
+        auto unsupported = parse_ok("module t; initial randsequence (a) a : a; endsequence endmodule");
         auto bad = UhdmElaborator::elaborate(unsupported);
         const auto& errors = bad.database.elaboration_errors();
         assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_RANDSEQUENCE") != std::string::npos,
-                    "production actions must not disappear");
+                    "recursive production must fail closed");
     });
 
     run_test("driver_delay_slots", [&]() {
@@ -4237,6 +4243,45 @@ endmodule
         assert_true(calls[3] == calls[4], "nested class default");
         assert_true(calls[5] == calls[6] && calls[5] != calls[0], "real key");
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
+    });
+
+    run_test("scalar_class_type_identity", [&]() {
+        // A class default must not dictate the actual type of subsequent
+        // specializations. Resolve identical scalars through aliases too.
+        auto tree = parse_ok(R"SV(
+class Base; endclass
+typedef bit flag_t;
+typedef int counter_t;
+class Slot #(type T=Base);
+  static int count;
+  static function int step(); return ++count; endfunction
+endclass
+module t;
+  initial begin
+    $display("%0d", Slot#(bit)::step());
+    $display("%0d", Slot#(flag_t)::step());
+    $display("%0d", Slot#(logic)::step());
+    $display("%0d", Slot#(bit signed)::step());
+    $display("%0d", Slot#(bit [0:0])::step());
+    $display("%0d", Slot#(int)::step());
+    $display("%0d", Slot#(counter_t)::step());
+    $display("%0d", Slot#(int unsigned)::step());
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "scalar specialization rejected");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> methods;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name()=="step") methods.push_back(fn);
+        }
+        const int group[] = {0,0,1,2,3,4,4,5};
+        assert_true(methods.size()==8, "missing scalar specialization");
+        for (size_t i=0; i<methods.size(); ++i)
+            for (size_t j=0; j<i; ++j)
+                assert_true((methods[i]==methods[j]) == (group[i]==group[j]), "wrong scalar method identity");
     });
 
     run_test("packed_class_type_identity", [&]() {

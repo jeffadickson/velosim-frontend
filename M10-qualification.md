@@ -942,3 +942,35 @@ dotnet-coverage measured 91.57% lines and 68.57% branches in Differential.
 The isolated sv-tests baseline adopted the new plugin for subsequent
 processes at 21:17 UTC, approximately 659 chapter rows into the run.
 Use per-test headers for exact provenance.
+
+## 2026-12-14 — VFE-M10-RS-001 and VFE-M10-CLASS-SCALAR-001
+
+All three ports agree on the direct elaboration exits of the 16 pinned
+chapter 18.17 fixtures. Six positives accepted, six unsupported. Four
+negatives rejected, of which the two 18.17.2 missing-variable cases
+report VFE_RS_GUARD at line 23. No diagnostic credit for the others.
+Do not infer full chapter parity. Production guards currently check
+bare identifiers, not every subexpression. A bounded expansion can
+reject valid deeper or recursive designs.
+
+The previous C# and Rust CLIs returned success with only initialization
+in sequence_actions.sv and accepted sequence_cycle.sv. The new models
+contain all eight assignments, a repeat, a weighted choice and a
+conditional, and the cycle is rejected. Deleting the final action
+made the reader fail on all three ports. Duplicate and undefined
+productions were rejected. VeloSim ran the directed model to 10.
+See scripts/svtests/README.md and VeloSim VSIM-M10-QUAL-108.
+
+C++ resolved ten scalar method calls with the expected identity groups.
+C# and Rust still resolved zero in the independent reader. See
+[issue 38](https://github.com/jeffadickson/velosim-frontend/issues/38).
+The UVM resource database scalar argument errors disappeared on
+18.10--dynamic-constraint-modification_0.sv. That test remains rejected.
+
+Ubuntu-24.04, Clang 19, C++ unit tests 156/156. LLVM source coverage
+for elaborator.cpp on these units was 75.35% lines and 54.36% branches.
+Coverlet 10.1.0 on sequence_actions.sv alone hit 152/510 lines and
+143/504 branches in UhdmElaborator.Statements.cs. Rust coverage was
+not collected. These are different scopes. No fresh full C# or Rust unit
+run, fuzz campaign or distribution qualification in this checkpoint.
+StrictDoc exported both draft requirement sets.

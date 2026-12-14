@@ -9420,6 +9420,128 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    // A bare guard cannot be deferred as an unresolved RefObj.
+    fn production_guard(&mut self, expr: &SyntaxNode, scope: &ScopeContext, sm: &SourceManager) -> Option<()> {
+        if let SyntaxNode::IdentifierName(id) = expr {
+            let name = id.identifier.value_text();
+            if scope.lookup_decl(name).is_none() && self.eval_const(expr, scope).is_none() {
+                let loc = self.db.create(UhdmObjectType::UnsupportedExpr);
+                self.set_loc(loc, expr, sm);
+                let n = self.db.node(loc);
+                let msg = format!("VFE_RS_GUARD {}:{} unresolved production guard {name}", n.file, n.line_no);
+                self.db.add_elaboration_error(msg);
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    // Expand only a bounded tree. Each call gets a fresh subtree, so
+    // repeated actions have independent parents and execute in order.
+    fn expand_production(
+        &mut self,
+        name: &str,
+        defs: &HashMap<String, &ProductionSyntax>,
+        active: &mut HashSet<String>,
+        budget: &mut usize,
+        scope: &mut ScopeContext,
+        owner: UhdmNodeId,
+        sm: &SourceManager,
+    ) -> Option<UhdmNodeId> {
+        let def = *defs.get(name)?;
+        if active.len() >= 32 || !active.insert(name.to_owned()) ||
+            def.data_type.is_some() || def.port_list.is_some() {
+            return None;
+        }
+        *budget = budget.checked_sub(1)?;
+        let count = def.rules.nodes().count();
+        if count == 0 { return None; }
+        let choice = count > 1;
+        let root = self.db.create(if choice { UhdmObjectType::CaseStmt } else { UhdmObjectType::Begin });
+        self.db.node_mut(root).parent = Some(owner);
+        self.set_loc_token(root, &def.name, sm);
+        if choice { self.db.node_mut(root).set_int("VpiRandType", 2); }
+        for rule in def.rules.nodes() {
+            let wc = rule.weight_clause.as_deref();
+            if rule.rand_join.is_some() || wc.is_some_and(|w| !choice || w.code_block.is_some()) {
+                return None;
+            }
+            let mut body = root;
+            if choice {
+                let arm = self.db.create(UhdmObjectType::CaseItem);
+                self.db.node_mut(arm).parent = Some(root);
+                self.set_loc_token(arm, &def.name, sm);
+                let weight = if let Some(w) = wc {
+                    self.lower_expr(&w.weight, scope, arm, sm)
+                } else {
+                    self.make_int_const(1, 32)
+                };
+                self.db.node_mut(weight).parent = Some(arm);
+                self.db.node_mut(arm).add_list_ref("VpiExprs", weight);
+                body = self.db.create(UhdmObjectType::Begin);
+                self.db.node_mut(body).parent = Some(arm);
+                self.set_loc_token(body, &def.name, sm);
+                self.db.node_mut(arm).set_ref("Stmt", body);
+                self.db.node_mut(root).add_list_ref("Case_items", arm);
+            }
+            for part in rule.prods.iter() {
+                *budget = budget.checked_sub(1)?;
+                let mut invoke = |this: &mut Self, call: &RsProdItemSyntax, parent, scope: &mut ScopeContext| {
+                    if call.arg_list.is_some() { return None; }
+                    this.expand_production(call.name.value_text(), defs, active, budget, scope, parent, sm)
+                };
+                let node = match part {
+                    SyntaxNode::RsCodeBlock(block) => {
+                        for action in block.items.iter() {
+                            if let SyntaxNode::ConditionalStatement(c) = action {
+                                let pred = c.predicate.conditions.nodes().next()?;
+                                self.production_guard(&pred.expr, scope, sm)?;
+                                if !matches!(c.statement.as_ref(), SyntaxNode::ExpressionStatement(_)) ||
+                                    c.else_clause.as_ref().is_some_and(|alt|
+                                        !matches!(alt.clause.as_ref(), SyntaxNode::ExpressionStatement(_))) {
+                                    return None;
+                                }
+                            } else if !matches!(action, SyntaxNode::ExpressionStatement(_)) {
+                                return None;
+                            }
+                            *budget = budget.checked_sub(1)?;
+                            let a = self.lower_stmt(action, scope, body, sm)?;
+                            self.db.node_mut(body).add_list_ref("Stmts", a);
+                        }
+                        continue;
+                    }
+                    SyntaxNode::RsProdItem(call) => invoke(self, call, body, scope)?,
+                    SyntaxNode::RsRepeat(_) | SyntaxNode::RsIfElse(_) => {
+                        let (kind, expr, call, alt) = match part {
+                            SyntaxNode::RsRepeat(rep) => (UhdmObjectType::Repeat, &rep.expr, &rep.item, None),
+                            SyntaxNode::RsIfElse(c) => (
+                                if c.else_clause.is_some() { UhdmObjectType::IfElse } else { UhdmObjectType::IfStmt },
+                                &c.condition, &c.if_item, c.else_clause.as_deref()),
+                            _ => unreachable!(),
+                        };
+                        let n = self.db.create(kind);
+                        self.db.node_mut(n).parent = Some(body);
+                        self.set_loc(n, part, sm);
+                        self.production_guard(expr, scope, sm)?;
+                        let cond = self.lower_expr(expr, scope, n, sm);
+                        self.db.node_mut(n).set_ref("VpiCondition", cond);
+                        let yes = invoke(self, call, n, scope)?;
+                        self.db.node_mut(n).set_ref("VpiStmt", yes);
+                        if let Some(a) = alt {
+                            let no = invoke(self, &a.item, n, scope)?;
+                            self.db.node_mut(n).set_ref("VpiElseStmt", no);
+                        }
+                        n
+                    }
+                    _ => return None,
+                };
+                self.db.node_mut(body).add_list_ref("Stmts", node);
+            }
+        }
+        active.remove(name);
+        Some(root)
+    }
+
     fn lower_stmt(
         &mut self,
         stmt: &SyntaxNode,
@@ -9428,6 +9550,29 @@ impl<'a> ElaboratorImpl<'a> {
         sm: &SourceManager,
     ) -> Option<UhdmNodeId> {
         match stmt {
+            SyntaxNode::RandSequenceStatement(seq) => {
+                let mut defs = HashMap::new();
+                let mut first = seq.first_production.value_text();
+                let mut valid = true;
+                for def in seq.productions.iter() {
+                    if first.is_empty() { first = def.name.value_text(); }
+                    valid &= defs.insert(def.name.value_text().to_string(), def).is_none();
+                }
+                let mut budget = 4096;
+                if valid {
+                    if let Some(n) = self.expand_production(first, &defs, &mut HashSet::new(),
+                        &mut budget, scope, parent, sm) {
+                        return Some(n);
+                    }
+                }
+                let bad = self.db.create(UhdmObjectType::UnsupportedStmt);
+                self.db.node_mut(bad).parent = Some(parent);
+                self.set_loc(bad, stmt, sm);
+                let n = self.db.node(bad);
+                let message = format!("VFE_UNSUPPORTED_RANDSEQUENCE {}:{} expected finite parameterless productions with expression actions (depth 32, budget 4096)", n.file, n.line_no);
+                self.db.add_elaboration_error(message);
+                Some(bad)
+            }
             SyntaxNode::EmptyStatement(_) => None,
             // Operand-free child controls still affect parent execution.
             SyntaxNode::WaitForkStatement(_) | SyntaxNode::DisableForkStatement(_) => {

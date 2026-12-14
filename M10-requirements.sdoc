@@ -682,3 +682,29 @@ distinct from valid packed types. Trace cpp/src/uhdm/elaborator.cpp to
 packed_class_type_identity and VSIM-M10-QUAL-106. C# and Rust parity
 remain open in issue 37.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-RS-001
+STATUS: Draft
+TITLE: Expand finite random sequence productions
+STATEMENT: >>>
+For parameterless expression actions in reachable finite productions,
+each invocation shall retain ordered execution, runtime alternatives,
+integer weights, repeat counts and conditional selection in UHDM.
+Reject unsupported calls and cycles with a located diagnostic. Trace
+the three statement elaborators to scripts/svtests/sequence_actions.sv,
+sequence_graph.cpp and sequence_cycle.sv. See VSIM-M10-QUAL-108.
+<<<
+
+[REQUIREMENT]
+UID: VFE-M10-CLASS-SCALAR-001
+STATUS: Draft
+TITLE: Resolve matching scalar arguments independently of defaults
+STATEMENT: >>>
+Static methods specialized with bit, logic or int shall retain the
+same identity for matching aliases and separate identities for
+different signedness, state domain or scalar versus vector rank.
+Unresolved types shall not acquire a scalar identity. Trace C++ type_identity
+to scalar_class_type_identity and scripts/svtests/scalar_identity.cpp.
+C# and Rust specialization remain open in issue 37.
+<<<

@@ -91,3 +91,39 @@ times the declared value. The differential driver limits each producer
 and extractor to 300 seconds. A timeout cannot satisfy an expected
 failure. For historical comparison the older baseline began on upstream
 deadlines. Inspect declared_timeout to distinguish updated invocations.
+
+## Random production and specialization checks
+
+VFE-M10-RS-001 reuses the existing UHDM begin, repeat, conditional and
+weighted case nodes. This avoids introducing a second scheduler or a
+new packed schema. Expansion is bounded to 32 active productions and a
+budget of 4096 calls, production elements and actions. Recursive rules,
+production ports, rand join, production case, local break/return and
+unsupported actions require further work. A runtime draw still belongs
+to the simulator. No statistical distribution is qualified here.
+
+For each new CLI, use a separate empty output directory. Set SRC to
+this scripts/svtests directory, CLI to the absolute executable, OUT
+to the existing output directory and LIB to the built C++ frontend
+archive. Set INCLUDE to the corresponding cpp/include. In Bash run
+
+```bash
+test -d "$SRC" && test -d "$INCLUDE" && test -d "$OUT" || exit 1
+test -f "$LIB" && test -x "$CLI" && test ! -e "$OUT/actions.uhdm" || exit 1
+clang++-19 -std=c++26 -DNDEBUG -I"$INCLUDE" "$SRC/sequence_graph.cpp" "$LIB" -pthread -o "$OUT/check" || exit 1
+timeout 300 "$CLI" --single-unit --no-skip-identical --uhdm "$OUT/actions.uhdm" "$SRC/sequence_actions.sv" || exit 1
+"$OUT/check" "$OUT/actions.uhdm" || exit 1
+rc=0
+timeout 300 "$CLI" --single-unit --no-skip-identical --uhdm "$OUT/cycle.uhdm" "$SRC/sequence_cycle.sv" >"$OUT/cycle.log" 2>&1 || rc=$?
+test "$rc" = 1 && grep -F VFE_UNSUPPORTED_RANDSEQUENCE "$OUT/cycle.log" || exit 1
+```
+
+Also check both missing-variable negatives in chapter 18.17.2.
+Use the regular matrix with --chapter 18 for all 134 cases per port.
+The structural reader checks counts and required links. The separate
+compiled fixture must print `sequence actions 10` without a stop.
+Build scalar_identity.cpp in the same manner and pass the UHDM from
+VeloSim verification/m10/scalar_identity.sv. It compares method target
+identity in source order. See [issue 38](https://github.com/jeffadickson/velosim-frontend/issues/38)
+for unresolved C# and Rust calls and [issue 37](https://github.com/jeffadickson/velosim-frontend/issues/37)
+for packed specializations.

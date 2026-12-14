@@ -34,6 +34,9 @@ struct TypeInfo {
     bool is_signed = false;
     bool is_two_state = false;
     bool has_explicit_range = false;
+    // Unresolved names may also carry a one-bit logic placeholder.
+    // Only a declared scalar may participate in scalar type matching.
+    bool declared_scalar = false;
     int64_t left = 0;
     int64_t right = 0;
     UhdmObjectType var_kind = UhdmObjectType::LogicVar;
@@ -5582,6 +5585,7 @@ private:
                 bool is_bit = (dt->kind == SyntaxKind::BitType);
                 info.is_signed = (it->signing.kind == TokenKind::SignedKeyword);
                 info.is_two_state = is_bit;
+                info.declared_scalar = it->dimensions.empty();
                 UhdmNode* ts = db_.create(is_bit ? UhdmObjectType::BitTypespec : UhdmObjectType::LogicTypespec);
                 ts->parent = owner;
                 set_loc(ts, dt, sm);
@@ -6061,6 +6065,9 @@ private:
     // with the same integral kind, sign and ordered bounds share storage.
     using PackedKey = std::pair<std::pair<bool, bool>, std::vector<std::pair<int64_t, int64_t>>>;
     std::map<PackedKey, UhdmNode*> packed_argument_keys_;
+    // Signed and unsigned int each have a unique matching type even
+    // when the class default is a handle or a different integral type.
+    UhdmNode* int_argument_keys_[2] = {};
 
     std::optional<UhdmNode*> type_identity(const TypeInfo& ti) {
         if (!ti.typespec || !ti.typedef_udims.empty()) return std::nullopt;
@@ -6069,7 +6076,11 @@ private:
         if (ti.var_kind == UhdmObjectType::ClassVar) {
             if (auto* cls = ti.typespec->get_field_ref("Class_defn")) return cls;
         }
-        if (ti.typespec->object_type() == UhdmObjectType::IntTypespec) return ti.typespec;
+        if (ti.typespec->object_type() == UhdmObjectType::IntTypespec) {
+            auto& key = int_argument_keys_[ti.is_signed];
+            if (!key) key = ti.typespec;
+            return key;
+        }
         const auto kind = ti.typespec->object_type();
         if (!ti.elem_struct_ts && (kind == UhdmObjectType::LogicTypespec ||
                                    kind == UhdmObjectType::BitTypespec)) {
@@ -6078,8 +6089,8 @@ private:
                 key.second.emplace_back(ti.left, ti.right);
             // Synthetic flattened representations do not establish identity.
             // Unresolved named types also use scalar logic placeholders.
-            // Accept only ranges with concrete source-level dimensions.
-            if (key.second.empty()) return std::nullopt;
+            // An empty axis list for a declared scalar differs from [0:0].
+            if (key.second.empty() && !ti.declared_scalar) return std::nullopt;
             return packed_argument_keys_.try_emplace(std::move(key), ti.typespec).first->second;
         }
         return std::nullopt;
@@ -6164,13 +6175,6 @@ private:
                 auto actual = class_argument(expr, caller, cd, spec.sm);
                 auto identity = actual ? type_identity(*actual) : std::nullopt;
                 if (!identity) return fail("unsupported class type argument");
-                if (*identity && (*identity)->object_type() == UhdmObjectType::IntTypespec) {
-                    auto* original = cls_typedefs_.at(cd).at(spec.formals[key.size()]).typespec;
-                    if (original->object_type() != UhdmObjectType::IntTypespec ||
-                        original->get_field_bool("VpiSigned") != actual->is_signed)
-                        return fail("expected matching int default");
-                    identity = original;
-                }
                 bindings.emplace(spec.formals[key.size()], *actual);
                 key.push_back(*identity);
             }
@@ -6194,13 +6198,6 @@ private:
                     auto ti = prior ? *prior : resolve_data_type(dt, defaults, cd, spec.sm);
                     auto identity = type_identity(ti);
                     if (!identity) return fail("unsupported dependent class default");
-                    if (*identity && (*identity)->object_type() == UhdmObjectType::IntTypespec) {
-                        auto* original = cls_typedefs_.at(cd).at(spec.formals[i]).typespec;
-                        if (original->object_type() != UhdmObjectType::IntTypespec ||
-                            original->get_field_bool("VpiSigned") != ti.is_signed)
-                            return fail("incompatible dependent integer default");
-                        identity = original;
-                    }
                     defaults.typedefs[spec.formals[i]] = ti;
                     bindings.emplace(spec.formals[i], ti);
                     key.push_back(*identity);
@@ -10450,11 +10447,124 @@ private:
                 return node;
             }
             case SyntaxKind::RandSequenceStatement: {
+                // Inline finite, parameterless production graphs. Preserve a
+                // fresh action for every invocation and choose rules at run time.
+                const auto* seq = static_cast<const RandSequenceStatementSyntax*>(stmt);
+                std::unordered_map<std::string, const ProductionSyntax*> defs;
+                std::string first(seq->firstProduction.value_text());
+                bool valid = true;
+                for (auto* def : seq->productions) {
+                    std::string name(def->name.value_text());
+                    if (first.empty()) first = name;
+                    if (!defs.emplace(name, def).second) valid = false;
+                }
+                // Ordinary expression lowering may leave a late-bound RefObj.
+                // A bare production guard must already name a visible value.
+                auto bound = [&](const ExpressionSyntax* e) {
+                    if (!e) return false;
+                    if (e->kind != SyntaxKind::IdentifierName) return true;
+                    std::string id(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
+                    if (scope.lookup_decl(id) || eval_const(e, scope)) return true;
+                    auto* loc = db_.create(UhdmObjectType::UnsupportedExpr);
+                    set_loc(loc, e, sm);
+                    add_error("VFE_RS_GUARD " + loc->file + ":" + std::to_string(loc->line_no) +
+                              " unresolved production guard " + id);
+                    return false;
+                };
+                size_t budget = 4096;
+                std::unordered_set<std::string> active;
+                auto expand = [&](auto&& self, std::string name, UhdmNode* owner) -> UhdmNode* {
+                    auto it = defs.find(name);
+                    if (it == defs.end() || active.size() >= 32 || !budget || !active.insert(name).second)
+                        return nullptr;
+                    --budget;
+                    const auto* def = it->second;
+                    if (def->dataType || def->portList || def->rules.empty()) return nullptr;
+                    const bool choice = def->rules.size() > 1;
+                    auto* root = db_.create(choice ? UhdmObjectType::CaseStmt : UhdmObjectType::Begin);
+                    root->parent = owner;
+                    set_loc(root, def, sm);
+                    if (choice) root->set_int("VpiRandType", 2);
+                    for (auto* rule : def->rules) {
+                        auto* wc = rule->weightClause;
+                        if (rule->randJoin || (wc && (!choice || wc->codeBlock))) return nullptr;
+                        auto* body = root;
+                        if (choice) {
+                            auto* arm = db_.create(UhdmObjectType::CaseItem);
+                            arm->parent = root;
+                            set_loc(arm, rule, sm);
+                            auto* weight = wc ? lower_expr(wc->weight, scope, arm, sm) : make_uint_const(1);
+                            if (!weight) return nullptr;
+                            weight->parent = arm;
+                            arm->add_list_ref("VpiExprs", weight);
+                            body = db_.create(UhdmObjectType::Begin);
+                            body->parent = arm;
+                            set_loc(body, rule, sm);
+                            arm->set_ref("Stmt", body);
+                            root->add_list_ref("Case_items", arm);
+                        }
+                        auto invoke = [&](const RsProdItemSyntax* call, UhdmNode* p) -> UhdmNode* {
+                            if (!call || call->argList) return nullptr;
+                            return self(self, std::string(call->name.value_text()), p);
+                        };
+                        for (auto* part : rule->prods) {
+                            if (!budget) return nullptr;
+                            --budget;
+                            UhdmNode* n = nullptr;
+                            if (part->kind == SyntaxKind::RsCodeBlock) {
+                                for (auto* action : static_cast<const RsCodeBlockSyntax*>(part)->items) {
+                                    // break and return require production-local control flow.
+                                    if (!budget) return nullptr;
+                                    if (action->kind == SyntaxKind::ConditionalStatement) {
+                                        auto* cs = static_cast<const ConditionalStatementSyntax*>(action);
+                                        auto* pred = cs->predicate->conditions.first_node();
+                                        if (!pred || !bound(pred->expr) ||
+                                            cs->statement->kind != SyntaxKind::ExpressionStatement ||
+                                            (cs->elseClause && cs->elseClause->clause->kind != SyntaxKind::ExpressionStatement))
+                                            return nullptr;
+                                    } else if (action->kind != SyntaxKind::ExpressionStatement) return nullptr;
+                                    --budget;
+                                    auto* a = lower_stmt(static_cast<const StatementSyntax*>(action), scope, body, sm);
+                                    if (!a) return nullptr;
+                                    body->add_list_ref("Stmts", a);
+                                }
+                                continue;
+                            } else if (part->kind == SyntaxKind::RsProdItem) {
+                                n = invoke(static_cast<const RsProdItemSyntax*>(part), body);
+                            } else if (part->kind == SyntaxKind::RsRepeat || part->kind == SyntaxKind::RsIfElse) {
+                                auto* rep = part->kind == SyntaxKind::RsRepeat ? static_cast<const RsRepeatSyntax*>(part) : nullptr;
+                                auto* cond = rep ? nullptr : static_cast<const RsIfElseSyntax*>(part);
+                                auto* alt = cond ? cond->elseClause : nullptr;
+                                n = db_.create(rep ? UhdmObjectType::Repeat : alt ? UhdmObjectType::IfElse : UhdmObjectType::IfStmt);
+                                n->parent = body;
+                                set_loc(n, part, sm);
+                                auto* guard = rep ? rep->expr : cond->condition;
+                                if (!bound(guard)) return nullptr;
+                                n->set_ref("VpiCondition", lower_expr(guard, scope, n, sm));
+                                auto* yes = invoke(rep ? rep->item : cond->ifItem, n);
+                                if (!yes) return nullptr;
+                                n->set_ref("VpiStmt", yes);
+                                if (alt) {
+                                    auto* no = invoke(alt->item, n);
+                                    if (!no) return nullptr;
+                                    n->set_ref("VpiElseStmt", no);
+                                }
+                            }
+                            if (!n) return nullptr;
+                            body->add_list_ref("Stmts", n);
+                        }
+                    }
+                    active.erase(name);
+                    return root;
+                };
+                if (valid) {
+                    if (auto* result = expand(expand, first, parent)) return result;
+                }
                 auto* bad = db_.create(UhdmObjectType::UnsupportedStmt);
                 bad->parent = parent;
                 set_loc(bad, stmt, sm);
                 add_error("VFE_UNSUPPORTED_RANDSEQUENCE " + bad->file + ":" + std::to_string(bad->line_no) +
-                          " randsequence requires production scheduling");
+                          " expected finite parameterless productions with expression actions (depth 32, budget 4096)");
                 return bad;
             }
             case SyntaxKind::RandCaseStatement: {

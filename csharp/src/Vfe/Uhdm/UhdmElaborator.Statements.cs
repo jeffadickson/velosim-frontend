@@ -97,6 +97,117 @@ public sealed partial class UhdmElaborator
                     if (LowerStmt(tcs.Statement, scope, ec, sm) is { } body2) ec.SetRef("Stmt", body2);
                     return ec;
                 }
+                case RandSequenceStatementSyntax seq:
+                {
+                    // Expand finite productions into ordinary UHDM statements.
+                    // Keep runtime choices and fresh actions for repeated calls.
+                    var defs = new Dictionary<string, ProductionSyntax>(StringComparer.Ordinal);
+                    var active = new HashSet<string>(StringComparer.Ordinal);
+                    bool Bound(ExpressionSyntax expr)
+                    {
+                        if (expr is not IdentifierNameSyntax id ||
+                            scope.LookupDecl(id.Identifier.ValueText) is not null || EvalConst(expr, scope) is not null) return true;
+                        var loc = db.Create(UhdmObjectType.UnsupportedExpr);
+                        SetLoc(loc, expr, sm);
+                        AddError($"VFE_RS_GUARD {loc.File}:{loc.LineNo} unresolved production guard {id.Identifier.ValueText}");
+                        return false;
+                    }
+                    int budget = 4096;
+                    string first = seq.FirstProduction.ValueText;
+                    bool valid = true;
+                    foreach (var def in seq.Productions.Items)
+                    {
+                        if (string.IsNullOrEmpty(first)) first = def.Name.ValueText;
+                        valid &= defs.TryAdd(def.Name.ValueText, def);
+                    }
+                    UhdmNode? Invoke(RsProdItemSyntax call, UhdmNode owner) =>
+                        call.ArgList is null ? Expand(call.Name.ValueText, owner) : null;
+
+                    UhdmNode? Expand(string name, UhdmNode owner)
+                    {
+                        if (active.Count >= 32 || --budget < 0 || !active.Add(name) ||
+                            !defs.TryGetValue(name, out var def) || def.DataType is not null ||
+                            def.PortList is not null || def.Rules.FirstNode is null) return null;
+                        bool choice = def.Rules.Count > 1;
+                        var root = db.Create(choice ? UhdmObjectType.CaseStmt : UhdmObjectType.Begin);
+                        root.Parent = owner;
+                        SetLoc(root, def, sm);
+                        if (choice) root.SetInt("VpiRandType", 2);
+                        foreach (var rule in def.Rules.Nodes)
+                        {
+                            var wc = rule.WeightClause;
+                            if (rule.RandJoin is not null || (wc is not null && (!choice || wc.CodeBlock is not null))) return null;
+                            var body = root;
+                            if (choice)
+                            {
+                                var arm = db.Create(UhdmObjectType.CaseItem);
+                                arm.Parent = root;
+                                SetLoc(arm, rule, sm);
+                                var weight = wc is null ? MakeUIntConst(1) : LowerExpr(wc.Weight, scope, arm, sm);
+                                weight.Parent = arm;
+                                arm.AddListRef("VpiExprs", weight);
+                                body = db.Create(UhdmObjectType.Begin);
+                                body.Parent = arm;
+                                SetLoc(body, rule, sm);
+                                arm.SetRef("Stmt", body);
+                                root.AddListRef("Case_items", arm);
+                            }
+                            foreach (var part in rule.Prods.Items)
+                            {
+                                if (--budget < 0) return null;
+                                UhdmNode? n;
+                                if (part is RsCodeBlockSyntax block)
+                                {
+                                    foreach (var action in block.Items.Items)
+                                    {
+                                        if (action is ConditionalStatementSyntax branch)
+                                        {
+                                            if (branch.Predicate.Conditions.FirstNode is not { } pred || !Bound(pred.Expr) ||
+                                                branch.Statement is not ExpressionStatementSyntax ||
+                                                branch.ElseClause?.Clause is not (null or ExpressionStatementSyntax)) return null;
+                                        }
+                                        else if (action is not ExpressionStatementSyntax) return null;
+                                        if (--budget < 0 || LowerStmt((StatementSyntax)action, scope, body, sm) is not { } a) return null;
+                                        body.AddListRef("Stmts", a);
+                                    }
+                                    continue;
+                                }
+                                if (part is RsProdItemSyntax call) n = Invoke(call, body);
+                                else if (part is RsRepeatSyntax or RsIfElseSyntax)
+                                {
+                                    var rep = part as RsRepeatSyntax;
+                                    var cond = part as RsIfElseSyntax;
+                                    var alt = cond?.ElseClause;
+                                    n = db.Create(rep is not null ? UhdmObjectType.Repeat :
+                                        alt is null ? UhdmObjectType.IfStmt : UhdmObjectType.IfElse);
+                                    n.Parent = body;
+                                    SetLoc(n, part, sm);
+                                    var guard = rep?.Expr ?? cond!.Condition;
+                                    if (!Bound(guard)) return null;
+                                    n.SetRef("VpiCondition", LowerExpr(guard, scope, n, sm));
+                                    if (Invoke(rep?.Item ?? cond!.IfItem, n) is not { } yes) return null;
+                                    n.SetRef("VpiStmt", yes);
+                                    if (alt is not null)
+                                    {
+                                        if (Invoke(alt.Item, n) is not { } no) return null;
+                                        n.SetRef("VpiElseStmt", no);
+                                    }
+                                }
+                                else return null;
+                                if (n is null) return null;
+                                body.AddListRef("Stmts", n);
+                            }
+                        }
+                        active.Remove(name);
+                        return root;
+                    }
+                    if (valid && Expand(first, parent) is { } result) return result;
+                    var bad = db.Create(UhdmObjectType.UnsupportedStmt);
+                    bad.Parent = parent;
+                    SetLoc(bad, stmt, sm);
+                    AddError($"VFE_UNSUPPORTED_RANDSEQUENCE {bad.File}:{bad.LineNo} expected finite parameterless productions with expression actions (depth 32, budget 4096)");
+                    return bad;
+                }
                 case ConditionalStatementSyntax cs:
                 {
                     var c0 = cs.Predicate.Conditions.FirstNode;
