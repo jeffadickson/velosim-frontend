@@ -3814,6 +3814,24 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("weighted_branches", [&]() {
+        auto tree = parse_ok("module t; int x; initial randcase 0: ; 2: x=3; endcase endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "weighted case");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto cases = db.get_factory(UhdmObjectType::CaseStmt);
+        assert_true(cases.size() == 1 && cases[0]->get_field_int("VpiRandType") == 2 &&
+                    cases[0]->get_field_list("Case_items").size() == 2, "random case after reload");
+        for (auto* item : cases[0]->get_field_list("Case_items"))
+            assert_true(item->get_field_list("VpiExprs").size() == 1 && item->get_field_ref("Stmt"),
+                        "weight and action after reload");
+        auto unsupported = parse_ok("module t; initial randsequence (a) a : { $stop; }; endsequence endmodule");
+        auto bad = UhdmElaborator::elaborate(unsupported);
+        const auto& errors = bad.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_RANDSEQUENCE") != std::string::npos,
+                    "production actions must not disappear");
+    });
+
     run_test("driver_delay_slots", [&]() {
         auto tree = parse_ok("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
         auto result = UhdmElaborator::elaborate(tree);

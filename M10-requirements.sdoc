@@ -421,3 +421,15 @@ ordered UHDM operations with reference and signed integer operands.
 A mixed block shall remain entirely opaque. Trace elaborator.cpp to
 random_field_metadata, VSIM-M10-QUAL-081 and M10-qualification.md.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-RAND-032
+STATUS: Draft
+TITLE: Random statements and function folding
+STATEMENT: >>>
+The elaborator shall retain randcase weights and actions in declaration
+order through packed reload, refuse to fold functions containing unexecuted
+statements and diagnose unsupported randsequence with source location.
+Trace elaborator.cpp to weighted_branches, VSIM-M10-QUAL-082 and
+M10-qualification.md.
+<<<

@@ -679,3 +679,19 @@ each passed 133/133, including random_field_metadata after packed reload.
 LLVM 19 elaborator.cpp coverage was 9325/12893 lines and 5323/10140
 branches. VeloSim object_random.cmake also rejected mixed and oversized
 declarations. See VeloSim verification/m10/intervals.json for commands.
+
+## VFE-M10-RAND-032
+
+Random cases use CaseStmt with VpiRandType 2, no controlling expression,
+and one expression and action per CaseItem. Empty actions are NullStmt.
+The first attempt preserved these nodes but t_randcase still stopped at
+line 30. The constant function interpreter had treated unknown statements
+as no-ops. Refusing that fold let the function execute at runtime.
+Unsupported randsequence now produces VFE_UNSUPPORTED_RANDSEQUENCE.
+
+Ubuntu Clang 19 release and instrumented vfe_cpp_tests both passed
+134/134. LLVM 19 elaborator.cpp coverage was 9353/12926 lines and
+5331/10150 branches. See VeloSim verification/m10/weighted-choice.json
+for commands and the directed executable. C# and Rust follow-up for
+both statement lowering and constant evaluation is in
+[issue 23](https://github.com/jeffadickson/velosim-frontend/issues/23).

@@ -3771,7 +3771,10 @@ private:
                     return aborted ? ConstFlow::Abort : ConstFlow::Normal;
                 }
                 default:
-                    return ConstFlow::Normal;
+                    // An unexecuted statement (including randcase) can
+                    // change both the result and observable runtime state.
+                    aborted = true;
+                    return ConstFlow::Abort;
             }
         };
         for (const auto* item : fd->items) {
@@ -9570,6 +9573,39 @@ private:
                 if (has_else) {
                     if (UhdmNode* else_s = lower_stmt(static_cast<const StatementSyntax*>(cs->elseClause->clause), scope, node, sm))
                         node->set_ref("VpiElseStmt", else_s);
+                }
+                return node;
+            }
+            case SyntaxKind::RandSequenceStatement: {
+                auto* bad = db_.create(UhdmObjectType::UnsupportedStmt);
+                bad->parent = parent;
+                set_loc(bad, stmt, sm);
+                add_error("VFE_UNSUPPORTED_RANDSEQUENCE " + bad->file + ":" + std::to_string(bad->line_no) +
+                          " randsequence requires production scheduling");
+                return bad;
+            }
+            case SyntaxKind::RandCaseStatement: {
+                // UHDM represents a weighted choice by a random case with
+                // one weight per item and no controlling expression.
+                auto* rc = static_cast<const RandCaseStatementSyntax*>(stmt);
+                auto* node = db_.create(UhdmObjectType::CaseStmt);
+                node->parent = parent;
+                set_loc(node, rc, sm);
+                node->set_int("VpiRandType", 2);
+                for (auto* item : rc->items) {
+                    auto* branch = db_.create(UhdmObjectType::CaseItem);
+                    branch->parent = node;
+                    set_loc(branch, item, sm);
+                    auto* weight = lower_expr(item->expr, scope, branch, sm);
+                    auto* body = lower_stmt(item->statement, scope, branch, sm);
+                    if (!weight || !body) {
+                        add_error("VFE_UNSUPPORTED_RANDCASE " + branch->file + ":" +
+                                  std::to_string(branch->line_no) + " incomplete weighted branch");
+                        return node;
+                    }
+                    branch->add_list_ref("VpiExprs", weight);
+                    branch->set_ref("Stmt", body);
+                    node->add_list_ref("Case_items", branch);
                 }
                 return node;
             }
