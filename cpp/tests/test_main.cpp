@@ -3710,6 +3710,24 @@ module top; endmodule
         assert_true(value && value->get_field_int("VpiSize") == 65, "wide literal survives select lowering");
     });
 
+    run_test("integral_foreach_roundtrip", [&]() {
+        auto tree = parse_ok("module top; bit [7:0] m[int]; string i; initial foreach(m[i]) $display(i); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "integer map iteration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto loops = graph.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size() == 1, "one loop");
+        auto* loop = loops.front();
+        auto* first = loop->get_field_ref("VpiForInitStmt")->get_field_ref("Rhs");
+        auto* next = loop->get_field_ref("VpiForIncStmt")->get_field_ref("Rhs");
+        assert_true(first && first->name() == "first" && next && next->name() == "next",
+                    "iterate actual integer keys");
+        auto args = first->get_field_list("Tf_call_args");
+        auto* cursor = args.size() == 1 ? args[0]->get_field_ref("Actual_group") : nullptr;
+        assert_true(cursor && cursor->parent == loop && cursor->object_type() == UhdmObjectType::IntVar,
+                    "use the key type, independent of element type and outer name");
+    });
+
     run_test("string_foreach_roundtrip", [&]() {
         auto tree = parse_ok("module top; int m[string]; int i; initial foreach(m[i]) $display(i); endmodule");
         auto elab = UhdmElaborator::elaborate(tree);

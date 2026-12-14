@@ -9671,6 +9671,10 @@ private:
             arr_type = UhdmVpi::VpiAssocArray;
             assoc_key_type = key.var_kind == UhdmObjectType::StringVar ? "string" : "int";
             index_type = key.typespec;
+            // Retain the resolved key type for the implicit foreach cursor.
+            // The array's declaration type describes its values instead.
+            if (!returning && assoc_key_type == "int" && key.var_kind != UhdmObjectType::ClassVar)
+                foreach_keys_[arr] = key;
             if (key.var_kind == UhdmObjectType::ClassVar) assoc_key_type = "class";
         };
         if (!all_dims.empty()) {
@@ -10295,24 +10299,28 @@ private:
                 int_ti.typespec = db_.create(UhdmObjectType::IntTypespec);
                 int_ti.typespec->parent = mod_owner;
                 int_ti.typespec->set_bool("VpiSigned", true);
-                // A string map has no integer bounds. Reuse the normal for-loop
+                // A sparse map has no contiguous bounds. Reuse the normal for-loop
                 // increment so continue advances to the next real key. Bind the
                 // cursor to this loop, even if a module variable shares its name.
                 if (auto* map = scope.lookup_decl(arr_name);
                     map && map->object_type() == UhdmObjectType::ArrayVar &&
                     map->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray &&
-                    map->get_field_string("VpiDecompile") == "string") {
+                    (map->get_field_string("VpiDecompile") == "string" || foreach_keys_.contains(map))) {
                     if (fe->loopList->loopVariables.size() != 1) {
                         add_error("VFE_UNSUPPORTED_FOREACH " + node->file + ":" +
                                   std::to_string(node->line_no) + " multidimensional associative iteration");
                         return node;
                     }
                     TypeInfo key_ti;
-                    key_ti.width = 64;
-                    key_ti.is_two_state = true;
-                    key_ti.var_kind = UhdmObjectType::StringVar;
-                    key_ti.typespec = db_.create(UhdmObjectType::StringTypespec);
-                    key_ti.typespec->parent = node;
+                    if (auto key = foreach_keys_.find(map); key != foreach_keys_.end()) {
+                        key_ti = key->second;
+                    } else {
+                        key_ti.width = 64;
+                        key_ti.is_two_state = true;
+                        key_ti.var_kind = UhdmObjectType::StringVar;
+                        key_ti.typespec = db_.create(UhdmObjectType::StringTypespec);
+                        key_ti.typespec->parent = node;
+                    }
                     auto* key = emit_signal_decl(loop_scope, node, vname, key_ti, false, nullptr, true, sm);
                     const std::string status_name = "$foreach_valid";
                     auto* valid = emit_signal_decl(loop_scope, node, status_name, int_ti, false, nullptr, true, sm);
@@ -13710,6 +13718,7 @@ private:
     std::unordered_map<const UhdmNode*, UhdmNode*> elem_struct_ts_by_ts_;
     std::unordered_map<const UhdmNode*, std::vector<std::pair<int64_t, int64_t>>> packed_dims_by_ts_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, TypeInfo>> cls_typedefs_;
+    std::unordered_map<UhdmNode*, TypeInfo> foreach_keys_;
     std::unordered_map<UhdmNode*, std::unordered_map<std::string, int64_t>> cls_params_;
     ScopeContext root_scope_;
     uint64_t gen_counter_ = 0;

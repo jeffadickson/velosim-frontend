@@ -583,3 +583,16 @@ separately and retain no partial solve for unsupported iterator clauses.
 Trace elaborator.cpp to array_reduction_terms and VSIM-M10-QUAL-099.
 C# and Rust parity is tracked in issue 29.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-FOREACH-045
+STATUS: Draft
+TITLE: Traverse existing integral associative keys
+STATEMENT: >>>
+The frontend shall lower a single associative foreach over a named
+integral-key declaration to first and next using a scoped cursor of
+the resolved key type. Empty maps shall have no visits. Continue shall
+advance the cursor. Trace elaborator.cpp to integral_foreach_roundtrip
+and VeloSim verification/m10/associative-random.json.
+C# and Rust parity is tracked in issue 30.
+<<<
