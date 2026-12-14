@@ -745,3 +745,21 @@ Scope is explicit scalar connections, simple named imports and ordered
 input arguments. No claim for array dispatch, prototypes, default
 arguments, output/ref copyback or suspending tasks. A named argument
 is diagnosed even where legal in SystemVerilog.
+
+## VFE-M10-BITS-036 — class property widths
+
+C++ frontend Linux Clang 19.1.1 release vfe_cpp_tests passed 140/140,
+including packed database checks for 35, 13 and 71 and negatives for
+a missing member, string and parameterized layout. Subtracting one
+from the returned width in a disposable elaborator caused exactly
+class_property_bits to fail (139/140 passed). LLVM 19 -O0 instrumentation
+of elaborator.cpp with all 140 tests measured 9633/13135 lines (73.34%)
+and 5543/10332 branches (53.65%). class_property_bits itself measured
+33/34 lines and 30/40 branches excluding the diagnostic lambda.
+
+The lookup reads declared VpiSize for simple integral properties.
+VFE_CLASS_BITS reports the handle declaration location. The use site remains unavailable.
+Specialized layouts, other property types and longer member chains
+remain outside the demonstrated scope. See VeloSim verification/m10/
+class-widths.json for reproduction and pinned differential checks.
+C# and Rust parity remains open on #18 comment 7694295176.

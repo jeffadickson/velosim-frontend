@@ -470,3 +470,15 @@ and packed UHDM serialization, intersect named imports and diagnose
 inaccessible calls. Trace cpp/src/uhdm/elaborator.cpp to
 interface_call_targets, interface_call_rejected and VSIM-M10-QUAL-086.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-BITS-036
+STATUS: Draft
+TITLE: Constant widths of integral class properties
+STATEMENT: >>>
+The frontend shall evaluate $bits of a fixed integral property through
+a declared, possibly null class handle in parameter overrides. Use the
+declared class then its bases and diagnose missing properties and
+unsupported layouts. Trace elaborator.cpp to class_property_bits,
+class_property_bits_rejected, M10-qualification.md and VSIM-M10-QUAL-087.
+<<<

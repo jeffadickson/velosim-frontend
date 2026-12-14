@@ -1995,6 +1995,46 @@ private:
         }
     }
 
+    // $bits inspects the declared handle type even when its value is null.
+    // Walk derived-to-base so a hidden property wins. Do not use a generic
+    // class's default layout for a potentially specialized handle.
+    std::optional<int64_t> class_property_bits(const TypeInfo& handle, const std::string& receiver,
+                                               const std::string& member, const ScopeContext& scope) {
+        auto* decl = scope.lookup_decl(receiver);
+        const auto reject = [&](const char* reason) -> std::optional<int64_t> {
+            // Constant folding may visit the same query through several paths.
+            std::string msg = "VFE_CLASS_BITS ";
+            if (decl) msg += decl->file + ":" + std::to_string(decl->line_no) + ":" +
+                             std::to_string(decl->column_no) + " handle declaration ";
+            msg += receiver + "." + member + " " + reason;
+            if (std::find(errors_.begin(), errors_.end(), msg) == errors_.end()) add_error(msg);
+            return std::nullopt;
+        };
+        auto* ts = unwrap_ref_typespec(handle.typespec);
+        std::unordered_set<UhdmNode*> seen;
+        while (ts) {
+            auto* def = ts->get_field_ref("Class_defn");
+            if (!def || !seen.insert(def).second) break;
+            if (parameterized_classes_.contains(def)) return reject("requires specialized class layout");
+            for (auto* var : def->many(UhdmVpi::VpiVariables)) {
+                if (!var || var->name() != member) continue;
+                switch (var->object_type()) {
+                    case UhdmObjectType::LogicVar: case UhdmObjectType::BitVar:
+                    case UhdmObjectType::ByteVar: case UhdmObjectType::ShortIntVar:
+                    case UhdmObjectType::IntVar: case UhdmObjectType::LongIntVar:
+                    case UhdmObjectType::IntegerVar: case UhdmObjectType::TimeVar:
+                        if (auto width = var->get_field_int("VpiSize"); width > 0) return width;
+                        break;
+                    default: break;
+                }
+                return reject("requires fixed integral property");
+            }
+            auto* ext = def->get_field_ref("Extends");
+            ts = ext ? unwrap_ref_typespec(ext->get_field_ref("Class_typespec")) : nullptr;
+        }
+        return reject("unresolved property");
+    }
+
     std::optional<int64_t> eval_bits_of_expr(const ExpressionSyntax* expr, const ScopeContext& scope) {
         if (!expr) return std::nullopt;
         if (expr->kind == SyntaxKind::IdentifierName) {
@@ -2050,6 +2090,11 @@ private:
             if (collect_dotted_parts_eval(expr, scope, parts) && parts.size() >= 2) {
                 std::string dotted = join_dotted(parts);
                 if (const auto* dt = scope.lookup_decl_type(dotted)) return dt->width;
+                if (parts.size() == 2) {
+                    if (const auto* handle = scope.lookup_decl_type(parts.front());
+                        handle && handle->var_kind == UhdmObjectType::ClassVar)
+                        return class_property_bits(*handle, parts.front(), parts.back(), scope);
+                }
                 if (auto wb = scope.lookup_wide_param(dotted)) return static_cast<int64_t>(wb->width);
             }
             const auto* ma = static_cast<const MemberAccessExpressionSyntax*>(expr);
@@ -5276,6 +5321,7 @@ private:
     // in the caller, then evaluate dependent defaults in declaration order.
     // Keep one immutable member table per alias, separate from the template.
     std::unordered_map<UhdmNode*, const ClassDeclarationSyntax*> type_templates_;
+    std::unordered_set<UhdmNode*> parameterized_classes_;
     std::vector<std::unordered_map<std::string, TypeInfo>> type_instances_;
     std::unordered_set<UhdmNode*> resolving_types_;
 
@@ -6116,6 +6162,7 @@ private:
         cti.var_kind = UhdmObjectType::ClassVar;
         scope.typedefs[cname] = cti;
         if (slot) *slot = cd;
+        if (cls->parameters) parameterized_classes_.insert(cd);
         // Only replay the declarations for which this scope is complete.
         // Methods, inheritance and class-body constants need full elaboration.
         if (&scope == &root_scope_ && cls->parameters && !cls->extendsClause &&

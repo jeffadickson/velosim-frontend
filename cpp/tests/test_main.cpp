@@ -4163,6 +4163,53 @@ endmodule
         assert_true(seen == 2, "independent nested interface specializations");
     });
 
+    run_test("class_property_bits", [&]() {
+        auto tree = parse_ok(R"SV(
+package dims; parameter OFFSET=3; endpackage
+class Base;
+  int data;
+  bit [0:12] tag;
+endclass
+class Child extends Base;
+  logic [70:0] payload;
+endclass
+module Sink #(parameter P); endmodule
+module t;
+  Child c;
+  Sink #(.P(dims::OFFSET+$bits(c.data))) a();
+  Sink #(.P($bits(c.tag))) b();
+  Sink #(.P($bits(c.payload))) d();
+  initial begin
+    $display("widths %0d %0d %0d",a.P,b.P,d.P);
+    if (a.P!=35 || b.P!=13 || d.P!=71) $stop;
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class property widths through null handle");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<std::string> widths;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "P") widths.emplace_back(p->get_field_string("VpiValue"));
+        std::sort(widths.begin(), widths.end());
+        assert_true(widths == std::vector<std::string>{"INT:13", "INT:35", "INT:71"},
+                    "wrong class property width or lost parameter");
+    });
+
+    run_test("class_property_bits_rejected", [&]() {
+        // A default parameter width must never stand in for a specialization.
+        for (std::string cls : {"class C; int other;", "class C; string x;",
+                                "class C #(parameter N=5); bit [N-1:0] x;"}) {
+            auto tree = parse_ok(cls + " endclass module Sub #(parameter P); endmodule "
+                "module top; C c; Sub #(.P($bits(c.x))) s(); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_CLASS_BITS") != std::string::npos,
+                        "invalid or unsupported property folded");
+        }
+    });
+
     run_test("interface_call_targets", [&]() {
         auto tree = parse_ok(R"SV(
 interface Bank #(parameter int Bias=0);
