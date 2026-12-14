@@ -6246,12 +6246,7 @@ private:
     // Retain the original ranges for independent candidate validation.
     // Reject the entire block before publishing a partial conjunction.
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                              const text::SourceManager* sm, bool& has_sets) {
-        struct Term {
-            const ExpressionSyntax* source;
-            const IdentifierNameSyntax* field;
-            std::vector<std::pair<int64_t, int64_t>> ranges;
-        };
+                              const text::SourceManager* sm, bool& has_sets, bool& has_arrays) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -6260,6 +6255,65 @@ private:
             int64_t value = 0;
             for (char digit : raw) value = value * 10 + (digit - '0');
             return value;
+        };
+        // Record the target separately from the predicate. A loop binder
+        // is only visible while collecting its own body.
+        struct Target {
+            std::string name, kind;
+            int64_t index = 0;
+        };
+        struct Term {
+            const ExpressionSyntax* source;
+            Target field;
+            std::vector<std::pair<int64_t, int64_t>> ranges;
+            Target other{};
+            int64_t offset = 0;
+            int hex_width = 0;
+        };
+        auto id = [](const ExpressionSyntax* e) -> std::string {
+            if (!e || e->kind != SyntaxKind::IdentifierName) return {};
+            return std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
+        };
+        auto size_name = [&](const ExpressionSyntax* e) -> std::string {
+            if (e && e->kind == SyntaxKind::InvocationExpression) {
+                auto* call = static_cast<const InvocationExpressionSyntax*>(e);
+                if (!call->arguments || !call->arguments->parameters.empty() || !call->attributes.empty()) return {};
+                e = call->left;
+            }
+            if (e && e->kind == SyntaxKind::ScopedName) {
+                auto* n = static_cast<const ScopedNameSyntax*>(e);
+                if (n->separator.raw_text == "." && id(n->right) == "size") return id(n->left);
+            }
+            if (e && e->kind == SyntaxKind::MemberAccessExpression) {
+                auto* n = static_cast<const MemberAccessExpressionSyntax*>(e);
+                if (n->name.value_text() == "size") return id(n->left);
+            }
+            return {};
+        };
+        std::string loop, iterator;
+        auto target = [&](const ExpressionSyntax* e) -> Target {
+            if (!e) return {};
+            if (loop.empty()) {
+                if (auto name = id(e); !name.empty()) return {name, {}};
+                if (auto name = size_name(e); !name.empty()) return {name, "size"};
+            }
+            if (e->kind != SyntaxKind::IdentifierSelectName) return {};
+            auto* sel = static_cast<const IdentifierSelectNameSyntax*>(e);
+            if (sel->selectors.size()!=1 || !sel->selectors[0]) return {};
+            const auto* index = sel->selectors[0]->selector;
+            if (!index || index->kind != SyntaxKind::BitSelect) return {};
+            std::string name(sel->identifier.value_text());
+            auto* sub = static_cast<const BitSelectSyntax*>(index)->expr;
+            if (!loop.empty()) {
+                if (name == loop && id(sub) == iterator) return {name, "each"};
+                return {};
+            }
+            if (auto value = decimal(sub)) return {name, "at", *value};
+            if (sub && sub->kind == SyntaxKind::SubtractExpression) {
+                auto* diff = static_cast<const BinaryExpressionSyntax*>(sub);
+                if (size_name(diff->left) == name && decimal(diff->right) == 1) return {name, "last"};
+            }
+            return {};
         };
         std::vector<Term> terms;
         auto collect = [&](auto&& self, const ExpressionSyntax* e) -> bool {
@@ -6271,12 +6325,25 @@ private:
                 }
                 case SyntaxKind::InsideExpression: {
                     const auto* in = static_cast<const InsideExpressionSyntax*>(e);
-                    if (!in->expr || in->expr->kind != SyntaxKind::IdentifierName || !in->ranges) return false;
-                    Term term{e, static_cast<const IdentifierNameSyntax*>(in->expr), {}};
+                    Term term{e, target(in->expr), {}};
+                    if (term.field.name.empty() || !in->ranges) return false;
                     for (const auto* item : in->ranges->valueRanges) {
                         if (!item) return false;
-                        if (item->kind == SyntaxKind::ValueRangeExpression) {
-                            const auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
+                        if (item->kind == SyntaxKind::IntegerVectorExpression && term.field.kind == "each") {
+                            // Only same-width unsigned hex singletons. The
+                            // consumer checks width against the element type.
+                            auto* lit = static_cast<const IntegerVectorExpressionSyntax*>(item);
+                            if (lit->base.raw_text != "'h" && lit->base.raw_text != "'H") return false;
+                            auto width = parse_int_text(lit->size.raw_text);
+                            auto value = parse_vector_literal_i64(lit);
+                            if (!width || *width < 1 || *width > 32 || !value ||
+                                lit->value.raw_text.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos ||
+                                (!term.ranges.empty() && term.hex_width != *width)) return false;
+                            term.hex_width = static_cast<int>(*width);
+                            term.ranges.emplace_back(*value, *value);
+                        } else if (term.hex_width) return false;
+                        else if (item->kind == SyntaxKind::ValueRangeExpression) {
+                            auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
                             if (r->op.raw_text != ":") return false;
                             auto lo = decimal(r->left), hi = decimal(r->right);
                             if (!lo || !hi || *lo > *hi) return false;
@@ -6292,6 +6359,7 @@ private:
                     has_sets = true;
                     return true;
                 }
+                case SyntaxKind::InequalityExpression:
                 case SyntaxKind::EqualityExpression:
                 case SyntaxKind::LessThanExpression:
                 case SyntaxKind::GreaterThanExpression:
@@ -6299,26 +6367,93 @@ private:
                 case SyntaxKind::GreaterThanEqualExpression: break;
                 default: return false;
             }
-            auto* term = static_cast<const BinaryExpressionSyntax*>(e);
-            if (!term->left || term->left->kind != SyntaxKind::IdentifierName) return false;
-            auto value = decimal(term->right);
-            if (!value) return false;
-            terms.push_back({e, static_cast<const IdentifierNameSyntax*>(term->left), {{*value, *value}}});
+            auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+            Term term{e, target(bin->left), {}};
+            if (term.field.name.empty()) return false;
+            if (auto value = decimal(bin->right)) {
+                if (e->kind == SyntaxKind::InequalityExpression) return false;
+                term.ranges.emplace_back(*value, *value);
+            } else {
+                if (term.field.kind.empty() || !loop.empty()) return false;
+                auto* rhs = bin->right;
+                if (rhs && rhs->kind == SyntaxKind::AddExpression) {
+                    auto* sum = static_cast<const BinaryExpressionSyntax*>(rhs);
+                    auto offset = decimal(sum->right);
+                    if (!offset || !*offset) return false;
+                    term.offset = *offset;
+                    rhs = sum->left;
+                }
+                term.other = target(rhs);
+                if (term.other.name.empty()) return false;
+                if (term.field.kind == "size") {
+                    if (!term.other.kind.empty() || term.offset || e->kind != SyntaxKind::EqualityExpression) return false;
+                } else if (term.other.name != term.field.name ||
+                           (term.other.kind != "at" && term.other.kind != "last") ||
+                           (e->kind != SyntaxKind::EqualityExpression && e->kind != SyntaxKind::InequalityExpression)) return false;
+            }
+            terms.push_back(std::move(term));
             return true;
         };
         if (!block) return false;
-        for (auto* part : block->items) {
-            if (!part || part->kind != SyntaxKind::ExpressionConstraint) return false;
+        auto item = [&](auto&& self, const ConstraintItemSyntax* part) -> bool {
+            if (!part) return false;
+            if (part->kind == SyntaxKind::LoopConstraint && loop.empty()) {
+                auto* clause = static_cast<const LoopConstraintSyntax*>(part);
+                auto* list = clause->loopList;
+                if (!list || list->loopVariables.size()!=1) return false;
+                loop = id(list->arrayName);
+                for (auto* var : list->loopVariables) iterator = id(var);
+                if (loop.empty() || iterator.empty() || iterator == loop || !self(self, clause->constraints)) return false;
+                loop.clear();
+                iterator.clear();
+                return true;
+            }
+            if (part->kind == SyntaxKind::ConstraintBlock) {
+                for (auto* sub : static_cast<const ConstraintBlockSyntax*>(part)->items)
+                    if (!self(self, sub)) return false;
+                return true;
+            }
+            if (part->kind != SyntaxKind::ExpressionConstraint) return false;
             auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
-            if (!expr->soft.is_empty() || !collect(collect, expr->expr)) return false;
-        }
+            return expr->soft.is_empty() && collect(collect, expr->expr);
+        };
+        for (auto* part : block->items) if (!item(item, part)) return false;
+        // Version 3 uses internal select nodes. No parsing of source
+        // strings is required when the graph is read back from disk.
+        auto operand = [&](UhdmNode* parent, const Target& t, int width) {
+            if (t.kind.empty()) return make_ref_obj(t.name, nullptr, parent);
+            has_arrays = true;
+            auto* call = db_.create(UhdmObjectType::SysFuncCall);
+            call->parent = parent;
+            call->set_string("VpiName", "vfe.array." + t.kind);
+            call->add_list_ref("Tf_call_args", make_ref_obj(t.name, nullptr, call));
+            if (t.kind == "at" || width) {
+                auto* arg = make_uint_const(width ? width : t.index, 32, true);
+                arg->parent = call;
+                call->add_list_ref("Tf_call_args", arg);
+            }
+            return call;
+        };
+
         for (const auto& term : terms) {
             auto* op = db_.create(UhdmObjectType::Operation);
             op->parent = constraint;
             set_loc(op, term.source, sm);
             const bool inside = term.source->kind == SyntaxKind::InsideExpression;
             op->set_int("VpiOpType", inside ? UhdmVpi::VpiInsideOp : binary_vpi_op(term.source->kind));
-            op->add_list_ref("Operands", make_ref_obj(extract_name_text(term.field), nullptr, op));
+            op->add_list_ref("Operands", operand(op, term.field, term.hex_width));
+            if (!term.other.name.empty()) {
+                if (term.offset) {
+                    auto* sum = db_.create(UhdmObjectType::Operation);
+                    sum->parent = op;
+                    sum->set_int("VpiOpType", UhdmVpi::VpiAddOp);
+                    sum->add_list_ref("Operands", operand(sum, term.other, 0));
+                    auto* arg = make_uint_const(term.offset, 32, true);
+                    arg->parent = sum;
+                    sum->add_list_ref("Operands", arg);
+                    op->add_list_ref("Operands", sum);
+                } else op->add_list_ref("Operands", operand(op, term.other, 0));
+            }
             for (const auto& [lo, hi] : term.ranges) {
                 auto* bound = make_uint_const(lo, 32, true);
                 if (inside) {
@@ -6699,11 +6834,11 @@ private:
                 source->parent = constraint;
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
-                bool has_sets = false;
+                bool has_sets = false, has_arrays = false;
                 bool complete = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty() &&
-                    lower_hard_intervals(decl->block, constraint, sm, has_sets);
+                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
                 source->set_string("VpiName", !complete ? "vfe.unsolved_constraint" :
-                                   has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                                   has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
                 cd->add_list_ref("Constraints", constraint);
@@ -9642,6 +9777,18 @@ private:
             arr->set_int("VpiArrayType", UhdmVpi::VpiStaticArray);
 
             const auto arr_type = tag_array_domain(ti, arr, scope, sm, all_dims, false);
+            // VpiQueueArray alone loses the distinction between [$] and
+            // [$:limit]. Permit resizing only for known unbounded axes.
+            if (owner->object_type() == UhdmObjectType::ClassDefn && all_dims.size() == 1 &&
+                (arr_type == UhdmVpi::VpiDynamicArray ||
+                 (arr_type == UhdmVpi::VpiQueueArray && all_dims[0]->specifier &&
+                  all_dims[0]->specifier->kind == SyntaxKind::QueueDimensionSpecifier &&
+                  !static_cast<const QueueDimensionSpecifierSyntax*>(all_dims[0]->specifier)->maxSizeClause))) {
+                auto* shape = db_.create(UhdmObjectType::Attribute);
+                shape->parent = arr;
+                shape->set_string("VpiName", "vfe.unbounded_sequence.1");
+                arr->add_list_ref("Attributes", shape);
+            }
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;
                 for (const auto* dim : all_dims) {
@@ -10949,8 +11096,8 @@ private:
                 if (member->left && member->name.value_text() == "randomize") {
                     auto* block = db_.create(UhdmObjectType::Constraint);
                     set_loc(block, aw->constraints, sm);
-                    bool has_sets = false;
-                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets)) {
+                    bool has_sets = false, has_arrays = false;
+                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays)) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -10960,7 +11107,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);

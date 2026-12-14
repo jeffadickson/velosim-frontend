@@ -833,3 +833,20 @@ maximum length 24. Fuzzer instrumentation is limited to the harness.
 See VeloSim verification/m10/singleton-sequence.json for exact commands,
 reference limitations and downstream tests. [Issue 27](https://github.com/jeffadickson/velosim-frontend/issues/27)
 tracks C# and Rust parity.
+
+## Array constraint terms (VFE-M10-CONSTRAINT-043)
+
+The new packed-graph test failed on the prior library. Both instrumented
+and release suites passed 148/148 after the change. LLVM 19 measured
+74.39% line and 54.30% branch coverage in elaborator.cpp. The libFuzzer
+array_constraint_fuzz.cpp harness ran 4,096 inputs, seed 2238, maximum
+length 24. Fuzzer instrumentation covers the harness. No sanitizer claim.
+
+Version 3 retains array targets as internal SysFuncCall nodes with names
+vfe.array.size, vfe.array.each, vfe.array.at and vfe.array.last. The first
+argument references the field. A second argument is the index for at or
+the unsigned hex literal width for each. Bounded queues lack the positive
+vfe.unbounded_sequence.1 attribute. A consumer must reject unknown shapes
+and unsupported relations. See VeloSim verification/m10/array-constraints.json
+for downstream verification and [issue 28](https://github.com/jeffadickson/velosim-frontend/issues/28)
+for C# and Rust parity.

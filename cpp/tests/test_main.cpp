@@ -3861,6 +3861,53 @@ module t; Derived obj; endmodule
         }
     });
 
+    run_test("array_constraint_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand int n;
+  rand int q[$];
+  rand byte d[];
+  constraint lengths { n inside {[2:6]}; d.size == n; q.size() == n; }
+  constraint elements {
+    foreach(q[i]) q[i] inside {[10:20]};
+    q[0] != q[q.size()-1];
+    foreach(d[j]) d[j] inside {8'h00,8'hff};
+  }
+  constraint indexed { q[1] == q[0] + 1; }
+  constraint opaque { q.size()==3; foreach(q[i]) q[i] == n*i; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class constraints");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto tags = block->get_field_list("Attributes");
+            auto terms = block->get_field_list("Constraint_items");
+            assert_true(tags.size() == 1, "one tag");
+            if (block->name() == "opaque") {
+                assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "no partial solve");
+                continue;
+            }
+            assert_true(tags.front()->name()=="vfe.hard_intervals.3", std::string(block->name()));
+            auto expected = block->name()=="indexed" ? 1u : 3u;
+            assert_true(terms.size()==expected, "all terms");
+            auto* selector = terms.back()->get_field_list("Operands").front();
+            assert_true(selector->object_type()==UhdmObjectType::SysFuncCall &&
+                        selector->name()==(block->name()=="lengths" ? "vfe.array.size" :
+                            block->name()=="indexed" ? "vfe.array.at" : "vfe.array.each"), "select kind");
+            ++count;
+        }
+        assert_true(count==3, "all supported blocks preserved");
+        auto vars = db.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size()==2, "two sequences");
+        for (auto* v : vars) {
+            auto tags = v->get_field_list("Attributes");
+            assert_true(v->get_field_int("VpiRandType")==2 && v->get_field_bool("VpiAutomatic") &&
+                        tags.size()==1 && tags.front()->name()=="vfe.unbounded_sequence.1", "random sequence metadata");
+        }
+    });
+
     run_test("hard_membership_ranges", [&]() {
         auto tree = parse_ok(R"SV(
 class C;

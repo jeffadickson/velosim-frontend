@@ -556,3 +556,17 @@ operation for recognized unpacked sequence targets through packed
 transport. Trace elaborator.cpp to singleton_unpacked_concat and
 VSIM-M10-QUAL-096. C# and Rust parity is tracked in issue 27.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONSTRAINT-043
+STATUS: Draft
+TITLE: Preserve sequence constraint targets and shape eligibility
+STATEMENT: >>>
+For supported object and inline hard blocks the C++ frontend shall
+retain size references, foreach element domains, constant indices,
+last-element references, scalar length links and supported indexed
+relations as typed operands. A malformed binder or unsupported term
+shall never produce a partial solve. Bounded queues shall not be tagged
+as unbounded. Trace elaborator.cpp to array_constraint_terms and
+VSIM-M10-QUAL-098. C# and Rust parity is tracked in issue 28.
+<<<
