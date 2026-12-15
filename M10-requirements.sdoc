@@ -1109,3 +1109,15 @@ of the call line. Use vfe.hard_intervals.9 to require receiver shadow
 checks. Reject unresolved inputs. Trace C++ lower_hard_intervals to
 implicit_formals and VeloSim input-capture.json. C# and Rust issue 56.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-014
+STATUS: Draft
+TITLE: Preserve receiver-relative ordering relations
+STATEMENT: >>>
+For object inline constraints consisting of strict field comparisons,
+retain both field names as receiver-relative references, operator and
+source order. Reject an unsupported conjunct without partial lowering.
+Trace vfe.field_order.1 to field_order in all three ports and VeloSim
+field-order.json. Declared class bodies depend on issue 23.
+<<<

@@ -3264,6 +3264,25 @@ RunTest("explicit_field", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("field_order", () =>
+{
+    var tree=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>8'dx; }; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject unknown bound");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.field_order.1");
+    var ops=block.GetFieldList("Constraint_items");
+    AssertEq(ops.Count,2);
+    var pair=ops[0].GetFieldList("Operands");
+    AssertEq(pair[0].Name,"x");
+    AssertTrue(pair[0].GetFieldRef("Actual_group")==null,"receiver field");
+    AssertEq(pair[1].Name,"y");
+    AssertTrue(pair[1].GetFieldRef("Actual_group")==null,"receiver rhs");
+    AssertEq(ops[1].GetFieldList("Operands")[0].Name,"y");
+});
+
 RunTest("receiver_bounds", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");

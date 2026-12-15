@@ -6605,6 +6605,47 @@ private:
         return true;
     }
 
+    // Keep field identity unresolved until specialization and inheritance
+    // have selected the dynamic receiver. A caller local may have the
+    // same spelling. Never bind it to one of these operands.
+    bool lower_field_order(const ConstraintBlockSyntax* body, UhdmNode* block,
+                           const text::SourceManager* sm) {
+        if (!body || body->items.empty()) return false;
+        std::vector<const BinaryExpressionSyntax*> edges;
+        auto gather=[&](auto&& self,const ExpressionSyntax* expr) -> bool {
+            if (!expr || (expr->kind!=SyntaxKind::LogicalAndExpression &&
+                expr->kind!=SyntaxKind::LessThanExpression && expr->kind!=SyntaxKind::GreaterThanExpression))
+                return false;
+            auto* b=static_cast<const BinaryExpressionSyntax*>(expr);
+            if (!b->attributes.empty() || !b->left || !b->right) return false;
+            if (b->kind==SyntaxKind::LogicalAndExpression)
+                return self(self,b->left) && self(self,b->right);
+            if (b->left->kind!=SyntaxKind::IdentifierName || b->right->kind!=SyntaxKind::IdentifierName)
+                return false;
+            edges.push_back(b);
+            return true;
+        };
+        for (auto* item:body->items) {
+            if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return false;
+            auto* e=static_cast<const ExpressionConstraintSyntax*>(item);
+            if (!e->soft.is_empty() || !gather(gather,e->expr)) return false;
+        }
+        for (auto* b:edges) {
+            auto* op=db_.create(UhdmObjectType::Operation);
+            op->parent=block;
+            set_loc(op,b,sm);
+            op->set_int("VpiOpType",binary_vpi_op(b->kind));
+            for (auto* operand:{b->left,b->right}) {
+                auto* id=static_cast<const IdentifierNameSyntax*>(operand);
+                auto* field=make_ref_obj(std::string(id->identifier.value_text()),nullptr,op);
+                set_loc(field,id,sm);
+                op->add_list_ref("Operands",field);
+            }
+            block->add_list_ref("Constraint_items",op);
+        }
+        return !edges.empty();
+    }
+
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
                               bool& typed, const ScopeContext& scope, bool& enum_refs,
@@ -7644,9 +7685,10 @@ private:
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
                 bool extended = false, conditional = false, guarded = false;
                 const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional, guarded);
-                const bool complete = eligible && !dist &&
+                const bool order = eligible && !dist && lower_field_order(decl->block,constraint,sm);
+                const bool complete = eligible && !dist && !order &&
                     lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed, cscope, enum_refs);
-                source->set_string("VpiName", guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
+                source->set_string("VpiName", order ? "vfe.field_order.1" : guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
                                    enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
@@ -13022,8 +13064,9 @@ private:
                                                              typed, scope, enum_refs, &captured);
                     const bool fallback=!ordinary && invoke && invoke->attributes.empty() &&
                         block->get_field_list("Constraint_items").empty();
-                    const bool slot=fallback && lower_handle_slot(member->left,aw->constraints,block,scope,sm);
-                    if (ordinary || slot || (fallback && lower_object_relation(member->left,aw->constraints,block,scope,sm))) {
+                    const bool order=fallback && lower_field_order(aw->constraints,block,sm);
+                    const bool slot=fallback && !order && lower_handle_slot(member->left,aw->constraints,block,scope,sm);
+                    if (ordinary || order || slot || (fallback && lower_object_relation(member->left,aw->constraints,block,scope,sm))) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -13036,7 +13079,7 @@ private:
                         const auto items=block->get_field_list("Constraint_items");
                         const bool projected=!ordinary && items.size()==1 &&
                             items.front()->object_type()==UhdmObjectType::ConstrForeach;
-                        source->set_string("VpiName", slot ? "vfe.handle_slot.1" : projected ? "vfe.handle_foreach.1" : !ordinary ?
+                        source->set_string("VpiName", order ? "vfe.field_order.1" : slot ? "vfe.handle_slot.1" : projected ? "vfe.handle_foreach.1" : !ordinary ?
                             (items.size()==2 ? "vfe.hard_intervals.8" : "vfe.hard_intervals.7") : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);

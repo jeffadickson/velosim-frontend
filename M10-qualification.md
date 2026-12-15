@@ -1505,3 +1505,14 @@ branches in elaborator.cpp. Inline libFuzzer ran 4096 inputs with seed
 method lowering is still missing in C# and Rust, now explicitly tracked
 in [issue 56](https://github.com/jeffadickson/velosim-frontend/issues/56).
 Neither port was changed or requalified for this case.
+
+## VFE-M10-INTERVAL-014 strict field ordering
+
+The field_order regression failed on all ports before the change.
+C++ 184, C# 106 and Rust 109 passed after packed reload checks with a
+same-named caller local and an unknown-digit negative control. LLVM
+elaborator.cpp measured 78.41% line and 57.09% branch, Coverlet Vfe
+49.90% line and 33.18% branch, Rust elaborator.rs 67.84% line (branch
+unmeasured). Inline libFuzzer ran 4096 cases at seed 2238. StrictDoc
+export passed. See VeloSim field-order.json for C++ execution evidence.
+Class declaration support in C# and Rust remains tracked in issue 23.

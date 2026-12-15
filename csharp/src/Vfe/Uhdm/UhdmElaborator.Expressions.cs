@@ -295,11 +295,11 @@ public sealed partial class UhdmElaborator
             ScopeContext scope, UhdmNode owner, SourceManager sm, bool task, string? selected=null)
         {
             if (body.Items.Count==0) return null;
-            List<(BinaryExpressionSyntax Expr,string Field,int Width,uint Value)> terms=[];
+            List<(BinaryExpressionSyntax Expr,string Field,int Width,uint Value,string? Peer)> terms=[];
             bool Collect(ExpressionSyntax e)
             {
                 if (e is not BinaryExpressionSyntax b || b.Attributes.Count!=0) return false;
-                if (selected!=null && b.Kind==SyntaxKind.LogicalAndExpression)
+                if (b.Kind==SyntaxKind.LogicalAndExpression)
                     return Collect(b.Left) && Collect(b.Right);
                 if (b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
                         SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
@@ -312,7 +312,14 @@ public sealed partial class UhdmElaborator
                         b.Right is not LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n ||
                         !int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int bound))
                         return false;
-                    terms.Add((b,selected,32,(uint)bound));
+                    terms.Add((b,selected,32,(uint)bound,null));
+                    return true;
+                }
+                // Both names are resolved against the specialized receiver.
+                if (b.Left is IdentifierNameSyntax left && b.Right is IdentifierNameSyntax right &&
+                    b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression)
+                {
+                    terms.Add((b,left.Identifier.ValueText,0,0,right.Identifier.ValueText));
                     return true;
                 }
                 if (b.Right is not IntegerVectorExpressionSyntax v ||
@@ -330,12 +337,14 @@ public sealed partial class UhdmElaborator
                     _ => null
                 };
                 if (string.IsNullOrEmpty(name)) return false;
-                terms.Add((b,name,width,value));
+                terms.Add((b,name,width,value,null));
                 return true;
             }
             foreach (var item in body.Items.Items)
                 if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty || !Collect(term.Expr))
                     return null;
+            bool order=terms[0].Peer!=null;
+            if (terms.Any(t => (t.Peer!=null)!=order)) return null;
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
             SetLoc(call,receiver,sm);
@@ -349,15 +358,15 @@ public sealed partial class UhdmElaborator
             call.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName",selected==null ? "vfe.hard_intervals.4" : "vfe.object.field.1");
+            attr.SetString("VpiName",order ? "vfe.field_order.1" : selected==null ? "vfe.hard_intervals.4" : "vfe.object.field.1");
             block.AddListRef("Attributes",attr);
-            foreach (var (expr,field,width,value) in terms)
+            foreach (var (expr,field,width,value,peer) in terms)
             {
                 var op=db.Create(UhdmObjectType.Operation);
                 op.Parent=block;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var c=MakeUIntConst(value,width,selected!=null);
+                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,selected!=null);
                 c.Parent=op;
                 SetLoc(c,expr.Right,sm);
                 op.AddListRef("Operands",MakeRefObj(field,null,op));

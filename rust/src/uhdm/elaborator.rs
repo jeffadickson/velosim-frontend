@@ -12602,7 +12602,7 @@ impl<'a> ElaboratorImpl<'a> {
         while let Some(expr)=pending.pop() {
             let SyntaxNode::BinaryExpression(b)=expr else {return None};
             if !b.attributes.is_empty() {return None;}
-            if selected.is_some() && b.kind==SyntaxKind::LogicalAndExpression {
+            if b.kind==SyntaxKind::LogicalAndExpression {
                 // Preserve source order when flattening a conjunction.
                 pending.push(b.right.as_ref());
                 pending.push(b.left.as_ref());
@@ -12632,7 +12632,13 @@ impl<'a> ElaboratorImpl<'a> {
                 if name!=target || b.kind==SyntaxKind::InequalityExpression ||
                     n.kind!=SyntaxKind::IntegerLiteralExpression ||
                     !raw.bytes().all(|c| c.is_ascii_digit()) {return None;}
-                terms.push((expr,b,kind,name,32,raw.parse::<i32>().ok()? as i64));
+                terms.push((expr,b,kind,name,32,raw.parse::<i32>().ok()? as i64,None));
+                continue;
+            }
+            // Preserve receiver lookup on both sides after serialization.
+            if let (SyntaxNode::IdentifierName(_),SyntaxNode::IdentifierName(rhs))=(b.left.as_ref(),b.right.as_ref()) {
+                if !matches!(b.kind,SyntaxKind::GreaterThanExpression|SyntaxKind::LessThanExpression) {return None;}
+                terms.push((expr,b,kind,name,0,0,Some(rhs.identifier.value_text())));
                 continue;
             }
             let SyntaxNode::IntegerVectorExpression(v)=b.right.as_ref() else {return None};
@@ -12642,8 +12648,10 @@ impl<'a> ElaboratorImpl<'a> {
             let width=v.size.raw_text().parse::<i32>().ok()?;
             let value=v.value.raw_text().parse::<u32>().ok()? as i64;
             if !(1..=32).contains(&width) || value>=(1i64<<width) {return None;}
-            terms.push((expr,b,kind,name,width,value));
+            terms.push((expr,b,kind,name,width,value,None));
         }
+        let order=terms.first()?.6.is_some();
+        if terms.iter().any(|t| t.6.is_some()!=order) {return None;}
         let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
         self.db.node_mut(call).parent=Some(owner);
         self.set_loc(call,receiver,sm);
@@ -12663,9 +12671,9 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(call).set_ref("With",block);
         let attr=self.db.create(UhdmObjectType::Attribute);
         self.db.node_mut(attr).parent=Some(block);
-        self.db.node_mut(attr).set_string("VpiName",if selected.is_some() {"vfe.object.field.1"} else {"vfe.hard_intervals.4"});
+        self.db.node_mut(attr).set_string("VpiName",if order {"vfe.field_order.1"} else if selected.is_some() {"vfe.object.field.1"} else {"vfe.hard_intervals.4"});
         self.db.node_mut(block).add_list_ref("Attributes",attr);
-        for (expr,b,kind,name,width,value) in terms {
+        for (expr,b,kind,name,width,value,peer) in terms {
             let op=self.db.create(UhdmObjectType::Operation);
             self.db.node_mut(op).parent=Some(block);
             self.set_loc(op,expr,sm);
@@ -12673,7 +12681,11 @@ impl<'a> ElaboratorImpl<'a> {
             let field=self.db.create(UhdmObjectType::RefObj);
             self.db.node_mut(field).parent=Some(op);
             self.db.node_mut(field).set_string("VpiName",name);
-            let bound=if selected.is_some() {self.make_int_const(value,width)}
+            let bound=if let Some(other)=peer {
+                let rhs=self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(rhs).set_string("VpiName",other);
+                rhs
+            } else if selected.is_some() {self.make_int_const(value,width)}
                       else {self.make_uint_const(value,width)};
             self.db.node_mut(bound).parent=Some(op);
             self.set_loc(bound,&b.right,sm);

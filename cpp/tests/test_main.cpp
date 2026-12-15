@@ -4144,6 +4144,22 @@ endclass
             ops[1]->get_field_list("Operands").at(0)->name()=="x","explicit target and signed bound");
     });
 
+    run_test("field_order", [&]() {
+        auto tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
+        auto wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>8'dx; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unknown bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"field order");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.field_order.1","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->name()=="y" && !pair[1]->get_field_ref("Actual_group") &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver operands");
+    });
+
     run_test("receiver_bounds", [&]() {
         auto tree=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");
         auto wrong=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'dx; y<8'd22; }; endmodule");
