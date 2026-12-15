@@ -1134,3 +1134,16 @@ never a caller binding. Trace C++ lower_hard_intervals to
 class_bound_specialization and VeloSim state-bounds.json. Port
 tracking for C# and Rust is in issue 57.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-016
+STATUS: Draft
+TITLE: Preserve signed decimal exclusions on scalar receivers
+STATEMENT: >>>
+All three writers shall retain an inline scalar field exclusion
+against a nonnegative signed int decimal as a typed inequality,
+including other supported comparisons in order. Reject an
+unsupported conjunct without partial lowering. Trace decimal_exclusion
+to lower_hard_intervals, ReceiverBounds and receiver_bounds and
+VeloSim inherited-modes.json.
+<<<

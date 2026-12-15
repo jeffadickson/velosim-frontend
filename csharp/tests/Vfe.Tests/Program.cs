@@ -3264,6 +3264,25 @@ RunTest("explicit_field", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("decimal_exclusion", () =>
+{
+    var tree=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject unsupported conjunct");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.hard_intervals.4");
+    var ops=block.GetFieldList("Constraint_items");
+    AssertEq(ops.Count,2);
+    var pair=ops[0].GetFieldList("Operands");
+    AssertEq(pair[0].Name,"x");
+    AssertTrue(pair[0].GetFieldRef("Actual_group")==null,"receiver field");
+    AssertEq(pair[1].GetFieldString("VpiValue"),"INT:1000");
+    AssertEq(pair[1].GetFieldInt("VpiSize"),32L);
+    AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
+});
+
 RunTest("field_order", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");

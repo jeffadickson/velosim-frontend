@@ -7155,8 +7155,13 @@ private:
                 term.reference = label->node;
                 enum_refs = true;
             } else if (auto value = decimal(bin->right)) {
-                if (e->kind == SyntaxKind::InequalityExpression) return false;
-                term.ranges.emplace_back(*value, *value);
+                if (e->kind == SyntaxKind::InequalityExpression) {
+                    // Exclusion needs the typed comparison consumer. Only
+                    // enable it for scalar receiver predicates.
+                    if (!captured || scope_target || !term.field.kind.empty() || !loop.empty()) return false;
+                    term.literal=ConstBits::from_i64(*value,32,true);
+                    typed=true;
+                } else term.ranges.emplace_back(*value, *value);
             } else {
                 if (term.field.kind.empty() || !loop.empty()) return false;
                 auto* rhs = bin->right;

@@ -12635,6 +12635,15 @@ impl<'a> ElaboratorImpl<'a> {
                 terms.push((expr,b,kind,name,32,raw.parse::<i32>().ok()? as i64,None));
                 continue;
             }
+            // Preserve signed int endpoints for decimal exclusions and
+            // for any other decimal conjunct in the same expression.
+            if let (SyntaxNode::IdentifierName(_),SyntaxNode::LiteralExpression(n))=(b.left.as_ref(),b.right.as_ref()) {
+                let raw=n.literal.raw_text();
+                if n.kind!=SyntaxKind::IntegerLiteralExpression || raw.len()>10 ||
+                    !raw.bytes().all(|c| c.is_ascii_digit()) {return None;}
+                terms.push((expr,b,kind,name,32,raw.parse::<i32>().ok()? as i64,None));
+                continue;
+            }
             // Preserve receiver lookup on both sides after serialization.
             if let (SyntaxNode::IdentifierName(_),SyntaxNode::IdentifierName(rhs))=(b.left.as_ref(),b.right.as_ref()) {
                 if !matches!(b.kind,SyntaxKind::GreaterThanExpression|SyntaxKind::LessThanExpression) {return None;}
@@ -12671,7 +12680,11 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(call).set_ref("With",block);
         let attr=self.db.create(UhdmObjectType::Attribute);
         self.db.node_mut(attr).parent=Some(block);
-        self.db.node_mut(attr).set_string("VpiName",if order {"vfe.field_order.1"} else if selected.is_some() {"vfe.object.field.1"} else {"vfe.hard_intervals.4"});
+        let typed=terms.iter().any(|t| t.1.kind==SyntaxKind::InequalityExpression ||
+            t.1.right.kind()==SyntaxKind::IntegerVectorExpression);
+        self.db.node_mut(attr).set_string("VpiName",if order {"vfe.field_order.1"}
+            else if selected.is_some() {"vfe.object.field.1"}
+            else if typed {"vfe.hard_intervals.4"} else {"vfe.hard_intervals.1"});
         self.db.node_mut(block).add_list_ref("Attributes",attr);
         for (expr,b,kind,name,width,value,peer) in terms {
             let op=self.db.create(UhdmObjectType::Operation);
@@ -12685,7 +12698,7 @@ impl<'a> ElaboratorImpl<'a> {
                 let rhs=self.db.create(UhdmObjectType::RefObj);
                 self.db.node_mut(rhs).set_string("VpiName",other);
                 rhs
-            } else if selected.is_some() {self.make_int_const(value,width)}
+            } else if b.right.kind()==SyntaxKind::IntegerLiteralExpression {self.make_int_const(value,width)}
                       else {self.make_uint_const(value,width)};
             self.db.node_mut(bound).parent=Some(op);
             self.set_loc(bound,&b.right,sm);

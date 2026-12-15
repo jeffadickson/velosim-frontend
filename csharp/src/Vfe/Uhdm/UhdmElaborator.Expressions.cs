@@ -315,6 +315,18 @@ public sealed partial class UhdmElaborator
                     terms.Add((b,selected,32,(uint)bound,null));
                     return true;
                 }
+                // Decimal exclusions use the signed comparison path. Keep
+                // ordinary decimal intervals on their existing contract.
+                if (b.Left is IdentifierNameSyntax lhs &&
+                    b.Right is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } number)
+                {
+                    var raw=number.Literal.RawText;
+                    if (raw.Length is <1 or >10 ||
+                        !int.TryParse(raw,NumberStyles.None,CultureInfo.InvariantCulture,out int limit))
+                        return false;
+                    terms.Add((b,lhs.Identifier.ValueText,32,(uint)limit,null));
+                    return true;
+                }
                 // Both names are resolved against the specialized receiver.
                 if (b.Left is IdentifierNameSyntax left && b.Right is IdentifierNameSyntax right &&
                     b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression)
@@ -358,7 +370,10 @@ public sealed partial class UhdmElaborator
             call.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName",order ? "vfe.field_order.1" : selected==null ? "vfe.hard_intervals.4" : "vfe.object.field.1");
+            bool typed=terms.Any(t => t.Expr.Kind==SyntaxKind.InequalityExpression ||
+                t.Expr.Right.Kind==SyntaxKind.IntegerVectorExpression);
+            attr.SetString("VpiName",order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
+                typed ? "vfe.hard_intervals.4" : "vfe.hard_intervals.1");
             block.AddListRef("Attributes",attr);
             foreach (var (expr,field,width,value,peer) in terms)
             {
@@ -366,7 +381,7 @@ public sealed partial class UhdmElaborator
                 op.Parent=block;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,selected!=null);
+                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,expr.Right.Kind==SyntaxKind.IntegerLiteralExpression);
                 c.Parent=op;
                 SetLoc(c,expr.Right,sm);
                 op.AddListRef("Operands",MakeRefObj(field,null,op));

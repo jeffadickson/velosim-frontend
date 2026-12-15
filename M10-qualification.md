@@ -1520,3 +1520,9 @@ Class declaration support in C# and Rust remains tracked in issue 23.
 ## VFE-M10-INTERVAL-015, specialized class bounds
 
 C++ lower_hard_intervals uses the checked specialization's signed 32-bit value for a declared comparison. class_bound_specialization failed before the change (184/185) and passed afterward (185/185), including default, positive override and negative override. Clang 19 LLVM coverage of elaborator.cpp reached 78.44% lines and 57.16% branches. Inline token libFuzzer ran 4,096 inputs with seed 2238. StrictDoc 0.33.1 exported the requirements. VeloSim state-bounds.json records the separate two-state simulation checks and t_randomize_param_with. C# and Rust class definition lowering remains open in [issue 57](https://github.com/jeffadickson/velosim-frontend/issues/57).
+
+## VFE-M10-INTERVAL-016, decimal exclusion
+
+decimal_exclusion failed in all three ports before the writer changes. With the changes C++ passed 186/186 (Clang 19), C# passed 107/107 (Release) and Rust passed 110/110 (nextest). Each packed graph retained two operations and the signed INT:1000 endpoint with width 32. The mixed soft expression failed closed. C++ inline token libFuzzer completed 4,096 runs with seed 2238. StrictDoc 0.33.1 exported the requirements.
+
+Line and branch coverage were 78.46% and 57.17% for C++ elaborator.cpp, 49.92% and 33.21% for the Coverlet Vfe assembly. Rust cargo llvm-cov measured 8,281/12,198 lines (67.89%) of elaborator.rs with no branch measure. The tests cover the inline graph. Full class declaration parity remains open. See VeloSim inherited-modes.json for execution on the C++ graph.

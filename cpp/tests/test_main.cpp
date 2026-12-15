@@ -3867,7 +3867,7 @@ module t; Derived obj; endmodule
                         with->get_field_list("Constraint_items").size() == 1 &&
                         with->get_field_list("Attributes").size() == 1, "packed call-local interval");
         }
-        for (const auto* call : {"c.randomize() with { x == 1; x != 2; };",
+        for (const auto* call : {"c.randomize() with { x == 1; soft x != 2; };",
                                  "if (c.randomize() with { soft x == 1; }) $finish;",
                                  "if (c.randomize(x) with { soft x == 1; }) $finish;"}) {
             auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
@@ -4161,6 +4161,22 @@ endclass
             bounds.emplace(rhs->get_field_string("VpiValue"));
         }
         assert_true(bounds==std::set<std::string>{"INT:3","INT:5","INT:4294967294"},"specialization values");
+    });
+
+    run_test("decimal_exclusion", [&]() {
+        auto tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
+        auto wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unsupported conjunct");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"decimal exclusion");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="INT:1000" && pair[1]->get_field_int("VpiSize")==32 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="x","receiver operands");
     });
 
     run_test("field_order", [&]() {

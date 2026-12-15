@@ -2343,6 +2343,27 @@ fn explicit_field() {
 }
 
 #[test]
+fn decimal_exclusion() {
+    let tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
+    let wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.4"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    assert_eq!(g.node(pair[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[0]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(pair[1]).get_string_field("VpiValue"),Some("INT:1000"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(32));
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("x"));
+}
+
+#[test]
 fn field_order() {
     let tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
     let wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>8'dx; }; endmodule");
