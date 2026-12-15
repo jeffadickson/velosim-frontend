@@ -1121,3 +1121,16 @@ source order. Reject an unsupported conjunct without partial lowering.
 Trace vfe.field_order.1 to field_order in all three ports and VeloSim
 field-order.json. Declared class bodies depend on issue 23.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-015
+STATUS: Draft
+TITLE: Preserve specialized signed parameter comparisons
+STATEMENT: >>>
+For supported single signed int class specializations, a declared
+comparison using the value parameter shall retain its specialized
+32-bit two's complement pattern. Use the declaration environment,
+never a caller binding. Trace C++ lower_hard_intervals to
+class_bound_specialization and VeloSim state-bounds.json. Port
+tracking for C# and Rust is in issue 57.
+<<<

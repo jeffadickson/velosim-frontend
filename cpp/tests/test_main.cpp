@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <set>
 #include <string_view>
 #ifdef _WIN32
 #include <process.h>
@@ -4142,6 +4143,24 @@ endclass
         assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
             pair[1]->get_field_string("VpiValue")=="INT:3" && pair[1]->get_field_int("VpiSize")==32 &&
             ops[1]->get_field_list("Operands").at(0)->name()=="x","explicit target and signed bound");
+    });
+
+    run_test("class_bound_specialization", [&]() {
+        auto tree=parse_ok("class C #(int N=3); rand int x; constraint cap { x<=N; } endclass "
+                           "module t; C#() a; C#(5) b; C#(-2) c; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"class parameter binding");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        std::set<std::string> bounds;
+        for (auto* cd:graph.get_factory(UhdmObjectType::ClassDefn)) {
+            auto* block=cd->get_field_list("Constraints").at(0);
+            assert_true(block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4",
+                        "bound must be a typed comparison");
+            auto* rhs=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands").at(1);
+            assert_true(rhs->get_field_int("VpiSize")==32,"parameter width");
+            bounds.emplace(rhs->get_field_string("VpiValue"));
+        }
+        assert_true(bounds==std::set<std::string>{"INT:3","INT:5","INT:4294967294"},"specialization values");
     });
 
     run_test("field_order", [&]() {

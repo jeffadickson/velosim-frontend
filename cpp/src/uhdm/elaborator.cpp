@@ -6650,7 +6650,7 @@ private:
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
                               bool& typed, const ScopeContext& scope, bool& enum_refs,
                               bool* captured = nullptr, UhdmNode* scope_target = nullptr,
-                              bool implicit_inputs = false) {
+                              bool implicit_inputs = false, std::string_view signed_parameter = {}) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -7128,6 +7128,16 @@ private:
                 term.literal = parse_vector_literal_bits(vector);
                 if (!term.literal || term.literal->width!=*width) return false;
                 typed = true;
+            } else if (!signed_parameter.empty() && term.field.kind.empty() && loop.empty() &&
+                       id(bin->right)==signed_parameter) {
+                // Use the declaration environment after specialization. A
+                // signed int parameter carries its 32-bit two's complement
+                // pattern through the same contract as a sized literal.
+                auto bound=scope.wide_params.find(signed_parameter);
+                if (bound==scope.wide_params.end() || !bound->second.is_signed ||
+                    bound->second.width!=32 || scope.decls.contains(std::string(signed_parameter))) return false;
+                term.literal=bound->second;
+                typed=true;
             } else if (term.field.kind.empty() && loop.empty() && !id(bin->right).empty()) {
                 const auto name = id(bin->right);
                 // A caller variable must never be folded to an outer label.
@@ -7685,9 +7695,17 @@ private:
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
                 bool extended = false, conditional = false, guarded = false;
                 const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional, guarded);
-                const bool order = eligible && !dist && lower_field_order(decl->block,constraint,sm);
-                const bool complete = eligible && !dist && !order &&
-                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed, cscope, enum_refs);
+                // Only the checked single-value specialization path can
+                // supply an identity here. Never use an unresolved default.
+                std::string formal;
+                if (auto it=static_templates_.find(origin ? origin : cd);
+                    it!=static_templates_.end() && it->second.width==32 && it->second.signed_value)
+                    formal=it->second.formal;
+                const bool complete = eligible && !dist &&
+                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed, cscope,
+                                         enum_refs,nullptr,nullptr,false,formal);
+                const bool order = eligible && !dist && !complete && constraint->get_field_list("Constraint_items").empty() &&
+                    lower_field_order(decl->block,constraint,sm);
                 source->set_string("VpiName", order ? "vfe.field_order.1" : guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
                                    enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
