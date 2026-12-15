@@ -9696,7 +9696,10 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::ExpressionStatement(es) => self.lower_expr_stmt(&es.expr, scope, parent, sm),
             SyntaxNode::ConditionalStatement(cs) => {
-                if let Some(first_cond) = cs.predicate.conditions.nodes().next() {
+                // Retain direct parameter pruning. Compound conditions need
+                // expression sizing and four-state evaluation before branching.
+                if let Some(first_cond) = cs.predicate.conditions.nodes().next()
+                    .filter(|c| matches!(c.expr.as_ref(), SyntaxNode::IdentifierName(_))) {
                     if let Some(cv) = self.eval_const(&first_cond.expr, scope) {
                         if cv != 0 {
                             return self.lower_stmt(&cs.statement, scope, parent, sm);

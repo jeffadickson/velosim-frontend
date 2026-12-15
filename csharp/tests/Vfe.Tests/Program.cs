@@ -1572,6 +1572,20 @@ RunTest("uhdm_yosys_global_clock_and_decl_attrs", () =>
     }
 });
 
+RunTest("procedural_conditions_are_preserved", () =>
+{
+    // Parameter evaluation must not erase width-sensitive runtime checks.
+    var tree = ParseOk("""
+        module t; initial begin
+            if ((5'b10110 << 2) != 5'b11000) $stop;
+            if ((3'sb111 >>> 3) != -1) $stop;
+            if ((4'b0010 <-> 4'b1000) != 1) $stop;
+        end endmodule
+        """);
+    var db = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree], new ElaborationOptions()).Database.ToPackedBytes());
+    AssertEq(db.GetFactory(UhdmObjectType.IfStmt).Count, 3);
+});
+
 RunTest("uhdm_const_if_shortcircuit_pow2_shift_and_param_override", () =>
 {
     var tree = ParseOk("""

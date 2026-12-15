@@ -4245,6 +4245,28 @@ endmodule
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
     });
 
+    run_test("procedural_conditions_are_preserved", [&]() {
+        auto tree = parse_ok(R"SV(
+module t;
+  initial begin
+    if ((5'b10110 << 2) != 5'b11000) $stop;
+    if ((3'sb111 >>> 3) != -1) $stop;
+    if ((4'b0010 <-> 4'b1000) != 1) $stop;
+    $display("predicate widths verified");
+    $finish;
+  end
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "width-sensitive procedural conditions");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        auto checks = db.get_factory(UhdmObjectType::IfStmt);
+        assert_true(checks.size() == 3, "the parameter evaluator must not delete procedural branches");
+        for (auto* check : checks)
+            assert_true(check->get_field_ref("VpiCondition") && check->get_field_ref("VpiStmt"),
+                        "missing predicate or conditional action after reload");
+    });
+
     run_test("interface_dependent_struct_width", [&]() {
         auto tree = parse_ok(R"SV(
 interface sample_bus #(parameter W=1)();

@@ -549,6 +549,20 @@ endmodule
 }
 
 #[test]
+fn procedural_conditions_are_preserved() {
+    // Parameter evaluation must not erase width-sensitive runtime checks.
+    let tree = parse_ok(r#"module t; initial begin
+    if ((5'b10110 << 2) != 5'b11000) $stop;
+    if ((3'sb111 >>> 3) != -1) $stop;
+    if ((4'b0010 <-> 4'b1000) != 1) $stop;
+end endmodule"#);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    assert_eq!(reloaded.all_nodes().iter()
+        .filter(|node| node.object_type() == UhdmObjectType::IfStmt).count(), 3);
+}
+
+#[test]
 fn uhdm_const_if_shortcircuit_pow2_shift_and_param_override() {
     let tree = parse_ok(
         r#"module ptest #(parameter int W = 8, parameter int EN = 1) (

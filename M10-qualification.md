@@ -1038,3 +1038,22 @@ instrumentation passed 159/159, with elaborator.cpp line coverage
 This covers preceding local declarations, with the same limitations
 on forward parameters and late defparam as VFE-M10-IFACE-ALIAS-001.
 No C# or Rust credit pending issue 41.
+
+## VFE-M10-PROC-PRED-001
+
+The integer parameter evaluator replaced a false five-bit shift
+comparison with unconditional $stop on line 3. With backend ee67ae6
+the before model exited 1. The updated model exited zero and printed
+predicate widths verified. Replay scripts/svtests/procedural_conditions.sv
+with --binary --verilator-compat --top t in separate fresh directories.
+An intermediate removal of all pruning failed the EN override unit test.
+Direct identifier pruning was retained in all three final ports.
+
+C++ passed 160/160 including packed reload. Clang 19 LLVM profile of
+elaborator.cpp measured 75.64% lines and 54.61% branches. Rust passed
+48/48 via cargo test --test uhdm_tests -j1 --locked --offline --
+--test-threads=1. C# passed 96/96 via dotnet run --project
+tests/Vfe.Tests -c Release on .NET 11. Each port checks three retained
+branches after reload. No Rust or C# source coverage, fuzz or mutation
+score for this change. The added structure can expose previously hidden
+unsupported operations. Other constant-folding contexts remain unqualified.

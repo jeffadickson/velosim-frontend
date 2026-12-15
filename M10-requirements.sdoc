@@ -745,3 +745,16 @@ dependent local parameters. Trace cpp/src/uhdm/elaborator.cpp to
 interface_dependent_struct_width in cpp/tests/test_main.cpp.
 C# and Rust remain open in issue 41.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-PROC-PRED-001
+STATUS: Draft
+TITLE: Preserve compound procedural conditions through packed reload
+STATEMENT: >>>
+All three elaborators shall retain conditional statements whose
+decision depends on expression sizing, signed conversion or logical
+equivalence. Keep direct parameter pruning for overridden identifiers.
+Trace statement lowering in all three ports to
+procedural_conditions_are_preserved, scripts/svtests/procedural_conditions.sv
+and uhdm_const_if_shortcircuit_pow2_shift_and_param_override.
+<<<

@@ -10553,7 +10553,10 @@ private:
             case SyntaxKind::ConditionalStatement: {
                 const auto* cs = static_cast<const ConditionalStatementSyntax*>(stmt);
                 bool has_else = (cs->elseClause && cs->elseClause->clause);
-                if (auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr) {
+                // Retain direct parameter pruning. Compound conditions need
+                // expression sizing and four-state evaluation before branching.
+                if (auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr;
+                    c0 && c0->expr && c0->expr->kind == SyntaxKind::IdentifierName) {
                     if (auto cv = eval_const(c0->expr, scope)) {
                         if (*cv != 0)
                             return lower_stmt(cs->statement, scope, parent, sm);

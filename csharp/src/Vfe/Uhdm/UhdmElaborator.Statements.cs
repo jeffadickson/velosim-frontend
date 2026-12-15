@@ -211,7 +211,9 @@ public sealed partial class UhdmElaborator
                 case ConditionalStatementSyntax cs:
                 {
                     var c0 = cs.Predicate.Conditions.FirstNode;
-                    if (c0 is not null && EvalConst(c0.Expr, scope) is long cv)
+                    // Retain direct parameter pruning. Compound conditions need
+                    // expression sizing and four-state evaluation before branching.
+                    if (c0?.Expr is IdentifierNameSyntax && EvalConst(c0.Expr, scope) is long cv)
                     {
                         if (cv != 0) return LowerStmt(cs.Statement, scope, parent, sm);
                         if (cs.ElseClause?.Clause is StatementSyntax esConst)
