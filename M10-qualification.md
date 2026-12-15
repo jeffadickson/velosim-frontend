@@ -1277,3 +1277,24 @@ fuzzer instrumentation. No sanitizer or complete syntax coverage claim.
 See VeloSim verification/m10/caller-constraints.json. Scoped-name handling
 in C# and Rust still lacks this call-local contract, tracked in
 [issue 54](https://github.com/jeffadickson/velosim-frontend/issues/54).
+
+## VFE-M10-SCOPE-001 • December 15, 2026
+
+The explicit std:: form lowers to a vfe.std.randomize.1 method node.
+Prefix.Actual_group identifies storage, not a randomized object.
+Constraint selectors refer to the same declaration. A sequence read in
+an inside set is distinct from a target. Ordinary dynamic membership
+retains VpiInsideOp to avoid wildcard comparison against a whole array.
+
+Ubuntu clang++ 19.1.1 instrumented the changed elaborator and test
+translation units at -O0 with -fprofile-instr-generate -fcoverage-mapping
+and linked the build218 Release library. 173/173 tests passed including
+packed reload and seven rejections. llvm-cov-19 measured elaborator.cpp
+lines 11973/15490 (77.30%) and branches 6891/12234 (56.33%). The
+inline_constraint_fuzz.cpp harness ran 4096 cases with -seed=2238
+-max_len=24 -rss_limit_mb=0 and initial hex inputs 16011703,
+0001191a1b03, 78000b0c1c0d03 and 711d091c1e201f0a1c1e201f052103.
+Only the harness used -fsanitize=fuzzer. No sanitizer claim.
+See VeloSim verification/m10/scope-constraints.json for end-to-end
+checks. [Issue 55](https://github.com/jeffadickson/velosim-frontend/issues/55)
+tracks missing C# and Rust behavior.

@@ -6608,7 +6608,7 @@ private:
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
                               bool& typed, const ScopeContext& scope, bool& enum_refs,
-                              bool* captured = nullptr) {
+                              bool* captured = nullptr, UhdmNode* scope_target = nullptr) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -6866,6 +6866,16 @@ private:
                     const auto* in = static_cast<const InsideExpressionSyntax*>(e);
                     Term term{e, target(in->expr), {}};
                     if (term.field.name.empty() || !in->ranges) return false;
+                    // A list used as a set is read at each call. Keep its identity
+                    // rather than folding its current contents into the graph.
+                    if (scope_target && loop.empty() && in->ranges->valueRanges.size()==1) {
+                        auto* arg=in->ranges->valueRanges.first_node();
+                        if (auto* seq=scope.lookup_decl(id(arg)); seq && seq->object_type()==UhdmObjectType::ArrayVar) {
+                            term.reference=seq;
+                            terms.push_back(std::move(term));
+                            return true;
+                        }
+                    }
                     for (const auto* item : in->ranges->valueRanges) {
                         if (!item) return false;
                         if (item->kind == SyntaxKind::IntegerVectorExpression && term.field.kind == "each") {
@@ -7045,7 +7055,8 @@ private:
                 }
                 term.reference = input;
                 *captured = true;
-            } else if (term.field.kind.empty() && loop.empty() && bin->right &&
+            } else if (((term.field.kind.empty() && loop.empty()) ||
+                        (scope_target && term.field.kind=="each")) && bin->right &&
                        bin->right->kind==SyntaxKind::IntegerVectorExpression) {
                 // Bound the width before invoking the normal bit-vector parser.
                 // Unknown digits must keep the entire block unsupported.
@@ -7167,12 +7178,20 @@ private:
         };
 
         for (const auto& term : terms) {
+            if (scope_target && (term.field.name!=scope_target->name() ||
+                term.field.kind!=(scope_target->object_type()==UhdmObjectType::ArrayVar ? "each" : "") ||
+                !term.other.name.empty() || term.projection || term.rhs_projection ||
+                (term.reference && term.source->kind!=SyntaxKind::InsideExpression))) return false;
             auto* op = db_.create(UhdmObjectType::Operation);
             op->parent = constraint;
             set_loc(op, term.source, sm);
             const bool inside = term.source->kind == SyntaxKind::InsideExpression;
             op->set_int("VpiOpType", inside ? UhdmVpi::VpiInsideOp : binary_vpi_op(term.source->kind));
             auto* selector = operand(op, term.field, term.hex_width);
+            if (scope_target) {
+                auto* variable = term.field.kind.empty() ? selector : selector->get_field_list("Tf_call_args").front();
+                variable->set_ref("Actual_group",scope_target);
+            }
             if (term.projection) {
                 term.projection->parent = selector;
                 selector->add_list_ref("Tf_call_args", term.projection);
@@ -7199,7 +7218,8 @@ private:
             }
             if (term.reference) {
                 auto* rhs = make_ref_obj(term.reference->name(), term.reference, op);
-                set_loc(rhs, static_cast<const BinaryExpressionSyntax*>(term.source)->right, sm);
+                if (inside) set_loc(rhs,term.source,sm);
+                else set_loc(rhs,static_cast<const BinaryExpressionSyntax*>(term.source)->right,sm);
                 op->add_list_ref("Operands", rhs);
             } else if (term.literal) {
                 const auto& bits = *term.literal;
@@ -7614,8 +7634,9 @@ private:
                 const auto* prop = static_cast<const ClassPropertyDeclarationSyntax*>(item);
                 // sv_vpi_user.h vpiNotRand, vpiRand and vpiRandC.
                 int rand_type = 1;
-                bool is_static = false;
+                bool is_static = false, immutable = false;
                 for (const auto& q : prop->qualifiers) {
+                    if (q.kind == TokenKind::ConstKeyword) immutable = true;
                     if (q.kind == TokenKind::RandKeyword) rand_type = 2;
                     if (q.kind == TokenKind::RandCKeyword) rand_type = 3;
                     if (q.kind == TokenKind::StaticKeyword) is_static = true;
@@ -7626,6 +7647,7 @@ private:
                     for (const auto* d : dd->declarators) {
                         std::string vname(d->name.value_text());
                         if (UhdmNode* v = emit_signal_decl(cscope, cd, vname, vti, false, d, false, sm)) {
+                            record_draw_target(v,dd,d,vti,immutable);
                             // Never admit a guessed successor after an unresolved enum initializer.
                             if (rand_type != 1 && unresolved_enum_types_.contains(vti.typespec))
                                 add_error("VFE_UNSUPPORTED_RAND_ENUM " + v->file + ":" + std::to_string(v->line_no) +
@@ -8805,6 +8827,7 @@ private:
                     for (const auto* decl : dd->declarators) {
                         std::string name(decl->name.value_text());
                         UhdmNode* v = emit_signal_decl(scope, inst, name, ti, /*is_net=*/false, decl, false, sm);
+                        record_draw_target(v,dd,decl,ti);
                         attach_attributes(v, dd->attributes, scope, sm);
                     }
                     break;
@@ -9432,6 +9455,7 @@ private:
                         continue;
                     }
                     auto* declared = emit_signal_decl(fn_scope, tf, vname, ti, false, decl, false, sm);
+                    record_draw_target(declared,dd,decl,ti);
                     if (declared) {
                         // The declaration modifier overrides the function lifetime.
                         // Method staticness selects the receiver. Method data is
@@ -10949,6 +10973,7 @@ private:
                         }
                         for (const auto* d : dd->declarators) {
                             UhdmNode* dv = emit_signal_decl(blk_scope, b, std::string(d->name.value_text()), ti, false, d, false, sm);
+                            record_draw_target(dv,dd,d,ti);
                             // Even an empty automatic map needs fresh storage at
                             // each block entry. An initializer is not required.
                             if (dv && !dd_static && (d->initializer ||
@@ -12269,6 +12294,82 @@ private:
         }
     }
 
+    // Scope randomization writes explicitly selected storage, independent of
+    // class rand qualifiers. Record only declarations with known shape and
+    // mutability, so module nets and const variables cannot become targets.
+    static bool is_sequence_set(const IdentifierNameSyntax* id, const ScopeContext& scope) {
+        auto* decl=scope.lookup_decl(std::string(id->identifier.value_text()));
+        if (!decl || decl->object_type()!=UhdmObjectType::ArrayVar) return false;
+        auto kind=decl->get_field_int("VpiArrayType");
+        return kind==UhdmVpi::VpiQueueArray || kind==UhdmVpi::VpiDynamicArray;
+    }
+
+    std::unordered_set<UhdmNode*> scope_draw_targets_;
+    void record_draw_target(UhdmNode* v, const DataDeclarationSyntax* dd, const DeclaratorSyntax* decl,
+                            const TypeInfo& ti, bool immutable=false) {
+        if (!v || immutable || ti.width<1 || ti.width>32 ||
+            decl->dimensions.size()+ti.typedef_udims.size()>1) return;
+        for (const auto& mod : dd->modifiers) if (mod.kind==TokenKind::ConstKeyword) return;
+        switch (ti.var_kind) {
+            case UhdmObjectType::ByteVar: case UhdmObjectType::ShortIntVar:
+            case UhdmObjectType::IntVar: case UhdmObjectType::IntegerVar:
+            case UhdmObjectType::BitVar: case UhdmObjectType::LogicVar: break;
+            case UhdmObjectType::EnumVar:
+                if (v->object_type()==UhdmObjectType::ArrayVar || unresolved_enum_types_.contains(ti.typespec)) return;
+                break;
+            default: return;
+        }
+        if (v->object_type()==UhdmObjectType::ArrayVar &&
+            v->get_field_int("VpiArrayType")!=UhdmVpi::VpiQueueArray &&
+            v->get_field_int("VpiArrayType")!=UhdmVpi::VpiDynamicArray) return;
+        scope_draw_targets_.insert(v);
+    }
+
+    // Use a versioned method node with a declaration-bound prefix so old
+    // readers cannot mistake std::randomize for a receiver's randomize().
+    UhdmNode* lower_scope_draw(const InvocationExpressionSyntax* inv, const ConstraintBlockSyntax* body,
+                               ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm, bool task) {
+        if (!inv || !inv->left || inv->left->kind!=SyntaxKind::ScopedName) return nullptr;
+        auto* sc=static_cast<const ScopedNameSyntax*>(inv->left);
+        if (!sc->left || !sc->right || sc->separator.kind!=TokenKind::DoubleColon ||
+            extract_name_text(sc->left)!="std" || extract_name_text(sc->right)!="randomize") return nullptr;
+        auto reject=[&](const char* reason) {
+            auto* bad=db_.create(task ? UhdmObjectType::UnsupportedStmt : UhdmObjectType::UnsupportedExpr);
+            bad->parent=parent;
+            set_loc(bad,inv,sm);
+            add_error("VFE_UNSUPPORTED_SCOPE_RANDOMIZE "+bad->file+":"+std::to_string(bad->line_no)+" "+reason);
+            return bad;
+        };
+        if (!inv->arguments || inv->arguments->parameters.size()!=1 || !inv->attributes.empty())
+            return reject("expected one writable target");
+        auto* arg=inv->arguments->parameters.first_node();
+        auto* value=arg && arg->kind==SyntaxKind::OrderedArgument
+            ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr) : nullptr;
+        if (!value || value->kind!=SyntaxKind::IdentifierName) return reject("expected a simple variable");
+        auto name=std::string(static_cast<const IdentifierNameSyntax*>(value)->identifier.value_text());
+        auto* target=scope.lookup_decl(name);
+        if (!target || !scope_draw_targets_.contains(target))
+            return reject("expected writable 1-32 bit scalar, dynamic array or queue");
+        auto* call=db_.create(task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+        call->parent=parent;
+        set_loc(call,inv,sm);
+        call->set_string("VpiName","vfe.std.randomize.1");
+        auto* prefix=make_ref_obj(name,target,call);
+        set_loc(prefix,value,sm);
+        call->set_ref("Prefix",prefix);
+        if (body) {
+            auto* block=db_.create(UhdmObjectType::Constraint);
+            block->parent=call;
+            set_loc(block,body,sm);
+            bool sets=false, arrays=false, typed=false, labels=false;
+            if (!lower_hard_intervals(body,block,sm,sets,arrays,typed,scope,labels,nullptr,target))
+                return reject("unsupported scope predicate or unlisted target");
+            block->set_bool("VpiIsConstraintEnabled",true);
+            call->set_ref("With",block);
+        }
+        return call;
+    }
+
     // `arr.m with (e)` / `arr.m(it) with (e)` (IEEE 1800 7.12): a MethodFuncCall on the array whose `With` field
     // is the lowered `e`. The iterator (default `item`) is a variable typed as the array element; its decl is the
     // parent is the call (it is not listed in any field); refs to it in `e` carry it as Actual_group, so codegen
@@ -12282,6 +12383,8 @@ private:
             // never be appended to the class or treated as an array filter.
             const auto* invoke = aw->method->kind == SyntaxKind::InvocationExpression
                 ? static_cast<const InvocationExpressionSyntax*>(aw->method) : nullptr;
+            if (!aw->args)
+                if (auto* draw=lower_scope_draw(invoke,aw->constraints,scope,parent,sm,as_task)) return draw;
             const auto* target = invoke ? invoke->left : aw->method;
             if (!aw->args && (!invoke || !invoke->arguments || invoke->arguments->parameters.empty()) &&
                 target && target->kind == SyntaxKind::MemberAccessExpression) {
@@ -12624,6 +12727,7 @@ private:
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (auto* draw=lower_scope_draw(inv,nullptr,scope,parent,sm,true)) return draw;
                 if (inv->left && inv->left->kind == SyntaxKind::MemberAccessExpression) {
                     const auto* mae = static_cast<const MemberAccessExpressionSyntax*>(inv->left);
                     if (auto* bound = lower_interface_call(mae, inv->arguments, true, scope, parent, sm)) return bound;
@@ -13326,6 +13430,7 @@ private:
             }
             case SyntaxKind::InvocationExpression: {
                 const auto* inv = static_cast<const InvocationExpressionSyntax*>(expr);
+                if (auto* draw=lower_scope_draw(inv,nullptr,scope,parent,sm,false)) return draw;
                 if (inv->left && inv->left->kind == SyntaxKind::IdentifierName) {
                     std::string lname(static_cast<const IdentifierNameSyntax*>(inv->left)->identifier.value_text());
                     if (const auto* ld = lookup_let_decl(lname); ld && let_depth_ < 16) {
@@ -13552,6 +13657,15 @@ private:
                             le->parent = term;
                             term->add_list_ref("Operands", ge);
                             term->add_list_ref("Operands", le);
+                        } else if (item->kind==SyntaxKind::IdentifierName &&
+                                   is_sequence_set(static_cast<const IdentifierNameSyntax*>(item),scope)) {
+                            // A whole sequence in a value list denotes its elements.
+                            // Distinguish it from wildcard scalar equality in UHDM.
+                            term=db_.create(UhdmObjectType::Operation);
+                            term->set_int("VpiOpType",UhdmVpi::VpiInsideOp);
+                            set_loc(term,item,sm);
+                            term->add_list_ref("Operands",lower_expr(ie->expr,scope,term,sm));
+                            term->add_list_ref("Operands",lower_expr(item,scope,term,sm));
                         } else {
                             term = db_.create(UhdmObjectType::Operation);
                             term->set_int("VpiOpType", UhdmVpi::VpiWildEqOp);

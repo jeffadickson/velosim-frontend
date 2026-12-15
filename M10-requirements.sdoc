@@ -953,3 +953,17 @@ a prototype or a separate port statement. Trace cpp/src/uhdm/elaborator.cpp
 to caller_interval_operands and cpp/tests/inline_constraint_fuzz.cpp.
 See issue 54 for the C# and Rust implementations.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SCOPE-001
+STATUS: Draft
+TITLE: Retain writable scope targets and sequence operands
+STATEMENT: >>>
+Bind one explicit std::randomize target to a mutable integral variable,
+queue or dynamic array of supported width. Keep discarded and value calls,
+selector declaration identity, element width, sign, iterator binding and
+read-only sequence membership across packed reload. Reject unsupported
+target lists and partial predicates. Trace cpp/src/uhdm/elaborator.cpp
+to scope_randomize_targets and cpp/tests/inline_constraint_fuzz.cpp.
+C# and Rust parity is tracked in issue 55.
+<<<

@@ -4103,6 +4103,50 @@ endclass
         }
     });
 
+    run_test("scope_randomize_targets", [&]() {
+        auto tree=parse_ok("module t; int x,ok; int q[$]; initial begin "
+                           "ok=std::randomize(x) with {x inside {q};}; "
+                           "std::randomize(q) with {foreach(q[i]) q[i]<32'd50;}; "
+                           "if (!(x inside {q})) $stop; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"scope targets");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=db.get_factory(UhdmObjectType::MethodFuncCall);
+        auto tasks=db.get_factory(UhdmObjectType::MethodTaskCall);
+        assert_true(calls.size()==1 && tasks.size()==1,"value and discarded draws");
+        auto target=[&](UhdmNode* call) {
+            auto* arg=call->get_field_ref("Prefix");
+            auto* decl=arg ? arg->get_field_ref("Actual_group") : nullptr;
+            assert_true(call->name()=="vfe.std.randomize.1" && decl && arg->line_no==1 &&
+                        decl->name()==arg->name(),"bound target survives reload");
+            return decl;
+        };
+        auto* x=target(calls.front());
+        auto* q=target(tasks.front());
+        auto operands=[&](UhdmNode* call) {
+            auto* block=call->get_field_ref("With");
+            assert_true(block && block->get_field_list("Constraint_items").size()==1,"one inline predicate");
+            return block->get_field_list("Constraint_items").front()->get_field_list("Operands");
+        };
+        auto scalar=operands(calls.front());
+        auto each=operands(tasks.front());
+        assert_true(scalar.size()==2 && scalar[0]->get_field_ref("Actual_group")==x &&
+                    scalar[1]->get_field_ref("Actual_group")==q && x!=q,"read-only sequence source");
+        assert_true(each.size()==2 && each[0]->name()=="vfe.array.each" &&
+                    each[0]->get_field_list("Tf_call_args").size()==1 &&
+                    each[0]->get_field_list("Tf_call_args")[0]->get_field_ref("Actual_group")==q &&
+                    each[1]->get_field_int("VpiSize")==32 && each[1]->get_field_string("VpiValue")=="UINT:50",
+                    "typed foreach comparison");
+        for (const char* call : {"std::randomize(x,y)", "std::randomize(k)", "std::randomize(w)",
+                                 "std::randomize(q[0])", "std::randomize(missing)",
+                                 "std::randomize(x) with {x>1; y==2;}",
+                                 "std::randomize(q) with {foreach(q[i]) q[j]<3;}"}) {
+            auto bad=parse_ok(std::string("module t; int x,y,j; int q[$]; const int k=4; wire w; initial ")+
+                              call+"; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),std::string("reject scope call ")+call);
+        }
+    });
+
     run_test("caller_interval_operands", [&]() {
         auto tree=parse_ok("class C; rand int x; endclass "
                            "class D; function int solve_it(C c, int x); "

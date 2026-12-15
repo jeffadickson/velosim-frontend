@@ -12,11 +12,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     constexpr const char* tokens[] = {"x", "==", "0", ";", "&&", ">", "<=", "1", "soft",
                                       "(", ")", "inside", "{", "}", "y", "2147483648",
                                       "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!=", "r", "READY", "DONE",
-                                      "local", "::", "arg"};
+                                      "local", "::", "arg", "q", "foreach", "[", "]", "i", "8'd10"};
+    // Keep the same predicate corpus for object, scalar and sequence scopes.
+    const char* call = size && bytes[0]=='q' ? "std::randomize(q)" :
+                       size && bytes[0]=='x' ? "std::randomize(x)" : "c.randomize()";
     std::string source = "typedef enum int {READY=20,DONE=33} E; "
                          "class C; rand int x; rand E r; endclass module t; C c; "
-                         "function int f(int arg); return c.randomize() with { ";
-    for (size_t i = 0; i < size; ++i) {
+                         "int x; int q[$]; function int f(int arg); return ";
+    source += call;
+    source += " with { ";
+    for (size_t i = (call[0]=='s' ? 1 : 0); i < size; ++i) {
         source += tokens[bytes[i] % std::size(tokens)];
         source += ' ';
     }
