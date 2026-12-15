@@ -291,10 +291,23 @@ public sealed partial class UhdmElaborator
 
         // A field in an inline constraint belongs to the randomized object.
         // Defer binding until its class is known, including explicit this.x.
-        private UhdmNode? ReceiverBounds(ExpressionSyntax receiver, ConstraintBlockSyntax body,
-            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task, string? selected=null)
+        private UhdmNode? ReceiverBounds(ExpressionSyntax? receiver, ConstraintBlockSyntax body,
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task, string? selected=null,
+            bool declaration=false)
         {
             if (body.Items.Count==0) return null;
+            if (!declaration && selected==null && DeclaredRange(body,owner,sm) is { } range)
+            {
+                var draw=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                draw.Parent=owner;
+                SetLoc(draw,(SyntaxNode?)receiver ?? body,sm);
+                draw.SetString("VpiName","randomize");
+                draw.SetRef("Prefix",receiver==null ? MakeRefObj("this",null,draw) : LowerExpr(receiver,scope,draw,sm));
+                SetLoc(range,body,sm);
+                range.Parent=draw;
+                draw.SetRef("With",range);
+                return draw;
+            }
             List<(BinaryExpressionSyntax Expr,string Field,int Width,uint Value,string? Peer)> terms=[];
             bool Collect(ExpressionSyntax e)
             {
@@ -327,6 +340,15 @@ public sealed partial class UhdmElaborator
                     terms.Add((b,lhs.Identifier.ValueText,32,(uint)limit,null));
                     return true;
                 }
+                // Only a declared formal in this class scope is constant
+                // here. Never fold a caller variable with the same spelling.
+                if (declaration && b.Left is IdentifierNameSyntax property && b.Right is IdentifierNameSyntax formal &&
+                    scope.Params.TryGetValue(formal.Identifier.ValueText,out long parameter) &&
+                    parameter is >=0 and <=int.MaxValue)
+                {
+                    terms.Add((b,property.Identifier.ValueText,32,(uint)parameter,null));
+                    return true;
+                }
                 // Both names are resolved against the specialized receiver.
                 if (b.Left is IdentifierNameSyntax left && b.Right is IdentifierNameSyntax right &&
                     b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression)
@@ -357,17 +379,23 @@ public sealed partial class UhdmElaborator
                     return null;
             bool order=terms[0].Peer!=null;
             if (terms.Any(t => (t.Peer!=null)!=order)) return null;
-            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
-            call.Parent=owner;
-            SetLoc(call,receiver,sm);
-            call.SetString("VpiName","randomize");
-            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
-            if (selected!=null) call.AddListRef("Tf_call_args",MakeRefObj(selected,null,call));
+            // Both declarations and inline calls own the same comparison
+            // graph. A declaration must not manufacture a synthetic call.
+            UhdmNode? call=null;
+            if (!declaration)
+            {
+                call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                call.Parent=owner;
+                SetLoc(call,(SyntaxNode?)receiver ?? body,sm);
+                call.SetString("VpiName","randomize");
+                call.SetRef("Prefix",receiver==null ? MakeRefObj("this",null,call) : LowerExpr(receiver,scope,call,sm));
+                if (selected!=null) call.AddListRef("Tf_call_args",MakeRefObj(selected,null,call));
+            }
             var block=db.Create(UhdmObjectType.Constraint);
-            block.Parent=call;
+            block.Parent=call ?? owner;
             SetLoc(block,body,sm);
             block.SetBool("VpiIsConstraintEnabled",true);
-            call.SetRef("With",block);
+            call?.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
             bool typed=terms.Any(t => t.Expr.Kind==SyntaxKind.InequalityExpression ||
@@ -381,14 +409,14 @@ public sealed partial class UhdmElaborator
                 op.Parent=block;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,expr.Right.Kind==SyntaxKind.IntegerLiteralExpression);
+                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,expr.Right.Kind is SyntaxKind.IntegerLiteralExpression or SyntaxKind.IdentifierName);
                 c.Parent=op;
                 SetLoc(c,expr.Right,sm);
                 op.AddListRef("Operands",MakeRefObj(field,null,op));
                 op.AddListRef("Operands",c);
                 block.AddListRef("Constraint_items",op);
             }
-            return call;
+            return call ?? block;
         }
 
         private UhdmNode? ObjectRelation(ExpressionSyntax receiver, ConstraintBlockSyntax body,
@@ -491,9 +519,31 @@ public sealed partial class UhdmElaborator
             UhdmNode owner, SourceManager sm, bool task)
         {
             if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
+            if (inv.Left is IdentifierNameSyntax bare && bare.Identifier.ValueText=="randomize" &&
+                InClass(scope))
+            {
+                if (aw.Args==null && inv.Attributes.Count==0)
+                {
+                    if (inv.Arguments?.Parameters.Count==1 &&
+                        inv.Arguments.Parameters.FirstNode is OrderedArgumentSyntax propertyArg &&
+                        UnwrapPropExpr(propertyArg.Expr) is IdentifierNameSyntax property &&
+                        ReceiverBounds(null,body,scope,owner,sm,task,property.Identifier.ValueText) is { } field)
+                        return field;
+                    if (inv.Arguments?.Parameters.Count==0 &&
+                        (InputEqualities(aw,body,scope,owner,sm,task) ??
+                         ReceiverBounds(null,body,scope,owner,sm,task)) is { } implicitCall) return implicitCall;
+                }
+                var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
+                bad.Parent=owner;
+                SetLoc(bad,inv,sm);
+                AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported implicit receiver");
+                return bad;
+            }
             if (inv.Left is MemberAccessExpressionSyntax method && method.Name.ValueText=="randomize" &&
                 inv.Arguments?.Parameters.Count==0)
             {
+                if (inv.Attributes.Count==0 &&
+                    FilteredOrder(aw,method.Left,body,scope,owner,sm,task) is { } filtered) return filtered;
                 if (aw.Args==null && inv.Attributes.Count==0 &&
                     (ReceiverBounds(method.Left,body,scope,owner,sm,task) ??
                      HandleSlot(method.Left,body,scope,owner,sm,task) ??
@@ -652,10 +702,44 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
+            if (expr.Kind is SyntaxKind.ThisHandle or SyntaxKind.SuperHandle)
+            {
+                var handle=MakeRefObj(expr.Kind==SyntaxKind.ThisHandle ? "this" : "super",null,parent);
+                SetLoc(handle,expr,sm);
+                return handle;
+            }
+            if (expr is InvocationExpressionSyntax method &&
+                MethodCall(method.Left,method.Arguments,scope,parent,sm,false) is { } result) return result;
             if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
                 SelectedDraw(aw,scope,parent,sm,false) is { } draw) return draw;
             switch (expr)
             {
+                case NewArrayExpressionSyntax allocation:
+                {
+                    var call=db.Create(UhdmObjectType.FuncCall);
+                    call.Parent=parent;
+                    SetLoc(call,allocation,sm);
+                    call.SetString("VpiName","__new_array__");
+                    call.AddListRef("Tf_call_args",LowerExpr(allocation.SizeExpr,scope,call,sm));
+                    if (allocation.Initializer!=null)
+                        call.AddListRef("Tf_call_args",LowerExpr(allocation.Initializer,scope,call,sm));
+                    return call;
+                }
+                case NewClassExpressionSyntax create:
+                {
+                    var ctor=db.Create(UhdmObjectType.FuncCall);
+                    ctor.Parent=parent;
+                    SetLoc(ctor,create,sm);
+                    ctor.SetString("VpiName","new");
+                    if (create.ScopedNew is ScopedNameSyntax)
+                        AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} scoped constructor");
+                    if (create.ArgList!=null)
+                        foreach (var a in create.ArgList.Parameters.Nodes)
+                            if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
+                                ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
+                            else AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} named constructor argument");
+                    return ctor;
+                }
                 case ParenthesizedExpressionSyntax pe:
                     return LowerExpr(pe.Expression, scope, parent, sm);
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:

@@ -1147,3 +1147,20 @@ unsupported conjunct without partial lowering. Trace decimal_exclusion
 to lower_hard_intervals, ReceiverBounds and receiver_bounds and
 VeloSim inherited-modes.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-017
+STATUS: Draft
+TITLE: C# class and filtered constraint graphs
+STATEMENT: >>>
+Preserve class definition identity, base storage, parameter-specific
+integer limits, method receivers, runtime sequence bounds and bare
+failure tasks through packing. For supported strict comparisons under
+a restriction list, represent unqualified included fields as receiver
+references and excluded or local-qualified inputs by declaration
+identity. Reject cyclic inheritance, duplicate filters and unsupported
+constraint conjuncts. Trace UhdmElaborator.Classes, ReceiverBounds and
+LowerStmt to class_parameter_identity, class_invalid_bindings,
+class_sequence_graph, class_method_and_failure_tasks, filtered_order,
+ClassConstraintTests and VeloSim verification/m10/csharp-packed.json.
+<<<

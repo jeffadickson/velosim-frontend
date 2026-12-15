@@ -192,6 +192,8 @@ public sealed partial class UhdmElaborator
                 }
                 case NamedTypeSyntax nt:
                 {
+                    if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
+                        return SpecializeClass(use,template,sm);
                     IdentifierSelectNameSyntax? selName = null;
                     TypeInfo? btdSel = null;
                     if (nt.Name is IdentifierSelectNameSyntax isn)
@@ -344,6 +346,7 @@ public sealed partial class UhdmElaborator
 
         private static string ExtractNameText(NameSyntax? name) => name switch
         {
+            { Kind: SyntaxKind.ConstructorName } => "new",
             IdentifierNameSyntax id => id.Identifier.ValueText,
             ScopedNameSyntax sc => ExtractNameText(sc.Left) + "::" + ExtractNameText(sc.Right),
             _ => string.Empty,

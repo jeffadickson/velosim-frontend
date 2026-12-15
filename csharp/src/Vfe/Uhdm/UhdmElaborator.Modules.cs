@@ -1781,12 +1781,23 @@ public sealed partial class UhdmElaborator
                 SetLoc(arr, decl, sm);
                 arr.SetString("VpiName", name);
                 arr.SetString("VpiFullName", scope.HierPath + "." + name);
-                arr.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
+                // A runtime-sized dimension has no fixed [0:0] range.
+                int shape=UhdmVpi.VpiStaticArray;
+                foreach (var axis in decl.Dimensions.Items)
+                {
+                    if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
+                    if (decl.Dimensions.Items.Length!=1 ||
+                        axis.Specifier is QueueDimensionSpecifierSyntax { MaxSizeClause: not null })
+                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} bounded or nested dynamic dimension {name}");
+                    shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
+                }
+                arr.SetInt("VpiArrayType",shape);
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 bool resolved = true;
                 foreach (var dim in decl.Dimensions.Items)
                 {
+                    if (shape!=UhdmVpi.VpiStaticArray) break;
                     var range = EvalDimRange(dim, scope);
                     resolved &= range.HasValue;
                     evalRanges.Add(range ?? (0L, 0L));

@@ -1,0 +1,450 @@
+using System.Globalization;
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        // Keep a single canonical identity for the default and every
+        // explicit spelling of the same integer specialization.
+        private sealed record IntTemplate(ClassDeclarationSyntax Syntax, SourceManager Sm, string Formal, int Default);
+        private readonly Dictionary<string,IntTemplate> intTemplates=[];
+
+        private static int? DecimalArgument(ExpressionSyntax? e) =>
+            e is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n &&
+            int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int value) ? value : null;
+
+        private void RegisterIntTemplate(ClassDeclarationSyntax syntax,SourceManager sm)
+        {
+            var name=syntax.Name.ValueText;
+            var ports=syntax.Parameters!.Declarations;
+            if (ports.Count==1 && ports.FirstNode is ParameterDeclarationSyntax
+                { Type: IntegerTypeSyntax { Kind: SyntaxKind.IntType } type } p &&
+                type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0 &&
+                p.Declarators.Count==1 && p.Declarators.FirstNode is { } formal && formal.Dimensions.Count==0 &&
+                DecimalArgument(formal.Initializer?.Expr) is int initial && syntax.ExtendsClause==null &&
+                syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax ||
+                    item.Kind==SyntaxKind.EmptyMember ||
+                    item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
+                        { Type: IntegerTypeSyntax { Kind: SyntaxKind.IntType } } data } &&
+                        data.Declarators.Nodes.All(d=>d.Name.ValueText!=formal.Name.ValueText)))
+            {
+                intTemplates.Add(name,new(syntax,sm,formal.Name.ValueText,initial));
+                return;
+            }
+            var cls=rootScope.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
+            AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected scalar int class with one int parameter");
+        }
+
+        private TypeInfo SpecializeClass(ClassNameSyntax use,IntTemplate template,SourceManager sm)
+        {
+            var name=use.Identifier.ValueText;
+            var args=use.Parameters.Parameters;
+            int? value=args.Count switch
+            {
+                0 => template.Default,
+                1 when args.FirstNode is OrderedParamAssignmentSyntax arg => DecimalArgument(arg.Expr),
+                1 when args.FirstNode is NamedParamAssignmentSyntax n && n.Name.ValueText==template.Formal =>
+                    DecimalArgument(n.Expr),
+                _ => null
+            };
+            if (value==null)
+            {
+                var invalid=db.Create(UhdmObjectType.UnsupportedTypespec);
+                SetLoc(invalid,use,sm);
+                AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {invalid.File}:{invalid.LineNo} expected one int decimal for {name}");
+                return TypeInfo.Default;
+            }
+            if (value==template.Default) return rootScope.Typedefs[name];
+            string key=FormattableString.Invariant($"{name}#({value})");
+            if (!rootScope.Typedefs.TryGetValue(key,out var result))
+            {
+                DeclareClass(template.Syntax,rootScope,rootScope.ScopeNode!,template.Sm,key);
+                PopulateClass(template.Syntax,rootScope,rootScope,template.Sm,key,value);
+                result=rootScope.Typedefs[key];
+            }
+            return result;
+        }
+
+        // Bind bases before derived bodies even when a forward declaration
+        // reverses source order. Walk iteratively so cycles cannot overflow
+        // the stack. Inherited declarations retain their original owner.
+        private void BindClasses(ScopeContext root, UhdmNode design)
+        {
+            Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
+            foreach (var tree in trees)
+                if (tree.Root is CompilationUnitSyntax unit)
+                    foreach (var member in unit.Members.Items)
+                        if (member is ClassDeclarationSyntax cls)
+                        {
+                            var name=cls.Name.ValueText;
+                            if (!classes.TryAdd(name,(cls,tree.SourceManager)))
+                            {
+                                var first=root.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
+                                AddError($"VFE_DUPLICATE_CLASS {first.File}:{first.LineNo} duplicate {name}");
+                                continue;
+                            }
+                            DeclareClass(cls,root,design,tree.SourceManager);
+                            if (cls.Parameters!=null) RegisterIntTemplate(cls,tree.SourceManager);
+                        }
+
+            Dictionary<string,ScopeContext> scopes=[];
+            foreach (var name in classes.Keys)
+            {
+                if (scopes.ContainsKey(name)) continue;
+                Stack<string> chain=[];
+                HashSet<string> path=[];
+                string current=name;
+                ScopeContext inherited=root;
+                while (classes.TryGetValue(current,out var info))
+                {
+                    if (scopes.TryGetValue(current,out var ready)) { inherited=ready; break; }
+                    if (!path.Add(current))
+                    {
+                        var node=root.Typedefs[current].Typespec!.GetFieldRef("Class_defn")!;
+                        AddError($"VFE_INHERITANCE_CYCLE {node.File}:{node.LineNo} cyclic base for {current}");
+                        return;
+                    }
+                    chain.Push(current);
+                    if (info.Syntax.ExtendsClause is not { } ext) break;
+                    current=ExtractNameText(ext.BaseName);
+                }
+                while (chain.TryPop(out var next))
+                {
+                    var (syntax,sm)=classes[next];
+                    inherited=PopulateClass(syntax,root,inherited,sm);
+                    scopes.Add(next,inherited);
+                }
+            }
+        }
+
+        // Preserve the identity chain from each class variable to a shared
+        // ClassTypespec and ClassDefn. A packed handle is not a logic vector.
+        private void DeclareClass(ClassDeclarationSyntax syntax, ScopeContext parent, UhdmNode design, SourceManager sm, string? specialization=null)
+        {
+            string name=specialization ?? syntax.Name.ValueText;
+            var cls=db.Create(UhdmObjectType.ClassDefn);
+            cls.Parent=design;
+            SetLoc(cls,syntax,sm);
+            cls.SetString("VpiName",name);
+            cls.SetString("VpiFullName",name);
+            design.AddListRef("AllClasses",cls);
+            var ts=db.Create(UhdmObjectType.ClassTypespec);
+            ts.Parent=cls;
+            ts.SetString("VpiName",name);
+            ts.SetRef("Class_defn",cls);
+            cls.AddListRef("Class_typespecs",ts);
+            parent.Typedefs[name]=new TypeInfo { Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar };
+        }
+
+        private ScopeContext PopulateClass(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
+            string? specialization=null,int? argument=null)
+        {
+            var name=specialization ?? syntax.Name.ValueText;
+            var cls=parent.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
+            var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
+            if (intTemplates.TryGetValue(syntax.Name.ValueText,out var template))
+                scope.Params[template.Formal]=argument ?? template.Default;
+            bool complete=(syntax.Parameters==null || template!=null) && syntax.ImplementsClause==null;
+            if (syntax.ExtendsClause is { } clause)
+            {
+                var baseName=ExtractNameText(clause.BaseName);
+                if (intTemplates.ContainsKey(baseName) || clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
+                    parent.LookupTypedef(baseName)?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType)
+                {
+                    AddError($"VFE_UNSUPPORTED_CLASS_BASE {cls.File}:{cls.LineNo} {name} extends {baseName}");
+                    complete=false;
+                }
+                else
+                {
+                    var ext=db.Create(UhdmObjectType.Extends);
+                    ext.Parent=cls;
+                    SetLoc(ext,clause,sm);
+                    ext.SetRef("Class_typespec",WrapRefTypespec(baseType,ext));
+                    cls.SetRef("Extends",ext);
+                }
+            }
+            List<FunctionDeclarationSyntax> methods=[];
+            foreach (var member in syntax.Items.Items)
+            {
+                if (member.Kind==SyntaxKind.EmptyMember) continue;
+                if (member is ClassMethodDeclarationSyntax method)
+                {
+                    var fd=method.Declaration;
+                    var key=ExtractNameText(fd.Prototype.Name);
+                    var tf=db.Create(fd.Kind==SyntaxKind.TaskDeclaration ? UhdmObjectType.Task : UhdmObjectType.Function);
+                    tf.Parent=cls;
+                    SetLoc(tf,fd,sm);
+                    tf.SetString("VpiName",key);
+                    tf.SetString("VpiFullName",name+"::"+key);
+                    tf.SetBool("VpiAutomatic",true);
+                    foreach (var q in method.Qualifiers.Tokens)
+                    {
+                        if (q.Kind==TokenKind.StaticKeyword) tf.SetBool("VpiAutomatic",false);
+                        if (q.Kind==TokenKind.VirtualKeyword) tf.SetBool("VpiVirtual",true);
+                    }
+                    cls.AddListRef("Task_funcs",tf);
+                    scope.Functions[key]=tf;
+                    methods.Add(fd);
+                    continue;
+                }
+                if (member is ConstraintDeclarationSyntax rule)
+                {
+                    var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
+                        ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
+                        DeclaredRange(rule.Block,cls,sm) : null;
+                    if (block==null)
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");
+                        complete=false;
+                        continue;
+                    }
+                    SetLoc(block,rule,sm);
+                    block.SetString("VpiName",ExtractNameText(rule.Name));
+                    block.GetFieldList("Attributes")[0].SetString("VpiValue",sm.GetLineText(rule.Keyword.Location) ?? string.Empty);
+                    cls.AddListRef("Constraints",block);
+                    continue;
+                }
+                if (member is not ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax data } prop)
+                {
+                    complete=false;
+                    continue;
+                }
+                // sv_vpi_user.h encodes vpiNotRand, vpiRand, vpiRandC as 1..3.
+                int kind=1;
+                bool shared=false,immutable=false;
+                foreach (var token in prop.Qualifiers.Tokens)
+                    switch (token.Kind)
+                    {
+                        case TokenKind.RandKeyword: kind=2; break;
+                        case TokenKind.RandCKeyword: kind=3; break;
+                        case TokenKind.StaticKeyword: shared=true; break;
+                        case TokenKind.ConstKeyword: immutable=true; break;
+                    }
+                var type=ResolveDataType(data.Type,scope,cls,sm);
+                foreach (var decl in data.Declarators.Nodes)
+                {
+                    var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,decl,false,sm);
+                    field.SetBool("VpiAutomatic",!shared);
+                    field.SetInt("VpiRandType",kind);
+                    field.SetBool("VpiIsRandomized",kind!=1);
+                    MarkConstant(field,data);
+                    if (immutable) field.SetBool("VpiConstantVariable",true);
+                }
+            }
+            // Register all members before binding method bodies.
+            foreach (var fd in methods) ElaborateFunctionBody(fd,scope,sm);
+            if (!complete)
+                AddError($"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
+            // Never certify a partial class as unconstrained.
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=cls;
+            tag.SetString("VpiName",complete ? "vfe.random_fields" : "vfe.incomplete_class");
+            tag.SetString("VpiValue","1");
+            cls.AddListRef("Attributes",tag);
+            return scope;
+        }
+
+        private static bool InClass(ScopeContext? scope)
+        {
+            for (;scope!=null;scope=scope.Parent)
+                if (scope.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn) return true;
+            return false;
+        }
+
+        // Method calls have an evaluated receiver. A string name alone
+        // loses both null checks and the instance used for dynamic dispatch.
+        private UhdmNode? MethodCall(ExpressionSyntax expression, ArgumentListSyntax? arguments,
+            ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
+        {
+            if (expression is not MemberAccessExpressionSyntax method) return null;
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,method,sm);
+            call.SetString("VpiName",method.Name.ValueText);
+            call.SetRef("Prefix",LowerExpr(method.Left,scope,call,sm));
+            if (arguments!=null)
+                foreach (var a in arguments.Parameters.Nodes)
+                    if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
+                        call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));
+                    else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
+            return call;
+        }
+
+        // An implicit receiver captures input declarations by identity.
+        // The consumer rejects receiver shadowing before reading a caller value.
+        private UhdmNode? InputEqualities(ArrayOrRandomizeMethodExpressionSyntax aw,ConstraintBlockSyntax body,
+            ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
+        {
+            if (body.Items.Count==0) return null;
+            List<(BinaryExpressionSyntax Expr,string Field,UhdmNode Input)> terms=[];
+            foreach (var part in body.Items.Items)
+            {
+                if (part is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax b } term ||
+                    !term.Soft.IsEmpty || b.Attributes.Count!=0 || b.Kind!=SyntaxKind.EqualityExpression ||
+                    b.Left is not IdentifierNameSyntax lhs || b.Right is not IdentifierNameSyntax rhs ||
+                    scope.LookupDecl(rhs.Identifier.ValueText) is not { ObjectType: UhdmObjectType.IoDecl } input ||
+                    input.GetFieldInt("VpiDirection")!=UhdmVpi.VpiInput ||
+                    input.GetFieldInt("VpiSize") is <1 or >32) return null;
+                terms.Add((b,lhs.Identifier.ValueText,input));
+            }
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,aw,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",MakeRefObj("this",null,call));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,aw,sm);
+            call.SetRef("With",block);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.hard_intervals.9");
+            if (aw.FirstToken() is { } first && first.Location.Valid)
+                attr.SetString("VpiValue",sm.GetLineText(first.Location) ?? string.Empty);
+            block.AddListRef("Attributes",attr);
+            foreach (var (expr,field,input) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                op.AddListRef("Operands",MakeRefObj(field,null,op));
+                op.AddListRef("Operands",MakeRefObj(input.Name,input,op));
+                block.AddListRef("Constraint_items",op);
+            }
+            return call;
+        }
+
+        // Preserve both the unsigned size and the literal bits. Unknown
+        // digits, oversized endpoints and reversed ranges fail closed.
+        private UhdmNode? DeclaredRange(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1 || body.Items.Items.First() is not
+                ExpressionConstraintSyntax { Expr: InsideExpressionSyntax inside } term ||
+                !term.Soft.IsEmpty || inside.Expr is not IdentifierNameSyntax field ||
+                inside.Ranges.ValueRanges.Count!=1 ||
+                inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
+                range.Op.Kind!=TokenKind.Colon) return null;
+            static (uint Value,int Width)? Endpoint(ExpressionSyntax expr)
+            {
+                if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n &&
+                    int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int decimalValue))
+                    return ((uint)decimalValue,32);
+                if (expr is not IntegerVectorExpressionSyntax v ||
+                    !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
+                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
+                    width is <1 or >31 ||
+                    !uint.TryParse(v.Value.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out uint value) ||
+                    value>=(1UL<<width)) return null;
+                return (value,width);
+            }
+            if (Endpoint(range.Left) is not { } lo || Endpoint(range.Right) is not { } hi ||
+                lo.Width!=hi.Width || lo.Value>hi.Value) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.hard_intervals.4");
+            block.AddListRef("Attributes",attr);
+            var op=db.Create(UhdmObjectType.Operation);
+            op.Parent=block;
+            SetLoc(op,inside,sm);
+            op.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+            op.AddListRef("Operands",MakeRefObj(field.Identifier.ValueText,null,op));
+            var span=db.Create(UhdmObjectType.Range);
+            span.Parent=op;
+            var left=MakeUIntConst(lo.Value,lo.Width,lo.Width==32);
+            var right=MakeUIntConst(hi.Value,hi.Width,hi.Width==32);
+            left.Parent=right.Parent=span;
+            span.SetRef("Left_expr",left);
+            span.SetRef("Right_expr",right);
+            op.AddListRef("Operands",span);
+            block.AddListRef("Constraint_items",op);
+            return block;
+        }
+
+        // The list after "with" controls lexical lookup, not activation.
+        // Caller references keep their IoDecl through packed serialization.
+        private UhdmNode? FilteredOrder(ArrayOrRandomizeMethodExpressionSyntax aw, ExpressionSyntax receiver,
+            ConstraintBlockSyntax body, ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            if (receiver is not IdentifierNameSyntax root || scope.LookupDecl(root.Identifier.ValueText)==null ||
+                body.Items.Count==0) return null;
+            HashSet<string> filter=new(StringComparer.Ordinal);
+            if (aw.Args!=null)
+                foreach (var arg in aw.Args.Expressions.Nodes)
+                    if (arg is not IdentifierNameSyntax id || !filter.Add(id.Identifier.ValueText)) return null;
+            List<(BinaryExpressionSyntax Op,string Field,string? Peer,UhdmNode? Input,int Value)> terms=[];
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax b } e ||
+                    !e.Soft.IsEmpty || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression)) return null;
+                string field;
+                if (b.Left is IdentifierNameSyntax left && (aw.Args==null || filter.Contains(left.Identifier.ValueText)))
+                    field=left.Identifier.ValueText;
+                else if (aw.Args!=null && !filter.Contains(root.Identifier.ValueText) &&
+                    b.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax obj } member &&
+                    obj.Identifier.ValueText==root.Identifier.ValueText) field=member.Name.ValueText;
+                else return null;
+                string? peer=null;
+                UhdmNode? input=null;
+                int value=0;
+                bool local=false;
+                if (b.Right is IdentifierNameSyntax rhs) peer=rhs.Identifier.ValueText;
+                else if (b.Right is ScopedNameSyntax { Right: IdentifierNameSyntax key } q &&
+                    q.Left.Kind==SyntaxKind.LocalScope && q.Separator.Kind==TokenKind.DoubleColon)
+                {
+                    peer=key.Identifier.ValueText;
+                    local=true;
+                }
+                else if (b.Right is not LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n ||
+                    n.Literal.RawText.Length>10 ||
+                    !int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out value)) return null;
+                if (peer!=null && (local || (aw.Args!=null && !filter.Contains(peer))))
+                {
+                    input=scope.LookupDecl(peer);
+                    if (input?.ObjectType!=UhdmObjectType.IoDecl || input.GetFieldInt("VpiDirection")!=UhdmVpi.VpiInput ||
+                        input.GetFieldInt("VpiSize")!=32) return null;
+                }
+                terms.Add((b,field,peer,input,value));
+            }
+            if (aw.Args==null && !terms.Any(t=>t.Input!=null)) return null;
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,aw,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.field_order.2");
+            block.AddListRef("Attributes",attr);
+            foreach (var (expr,field,peer,input,value) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
+                var rhs=peer==null ? MakeUIntConst(value,32,true) : MakeRefObj(peer,input,op);
+                rhs.Parent=op;
+                SetLoc(rhs,expr.Right,sm);
+                op.AddListRef("Operands",MakeRefObj(field,null,op));
+                op.AddListRef("Operands",rhs);
+                block.AddListRef("Constraint_items",op);
+            }
+            return call;
+        }
+    }
+}

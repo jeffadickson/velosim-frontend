@@ -389,6 +389,9 @@ public sealed partial class UhdmElaborator
             design.AddListRef("Typespecs", unionCap);
 
             rootScope.ScopeNode = design;
+            // Allocate canonical class identities first, including forward
+            // references to bases that appear later in the same unit.
+            BindClasses(rootScope,design);
             List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> cuFuncs = [];
             foreach (var tree in trees)
             {

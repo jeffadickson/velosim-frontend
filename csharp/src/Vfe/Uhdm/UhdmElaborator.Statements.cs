@@ -66,7 +66,12 @@ public sealed partial class UhdmElaborator
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
                             foreach (var d in dd.Declarators.Nodes)
-                                MarkConstant(EmitSignalDecl(blkScope, b, d.Name.ValueText, ti, false, d, false, sm),dd);
+                            {
+                                var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
+                                MarkConstant(variable,dd);
+                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
+                                    variable.SetBool("VpiAutomatic",true);
+                            }
                         }
                         else if (item is StatementSyntax sub && LowerStmt(sub, blkScope, b, sm) is { } lowered)
                         {
@@ -355,11 +360,16 @@ public sealed partial class UhdmElaborator
                         return LowerStmt(fe.Statement, scope, parent, sm);
                     string arrName = fe.LoopList.ArrayName is IdentifierNameSyntax aid ? aid.Identifier.ValueText : string.Empty;
                     long leftB = 0, rightB = 0;
-                    if (scope.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
+                    // A member path needs an evaluated receiver. Never turn
+                    // an empty dynamic array into one unconditional iteration.
+                    bool runtimeBound=arrName.Length==0 ||
+                        scope.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
+                            UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
+                    if (!runtimeBound && scope.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
                     {
                         leftB = ad.Dims[0].Left; rightB = ad.Dims[0].Right;
                     }
-                    else if (scope.LookupDeclType(arrName) is TypeInfo dti)
+                    else if (!runtimeBound && scope.LookupDeclType(arrName) is TypeInfo dti)
                     {
                         leftB = dti.HasExplicitRange ? dti.Left : dti.Width - 1;
                         rightB = dti.HasExplicitRange ? dti.Right : 0;
@@ -398,9 +408,15 @@ public sealed partial class UhdmElaborator
                     bool asc = leftB <= rightB;
                     var cond = db.Create(UhdmObjectType.Operation);
                     cond.Parent = node;
-                    cond.SetInt("VpiOpType", asc ? UhdmVpi.VpiLeOp : UhdmVpi.VpiGeOp);
+                    cond.SetInt("VpiOpType", runtimeBound ? UhdmVpi.VpiLtOp : asc ? UhdmVpi.VpiLeOp : UhdmVpi.VpiGeOp);
                     cond.AddListRef("Operands", MakeRefObj(vname, v, cond));
-                    var boundC = MakeUIntConst(rightB, 32, rightB < 0);
+                    var boundC = runtimeBound ? db.Create(UhdmObjectType.MethodFuncCall) : MakeUIntConst(rightB, 32, rightB < 0);
+                    if (runtimeBound)
+                    {
+                        SetLoc(boundC,fe,sm);
+                        boundC.SetString("VpiName","size");
+                        boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,scope,boundC,sm));
+                    }
                     boundC.Parent = cond;
                     cond.AddListRef("Operands", boundC);
                     node.SetRef("VpiCondition", cond);
@@ -504,6 +520,9 @@ public sealed partial class UhdmElaborator
                     if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerExpr(rs.ReturnValue, scope, node, sm));
                     return node;
                 }
+                case VoidCastedCallStatementSyntax ignored:
+                    // Discarding a result still executes the call.
+                    return LowerExprAsStmt(ignored.Expr, scope, parent, sm);
                 case ExpressionStatementSyntax es:
                     return LowerExprAsStmt(es.Expr, scope, parent, sm);
                 default:
@@ -518,6 +537,16 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            // A zero-argument system task is legal without parentheses.
+            // Dropping $stop here can turn a failed check into a success.
+            if (expr is SystemNameSyntax system)
+            {
+                var task=db.Create(UhdmObjectType.SysTaskCall);
+                task.Parent=parent;
+                SetLoc(task,expr,sm);
+                task.SetString("VpiName",system.SystemIdentifier.ValueText);
+                return task;
+            }
             if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
                 SelectedDraw(aw,scope,parent,sm,true) is { } draw) return draw;
             if (expr is BinaryExpressionSyntax bin && bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression
@@ -569,8 +598,11 @@ public sealed partial class UhdmElaborator
                 asgn.SetRef("Rhs", op);
                 return asgn;
             }
+            if (expr is MemberAccessExpressionSyntax &&
+                MethodCall(expr,null,scope,parent,sm,true) is { } shorthand) return shorthand;
             if (expr is InvocationExpressionSyntax inv)
             {
+                if (MethodCall(inv.Left,inv.Arguments,scope,parent,sm,true) is { } method) return method;
                 string fn = inv.Left switch
                 {
                     SystemNameSyntax sn => sn.SystemIdentifier.ValueText,

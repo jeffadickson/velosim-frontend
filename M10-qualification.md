@@ -1526,3 +1526,64 @@ C++ lower_hard_intervals uses the checked specialization's signed 32-bit value f
 decimal_exclusion failed in all three ports before the writer changes. With the changes C++ passed 186/186 (Clang 19), C# passed 107/107 (Release) and Rust passed 110/110 (nextest). Each packed graph retained two operations and the signed INT:1000 endpoint with width 32. The mixed soft expression failed closed. C++ inline token libFuzzer completed 4,096 runs with seed 2238. StrictDoc 0.33.1 exported the requirements.
 
 Line and branch coverage were 78.46% and 57.17% for C++ elaborator.cpp, 49.92% and 33.21% for the Coverlet Vfe assembly. Rust cargo llvm-cov measured 8,281/12,198 lines (67.89%) of elaborator.rs with no branch measure. The tests cover the inline graph. Full class declaration parity remains open. See VeloSim inherited-modes.json for execution on the C++ graph.
+
+## VFE-M10-INTERVAL-017 | C# packed graph qualification
+
+Only the C# source frontend changed. Use .NET SDK 11.0.101 and
+RailwayForge 13cd00e3342683d21f19229c272b2dfc9bebfd7d alongside this checkout.
+The existing native frontend already supported inheritance, scalar
+specialization, dynamic class sequences and explicit var lists in the
+earlier driver campaign. C++ and Rust filtered-order parity is deferred
+under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+Do not apply their pending patches or infer parity from these results.
+
+The C# writer now establishes canonical class and method declarations
+before resolving bodies, follows inherited scope without copying storage
+and rejects cycles. It preserves discarded method returns and bare system
+tasks. The previous C# output for a bare stop could run the next display
+and exit successfully. The negative test now stops at the source line.
+A runtime sequence uses its current size. Filtered order operands in
+`vfe.field_order.2` distinguish receiver fields from signed 32-bit caller
+inputs by declaration identity. A named integer specialization is restricted
+to one signed int parameter with a nonnegative int decimal default or
+override and scalar int properties. Unsupported bodies and argument forms
+must not be counted as passing.
+
+### Reproduce on Windows
+
+Run in the frontend checkout with an existing writable artifact root.
+Use a fresh output tree, then pass the resulting DLL to VeloSim's
+`compiler_csharp_packed` CTest as described in its M10 qualification notes.
+
+```powershell
+foreach ($dir in @('csharp/src/Vfe.Cli','csharp/tests/Vfe.Tests','csharp/tests/Vfe.FuzzTests',$env:CODEX_ARTIFACT_ROOT)) {
+    if (!(Test-Path -LiteralPath $dir -PathType Container)) { throw $dir }
+}
+$out = Join-Path $env:CODEX_ARTIFACT_ROOT ("vfe-" + [guid]::NewGuid())
+if (Test-Path -LiteralPath $out) { throw $out }
+New-Item -ItemType Directory -Path $out | Out-Null
+if (!(Test-Path -LiteralPath $out -PathType Container)) { throw $out }
+foreach ($project in 'csharp/src/Vfe.Cli','csharp/tests/Vfe.Tests') {
+    dotnet build $project -c Release --artifacts-path $out -m:2
+    if ($LASTEXITCODE) { throw $project }
+}
+if (!(Test-Path -LiteralPath "$out/bin/Vfe.Tests/release" -PathType Container)) { throw $out }
+dotnet "$out/bin/Vfe.Tests/release/Vfe.Tests.dll"
+if ($LASTEXITCODE) { throw 'frontend tests' }
+$env:VFE_FUZZ_ITER = '256'
+dotnet test csharp/tests/Vfe.FuzzTests -c Release --artifacts-path "$out/fuzz" -m:2 --filter FullyQualifiedName~ClassConstraintTests --results-directory $out
+if ($LASTEXITCODE) { throw 'class properties' }
+```
+
+Release passed 113/113 plus the CsCheck property with PCG stream 1,
+seed 266005 and one worker. Its 256 samples vary shadowing, spelling,
+permutation and malformed duplicate names. An isolated mutation inverted
+the caller filter membership check and was detected. Nine shrinks gave
+`(1, 2, False)` with replay seed `dtXveqGbjIm1`. Coverlet.Console 10.1.0
+with `--include '[Vfe]*' --format cobertura` on Vfe.Tests measured Vfe
+50.41% lines and 33.86% branches. The Impl entry in
+UhdmElaborator.Classes.cs measured 70.62% and 55.89%. Coverage excludes
+the xUnit property and simulation runs. StrictDoc 0.33.1 exported both
+documents. See VeloSim verification/m10/csharp-packed.json for the nine
+standalone executions, two shared-source driver variants and seven
+remaining rejected inputs.

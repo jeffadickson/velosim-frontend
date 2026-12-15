@@ -3283,6 +3283,133 @@ RunTest("decimal_exclusion", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("class_parameter_identity", () =>
+{
+    var tree=SyntaxTree.FromText("""
+        class C #(int LIMIT=3);
+          rand int x;
+          constraint bound { x<=LIMIT; };
+        endclass
+        module t;
+          C#() a;
+          C#(5) b;
+          C#(.LIMIT(5)) c;
+          C#(3) d;
+        endmodule
+        """);
+    var result=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions { TopModule="t" });
+    AssertTrue(result.TryGetValue(out var graph,out var error),error?.Message ?? "class specialization");
+    var db=UhdmDatabase.Load(graph!.ToPackedBytes());
+    var defs=db.GetFactory(UhdmObjectType.ClassDefn);
+    AssertEq(defs.Count,2);
+    var limits=defs.Select(c=>c.GetFieldList("Constraints").Single().GetFieldList("Constraint_items")
+        .Single().GetFieldList("Operands")[1].GetFieldString("VpiValue")).ToArray();
+    AssertTrue(limits[0].EndsWith(":3",StringComparison.Ordinal) &&
+        limits[1].EndsWith(":5",StringComparison.Ordinal),"specialized constraints");
+});
+
+RunTest("class_invalid_bindings", () =>
+{
+    foreach (var (source,code) in new[] {
+        ("typedef class B; class A extends B; endclass class B extends A; endclass","VFE_INHERITANCE_CYCLE"),
+        ("class A; endclass class A; endclass","VFE_DUPLICATE_CLASS"),
+        ("class A #(int K=1); rand int x; endclass module u; A#(.NOPE(2)) a; endmodule","VFE_UNSUPPORTED_CLASS_ARGUMENT"),
+        ("class A; int q[$:4]; endclass","VFE_UNSUPPORTED_ARRAY_SHAPE")
+    })
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source+" module t; endmodule")],
+            new ElaborationOptions { TopModule=source.Contains("module u") ? "u" : "t" });
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains(code),code);
+    }
+});
+
+RunTest("class_sequence_graph", () =>
+{
+    var tree=SyntaxTree.FromText("""
+        class C; rand int x; endclass
+        class D;
+          rand C a[], q[$];
+          function new(int n);
+            a=new[n];
+            foreach(a[i]) a[i]=new();
+          endfunction
+        endclass
+        module t; D d; endmodule
+        """);
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var fields=g.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="D").GetFieldList("Variables");
+    AssertEq(fields[0].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+    AssertEq(fields[1].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    AssertTrue(fields.All(f=>f.GetFieldList("Ranges").Count==0),"no synthetic fixed axis");
+    AssertEq(g.GetFactory(UhdmObjectType.MethodFuncCall).Single().Name,"size");
+    AssertEq(g.GetFactory(UhdmObjectType.FuncCall).Single(f=>f.Name=="__new_array__").GetFieldList("Tf_call_args").Single().Name,"n");
+});
+
+RunTest("class_method_and_failure_tasks", () =>
+{
+    var tree=SyntaxTree.FromText("""
+        class Packet;
+          rand int x;
+          int y;
+          constraint bound { x > 0; }
+          function void run();
+            if (!randomize(y) with { y>3; y<5; }) $stop;
+          endfunction
+        endclass
+        module t;
+          Packet p;
+          initial begin
+            p=new;
+            p.run();
+            if (p.y!=4) $stop;
+            $finish;
+          end
+        endmodule
+        """);
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var cls=g.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var vars=cls.GetFieldList("Variables");
+    AssertEq(vars.Count,2);
+    AssertEq(vars[0].GetFieldInt("VpiRandType"),2L);
+    AssertEq(vars[1].GetFieldInt("VpiRandType"),1L);
+    AssertTrue(vars[0].GetFieldBool("VpiAutomatic"),"instance storage");
+    AssertEq(cls.GetFieldList("Constraints").Single().Name,"bound");
+    AssertEq(cls.GetFieldList("Task_funcs").Single().Name,"run");
+    AssertEq(g.GetFactory(UhdmObjectType.ClassTypespec).Single().GetFieldRef("Class_defn"),cls);
+    AssertEq(g.GetFactory(UhdmObjectType.MethodTaskCall).Single().Name,"run");
+    AssertEq(g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("Prefix")!.Name,"this");
+    var tasks=g.GetFactory(UhdmObjectType.SysTaskCall);
+    AssertEq(tasks.Count(t=>t.Name=="$stop"),2);
+    AssertEq(tasks.Count(t=>t.Name=="$finish"),1);
+});
+
+RunTest("class_unsupported_conjunct", () =>
+{
+    var tree=SyntaxTree.FromText("class C; rand int x; constraint c {x>1; soft x<7;} endclass module t; C c; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) &&
+        error!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),"no partial class constraint");
+});
+
+RunTest("filtered_order", () =>
+{
+    var tree=SyntaxTree.FromText("class E; rand int x,y; int a; endclass module t; function automatic int draw(E e,int a); return e.randomize() with (x,y) { x>a; x<y; y<11; }; endfunction endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand int x,y; int a; endclass module t; function automatic int draw(E e,int a); return e.randomize() with (x,x) { x>a; x<y; y<11; }; endfunction endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject duplicate filter");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.field_order.2");
+    var ops=block.GetFieldList("Constraint_items");
+    AssertEq(ops.Count,3);
+    var pair=ops[0].GetFieldList("Operands");
+    AssertEq(pair[0].Name,"x");
+    AssertTrue(pair[0].GetFieldRef("Actual_group")==null,"receiver field");
+    AssertEq(pair[1].Name,"a");
+    AssertTrue(pair[1].GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.IoDecl,"caller rhs");
+    AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
+});
+
 RunTest("field_order", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
