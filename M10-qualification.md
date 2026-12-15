@@ -1187,3 +1187,18 @@ completed without a crash (general array checks). StrictDoc export passed.
 See VeloSim outer-queues.json for consumer replay. Re-elaborate existing
 inputs. [Issue 49](https://github.com/jeffadickson/velosim-frontend/issues/49)
 tracks C# and Rust parity. No cross-port closure claimed.
+
+## VFE-M10-QUEUE-003 • December 15, 2026
+
+The original nested queue input failed at procedural singleton rows
+after the backend first accepted class storage. Lower declarations,
+direct assignments and queue pushes using the remaining unpacked rank.
+In Ubuntu clang++-19 O0 with -fprofile-instr-generate -fcoverage-mapping
+the cpp/tests/test_main.cpp suite passed 168/168 (shape201).
+llvm-cov-19 elaborator.cpp 76.74% lines and 55.66% branches.
+array_constraint_fuzz -seed=2238 -max_len=24 -runs=4096 completed.
+The fuzz target exercises array constraints, not all row constructions.
+StrictDoc export passed. Re-elaborate affected source. C# and Rust
+[issue 50](https://github.com/jeffadickson/velosim-frontend/issues/50)
+extends issue 16. Procedural targets requiring hierarchical type lookup
+remain outside the direct declaration path. See VeloSim shape-owners.json.

@@ -883,3 +883,16 @@ through packed serialization. Never assign a fixed stride to a queue.
 Trace cpp/src/uhdm/elaborator.cpp to queue_outer_domains in test_main.cpp.
 C# and Rust parity tracked in issue 49.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-QUEUE-003
+STATUS: Draft
+TITLE: Preserve rank in procedural unpacked constructions
+STATEMENT: >>>
+Direct nested assignments, row replacements and outer queue pushes
+shall preserve each unpacked positional pattern or concatenation as
+an operation, including one-element rows. Resume packed expression
+lowering at the leaf. Verify packed reload in procedural_queue_rows.
+Trace cpp/src/uhdm/elaborator.cpp nested_rank and lower_sequence_pattern
+to cpp/tests/test_main.cpp. Port parity remains open in issue 50.
+<<<

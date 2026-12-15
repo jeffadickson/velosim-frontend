@@ -10560,6 +10560,24 @@ private:
         return v;
     }
 
+    // Match the declaration graph rather than counting brackets in the
+    // source. A selector consumes one axis, a push consumes one more.
+    static size_t nested_rank(UhdmNode* target, ScopeContext& scope) {
+        if (!target) return 0;
+        const bool selected = target->object_type()==UhdmObjectType::BitSelect;
+        if (!selected && target->object_type()!=UhdmObjectType::RefObj) return 0;
+        auto* decl = target->get_field_ref("Actual_group");
+        if (!decl) decl = scope.lookup_decl(target->name());
+        size_t rank = 0;
+        while (decl && decl->object_type()==UhdmObjectType::ArrayVar) {
+            auto children = decl->get_field_list("Variables");
+            if (children.size()!=1) return 0;
+            ++rank;
+            decl = children.front();
+        }
+        return rank>1 ? rank-size_t(selected) : 0;
+    }
+
     // Unpacked sequence boundaries carry shape. Never simplify a one-item
     // row to its item or an empty row to a zero-width scalar concatenation.
     UhdmNode* lower_sequence_pattern(const ExpressionSyntax* expr, size_t rank, ScopeContext& scope,
@@ -10576,7 +10594,21 @@ private:
                 return op;
             }
         }
-        return lower_expr(expr, scope, parent, sm);
+        if (rank && expr->kind==SyntaxKind::ConcatenationExpression) {
+            auto* op = db_.create(UhdmObjectType::Operation);
+            op->parent = parent;
+            set_loc(op, expr, sm);
+            op->set_int("VpiOpType", UhdmVpi::VpiConcatOp);
+            for (auto* item : static_cast<const ConcatenationExpressionSyntax*>(expr)->expressions)
+                op->add_list_ref("Operands", lower_sequence_pattern(item,rank-1,scope,op,sm));
+            return op;
+        }
+        // At a leaf, a concatenation is packed again.
+        const bool saved = pat_uarr_target_;
+        pat_uarr_target_ = false;
+        auto* result = lower_expr(expr, scope, parent, sm);
+        pat_uarr_target_ = saved;
+        return result;
     }
 
     UhdmNode* emit_signal_decl(ScopeContext& scope, UhdmNode* owner, const std::string& name,
@@ -12315,7 +12347,11 @@ private:
                         ad->get_field_int("VpiArrayType") != UhdmVpi::VpiAssocArray) pat_uarr_target_ = true;
                 }
                 UhdmNode* rhs = lower_indexed_pattern(bin, scope, asgn, sm);
-                if (!rhs) rhs = lower_expr(bin->right, scope, asgn, sm);
+                if (!rhs) {
+                    auto rank = nested_rank(lhs,scope);
+                    rhs = rank && bin->right ? lower_sequence_pattern(bin->right,rank,scope,asgn,sm)
+                                             : lower_expr(bin->right, scope, asgn, sm);
+                }
                 pat_target_ts_ = saved_pat_ts;
                 pat_assoc_target_ = saved_pat_assoc;
                 pat_uarr_target_ = saved_pat_uarr;
@@ -12417,7 +12453,13 @@ private:
                                 e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
                             else if (a->kind == SyntaxKind::NamedArgument)
                                 e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
-                            if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                            if (e) {
+                                auto rank = (mname=="push_front" || mname=="push_back")
+                                    ? nested_rank(call->get_field_ref("Prefix"),scope) : 0;
+                                call->add_list_ref("Tf_call_args", rank>1
+                                    ? lower_sequence_pattern(e,rank-1,scope,call,sm)
+                                    : lower_expr(e,scope,call,sm));
+                            }
                         }
                     }
                     return call;
@@ -13145,7 +13187,13 @@ private:
                                 e = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
                             else if (a->kind == SyntaxKind::NamedArgument)
                                 e = unwrap_prop_expr(static_cast<const NamedArgumentSyntax*>(a)->expr);
-                            if (e) call->add_list_ref("Tf_call_args", lower_expr(e, scope, call, sm));
+                            if (e) {
+                                auto rank = (mname=="push_front" || mname=="push_back")
+                                    ? nested_rank(call->get_field_ref("Prefix"),scope) : 0;
+                                call->add_list_ref("Tf_call_args", rank>1
+                                    ? lower_sequence_pattern(e,rank-1,scope,call,sm)
+                                    : lower_expr(e,scope,call,sm));
+                            }
                         }
                     }
                     return call;

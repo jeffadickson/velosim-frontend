@@ -4103,6 +4103,31 @@ endclass
         }
     });
 
+    run_test("procedural_queue_rows", [&]() {
+        auto tree = parse_ok("module t; int q[$][$]; initial begin "
+                             "q='{'{5},{7,8}}; q[0]={9}; q.push_back('{11}); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"procedural queue rows");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto assignments = db.get_factory(UhdmObjectType::Assignment);
+        assert_true(assignments.size()==2,"whole and row assignments");
+        bool whole=false, row=false;
+        for (auto* a : assignments) {
+            auto* rhs = a->get_field_ref("Rhs");
+            auto items = rhs->get_field_list("Operands");
+            if (items.size()==2)
+                whole = items[0]->get_field_list("Operands").size()==1 &&
+                        items[1]->get_field_list("Operands").size()==2;
+            if (items.size()==1) row = rhs->get_field_int("VpiOpType")==UhdmVpi::VpiConcatOp;
+        }
+        assert_true(whole && row,"preserve singleton row delimiters");
+        auto pushes = db.get_factory(UhdmObjectType::MethodTaskCall);
+        assert_true(pushes.size()==1,"one push");
+        auto args = pushes[0]->get_field_list("Tf_call_args");
+        assert_true(args.size()==1 && args[0]->get_field_list("Operands").size()==1,
+                    "one queue argument containing one scalar");
+    });
+
     run_test("queue_outer_domains", [&]() {
         auto tree = parse_ok("module t; int fixed_rows[5:3][$]; int mapped[int][$]; endmodule");
         auto result = UhdmElaborator::elaborate(tree);
