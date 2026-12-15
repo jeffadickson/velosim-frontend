@@ -4103,6 +4103,31 @@ endclass
         }
     });
 
+    run_test("object_path_inputs", [&]() {
+        auto tree=parse_ok("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"bind object paths");
+        auto other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(other).ok(),"different receiver");
+        auto g=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=g.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==3,"three calls");
+        for (size_t i=0;i<3;i++) {
+            auto* block=calls[i]->get_field_ref("With");
+            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.7","path contract");
+            auto operands=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands");
+            auto prefix=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems");
+            assert_true(prefix.size()==2 && prefix[1]->name()=="b","child receiver");
+            if (!i) {
+                auto path=operands[0]->get_field_list("Path_elems");
+                auto* decl=prefix[0]->get_field_ref("Actual_group");
+                assert_true(path.size()==3 && path[2]->name()=="x" && decl &&
+                    path[0]->get_field_ref("Actual_group")==decl,"bound root");
+            } else assert_true(operands[1]->name()=="wanted" &&
+                bool(operands[1]->get_field_ref("Actual_group"))==(i==1),"local and receiver input");
+        }
+    });
+
     run_test("guarded_scope_draws", [&]() {
         auto tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
         auto result=UhdmElaborator::elaborate(tree);

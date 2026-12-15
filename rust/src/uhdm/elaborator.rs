@@ -12372,6 +12372,94 @@ impl<'a> ElaboratorImpl<'a> {
         Some(call)
     }
 
+    // Keep receiver-relative names free of caller bindings. A complete
+    // dotted target must identify this exact receiver before the field.
+    fn object_relation(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
+                       scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
+                       task: bool) -> Option<UhdmNodeId> {
+        if body.items.len()!=1 {return None;}
+        let SyntaxNode::ExpressionConstraint(term)=body.items.iter().next()? else {return None};
+        if !term.soft.is_empty() {return None;}
+        let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
+        let kind=match b.kind {
+            SyntaxKind::EqualityExpression => VPI_EQ_OP,
+            SyntaxKind::LessThanExpression => VPI_LT_OP,
+            SyntaxKind::LessThanEqualExpression => VPI_LE_OP,
+            SyntaxKind::GreaterThanExpression => VPI_GT_OP,
+            SyntaxKind::GreaterThanEqualExpression => VPI_GE_OP,
+            _ => return None,
+        };
+        let mut names=Vec::new();
+        let mut path=Vec::new();
+        if !Self::collect_dotted_parts(receiver,&mut names) || !Self::collect_dotted_parts(&b.left,&mut path)
+            || path.is_empty() || (path.len()>1 && (path.len()!=names.len()+1 || !path.starts_with(&names))) {
+            return None;
+        }
+        scope.lookup_decl(names.first()?)?;
+        let mut input=None;
+        let name=match b.right.as_ref() {
+            SyntaxNode::LiteralExpression(lit) if lit.kind==SyntaxKind::IntegerLiteralExpression => {
+                let raw=lit.literal.raw_text();
+                if raw.len()>10 || !raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<i32>().is_err() {return None;}
+                None
+            }
+            SyntaxNode::ScopedName(local) if kind==VPI_EQ_OP && local.left.kind()==SyntaxKind::LocalScope &&
+                    local.separator.kind==TokenKind::DoubleColon => {
+                let SyntaxNode::IdentifierName(id)=local.right.as_ref() else {return None};
+                let key=id.identifier.value_text();
+                let decl=scope.lookup_decl(key)?;
+                let n=self.db.node(decl);
+                if n.object_type()!=UhdmObjectType::IntVar ||
+                    self.db.node(n.parent?).object_type()!=UhdmObjectType::ModuleInst {return None;}
+                input=Some(decl);
+                Some(key)
+            }
+            SyntaxNode::IdentifierName(id) if kind==VPI_EQ_OP &&
+                !scope.enum_consts.contains_key(id.identifier.value_text()) => Some(id.identifier.value_text()),
+            _ => return None,
+        };
+        let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+        self.db.node_mut(call).parent=Some(owner);
+        self.set_loc(call,receiver,sm);
+        self.db.node_mut(call).set_string("VpiName","randomize");
+        let prefix=self.lower_expr(receiver,scope,call,sm);
+        self.db.node_mut(call).set_ref("Prefix",prefix);
+        let block=self.db.create(UhdmObjectType::Constraint);
+        self.db.node_mut(block).parent=Some(call);
+        self.set_loc_token(block,&body.open_brace,sm);
+        self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+        self.db.node_mut(call).set_ref("With",block);
+        let attr=self.db.create(UhdmObjectType::Attribute);
+        self.db.node_mut(attr).parent=Some(block);
+        self.db.node_mut(attr).set_string("VpiName",if path.len()==1 && name.is_none() {
+            "vfe.hard_intervals.1"
+        } else {"vfe.hard_intervals.7"});
+        self.db.node_mut(block).add_list_ref("Attributes",attr);
+        let op=self.db.create(UhdmObjectType::Operation);
+        self.db.node_mut(op).parent=Some(block);
+        self.set_loc(op,&term.expr,sm);
+        self.db.node_mut(op).set_int("VpiOpType",kind as i64);
+        let left=if path.len()==1 {
+            let r=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(r).parent=Some(op);
+            self.db.node_mut(r).set_string("VpiName",&path[0]);
+            r
+        } else {self.lower_expr(&b.left,scope,op,sm)};
+        let right=if let Some(key)=name {
+            let r=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(r).parent=Some(op);
+            self.db.node_mut(r).set_string("VpiName",key);
+            if let Some(decl)=input {self.db.node_mut(r).set_ref("Actual_group",decl);}
+            r
+        } else {self.lower_expr(&b.right,scope,op,sm)};
+        self.set_loc(left,&b.left,sm);
+        self.set_loc(right,&b.right,sm);
+        self.db.node_mut(op).add_list_ref("Operands",left);
+        self.db.node_mut(op).add_list_ref("Operands",right);
+        self.db.node_mut(block).add_list_ref("Constraint_items",op);
+        Some(call)
+    }
+
     // Keep a pure terminal subscript list separate from the bound path.
     // Sharing Prefix with the predicate prevents a second index evaluation.
     fn selected_draw(
@@ -12385,6 +12473,20 @@ impl<'a> ElaboratorImpl<'a> {
         let SyntaxNode::ArrayOrRandomizeMethodExpression(aw) = expr else { return None };
         let SyntaxNode::InvocationExpression(inv) = aw.method.as_ref() else { return None };
         let body = aw.constraints.as_ref()?;
+        if let SyntaxNode::MemberAccessExpression(m)=inv.left.as_ref() {
+            if m.name.value_text()=="randomize" && inv.arguments.as_ref()?.parameters.is_empty() {
+                if aw.args.is_none() && inv.attributes.is_empty() {
+                    if let Some(call)=self.object_relation(&m.left,body,scope,parent,sm,task) {return Some(call);}
+                }
+                let bad=self.db.create(if task {UhdmObjectType::UnsupportedStmt} else {UhdmObjectType::UnsupportedExpr});
+                self.db.node_mut(bad).parent=Some(parent);
+                self.set_loc(bad,expr,sm);
+                let n=self.db.node(bad);
+                let msg=format!("VFE_UNSUPPORTED_INLINE_CONSTRAINT {}:{} unsupported object relation",n.file,n.line_no);
+                self.db.add_elaboration_error(msg);
+                return Some(bad);
+            }
+        }
         // Preserve the object receiver for explicit subobject predicates.
         let receiver = match inv.left.as_ref() {
             SyntaxNode::ScopedName(sc) if sc.separator.kind == TokenKind::DoubleColon &&

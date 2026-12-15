@@ -2323,6 +2323,37 @@ fn formal_defaults_roundtrip() {
 
 #[test]
 
+fn object_path_inputs() {
+    let tree=parse_ok("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+    let other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&other],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let calls:Vec<_>=g.all_nodes().into_iter().filter(|n| n.object_type()==UhdmObjectType::MethodFuncCall).collect();
+    assert_eq!(calls.len(),3);
+    for (i,call) in calls.iter().enumerate() {
+        let block=g.node(call.get_ref_field("With").unwrap());
+        assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.7"));
+        let operands=g.node(block.get_list_field("Constraint_items")[0]).get_list_field("Operands");
+        let prefix=g.node(call.get_ref_field("Prefix").unwrap()).get_list_field("Path_elems");
+        assert_eq!(prefix.len(),2);
+        assert_eq!(g.node(prefix[1]).get_string(VPI_NAME),Some("b"));
+        if i==0 {
+            let path=g.node(operands[0]).get_list_field("Path_elems");
+            assert_eq!(path.len(),3);
+            assert_eq!(g.node(path[2]).get_string(VPI_NAME),Some("x"));
+            let decl=g.node(prefix[0]).get_ref_field("Actual_group").unwrap();
+            assert_eq!(g.node(path[0]).get_ref_field("Actual_group"),Some(decl));
+        } else {
+            assert_eq!(g.node(operands[1]).get_string(VPI_NAME),Some("wanted"));
+            assert_eq!(g.node(operands[1]).get_ref_field("Actual_group").is_some(),i==1);
+        }
+    }
+}
+
+#[test]
+
 fn guarded_scope_draws() {
     let tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
     let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());

@@ -1391,3 +1391,22 @@ token harness passed 4096 runs with seed 2238. StrictDoc 0.33.1
 exported the requirements. See VeloSim verification/m10/guarded-constraints.json
 for C++ host simulation and two killed mutations. Other class paths
 and simulation via the other two ports remain unverified.
+
+## VFE-M10-INTERVAL-007 • December 15, 2026
+
+object_path_inputs failed on the old C++ writer and produced zero
+method calls on the old C# and Rust writers. All three now check the
+same packed graph. A qualified target retains its full path and the
+receiver's declaration. Explicit local:: module int inputs retain
+Actual_group, while bare receiver inputs do not bind in caller scope.
+A different receiver must be rejected. The versioned constraint
+attribute is vfe.hard_intervals.7. Broader object randomization metadata
+and unsupported shapes remain outside this shared graph test.
+
+SCOPE-002 procedures with the paired f2cca9f Release library passed
+178/178 C++ tests (elaborator.cpp 77.94% lines and 56.90% branches),
+101/101 C# tests (Vfe 49.49% lines and 32.72% branches) and 104/104
+Rust tests (elaborator.rs 7935/11828 lines, 67.09%, branches unavailable).
+C++ inline token fuzz completed 4096 runs with seed 2238. StrictDoc
+0.33.1 export passed. See VeloSim verification/m10/receiver-inputs.json
+for C++ simulator results and two killed generated-model mutations.

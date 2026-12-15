@@ -108,12 +108,85 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // Lower single scalar relations without resolving bare names in
+        // caller scope. Only explicit local:: captures get a caller binding.
+        private UhdmNode? ObjectRelation(ExpressionSyntax receiver, ConstraintBlockSyntax body,
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            List<string> names=[], path=[];
+            if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||
+                !term.Soft.IsEmpty || term.Expr is not BinaryExpressionSyntax b ||
+                b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.LessThanExpression or
+                    SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
+                    SyntaxKind.GreaterThanEqualExpression) ||
+                !CollectDottedParts(receiver,names) || names.Count==0 || scope.LookupDecl(names[0])==null ||
+                !CollectDottedParts(b.Left,path) || path.Count==0 ||
+                (path.Count>1 && (path.Count!=names.Count+1 || !path.Take(names.Count).SequenceEqual(names)))) return null;
+            UhdmNode? input=null;
+            string? name=null;
+            if (b.Right is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } lit)
+            {
+                if (lit.Literal.RawText.Length>10 || !int.TryParse(lit.Literal.RawText, NumberStyles.None,
+                        CultureInfo.InvariantCulture,out _)) return null;
+            }
+            else if (b.Kind!=SyntaxKind.EqualityExpression) return null;
+            else if (b.Right is ScopedNameSyntax local && local.Left.Kind==SyntaxKind.LocalScope &&
+                     local.Separator.Kind==TokenKind.DoubleColon && local.Right is IdentifierNameSyntax key)
+            {
+                name=key.Identifier.ValueText;
+                input=scope.LookupDecl(name);
+                if (input?.ObjectType!=UhdmObjectType.IntVar || input.Parent?.ObjectType!=UhdmObjectType.ModuleInst)
+                    return null;
+            }
+            else if (b.Right is IdentifierNameSyntax id && scope.LookupEnum(id.Identifier.ValueText)==null)
+                name=id.Identifier.ValueText;
+            else return null;
+
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,receiver,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName",path.Count==1 && name==null ? "vfe.hard_intervals.1" : "vfe.hard_intervals.7");
+            block.AddListRef("Attributes",attr);
+            var op=db.Create(UhdmObjectType.Operation);
+            op.Parent=block;
+            SetLoc(op,b,sm);
+            op.SetInt("VpiOpType",BinaryVpiOp(b.Kind));
+            var left=path.Count==1 ? MakeRefObj(path[0],null,op) : LowerExpr(b.Left,scope,op,sm);
+            var right=name==null ? LowerExpr(b.Right,scope,op,sm) : MakeRefObj(name,input,op);
+            SetLoc(left,b.Left,sm);
+            SetLoc(right,b.Right,sm);
+            op.AddListRef("Operands",left);
+            op.AddListRef("Operands",right);
+            block.AddListRef("Constraint_items",op);
+            return call;
+        }
+
         // A single selected draw shares one bound path with its predicate.
         // Preserve terminal indices separately so the runtime samples once.
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
             UhdmNode owner, SourceManager sm, bool task)
         {
             if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
+            if (inv.Left is MemberAccessExpressionSyntax method && method.Name.ValueText=="randomize" &&
+                inv.Arguments?.Parameters.Count==0)
+            {
+                if (aw.Args==null && inv.Attributes.Count==0 &&
+                    ObjectRelation(method.Left,body,scope,owner,sm,task) is { } relation) return relation;
+                var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
+                bad.Parent=owner;
+                SetLoc(bad,inv,sm);
+                AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported object relation");
+                return bad;
+            }
             // Keep explicit handle predicates distinct from writable scope draws.
             var receiver = inv.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax idRoot } member &&
                 member.Name.ValueText == "randomize" && inv.Arguments?.Parameters.Count == 1

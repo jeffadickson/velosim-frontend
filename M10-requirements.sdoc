@@ -1021,3 +1021,15 @@ class queue member retain the queue, index expression, index declaration
 and terminal field. Trace the UhdmElaborator implementations to
 guarded_scope_draws and VeloSim verification/m10/guarded-constraints.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-007
+STATUS: Draft
+TITLE: Bind qualified object predicates and distinguish their inputs
+STATEMENT: >>>
+For single hard scalar comparisons, retain the complete qualified target
+and its declaration-bound receiver root, reject a different receiver,
+and keep explicit local module int references distinct from unqualified
+receiver inputs after packed reload. Trace UhdmElaborator in C++, Rust
+and C# to object_path_inputs and VeloSim verification/m10/receiver-inputs.json.
+<<<

@@ -12608,6 +12608,64 @@ private:
         return call;
     }
 
+    // Preserve the complete receiver path. Unqualified field names are
+    // deliberately unbound until the receiver's static class is known.
+    // Only explicit local:: references bind to caller storage here.
+    bool lower_object_relation(const ExpressionSyntax* receiver, const ConstraintBlockSyntax* body,
+                               UhdmNode* block, ScopeContext& scope, const text::SourceManager* sm) {
+        if (!body || body->items.size()!=1) return false;
+        auto* item=*body->items.begin();
+        if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return false;
+        auto* term=static_cast<const ExpressionConstraintSyntax*>(item);
+        if (!term->soft.is_empty() || !term->expr) return false;
+        switch (term->expr->kind) {
+            case SyntaxKind::EqualityExpression: case SyntaxKind::LessThanExpression:
+            case SyntaxKind::GreaterThanExpression: case SyntaxKind::LessThanEqualExpression:
+            case SyntaxKind::GreaterThanEqualExpression: break;
+            default: return false;
+        }
+        auto* expr=static_cast<const BinaryExpressionSyntax*>(term->expr);
+        std::vector<std::string> owner,path;
+        if (!collect_dotted_parts(receiver,owner) || owner.empty() || !scope.lookup_decl(owner[0]) ||
+            !expr->left || !expr->right || !collect_dotted_parts(expr->left,path) || path.empty()) return false;
+        if (path.size()>1 && (path.size()!=owner.size()+1 ||
+            !std::equal(owner.begin(),owner.end(),path.begin()))) return false;
+        const auto* rhs=expr->right;
+        UhdmNode* input=nullptr;
+        if (rhs->kind==SyntaxKind::IntegerLiteralExpression) {
+            auto raw=static_cast<const LiteralExpressionSyntax*>(rhs)->literal.raw_text;
+            if (path.size()==1 || raw.empty() || raw.size()>10 || (raw.size()==10 && raw>"2147483647") ||
+                raw.find_first_not_of("0123456789")!=std::string_view::npos) return false;
+        } else {
+            if (expr->kind!=SyntaxKind::EqualityExpression) return false;
+            if (rhs->kind==SyntaxKind::ScopedName) {
+                auto* scoped=static_cast<const ScopedNameSyntax*>(rhs);
+                if (!scoped->left || scoped->left->kind!=SyntaxKind::LocalScope ||
+                    scoped->separator.kind!=TokenKind::DoubleColon || !scoped->right ||
+                    scoped->right->kind!=SyntaxKind::IdentifierName) return false;
+                rhs=scoped->right;
+                input=scope.lookup_decl(std::string(static_cast<const IdentifierNameSyntax*>(rhs)->identifier.value_text()));
+                if (!input || input->object_type()!=UhdmObjectType::IntVar ||
+                    !input->parent || input->parent->object_type()!=UhdmObjectType::ModuleInst) return false;
+            } else if (rhs->kind!=SyntaxKind::IdentifierName ||
+                       scope.lookup_enum(std::string(static_cast<const IdentifierNameSyntax*>(rhs)->identifier.value_text())))
+                return false;
+        }
+        auto* op=db_.create(UhdmObjectType::Operation);
+        op->parent=block;
+        set_loc(op,expr,sm);
+        op->set_int("VpiOpType",binary_vpi_op(expr->kind));
+        auto* left=path.size()==1 ? make_ref_obj(path.front(),nullptr,op) : lower_expr(expr->left,scope,op,sm);
+        auto* right=rhs->kind==SyntaxKind::IntegerLiteralExpression ? lower_expr(rhs,scope,op,sm) :
+            make_ref_obj(std::string(static_cast<const IdentifierNameSyntax*>(rhs)->identifier.value_text()),input,op);
+        set_loc(left,expr->left,sm);
+        set_loc(right,expr->right,sm);
+        op->add_list_ref("Operands",left);
+        op->add_list_ref("Operands",right);
+        block->add_list_ref("Constraint_items",op);
+        return true;
+    }
+
     // `arr.m with (e)` / `arr.m(it) with (e)` (IEEE 1800 7.12): a MethodFuncCall on the array whose `With` field
     // is the lowered `e`. The iterator (default `item`) is a variable typed as the array element; its decl is the
     // parent is the call (it is not listed in any field); refs to it in `e` carry it as Actual_group, so codegen
@@ -12643,8 +12701,10 @@ private:
                     set_loc(block, aw->constraints, sm);
                     bool has_sets = false, has_arrays = false, typed = false, enum_refs = false;
                     bool captured = false;
-                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed,
-                                             scope, enum_refs, &captured)) {
+                    const bool ordinary=lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays,
+                                                             typed, scope, enum_refs, &captured);
+                    if (ordinary || (invoke && invoke->attributes.empty() && block->get_field_list("Constraint_items").empty() &&
+                                     lower_object_relation(member->left,aw->constraints,block,scope,sm))) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -12654,7 +12714,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", !ordinary ? "vfe.hard_intervals.7" : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);

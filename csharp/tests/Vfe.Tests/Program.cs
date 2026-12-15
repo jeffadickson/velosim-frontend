@@ -3245,6 +3245,40 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("object_path_inputs", () =>
+{
+    var tree=SyntaxTree.FromText("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+    var other=SyntaxTree.FromText("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+    var result=UhdmElaborator.ElaborateResult([other],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),
+               "different receiver");
+    var db=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var calls=db.GetFactory(UhdmObjectType.MethodFuncCall).ToArray();
+    AssertEq(calls.Length,3);
+    for (int i=0;i<3;i++)
+    {
+        var block=calls[i].GetFieldRef("With")!;
+        AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.hard_intervals.7");
+        var operands=block.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+        var prefix=calls[i].GetFieldRef("Prefix")!.GetFieldList("Path_elems");
+        AssertEq(prefix.Count,2);
+        AssertEq(prefix[1].Name,"b");
+        if (i==0)
+        {
+            var path=operands[0].GetFieldList("Path_elems");
+            AssertEq(path.Count,3);
+            AssertEq(path[2].Name,"x");
+            var decl=prefix[0].GetFieldRef("Actual_group");
+            AssertTrue(decl!=null && path[0].GetFieldRef("Actual_group")==decl,"bound root");
+        }
+        else
+        {
+            AssertEq(operands[1].Name,"wanted");
+            AssertEq(operands[1].GetFieldRef("Actual_group")!=null,i==1);
+        }
+    }
+});
+
 RunTest("guarded_scope_draws", () =>
 {
     var tree=SyntaxTree.FromText("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
