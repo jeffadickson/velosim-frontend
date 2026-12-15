@@ -2323,6 +2323,29 @@ fn formal_defaults_roundtrip() {
 
 #[test]
 
+fn joint_scope_draws() {
+    let tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(call.get_string(VPI_NAME),Some("vfe.std.joint.1"));
+    assert_eq!(g.node(call.get_ref_field("Prefix").unwrap()).get_string(VPI_NAME),Some("a"));
+    let parts=g.node(call.get_list_field("Tf_call_args")[0]).get_list_field("Path_elems");
+    assert_eq!(g.node(parts[1]).get_string(VPI_NAME),Some("n"));
+    let terms=g.node(call.get_ref_field("With").unwrap()).get_list_field("Constraint_items");
+    assert_eq!(terms.len(),3);
+    let rhs=g.node(terms[2]).get_list_field("Operands")[1];
+    assert_eq!(g.node(rhs).get_int_field("VpiOpType"),Some(VPI_ADD_OP as i64));
+    for clause in ["std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
+                   "std::randomize(a,b) with {soft b>a;}"] {
+        let tree=parse_ok(&("module t; int a,b,z; initial z=".to_string()+clause+"; endmodule"));
+        let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+        assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")));
+    }
+}
+
+#[test]
+
 fn selected_dimensions() {
     let tree = parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
     let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());

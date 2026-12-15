@@ -996,3 +996,16 @@ a distinct operation from a writable scope draw. Trace the UhdmElaborator
 implementations to selected_dimensions in each frontend suite and
 VeloSim verification/m10/member-constraints.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SCOPE-004
+STATUS: Draft
+TITLE: Preserve joint scope targets and hard relational constraints
+STATEMENT: >>>
+All three elaborators shall retain ordered declaration-bound targets
+including dotted members, relational expressions and caller operands
+through packed UHDM reload for supported joint draws. Reject duplicate
+paths, soft clauses and predicates with no target in such tuples.
+Trace the UhdmElaborator implementations to joint_scope_draws in each
+frontend suite and VeloSim verification/m10/joint-constraints.json.
+<<<

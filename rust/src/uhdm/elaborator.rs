@@ -12278,6 +12278,80 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    // Bind paths before emitting the call. Preserve ordinary VPI operations
+    // for both comparisons and additions so reload needs no source text.
+    fn joint_draw(&mut self, method: &SyntaxNode, body: &ConstraintBlockSyntax,
+                  scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
+                  task: bool) -> Option<UhdmNodeId> {
+        let SyntaxNode::InvocationExpression(inv)=method else {return None};
+        if !inv.attributes.is_empty() || body.items.is_empty() {return None;}
+        let mut paths=Vec::new();
+        let mut targets=Vec::new();
+        for arg in inv.arguments.as_ref()?.parameters.nodes() {
+            let SyntaxNode::OrderedArgument(ordered)=arg else {return None};
+            let e=Self::unwrap_prop_expr(&ordered.expr)?;
+            let mut path=Vec::new();
+            if !Self::collect_dotted_parts(e,&mut path) || paths.contains(&path) {return None;}
+            let decl=self.db.node(scope.lookup_decl(path.first()?)?);
+            if path.len()==1 && (decl.get_bool_field("VpiConstantVariable") ||
+                decl.object_type()==UhdmObjectType::ArrayVar) {return None;}
+            paths.push(path);
+            targets.push(e);
+        }
+        if targets.is_empty() || targets.len()>8 {return None;}
+        let operand=|e:&SyntaxNode| -> Option<bool> {
+            if let SyntaxNode::LiteralExpression(lit)=e {
+                let raw=lit.literal.raw_text();
+                if lit.kind!=SyntaxKind::IntegerLiteralExpression || raw.len()>10 ||
+                    !raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<i32>().is_err() {return None;}
+                return Some(false);
+            }
+            let mut path=Vec::new();
+            if !Self::collect_dotted_parts(e,&mut path) {return None;}
+            scope.lookup_decl(path.first()?)?;
+            if paths.contains(&path) {Some(true)} else if path.len()==1 {Some(false)} else {None}
+        };
+        let mut terms=Vec::new();
+        let mut relational=targets.len()>1 || paths[0].len()>1;
+        for item in body.items.iter() {
+            let SyntaxNode::ExpressionConstraint(term)=item else {return None};
+            let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
+            if !term.soft.is_empty() || !matches!(b.kind,SyntaxKind::EqualityExpression |
+                SyntaxKind::LessThanExpression | SyntaxKind::GreaterThanExpression |
+                SyntaxKind::LessThanEqualExpression | SyntaxKind::GreaterThanEqualExpression) {return None;}
+            let l=operand(&b.left)?;
+            let r=if let SyntaxNode::BinaryExpression(sum)=b.right.as_ref() {
+                if sum.kind!=SyntaxKind::AddExpression || !operand(&sum.left)? ||
+                    sum.right.kind()!=SyntaxKind::IntegerLiteralExpression || operand(&sum.right)? {return None;}
+                relational=true;
+                true
+            } else {operand(&b.right)?};
+            if !l && !r {return None;}
+            relational |= (!l && b.left.kind()==SyntaxKind::IdentifierName) ||
+                          (!r && b.right.kind()==SyntaxKind::IdentifierName);
+            terms.push(term.expr.as_ref());
+        }
+        let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+        self.db.node_mut(call).parent=Some(owner);
+        self.set_loc(call,method,sm);
+        self.db.node_mut(call).set_string("VpiName",if relational {"vfe.std.joint.1"} else {"vfe.std.randomize.1"});
+        for (i,e) in targets.iter().enumerate() {
+            let id=self.lower_expr(e,scope,call,sm);
+            if i==0 {self.db.node_mut(call).set_ref("Prefix",id);}
+            else {self.db.node_mut(call).add_list_ref("Tf_call_args",id);}
+        }
+        let block=self.db.create(UhdmObjectType::Constraint);
+        self.db.node_mut(block).parent=Some(call);
+        self.set_loc_token(block,&body.open_brace,sm);
+        self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+        self.db.node_mut(call).set_ref("With",block);
+        for term in terms {
+            let op=self.lower_expr(term,scope,block,sm);
+            self.db.node_mut(block).add_list_ref("Constraint_items",op);
+        }
+        Some(call)
+    }
+
     // Keep a pure terminal subscript list separate from the bound path.
     // Sharing Prefix with the predicate prevents a second index evaluation.
     fn selected_draw(
@@ -12302,6 +12376,9 @@ impl<'a> ElaboratorImpl<'a> {
             }
             _ => return None,
         };
+        if receiver.is_none() && aw.args.is_none() {
+            if let Some(call)=self.joint_draw(&aw.method,body,scope,parent,sm,task) {return Some(call);}
+        }
         fn path<'s>(e: &'s SyntaxNode, names: &mut Vec<String>, indices: &mut Vec<&'s SyntaxNode>) -> bool {
             fn index<'s>(s: &'s ElementSelectSyntax, indices: &mut Vec<&'s SyntaxNode>) -> bool {
                 let Some(SyntaxNode::BitSelect(bit)) = s.selector.as_deref() else { return false };

@@ -4103,6 +4103,27 @@ endclass
         }
     });
 
+    run_test("joint_scope_draws", [&]() {
+        auto tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"joint targets");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=graph.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==1 && calls.front()->name()=="vfe.std.joint.1","joint tag");
+        auto* call=calls.front();
+        auto targets=call->get_field_list("Tf_call_args");
+        auto terms=call->get_field_ref("With")->get_field_list("Constraint_items");
+        assert_true(call->get_field_ref("Prefix")->name()=="a" && targets.size()==1 &&
+                    targets.front()->get_field_list("Path_elems")[1]->name()=="n" && terms.size()==3 &&
+                    terms[2]->get_field_list("Operands")[1]->get_field_int("VpiOpType")==UhdmVpi::VpiAddOp,
+                    "retain target tuple and relational operands");
+        for (auto clause:{"std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
+                          "std::randomize(a,b) with {soft b>a;}"}) {
+            auto t=parse_ok(std::string("module t; int a,b,z; initial z=")+clause+"; endmodule");
+            assert_true(!UhdmElaborator::elaborate(t).ok(),clause);
+        }
+    });
+
     run_test("selected_dimensions", [&]() {
         auto tree=parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
         auto result=UhdmElaborator::elaborate(tree);

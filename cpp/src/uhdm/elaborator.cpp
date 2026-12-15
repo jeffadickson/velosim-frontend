@@ -12477,6 +12477,76 @@ private:
         return call;
     }
 
+    // Bind every joint target before lowering any relation. Paths use
+    // individual names so a receiver cannot collide with a local field.
+    UhdmNode* joint_draw(const InvocationExpressionSyntax* inv,const ConstraintBlockSyntax* body,
+                         ScopeContext& scope,UhdmNode* owner,const text::SourceManager* sm,bool task) {
+        if (!body || body->items.empty() || !inv->arguments || !inv->attributes.empty()) return nullptr;
+        std::vector<const ExpressionSyntax*> targets;
+        std::vector<std::vector<std::string>> paths;
+        for (auto* arg:inv->arguments->parameters) {
+            if (!arg || arg->kind!=SyntaxKind::OrderedArgument) return nullptr;
+            auto* e=unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr);
+            std::vector<std::string> path;
+            if (!collect_dotted_parts(e,path) || path.empty() || !scope.lookup_decl(path.front()) ||
+                std::find(paths.begin(),paths.end(),path)!=paths.end()) return nullptr;
+            if (path.size()==1 && !scope_draw_targets_.contains(scope.lookup_decl(path.front()))) return nullptr;
+            paths.push_back(std::move(path));
+            targets.push_back(e);
+        }
+        if (paths.empty() || paths.size()>8) return nullptr;
+        bool joint=paths.size()>1 || paths[0].size()>1;
+        auto operand=[&](const ExpressionSyntax* e)->int {
+            if (!e) return -1;
+            if (e->kind==SyntaxKind::IntegerLiteralExpression) {
+                auto raw=static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
+                return !raw.empty() && raw.size()<=10 && raw.find_first_not_of("0123456789")==std::string_view::npos &&
+                       (raw.size()<10 || raw<="2147483647") ? 0 : -1;
+            }
+            std::vector<std::string> path;
+            if (!collect_dotted_parts(e,path) || path.empty() || !scope.lookup_decl(path[0])) return -1;
+            if (std::find(paths.begin(),paths.end(),path)!=paths.end()) return 1;
+            joint=true;
+            return path.size()==1 ? 0 : -1;
+        };
+        for (auto* item:body->items) {
+            if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return nullptr;
+            auto* term=static_cast<const ExpressionConstraintSyntax*>(item);
+            if (!term->soft.is_empty() || !term->expr) return nullptr;
+            switch (term->expr->kind) {
+                case SyntaxKind::EqualityExpression: case SyntaxKind::LessThanExpression:
+                case SyntaxKind::GreaterThanExpression: case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanEqualExpression: break;
+                default: return nullptr;
+            }
+            auto* bin=static_cast<const BinaryExpressionSyntax*>(term->expr);
+            int l=operand(bin->left),r=operand(bin->right);
+            if (bin->right && bin->right->kind==SyntaxKind::AddExpression) {
+                auto* sum=static_cast<const BinaryExpressionSyntax*>(bin->right);
+                if (operand(sum->left)!=1 || !sum->right || sum->right->kind!=SyntaxKind::IntegerLiteralExpression ||
+                    operand(sum->right)!=0) return nullptr;
+                r=1;
+                joint=true;
+            }
+            if (l<0 || r<0 || (l!=1 && r!=1)) return nullptr;
+        }
+        if (!joint) return nullptr;
+        auto* call=db_.create(task?UhdmObjectType::MethodTaskCall:UhdmObjectType::MethodFuncCall);
+        call->parent=owner;
+        call->set_string("VpiName","vfe.std.joint.1");
+        set_loc(call,inv,sm);
+        call->set_ref("Prefix",lower_expr(targets[0],scope,call,sm));
+        for (size_t i=1;i<targets.size();++i) call->add_list_ref("Tf_call_args",lower_expr(targets[i],scope,call,sm));
+        auto* block=db_.create(UhdmObjectType::Constraint);
+        block->parent=call;
+        block->set_bool("VpiIsConstraintEnabled",true);
+        set_loc(block,body,sm);
+        call->set_ref("With",block);
+        for (auto* item:body->items)
+            block->add_list_ref("Constraint_items",lower_expr(static_cast<const ExpressionConstraintSyntax*>(item)->expr,scope,block,sm));
+        return call;
+    }
+
     // Use a versioned method node with a declaration-bound prefix so old
     // readers cannot mistake std::randomize for a receiver's randomize().
     UhdmNode* lower_scope_draw(const InvocationExpressionSyntax* inv, const ConstraintBlockSyntax* body,
@@ -12492,8 +12562,9 @@ private:
             add_error("VFE_UNSUPPORTED_SCOPE_RANDOMIZE "+bad->file+":"+std::to_string(bad->line_no)+" "+reason);
             return bad;
         };
+        if (auto* joint=joint_draw(inv,body,scope,parent,sm,task)) return joint;
         if (!inv->arguments || inv->arguments->parameters.size()!=1 || !inv->attributes.empty())
-            return reject("expected one writable target");
+            return reject("expected writable target or supported relational tuple");
         auto* arg=inv->arguments->parameters.first_node();
         auto* value=arg && arg->kind==SyntaxKind::OrderedArgument
             ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr) : nullptr;

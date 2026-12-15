@@ -32,6 +32,70 @@ public sealed partial class UhdmElaborator
             return c;
         }
 
+        // Resolve all tuple paths before building any part of a relational
+        // block. At least one operand of every relation must be a target.
+        private UhdmNode? JointDraw(InvocationExpressionSyntax inv, ConstraintBlockSyntax body,
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            if (inv.Arguments == null || inv.Attributes.Count!=0 || body.Items.Count==0) return null;
+            List<List<string>> paths = [];
+            List<ExpressionSyntax> targets = [];
+            foreach (var arg in inv.Arguments.Parameters.Nodes)
+            {
+                List<string> path = [];
+                if (arg is not OrderedArgumentSyntax ordered || UnwrapPropExpr(ordered.Expr) is not { } e ||
+                    !CollectDottedParts(e,path) || scope.LookupDecl(path[0]) is not { } decl ||
+                    paths.Any(p => p.SequenceEqual(path)) || (path.Count==1 &&
+                       (decl.GetFieldBool("VpiConstantVariable") || decl.ObjectType==UhdmObjectType.ArrayVar))) return null;
+                paths.Add(path);
+                targets.Add(e);
+            }
+            if (targets.Count is <1 or >8) return null;
+            int Operand(ExpressionSyntax e)
+            {
+                if (e is LiteralExpressionSyntax {Kind: SyntaxKind.IntegerLiteralExpression} lit)
+                    return lit.Literal.RawText.Length<=10 && int.TryParse(lit.Literal.RawText,NumberStyles.None,
+                        CultureInfo.InvariantCulture,out _) ? 0 : -1;
+                List<string> path = [];
+                if (!CollectDottedParts(e,path) || scope.LookupDecl(path[0])==null) return -1;
+                return paths.Any(p => p.SequenceEqual(path)) ? 1 : path.Count==1 ? 0 : -1;
+            }
+            List<BinaryExpressionSyntax> terms = [];
+            bool relational = targets.Count>1 || paths[0].Count>1;
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                    term.Expr is not BinaryExpressionSyntax b || b.Kind is not (SyntaxKind.EqualityExpression or
+                    SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or
+                    SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression)) return null;
+                int l=Operand(b.Left), r=Operand(b.Right);
+                if (b.Right is BinaryExpressionSyntax {Kind: SyntaxKind.AddExpression} sum)
+                {
+                    if (Operand(sum.Left)!=1 || sum.Right.Kind!=SyntaxKind.IntegerLiteralExpression ||
+                        Operand(sum.Right)!=0) return null;
+                    r=1;
+                    relational=true;
+                }
+                if (l<0 || r<0 || (l!=1 && r!=1)) return null;
+                relational |= (l==0 && b.Left.Kind==SyntaxKind.IdentifierName) ||
+                              (r==0 && b.Right.Kind==SyntaxKind.IdentifierName);
+                terms.Add(b);
+            }
+            var call = db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            call.SetString("VpiName",relational ? "vfe.std.joint.1" : "vfe.std.randomize.1");
+            SetLoc(call,inv,sm);
+            call.SetRef("Prefix",LowerExpr(targets[0],scope,call,sm));
+            for (int i=1;i<targets.Count;i++) call.AddListRef("Tf_call_args",LowerExpr(targets[i],scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            foreach (var b in terms) block.AddListRef("Constraint_items",LowerExpr(b,scope,block,sm));
+            return call;
+        }
+
         // A single selected draw shares one bound path with its predicate.
         // Preserve terminal indices separately so the runtime samples once.
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
@@ -72,6 +136,8 @@ public sealed partial class UhdmElaborator
                 }
                 return CollectDottedParts(e,names);
             }
+            if (receiver == null && aw.Args == null && JointDraw(inv,body,scope,owner,sm,task) is { } joint)
+                return joint;
             if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||
                 inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
                 UnwrapPropExpr(arg.Expr) is not { } value || body.Items.Count != 1 ||

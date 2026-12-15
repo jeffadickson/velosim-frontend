@@ -1351,3 +1351,22 @@ unmeasured). The C++ inline token harness ran another 4096 inputs with
 the same three seeds and options. StrictDoc 0.33.1 export passed.
 See VeloSim verification/m10/member-constraints.json for mutations,
 runtime limitations and reference comparisons. Issue 55 stays open.
+
+## VFE-M10-SCOPE-004 • December 15, 2026
+
+The joint_scope_draws fixture failed in all three ports before the
+change. It now checks the packed reload of vfe.std.joint.1 with a local
+and a dotted target, a caller bound and a dependent equality. Prefix
+holds target zero, Tf_call_args the remaining targets in source order,
+and With the enabled constraint. Negative cases include a duplicate,
+a predicate without a target and a soft constraint. Code generation must
+validate writable storage, signedness and supported arithmetic separately.
+
+With the SCOPE-002 commands C++ passed 176/176 (elaborator.cpp 77.78%
+lines, 56.72% branches), C# 99/99 (Vfe 49.36% lines, 32.52% branches)
+and Rust 102/102 (elaborator.rs 7816/11709 lines, 66.75%, branch data
+unavailable). The same C++ libFuzzer smoke test completed 4096 runs,
+seed 2238. These are scoped graph checks. Only the C++ frontend ran the
+original simulator drivers. Broader scope parity remains open in #55.
+See VeloSim verification/m10/joint-constraints.json for finite enumeration
+and two generated-model mutation checks.

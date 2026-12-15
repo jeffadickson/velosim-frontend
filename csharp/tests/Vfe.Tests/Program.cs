@@ -3245,6 +3245,26 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("joint_scope_draws", () =>
+{
+    var tree = SyntaxTree.FromText("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
+    var db = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var call = db.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    AssertEq(call.Name,"vfe.std.joint.1");
+    AssertEq(call.GetFieldRef("Prefix")!.Name,"a");
+    AssertEq(call.GetFieldList("Tf_call_args").Single().GetFieldList("Path_elems")[1].Name,"n");
+    var terms = call.GetFieldRef("With")!.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,3);
+    AssertEq(terms[2].GetFieldList("Operands")[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAddOp);
+    foreach (var clause in new[] {"std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
+                                  "std::randomize(a,b) with {soft b>a;}"})
+    {
+        var t = SyntaxTree.FromText("module t; int a,b,z; initial z="+clause+"; endmodule");
+        var result = UhdmElaborator.ElaborateResult([t],new ElaborationOptions { TopModule="t" });
+        AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE"),clause);
+    }
+});
+
 RunTest("selected_dimensions", () =>
 {
     var tree = SyntaxTree.FromText("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
