@@ -798,3 +798,16 @@ Trace conditional statement lowering to procedural_conditions_are_preserved
 and scripts/svtests/procedural_conditions.sv. Integration covers the empty
 memory image parameter and its nonempty override in VeloSim.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DIST-001
+STATUS: Draft
+TITLE: Preserve disjoint scalar distribution syntax in packed constraints
+STATEMENT: >>>
+For supported standalone hard scalar distributions, the frontend shall
+preserve item order, target, range endpoints, weight source and allocation
+operator through packed UHDM. Unsupported mixed blocks shall remain
+opaque without partial constraint items. Trace lower_scalar_dist in
+cpp/src/uhdm/elaborator.cpp to scalar_distribution in cpp/tests/test_main.cpp
+and cpp/tests/array_constraint_fuzz.cpp. Rust and C# parity is open in #43.
+<<<

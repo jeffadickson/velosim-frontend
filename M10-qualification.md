@@ -1057,3 +1057,32 @@ tests/Vfe.Tests -c Release on .NET 11. Each port checks three retained
 branches after reload. No Rust or C# source coverage, fuzz or mutation
 score for this change. The added structure can expose previously hidden
 unsupported operations. Other constant-folding contexts remain unqualified.
+
+## VFE-M10-DIST-001
+
+The C++ elaborator now emits vfe.dist.1 on a single hard scalar
+distribution with a simple target. Ordered Constraint_items are
+SysFuncCall records named vfe.dist.each (:= or implicit) and
+vfe.dist.range (:/). Tf_call_args holds the target RefObj, inclusive
+low and high Constant and either a weight Constant or field RefObj.
+Unsized or unsigned sized decimal literals must be nonnegative and fit
+their stated width and INT_MAX. No source string reparsing. The backend
+checks field types, overlap and domain compatibility before sampling.
+
+Ubuntu Clang 19, -std=c++26 -march=native -O0 -fprofile-instr-generate
+-fcoverage-mapping for elaborator.cpp and test_main.cpp, linked with
+the unchanged frontend objects from 3ec77bb Release. 163/163 tests
+passed, including scalar_distribution through packed reload, mixed,
+dependent, truncating and soft cases. Linked array_constraint_fuzz.cpp
+with -fsanitize=fuzzer and the same elaborator and archive. Ran
+-seed=2238 -max_len=24 -runs=4096 -rss_limit_mb=0, no failed invariants.
+Only the harness had fuzzer instrumentation. LLVM 19 combined coverage
+for elaborator.cpp was 76.29% lines and 55.16% branches. A VeloSim
+model mutation substituting per-value for per-range mass stopped at
+dist.sv line 25. No independent frontend mutation score.
+
+C# Parser.Expressions.cs and Rust parser_expressions.rs both parse
+dist, but neither has parity for the prerequisite class constraint
+metadata. [Issue 43](https://github.com/jeffadickson/velosim-frontend/issues/43)
+tracks the typed distribution contract and tests alongside issue 23.
+Do not claim cross-port support.

@@ -6373,6 +6373,92 @@ private:
     // Collect the complete conjunction before publishing any operations.
     // Retain the original ranges for independent candidate validation.
     // Reject the entire block before publishing a partial conjunction.
+    // Scalar dist is a separate versioned contract. Validate the whole
+    // declaration before attaching any terms, including unknown weights.
+    bool lower_scalar_dist(const ConstraintBlockSyntax* block, UhdmNode* constraint,
+                           const text::SourceManager* sm) {
+        if (block->items.size() != 1) return false;
+        const auto* part = *block->items.begin();
+        if (!part || part->kind != SyntaxKind::ExpressionConstraint) return false;
+        auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
+        if (!expr->soft.is_empty() || !expr->expr || expr->expr->kind != SyntaxKind::ExpressionOrDist) return false;
+        auto* dist = static_cast<const ExpressionOrDistSyntax*>(expr->expr);
+        if (!dist->expr || dist->expr->kind != SyntaxKind::IdentifierName || !dist->distribution) return false;
+        const auto field = std::string(static_cast<const IdentifierNameSyntax*>(dist->expr)->identifier.value_text());
+        // Exact nonnegative decimal literals only. Do not erase truncation,
+        // unknown digits or signed reinterpretations during normalization.
+        auto number = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
+            if (!e) return {};
+            std::string_view digits;
+            int64_t width = 31;
+            if (e->kind == SyntaxKind::IntegerLiteralExpression)
+                digits = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
+            else if (e->kind == SyntaxKind::IntegerVectorExpression) {
+                auto* v = static_cast<const IntegerVectorExpressionSyntax*>(e);
+                if (v->base.raw_text != "'d" && v->base.raw_text != "'D") return {};
+                auto w = parse_int_text(v->size.raw_text);
+                if (!w || *w < 1 || *w > 32) return {};
+                width = *w;
+                digits = v->value.raw_text;
+            } else return {};
+            if (digits.empty() || digits.size()>10 || digits.find_first_not_of("0123456789")!=std::string_view::npos) return {};
+            int64_t value = 0;
+            for (char ch : digits) value = 10*value + ch-'0';
+            if (value >= (int64_t{1}<<width) || value > 2147483647) return {};
+            return value;
+        };
+        struct Item {
+            const DistItemSyntax* syntax;
+            int64_t lo, hi, weight;
+            bool shared;
+            std::string variable;
+        };
+        std::vector<Item> entries;
+        for (auto* element : dist->distribution->items) {
+            if (!element || element->kind != SyntaxKind::DistItem) return false;
+            auto* entry = static_cast<const DistItemSyntax*>(element);
+            const auto* left = entry->range;
+            const auto* right = left;
+            if (left && left->kind == SyntaxKind::ValueRangeExpression) {
+                auto* r = static_cast<const ValueRangeExpressionSyntax*>(left);
+                if (r->op.raw_text != ":") return false;
+                left = r->left;
+                right = r->right;
+            }
+            auto lo = number(left), hi = number(right);
+            if (!lo || !hi || *hi < *lo) return false;
+            Item item{entry,*lo,*hi,1,false,{}};
+            if (auto* weight = entry->weight) {
+                item.shared = weight->op.raw_text == ":/";
+                if (!item.shared && weight->op.raw_text != ":=") return false;
+                if (auto w = number(weight->expr)) item.weight = *w;
+                else if (weight->expr && weight->expr->kind == SyntaxKind::IdentifierName) {
+                    item.variable = static_cast<const IdentifierNameSyntax*>(weight->expr)->identifier.value_text();
+                    if (item.variable.empty()) return false;
+                } else return false;
+            }
+            entries.push_back(std::move(item));
+        }
+        if (entries.empty() || field.empty()) return false;
+        for (const auto& item : entries) {
+            auto* term = db_.create(UhdmObjectType::SysFuncCall);
+            term->parent = constraint;
+            set_loc(term, item.syntax, sm);
+            term->set_string("VpiName", item.shared ? "vfe.dist.range" : "vfe.dist.each");
+            auto add = [&](UhdmNode* arg) {
+                arg->parent = term;
+                term->add_list_ref("Tf_call_args", arg);
+            };
+            add(make_ref_obj(field, nullptr, term));
+            add(make_uint_const(item.lo, 32, true));
+            add(make_uint_const(item.hi, 32, true));
+            add(item.variable.empty() ? make_uint_const(item.weight, 32, true) :
+                                        make_ref_obj(item.variable, nullptr, term));
+            constraint->add_list_ref("Constraint_items", term);
+        }
+        return true;
+    }
+
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
@@ -7301,9 +7387,11 @@ private:
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
                 bool has_sets = false, has_arrays = false;
-                bool complete = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty() &&
+                const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
+                const bool dist = eligible && lower_scalar_dist(decl->block, constraint, sm);
+                const bool complete = eligible && !dist &&
                     lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
-                source->set_string("VpiName", !complete ? "vfe.unsolved_constraint" :
+                source->set_string("VpiName", dist ? "vfe.dist.1" : !complete ? "vfe.unsolved_constraint" :
                                    has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);

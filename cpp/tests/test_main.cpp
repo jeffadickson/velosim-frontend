@@ -4103,6 +4103,46 @@ endclass
         }
     });
 
+    run_test("scalar_distribution", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand bit [7:0] x;
+  int w;
+  constraint valid { x dist {8'd0 := w, [8'd1:8'd9] :/ 3, 10}; }
+  constraint mixed { x dist {1,2}; x>1; }
+  constraint dependent { x dist {1,2 := w+1}; }
+  constraint truncation { x dist {2'd7}; }
+  constraint soft_dist { soft x dist {1}; }
+endclass
+module t; P p; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "dist syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* c : db.get_factory(UhdmObjectType::Constraint)) {
+            ++count;
+            auto tags = c->get_field_list("Attributes");
+            auto terms = c->get_field_list("Constraint_items");
+            assert_true(tags.size()==1, "one version tag");
+            if (c->name()!="valid") {
+                assert_true(tags.front()->name()=="vfe.unsolved_constraint" && terms.empty(), "opaque entire block");
+                continue;
+            }
+            assert_true(tags.front()->name()=="vfe.dist.1" && terms.size()==3, "typed distribution");
+            for (int i=0; i<3; ++i) {
+                auto args = terms[i]->get_field_list("Tf_call_args");
+                assert_true(terms[i]->name()==(i==1 ? "vfe.dist.range" : "vfe.dist.each") &&
+                            terms[i]->line_no==5 && args.size()==4 && args[0]->name()=="x", "source and operator");
+                if (!i) assert_true(args[3]->name()=="w", "variable weight");
+                if (i==1) assert_true(args[1]->get_field_string("VpiValue")=="INT:1" &&
+                    args[2]->get_field_string("VpiValue")=="INT:9" && args[3]->get_field_string("VpiValue")=="INT:3", "range");
+                if (i==2) assert_true(args[3]->get_field_string("VpiValue")=="INT:1", "implicit weight");
+            }
+        }
+        assert_true(count==5, "all constraints accounted");
+    });
+
     run_test("hard_membership_ranges", [&]() {
         auto tree = parse_ok(R"SV(
 class C;
