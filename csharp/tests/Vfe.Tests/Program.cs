@@ -3245,6 +3245,25 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("explicit_field", () =>
+{
+    var tree=SyntaxTree.FromText("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<22; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<8'dx; }; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject malformed bound");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.object.field.1");
+    var ops=block.GetFieldList("Constraint_items");
+    AssertEq(ops.Count,2);
+    var pair=ops[0].GetFieldList("Operands");
+    AssertEq(pair[0].Name,"x");
+    AssertTrue(pair[0].GetFieldRef("Actual_group")==null,"receiver field");
+    AssertEq(pair[1].GetFieldString("VpiValue"),"INT:3");
+    AssertEq(pair[1].GetFieldInt("VpiSize"),32L);
+    AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
+});
+
 RunTest("receiver_bounds", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");

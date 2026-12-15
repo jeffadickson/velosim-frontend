@@ -292,23 +292,35 @@ public sealed partial class UhdmElaborator
         // A field in an inline constraint belongs to the randomized object.
         // Defer binding until its class is known, including explicit this.x.
         private UhdmNode? ReceiverBounds(ExpressionSyntax receiver, ConstraintBlockSyntax body,
-            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task, string? selected=null)
         {
             if (body.Items.Count==0) return null;
             List<(BinaryExpressionSyntax Expr,string Field,int Width,uint Value)> terms=[];
-            foreach (var item in body.Items.Items)
+            bool Collect(ExpressionSyntax e)
             {
-                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
-                    term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
-                    b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                if (e is not BinaryExpressionSyntax b || b.Attributes.Count!=0) return false;
+                if (selected!=null && b.Kind==SyntaxKind.LogicalAndExpression)
+                    return Collect(b.Left) && Collect(b.Right);
+                if (b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
                         SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
-                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression) ||
-                    b.Right is not IntegerVectorExpressionSyntax v ||
+                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression)) return false;
+                // Explicit lists currently support decimal int intervals only.
+                if (selected!=null)
+                {
+                    if (b.Left is not IdentifierNameSyntax id || id.Identifier.ValueText!=selected ||
+                        b.Kind==SyntaxKind.InequalityExpression ||
+                        b.Right is not LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n ||
+                        !int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int bound))
+                        return false;
+                    terms.Add((b,selected,32,(uint)bound));
+                    return true;
+                }
+                if (b.Right is not IntegerVectorExpressionSyntax v ||
                     !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
                     !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
                     width is <1 or >32 ||
                     !uint.TryParse(v.Value.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out uint value) ||
-                    value>=(1UL<<width)) return null;
+                    value>=(1UL<<width)) return false;
                 string? name=b.Left switch
                 {
                     IdentifierNameSyntax n => n.Identifier.ValueText,
@@ -317,14 +329,19 @@ public sealed partial class UhdmElaborator
                     MemberAccessExpressionSyntax m when m.Left.Kind==SyntaxKind.ThisHandle => m.Name.ValueText,
                     _ => null
                 };
-                if (string.IsNullOrEmpty(name)) return null;
+                if (string.IsNullOrEmpty(name)) return false;
                 terms.Add((b,name,width,value));
+                return true;
             }
+            foreach (var item in body.Items.Items)
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty || !Collect(term.Expr))
+                    return null;
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
             SetLoc(call,receiver,sm);
             call.SetString("VpiName","randomize");
             call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            if (selected!=null) call.AddListRef("Tf_call_args",MakeRefObj(selected,null,call));
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=call;
             SetLoc(block,body,sm);
@@ -332,7 +349,7 @@ public sealed partial class UhdmElaborator
             call.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName","vfe.hard_intervals.4");
+            attr.SetString("VpiName",selected==null ? "vfe.hard_intervals.4" : "vfe.object.field.1");
             block.AddListRef("Attributes",attr);
             foreach (var (expr,field,width,value) in terms)
             {
@@ -340,7 +357,7 @@ public sealed partial class UhdmElaborator
                 op.Parent=block;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var c=MakeUIntConst(value,width);
+                var c=MakeUIntConst(value,width,selected!=null);
                 c.Parent=op;
                 SetLoc(c,expr.Right,sm);
                 op.AddListRef("Operands",MakeRefObj(field,null,op));
@@ -461,6 +478,20 @@ public sealed partial class UhdmElaborator
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);
                 AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported object relation");
+                return bad;
+            }
+            if (aw.Args==null && inv.Attributes.Count==0 &&
+                inv.Left is MemberAccessExpressionSyntax m && m.Name.ValueText=="randomize" &&
+                inv.Arguments?.Parameters.Count==1 && inv.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg1 &&
+                UnwrapPropExpr(arg1.Expr) is IdentifierNameSyntax id1 &&
+                body.Items.Items.FirstOrDefault() is ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax })
+            {
+                if (ReceiverBounds(m.Left,body,scope,owner,sm,task,id1.Identifier.ValueText) is { } result)
+                    return result;
+                var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
+                bad.Parent=owner;
+                SetLoc(bad,inv,sm);
+                AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported explicit field");
                 return bad;
             }
             // Keep explicit handle predicates distinct from writable scope draws.

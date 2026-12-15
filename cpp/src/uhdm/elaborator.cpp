@@ -12923,6 +12923,53 @@ private:
                             static_cast<const IdentifierNameSyntax*>(member->left))) return result;
                 }
             }
+            // An explicit property list changes the active set for this call
+            // only. Do not bind the argument against a same-named caller local.
+            if (!aw->args && invoke && invoke->attributes.empty() && invoke->arguments &&
+                invoke->arguments->parameters.size()==1 && target) {
+                const ExpressionSyntax* receiver=nullptr;
+                bool implicit=false;
+                if (target->kind==SyntaxKind::MemberAccessExpression) {
+                    auto* m=static_cast<const MemberAccessExpressionSyntax*>(target);
+                    if (m->name.value_text()=="randomize") receiver=m->left;
+                } else if (target->kind==SyntaxKind::IdentifierName &&
+                           static_cast<const IdentifierNameSyntax*>(target)->identifier.value_text()=="randomize") {
+                    for (auto* p=&scope; p; p=p->parent)
+                        if (p->scope_node && p->scope_node->object_type()==UhdmObjectType::ClassDefn) {
+                            implicit=true;
+                            break;
+                        }
+                }
+                auto* arg=invoke->arguments->parameters.first_node();
+                auto* value=arg && arg->kind==SyntaxKind::OrderedArgument
+                    ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr) : nullptr;
+                if ((implicit || receiver) && value && value->kind==SyntaxKind::IdentifierName) {
+                    std::string name(static_cast<const IdentifierNameSyntax*>(value)->identifier.value_text());
+                    auto* block=db_.create(UhdmObjectType::Constraint);
+                    bool sets=false, arrays=false, typed=false, labels=false;
+                    if (lower_hard_intervals(aw->constraints,block,sm,sets,arrays,typed,scope,labels) &&
+                        !sets && !arrays && !typed && !labels && !block->get_field_list("Constraint_items").empty()) {
+                        auto* call=db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+                        call->parent=parent;
+                        set_loc(call,aw,sm);
+                        call->set_string("VpiName","randomize");
+                        call->set_ref("Prefix",implicit ? make_ref_obj("this",nullptr,call) :
+                                                        lower_expr(receiver,scope,call,sm));
+                        auto* field=make_ref_obj(name,nullptr,call);
+                        set_loc(field,value,sm);
+                        call->add_list_ref("Tf_call_args",field);
+                        block->parent=call;
+                        set_loc(block,aw->constraints,sm);
+                        block->set_bool("VpiIsConstraintEnabled",true);
+                        auto* attr=db_.create(UhdmObjectType::Attribute);
+                        attr->parent=block;
+                        attr->set_string("VpiName","vfe.object.field.1");
+                        block->add_list_ref("Attributes",attr);
+                        call->set_ref("With",block);
+                        return call;
+                    }
+                }
+            }
             if (!aw->args && (!invoke || !invoke->arguments || invoke->arguments->parameters.empty()) &&
                 target && target->kind == SyntaxKind::MemberAccessExpression) {
                 const auto* member = static_cast<const MemberAccessExpressionSyntax*>(target);

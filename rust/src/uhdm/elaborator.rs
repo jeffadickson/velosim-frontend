@@ -12589,13 +12589,25 @@ impl<'a> ElaboratorImpl<'a> {
     // even when the caller also has a field of that name.
     fn receiver_bounds(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
                        scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
-                       task: bool) -> Option<UhdmNodeId> {
+                       task: bool, selected: Option<&str>) -> Option<UhdmNodeId> {
         if body.items.is_empty() {return None;}
         let mut terms=Vec::new();
+        let mut pending=Vec::new();
         for item in body.items.iter() {
             let SyntaxNode::ExpressionConstraint(term)=item else {return None};
-            let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
-            if !term.soft.is_empty() || !b.attributes.is_empty() {return None;}
+            if !term.soft.is_empty() {return None;}
+            pending.push(term.expr.as_ref());
+        }
+        pending.reverse();
+        while let Some(expr)=pending.pop() {
+            let SyntaxNode::BinaryExpression(b)=expr else {return None};
+            if !b.attributes.is_empty() {return None;}
+            if selected.is_some() && b.kind==SyntaxKind::LogicalAndExpression {
+                // Preserve source order when flattening a conjunction.
+                pending.push(b.right.as_ref());
+                pending.push(b.left.as_ref());
+                continue;
+            }
             let kind=match b.kind {
                 SyntaxKind::EqualityExpression => VPI_EQ_OP,
                 SyntaxKind::InequalityExpression => VPI_NEQ_OP,
@@ -12614,6 +12626,15 @@ impl<'a> ElaboratorImpl<'a> {
                 SyntaxNode::MemberAccessExpression(m) if m.left.kind()==SyntaxKind::ThisHandle => m.name.value_text(),
                 _=>return None,
             };
+            if let Some(target)=selected {
+                let SyntaxNode::LiteralExpression(n)=b.right.as_ref() else {return None};
+                let raw=n.literal.raw_text();
+                if name!=target || b.kind==SyntaxKind::InequalityExpression ||
+                    n.kind!=SyntaxKind::IntegerLiteralExpression ||
+                    !raw.bytes().all(|c| c.is_ascii_digit()) {return None;}
+                terms.push((expr,b,kind,name,32,raw.parse::<i32>().ok()? as i64));
+                continue;
+            }
             let SyntaxNode::IntegerVectorExpression(v)=b.right.as_ref() else {return None};
             if name.is_empty() || !v.base.raw_text().eq_ignore_ascii_case("'d") ||
                 !v.size.raw_text().bytes().all(|c| c.is_ascii_digit()) ||
@@ -12621,7 +12642,7 @@ impl<'a> ElaboratorImpl<'a> {
             let width=v.size.raw_text().parse::<i32>().ok()?;
             let value=v.value.raw_text().parse::<u32>().ok()? as i64;
             if !(1..=32).contains(&width) || value>=(1i64<<width) {return None;}
-            terms.push((term,b,kind,name,width,value));
+            terms.push((expr,b,kind,name,width,value));
         }
         let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
         self.db.node_mut(call).parent=Some(owner);
@@ -12629,6 +12650,12 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(call).set_string("VpiName","randomize");
         let prefix=self.lower_expr(receiver,scope,call,sm);
         self.db.node_mut(call).set_ref("Prefix",prefix);
+        if let Some(target)=selected {
+            let arg=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(arg).parent=Some(call);
+            self.db.node_mut(arg).set_string("VpiName",target);
+            self.db.node_mut(call).add_list_ref("Tf_call_args",arg);
+        }
         let block=self.db.create(UhdmObjectType::Constraint);
         self.db.node_mut(block).parent=Some(call);
         self.set_loc_token(block,&body.open_brace,sm);
@@ -12636,17 +12663,18 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(call).set_ref("With",block);
         let attr=self.db.create(UhdmObjectType::Attribute);
         self.db.node_mut(attr).parent=Some(block);
-        self.db.node_mut(attr).set_string("VpiName","vfe.hard_intervals.4");
+        self.db.node_mut(attr).set_string("VpiName",if selected.is_some() {"vfe.object.field.1"} else {"vfe.hard_intervals.4"});
         self.db.node_mut(block).add_list_ref("Attributes",attr);
-        for (term,b,kind,name,width,value) in terms {
+        for (expr,b,kind,name,width,value) in terms {
             let op=self.db.create(UhdmObjectType::Operation);
             self.db.node_mut(op).parent=Some(block);
-            self.set_loc(op,&term.expr,sm);
+            self.set_loc(op,expr,sm);
             self.db.node_mut(op).set_int("VpiOpType",kind as i64);
             let field=self.db.create(UhdmObjectType::RefObj);
             self.db.node_mut(field).parent=Some(op);
             self.db.node_mut(field).set_string("VpiName",name);
-            let bound=self.make_uint_const(value,width);
+            let bound=if selected.is_some() {self.make_int_const(value,width)}
+                      else {self.make_uint_const(value,width)};
             self.db.node_mut(bound).parent=Some(op);
             self.set_loc(bound,&b.right,sm);
             self.db.node_mut(op).add_list_ref("Operands",field);
@@ -12794,9 +12822,27 @@ impl<'a> ElaboratorImpl<'a> {
         let SyntaxNode::InvocationExpression(inv) = aw.method.as_ref() else { return None };
         let body = aw.constraints.as_ref()?;
         if let SyntaxNode::MemberAccessExpression(m)=inv.left.as_ref() {
+            if m.name.value_text()=="randomize" && aw.args.is_none() && inv.attributes.is_empty() &&
+                inv.arguments.as_ref()?.parameters.len()==1 {
+                if let Some(SyntaxNode::OrderedArgument(oa))=inv.arguments.as_ref()?.parameters.nodes().next() {
+                    if let Some(SyntaxNode::IdentifierName(id))=Self::unwrap_prop_expr(&oa.expr) {
+                        if matches!(body.items.iter().next(),Some(SyntaxNode::ExpressionConstraint(c))
+                            if matches!(c.expr.as_ref(),SyntaxNode::BinaryExpression(_))) {
+                            if let Some(call)=self.receiver_bounds(&m.left,body,scope,parent,sm,task,
+                                Some(id.identifier.value_text())) {return Some(call);}
+                            let bad=self.db.create(if task {UhdmObjectType::UnsupportedStmt} else {UhdmObjectType::UnsupportedExpr});
+                            self.db.node_mut(bad).parent=Some(parent);
+                            self.set_loc(bad,expr,sm);
+                            let n=self.db.node(bad);
+                            self.db.add_elaboration_error(format!("VFE_UNSUPPORTED_INLINE_CONSTRAINT {}:{} unsupported explicit field",n.file,n.line_no));
+                            return Some(bad);
+                        }
+                    }
+                }
+            }
             if m.name.value_text()=="randomize" && inv.arguments.as_ref()?.parameters.is_empty() {
                 if aw.args.is_none() && inv.attributes.is_empty() {
-                    if let Some(call)=self.receiver_bounds(&m.left,body,scope,parent,sm,task) {return Some(call);}
+                    if let Some(call)=self.receiver_bounds(&m.left,body,scope,parent,sm,task,None) {return Some(call);}
                     if let Some(call)=self.handle_slot(&m.left,body,scope,parent,sm,task) {return Some(call);}
                     if let Some(call)=self.object_relation(&m.left,body,scope,parent,sm,task) {return Some(call);}
                 }

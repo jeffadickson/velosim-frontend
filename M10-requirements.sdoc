@@ -1084,3 +1084,16 @@ unknown digits. Trace the three elaborators to receiver_bounds tests and
 VeloSim verification/m10/receiver-bounds.json. Declared class ranges
 require ClassDefn lowering tracked for the other ports in issues 23 and 52.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-012
+STATUS: Draft
+TITLE: Preserve an explicit single-field activation list
+STATEMENT: >>>
+The object randomize call shall retain the selected name independently
+of same-named caller locals. Preserve every decimal integer comparison
+in a conjunction, reject malformed bounds and emit vfe.object.field.1
+in the packed graph. Trace UhdmElaborator to explicit_field in all three
+ports and VeloSim verification/m10/explicit-field.json. Full implicit
+class calls require the class support tracked in issue 23.
+<<<

@@ -1481,3 +1481,16 @@ The shared test covers a receiver plus unsigned decimal comparisons.
 Full ClassDefn metadata including declared inside ranges remains tracked
 in [23](https://github.com/jeffadickson/velosim-frontend/issues/23) and
 [52](https://github.com/jeffadickson/velosim-frontend/issues/52).
+
+## VFE-M10-INTERVAL-012 one explicit property
+
+The external explicit_field test failed on all ports before changes.
+The former C++ rejection of randomize(x) with { x == 1; } is now
+required to preserve the argument and predicate in the packed graph.
+The soft variant still must be rejected. C++ 182, C# 105 and Rust
+108 tests passed. LLVM elaborator.cpp measured 78.29% line and 56.97%
+branch, Coverlet Vfe 49.90% and 33.15%, Rust elaborator.rs 67.81%
+line (branches unavailable). The inline fuzz target completed 4096
+runs at seed 2238. StrictDoc export passed. Class method bodies and
+implicit this in C# and Rust remain dependent on issue 23. See VeloSim
+verification/m10/explicit-field.json for execution and mutation checks.

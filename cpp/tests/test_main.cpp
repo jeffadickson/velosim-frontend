@@ -3848,7 +3848,8 @@ module t; Derived obj; endmodule
         }
         assert_true(checked == 5 && blocks == 1, "field or constraint missing after reload");
         for (const auto* call : {"c.randomize() with { x == 1; };",
-                                 "if (c.randomize() with { x == 1; }) $finish;"}) {
+                                 "if (c.randomize() with { x == 1; }) $finish;",
+                                 "if (c.randomize(x) with { x == 1; }) $finish;"}) {
             auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
                                  call + " end endmodule");
             auto accepted = UhdmElaborator::elaborate(test);
@@ -3857,13 +3858,17 @@ module t; Derived obj; endmodule
             auto calls = packed.get_factory(call[0] == 'c' ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
             assert_true(calls.size() == 1 && calls.front()->get_field_ref("Prefix"), "inline object receiver");
             auto* with = calls.front()->get_field_ref("With");
+            if (std::string_view(call).find("randomize(x)")!=std::string_view::npos)
+                assert_true(calls.front()->get_field_list("Tf_call_args").at(0)->name()=="x" &&
+                            with && with->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1",
+                            "an explicit activation list must survive reload");
             assert_true(with && with->object_type() == UhdmObjectType::Constraint && with->line_no &&
                         with->get_field_list("Constraint_items").size() == 1 &&
                         with->get_field_list("Attributes").size() == 1, "packed call-local interval");
         }
         for (const auto* call : {"c.randomize() with { x == 1; x != 2; };",
                                  "if (c.randomize() with { soft x == 1; }) $finish;",
-                                 "if (c.randomize(x) with { x == 1; }) $finish;"}) {
+                                 "if (c.randomize(x) with { soft x == 1; }) $finish;"}) {
             auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
                                  call + " end endmodule");
             auto rejected = UhdmElaborator::elaborate(test);
@@ -4101,6 +4106,22 @@ endclass
             assert_true(v->get_field_int("VpiRandType")==2 && v->get_field_bool("VpiAutomatic") &&
                         tags.size()==1 && tags.front()->name()=="vfe.unbounded_sequence.1", "random sequence metadata");
         }
+    });
+
+    run_test("explicit_field", [&]() {
+        auto tree=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<22; }; endmodule");
+        auto wrong=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<8'dx; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject malformed bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"explicit field");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="INT:3" && pair[1]->get_field_int("VpiSize")==32 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="x","explicit target and signed bound");
     });
 
     run_test("receiver_bounds", [&]() {
