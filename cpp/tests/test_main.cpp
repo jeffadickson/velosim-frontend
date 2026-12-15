@@ -4245,6 +4245,49 @@ endmodule
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
     });
 
+    run_test("interface_actual_type_parameters", [&]() {
+        auto tree = parse_ok(R"SV(
+interface chan #(parameter W=3)();
+  typedef logic [W-1:0] word_t;
+endinterface
+module sink(chan pins[5:4]);
+  localparam type sample_t = pins[4].word_t;
+  sample_t payload;
+  initial if ($bits(payload)!=11) $fatal;
+endmodule
+module t;
+  chan #(.W(7)) narrow();
+  chan #(.W(11)) wide[0:1]();
+  localparam type item_t = narrow.word_t;
+  item_t item;
+  sink consume(wide);
+  initial begin
+    if ($bits(item)!=7) $fatal;
+    #1;
+    $display("checked specialized interface aliases");
+    $finish;
+  end
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "resolve parameterized interface member types");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* v : db.get_factory(UhdmObjectType::LogicVar)) {
+            if (v->name() == "item" && v->get_field_int("VpiSize") == 7) ++seen;
+            if (v->name() == "payload" && v->get_field_int("VpiSize") == 11) ++seen;
+        }
+        assert_true(seen == 2, "actual width must survive formal reindexing and packed reload");
+        auto bad = parse_ok("interface i; endinterface module t; i x(); localparam type A=x.unknown; endmodule");
+        auto rejected = UhdmElaborator::elaborate(bad);
+        const auto& errors = rejected.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_INTERFACE_TYPE") != std::string::npos,
+                    "do not invent a scalar member type");
+        auto header = parse_ok("module t #(parameter type T = x.data_t) (); endmodule");
+        auto invalid = UhdmElaborator::elaborate(header);
+        assert_true(!invalid.database.elaboration_errors().empty(), "unavailable header alias must fail");
+    });
+
     run_test("nested_callback_type_identity", [&]() {
         auto tree = parse_ok(R"SV(
 // A specialized callback may use another specialization of its own

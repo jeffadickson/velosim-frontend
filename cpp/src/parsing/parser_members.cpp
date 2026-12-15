@@ -534,7 +534,11 @@ ParameterDeclarationBaseSyntax* Parser::parse_parameter_declaration(bool in_port
             EqualsTypeClauseSyntax* assign = nullptr;
             if (base_.peek_kind() == TokenKind::Equals) {
                 auto eq = base_.consume();
-                auto* dt = parse_data_type(false);
+                // As for an interface typedef, keep instance selectors in the path.
+                const bool dotted = base_.peek_kind() == TokenKind::Identifier &&
+                    base_.peek_kind_at(scan_dimensions(1)) == TokenKind::Dot;
+                DataTypeSyntax* dt = dotted ? make<NamedTypeSyntax>(parse_name(NameOptions::None))
+                                            : parse_data_type(false);
                 assign = make<EqualsTypeClauseSyntax>(eq, dt);
             }
             decls.emplace_back(make<TypeAssignmentSyntax>(name, assign));

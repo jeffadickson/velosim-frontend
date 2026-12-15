@@ -7149,6 +7149,24 @@ impl<'a> ElaboratorImpl<'a> {
                     let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
                     for decl in tpd.declarators.nodes() {
                         let pname = decl.name.value_text().to_string();
+                        // Do not lower an unavailable header binding to a scalar.
+                        let overridden = !is_local && (named_type_overrides.contains_key(&pname)
+                            || matches!(pos_type_overrides.get(pos_idx), Some(Some(_))));
+                        if !overridden {
+                            if let Some(dt @ SyntaxNode::NamedType(nt)) =
+                                decl.assignment.as_ref().map(|a| a.type_.as_ref())
+                            {
+                                if matches!(nt.name.as_ref(), SyntaxNode::ScopedName(s) if s.separator.kind == TokenKind::Dot) {
+                                    let bad = self.db.create(UhdmObjectType::UnsupportedExpr);
+                                    self.set_loc(bad, dt, sm);
+                                    let n = self.db.node(bad);
+                                    let message = format!("VFE_INTERFACE_TYPE {}:{} interface unavailable in parameter header", n.file, n.line_no);
+                                    self.db.add_elaboration_error(message);
+                                    if !is_local { pos_idx += 1; }
+                                    continue;
+                                }
+                            }
+                        }
                         let ts = if !is_local {
                             if let Some(&ov) = named_type_overrides.get(&pname) {
                                 ov
@@ -7533,6 +7551,22 @@ impl<'a> ElaboratorImpl<'a> {
                         let is_local = tpd.keyword.kind == TokenKind::LocalParamKeyword;
                         for decl in tpd.declarators.nodes() {
                             let pname = decl.name.value_text().to_string();
+                            // Avoid a scalar fallback until actual interface typedefs
+                            // are available under the formal's qualified name.
+                            if is_local || !named_type_overrides.contains_key(&pname) {
+                                if let Some(dt @ SyntaxNode::NamedType(nt)) =
+                                    decl.assignment.as_ref().map(|a| a.type_.as_ref())
+                                {
+                                    if matches!(nt.name.as_ref(), SyntaxNode::ScopedName(s) if s.separator.kind == TokenKind::Dot) {
+                                        let bad = self.db.create(UhdmObjectType::UnsupportedExpr);
+                                        self.set_loc(bad, dt, sm);
+                                        let n = self.db.node(bad);
+                                        let message = format!("VFE_INTERFACE_TYPE {}:{} cannot bind interface member type for {pname}", n.file, n.line_no);
+                                        self.db.add_elaboration_error(message);
+                                        continue;
+                                    }
+                                }
+                            }
                             let ts = if !is_local {
                                 if let Some(&ov) = named_type_overrides.get(&pname) {
                                     ov

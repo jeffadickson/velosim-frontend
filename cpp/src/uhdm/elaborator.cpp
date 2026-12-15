@@ -915,6 +915,9 @@ struct ScopeContext {
     std::unordered_map<std::string, std::pair<std::string, bool>> iface_port_views;
     // `defparam inst.P = v;` in this scope: instance name -> (param name -> value expression), IEEE 1800 23.10.1
     std::unordered_map<std::string, std::vector<std::pair<std::string, const ExpressionSyntax*>>> defparams;
+    // A type parameter can require an actual interface before behavior lowering.
+    // Track the declaration per enclosing instance, never globally by syntax.
+    std::unordered_set<const HierarchyInstantiationSyntax*> early_interfaces;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int64_t, std::optional<ConstBits>>>> iface_inst_params;
     const SyntaxNode* default_clocking_event = nullptr;
     const ExpressionSyntax* default_disable_expr = nullptr;
@@ -5098,9 +5101,14 @@ private:
         auto indices = eval_unpacked_dim_indices(port_dims, scope);
         if (indices) {
             scope.iface_arrays[pname] = {iface_name, *indices};
+            // Snapshot before insertion since typedefs can rehash.
+            std::vector<std::pair<std::string, TypeInfo>> members;
+            for (const auto& [key, ti] : scope.typedefs)
+                if (key.starts_with(pname + ".")) members.emplace_back(key.substr(pname.size() + 1), ti);
             // `port[i].PARAM` folds like `port.PARAM` (every element shares the port's parameterization).
             for (int64_t ix : *indices) {
                 const std::string ep = pname + "[" + std::to_string(ix) + "].";
+                for (const auto& [k, ti] : members) scope.typedefs[ep + k] = ti;
                 for (const auto& [k, v] : iface_scope.params) scope.params[ep + k] = v;
                 for (const auto& [k, wb] : iface_scope.wide_params) scope.wide_params[ep + k] = wb;
             }
@@ -5761,7 +5769,15 @@ private:
                     btd_sel = scope.lookup_typedef(std::string(sel_name->identifier.value_text()));
                 } else if (nt->name && nt->name->kind == SyntaxKind::ScopedName) {
                     const auto* sc = static_cast<const ScopedNameSyntax*>(nt->name);
-                    if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
+                    if (sc->separator.kind == TokenKind::Dot && sc->right &&
+                        sc->right->kind == SyntaxKind::IdentifierSelectName) {
+                        sel_name = static_cast<const IdentifierSelectNameSyntax*>(sc->right);
+                        std::vector<std::string> parts;
+                        if (collect_dotted_parts_eval(sc->left, scope, parts)) {
+                            parts.emplace_back(sel_name->identifier.value_text());
+                            btd_sel = scope.lookup_typedef(join_dotted(parts));
+                        }
+                    } else if (sc->left && sc->left->kind == SyntaxKind::IdentifierName &&
                         sc->right && sc->right->kind == SyntaxKind::IdentifierSelectName) {
                         sel_name = static_cast<const IdentifierSelectNameSyntax*>(sc->right);
                         std::string pn(static_cast<const IdentifierNameSyntax*>(sc->left)->identifier.value_text());
@@ -7806,6 +7822,18 @@ private:
                             ++param_pos;
                         }
                         if (!overridden && decl->assignment && decl->assignment->type) {
+                            // Header defaults precede interface port binding.
+                            const auto* dt = decl->assignment->type;
+                            const auto* name = dt->kind == SyntaxKind::NamedType
+                                ? static_cast<const NamedTypeSyntax*>(dt)->name : nullptr;
+                            if (name && name->kind == SyntaxKind::ScopedName &&
+                                static_cast<const ScopedNameSyntax*>(name)->separator.kind == TokenKind::Dot) {
+                                auto* loc = db_.create(UhdmObjectType::UnsupportedExpr);
+                                set_loc(loc, dt, sm);
+                                add_error("VFE_INTERFACE_TYPE " + loc->file + ":" + std::to_string(loc->line_no) +
+                                          " interface unavailable in parameter header");
+                                continue;
+                            }
                             ti = resolve_data_type(decl->assignment->type, scope, inst, sm);
                         }
                         emit_type_parameter(scope, inst, decl, pname, ti, is_local, sm);
@@ -8174,7 +8202,47 @@ private:
                                 ++param_pos;
                             }
                             if (!overridden && decl->assignment && decl->assignment->type) {
-                                ti = resolve_data_type(decl->assignment->type, scope, inst, sm);
+                                const auto* dt = decl->assignment->type;
+                                const auto* name = dt->kind == SyntaxKind::NamedType
+                                    ? static_cast<const NamedTypeSyntax*>(dt)->name : nullptr;
+                                const auto* path = name && name->kind == SyntaxKind::ScopedName
+                                    ? static_cast<const ScopedNameSyntax*>(name) : nullptr;
+                                if (path && path->separator.kind == TokenKind::Dot) {
+                                    // Resolve the actual with its parameter overrides before
+                                    // declaring any variables that consume its member type.
+                                    const NameSyntax* root = path->left;
+                                    while (root && root->kind == SyntaxKind::ScopedName)
+                                        root = static_cast<const ScopedNameSyntax*>(root)->left;
+                                    const std::string base = root && root->kind == SyntaxKind::IdentifierSelectName
+                                        ? std::string(static_cast<const IdentifierSelectNameSyntax*>(root)->identifier.value_text())
+                                        : extract_name_text(root);
+                                    for (auto* member : mod->members) {
+                                        if (member->kind != SyntaxKind::HierarchyInstantiation) continue;
+                                        auto* hi = static_cast<const HierarchyInstantiationSyntax*>(member);
+                                        if (!interfaces_.contains(std::string(hi->type.value_text()))) continue;
+                                        for (auto* actual : hi->instances) {
+                                            if (!actual->decl || actual->decl->name.value_text() != base) continue;
+                                            if (scope.early_interfaces.insert(hi).second)
+                                                elaborate_instantiation(hi, scope, inst, sm, depth);
+                                        }
+                                    }
+                                    std::vector<std::string> parts;
+                                    if (!collect_dotted_parts_eval(path->left, scope, parts)) parts.clear();
+                                    else parts.push_back(extract_name_text(path->right));
+                                    if (path->right->kind == SyntaxKind::IdentifierSelectName && !parts.empty())
+                                        parts.back() = std::string(static_cast<const IdentifierSelectNameSyntax*>(path->right)->identifier.value_text());
+                                    const auto* bound = parts.size() >= 2 ? scope.lookup_typedef(join_dotted(parts)) : nullptr;
+                                    if (!bound) {
+                                        auto* loc = db_.create(UhdmObjectType::UnsupportedExpr);
+                                        set_loc(loc, dt, sm);
+                                        add_error("VFE_INTERFACE_TYPE " + loc->file + ":" + std::to_string(loc->line_no) +
+                                                  " cannot resolve " + SyntaxPrinter::print_node(*dt, sm));
+                                        continue;
+                                    }
+                                    ti = *bound;
+                                    if (path->right->kind == SyntaxKind::IdentifierSelectName)
+                                        ti = resolve_data_type(dt, scope, inst, sm);
+                                } else ti = resolve_data_type(dt, scope, inst, sm);
                             }
                             emit_type_parameter(scope, inst, decl, pname, ti, is_local, sm);
                         }
@@ -8737,7 +8805,8 @@ private:
                 }
                 case SyntaxKind::HierarchyInstantiation: {
                     const auto* hi = static_cast<const HierarchyInstantiationSyntax*>(m);
-                    elaborate_instantiation(hi, scope, scope_node, sm, depth);
+                    if (!scope.early_interfaces.contains(hi))
+                        elaborate_instantiation(hi, scope, scope_node, sm, depth);
                     break;
                 }
                 case SyntaxKind::GenerateRegion: {
@@ -9749,7 +9818,11 @@ private:
                     }
                     if (auto p = resolve_actual_iface_params(inner, type, parent_node, parent.hier_path, parent))
                         iface_port_param_ov[port] = std::move(*p);
-                    const auto prefix = actual + ".";
+                    // Array instances share their declaration's parameter set.
+                    // Use one concrete element, then index in the formal's range.
+                    auto prefix = actual + ".";
+                    if (auto arr = parent.lookup_iface_array(actual); arr && !arr->second.empty())
+                        prefix = actual + "[" + std::to_string(arr->second.front()) + "].";
                     for (const auto& [key, ti] : parent.typedefs)
                         if (key.starts_with(prefix)) bound_types[port + "." + key.substr(prefix.size())] = ti;
                 };

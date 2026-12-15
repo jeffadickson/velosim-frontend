@@ -141,6 +141,16 @@ public sealed partial class UhdmElaborator
                                 else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
                                 paramPos++;
                             }
+                            // A dotted type needs the actual interface instance's specialization.
+                            // Reject it until this port publishes qualified typedefs.
+                            if (!overridden && decl.Assignment?.Type is NamedTypeSyntax
+                                { Name: ScopedNameSyntax { Separator.Kind: TokenKind.Dot } } memberType)
+                            {
+                                var unresolved = db.Create(UhdmObjectType.UnsupportedExpr);
+                                SetLoc(unresolved, memberType, sm);
+                                AddError($"VFE_INTERFACE_TYPE {unresolved.File}:{unresolved.LineNo} cannot bind interface member type for {pname}");
+                                continue;
+                            }
                             if (!overridden && decl.Assignment?.Type is { } dt)
                                 ti = ResolveDataType(dt, scope, inst, sm);
                             EmitTypeParameter(scope, inst, decl, pname, ti, isLocal, sm);
@@ -385,6 +395,16 @@ public sealed partial class UhdmElaborator
                                 if (namedTypeOverrides is not null && namedTypeOverrides.TryGetValue(pname, out var ov)) { ti = ov; overridden = true; }
                                 else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
                                 paramPos++;
+                            }
+                            // A dotted type needs the actual interface instance's specialization.
+                            // Reject it until this port publishes qualified typedefs.
+                            if (!overridden && decl.Assignment?.Type is NamedTypeSyntax
+                                { Name: ScopedNameSyntax { Separator.Kind: TokenKind.Dot } } memberType)
+                            {
+                                var unresolved = db.Create(UhdmObjectType.UnsupportedExpr);
+                                SetLoc(unresolved, memberType, sm);
+                                AddError($"VFE_INTERFACE_TYPE {unresolved.File}:{unresolved.LineNo} cannot bind interface member type for {pname}");
+                                continue;
                             }
                             if (!overridden && decl.Assignment?.Type is { } dt)
                                 ti = ResolveDataType(dt, scope, inst, sm);

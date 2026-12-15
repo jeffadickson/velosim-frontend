@@ -501,9 +501,17 @@ public sealed partial class Parser
             while (true)
             {
                 var name = Base.Expect(TokenKind.Identifier);
-                EqualsTypeClauseSyntax? assign = Base.PeekKind() == TokenKind.Equals
-                    ? new EqualsTypeClauseSyntax(Base.Consume(), ParseDataType(allowImplicit: false))
-                    : null;
+                EqualsTypeClauseSyntax? assign = null;
+                if (Base.PeekKind() == TokenKind.Equals)
+                {
+                    var eq = Base.Consume();
+                    // Use the same indexed interface path as an interface typedef.
+                    bool dotted = Base.PeekKind() == TokenKind.Identifier &&
+                        Base.PeekKindAt(ScanDimensions(1)) == TokenKind.Dot;
+                    assign = new EqualsTypeClauseSyntax(eq, dotted
+                        ? new NamedTypeSyntax(ParseName(NameOptions.None))
+                        : ParseDataType(allowImplicit: false));
+                }
                 decls.Add(new TypeAssignmentSyntax(name, assign));
                 if (!inPortList && Base.PeekKind() == TokenKind.Comma) decls.Add(Base.Consume());
                 else break;

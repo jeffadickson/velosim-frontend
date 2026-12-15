@@ -997,3 +997,33 @@ C# and Rust on b91d890 had zero of the five top-level resolved
 method calls in reloaded models. See [issue 39](https://github.com/jeffadickson/velosim-frontend/issues/39).
 No new fuzz or mutation campaign or full managed or Rust suite for
 this C++ change. Depth exhaustion is not independently exercised.
+
+## VFE-M10-IFACE-ALIAS-001
+
+All three parsers accept dotted type parameter defaults. C++ resolves
+the actual instance before its consumers and uses a uniform element
+specialization indexed over the formal range. This does not qualify
+mixed-specialization arrays, late defparams or forward value references.
+Rust and C# diagnose the unimplemented binding (issue 40). With
+`--uhdm-dump scripts/svtests/interface_alias.sv` both exited 1 with
+VFE_INTERFACE_TYPE at lines 12 and 5. Rust used cargo build -j 1
+--locked --offline. C# used dotnet build src/Vfe.Cli -c Release
+-m:1 -p:UseSharedCompilation=false -p:NuGetAudit=false on .NET 11.
+No line or branch coverage measured for those two ports.
+
+Instrumented Clang 19 C++ tests passed 158/158 including the packed
+round trip, different declared bounds and unknown member negative.
+LLVM coverage on that run gave lines/branches 75.50%/54.61% for
+elaborator.cpp and 80.03%/64.97% for parser_members.cpp. No new
+mutation or fuzz results. StrictDoc exported the draft successfully.
+Before the final header diagnostic, on the original Verilator v5.050
+Python drivers with VeloSim 969eb8a
+all 24 t_lparam_assign_iface cases simulated and passed. The initial
+scalar implementation failed the second array test. Propagating the
+specialization to formal indices recovered it in a fresh group.
+The first setup attempt missing upstream_host.cpp was discarded as
+infrastructure failure. See VeloSim verification/m10/interface-alias.json.
+
+A separate header probe with `module t #(parameter type T = x.data_t) (); endmodule`
+was rejected by all ports. C++ reran all 158 tests with this guard.
+The cross-port probes check diagnostic rejection only.

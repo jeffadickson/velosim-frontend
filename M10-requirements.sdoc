@@ -721,3 +721,15 @@ Trace static_owner in cpp/src/uhdm/elaborator.cpp to
 nested_callback_type_identity and scripts/svtests/callback_identity.sv.
 C# and Rust remain open in issue 39.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-IFACE-ALIAS-001
+STATUS: Draft
+TITLE: Resolve type parameter defaults against actual interface instances
+STATEMENT: >>>
+A dotted member type shall retain actual instance parameters, nested
+paths and formal array indices through packed reload. A missing or
+unsupported type shall be diagnosed. Trace parser_members and elaborator
+to interface_actual_type_parameters and scripts/svtests/interface_alias.sv.
+C# and Rust semantic binding remains open in issue 40.
+<<<

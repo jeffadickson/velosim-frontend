@@ -852,7 +852,18 @@ impl<'a> Parser<'a> {
                 let name = self.base.expect(TokenKind::Identifier);
                 let assignment = if self.base.peek_kind() == TokenKind::Equals {
                     let equals = self.base.consume();
-                    let dt = self.parse_data_type(false);
+                    // Keep the indexed path just as in an interface typedef.
+                    let dotted = if self.base.peek_kind() == TokenKind::Identifier {
+                        let after = self.scan_dimensions(1);
+                        self.base.peek_kind_at(after) == TokenKind::Dot
+                    } else { false };
+                    let dt = if dotted {
+                        NamedTypeSyntax {
+                            name: Box::new(self.parse_name_with_options(NameOptions::None)),
+                        }.into()
+                    } else {
+                        self.parse_data_type(false)
+                    };
                     Some(Box::new(EqualsTypeClauseSyntax {
                         equals,
                         type_: Box::new(dt),
