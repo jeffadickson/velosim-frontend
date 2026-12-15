@@ -1059,3 +1059,15 @@ collection and iterator. Reject a foreign index or unsupported term
 without accepting a partial predicate. Trace UhdmElaborator in all
 three ports to handle_foreach and VeloSim verification/m10/handle-foreach.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-010
+STATUS: Draft
+TITLE: Retain selected object constraints across packed reload
+STATEMENT: >>>
+For an inline comparison on an indexed collection of class handles,
+accept an optional matching receiver, retain the collection, constant
+slot, member, operator and decimal literal width, and diagnose foreign
+receiver indices. Trace vfe.handle_slot.1 in all three UhdmElaborator
+implementations to handle_slot tests and VeloSim selected-solves.json.
+<<<

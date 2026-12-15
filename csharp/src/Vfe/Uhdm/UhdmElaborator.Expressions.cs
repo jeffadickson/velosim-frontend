@@ -110,6 +110,103 @@ public sealed partial class UhdmElaborator
 
         // Lower single scalar relations without resolving bare names in
         // caller scope. Only explicit local:: captures get a caller binding.
+        // Validate the repeated prefix structurally. Keep the constant
+        // child selection as a receiver-relative UHDM path.
+        private UhdmNode? HandleSlot(ExpressionSyntax receiver, ConstraintBlockSyntax body,
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            static bool Split(ExpressionSyntax e,List<(string Name,ExpressionSyntax? Index)> path)
+            {
+                if (path.Count>=3) return false;
+                switch (e)
+                {
+                    case ElementSelectExpressionSyntax s when s.Select.Selector is BitSelectSyntax sub &&
+                        sub.Expr.Kind is SyntaxKind.IdentifierName or SyntaxKind.IntegerLiteralExpression:
+                        if (!Split(s.Left,path) || path.Count==0 || path[^1].Index!=null) return false;
+                        path[^1]=(path[^1].Name,sub.Expr);
+                        return true;
+                    case ScopedNameSyntax d when d.Separator.Kind==TokenKind.Dot:
+                        return Split(d.Left,path) && Split(d.Right,path);
+                    case MemberAccessExpressionSyntax m:
+                        if (!Split(m.Left,path)) return false;
+                        path.Add((m.Name.ValueText,null));
+                        return true;
+                    case IdentifierNameSyntax n:
+                        path.Add((n.Identifier.ValueText,null));
+                        return true;
+                    case IdentifierSelectNameSyntax sel when sel.Selectors.Count==1 &&
+                        sel.Selectors[0].Selector is BitSelectSyntax bit &&
+                        bit.Expr.Kind is SyntaxKind.IdentifierName or SyntaxKind.IntegerLiteralExpression:
+                        path.Add((sel.Identifier.ValueText,bit.Expr));
+                        return true;
+                    default: return false;
+                }
+            }
+            static string? Key(ExpressionSyntax? e) => e switch {
+                IdentifierNameSyntax id => id.Identifier.ValueText,
+                LiteralExpressionSyntax l => l.Literal.RawText,
+                _ => null
+            };
+            static bool Decimal(ExpressionSyntax e) => e is LiteralExpressionSyntax l &&
+                l.Kind==SyntaxKind.IntegerLiteralExpression && l.Literal.RawText.Length<=10 &&
+                int.TryParse(l.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out _);
+            List<(string Name,ExpressionSyntax? Index)> root=[];
+            if (!Split(receiver,root) || root.Count!=1 || scope.LookupDecl(root[0].Name)==null ||
+                body.Items.Count==0) return null;
+            List<(BinaryExpressionSyntax Expr,string Array,ExpressionSyntax Index,string Member)> terms=[];
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                    term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.LessThanExpression or
+                        SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
+                        SyntaxKind.GreaterThanEqualExpression)) return null;
+                List<(string Name,ExpressionSyntax? Index)> parts=[];
+                if (!Split(b.Left,parts) || parts.Count is <2 or >3 || parts[^1].Index!=null ||
+                    parts[^2].Index is not { } index || !Decimal(index)) return null;
+                if (parts.Count==3 && (parts[0].Name!=root[0].Name ||
+                    Key(parts[0].Index)!=Key(root[0].Index))) return null;
+                if (!Decimal(b.Right) && (b.Right is not IntegerVectorExpressionSyntax v ||
+                    v.Size.IsEmpty || !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
+                    v.Value.RawText.Length==0 || !v.Value.RawText.All(char.IsAsciiDigit))) return null;
+                terms.Add((b,parts[^2].Name,index,parts[^1].Name));
+            }
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,receiver,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.handle_slot.1");
+            block.AddListRef("Attributes",attr);
+            foreach (var (expr,array,index,member) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
+                var path=db.Create(UhdmObjectType.HierPath);
+                path.Parent=op;
+                SetLoc(path,expr.Left,sm);
+                var slot=db.Create(UhdmObjectType.BitSelect);
+                slot.Parent=path;
+                slot.SetString("VpiName",array);
+                slot.SetRef("VpiIndex",LowerExpr(index,scope,slot,sm));
+                path.AddListRef("Path_elems",slot);
+                path.AddListRef("Path_elems",MakeRefObj(member,null,path));
+                op.AddListRef("Operands",path);
+                op.AddListRef("Operands",LowerExpr(expr.Right,scope,op,sm));
+                block.AddListRef("Constraint_items",op);
+            }
+            return call;
+        }
+
         // Keep exactly one binder for the element projection. Reject
         // any foreign subscript before attaching operations to the graph.
         private UhdmNode? HandleForeach(ExpressionSyntax receiver, ConstraintBlockSyntax body,
@@ -296,7 +393,8 @@ public sealed partial class UhdmElaborator
                 inv.Arguments?.Parameters.Count==0)
             {
                 if (aw.Args==null && inv.Attributes.Count==0 &&
-                    ObjectRelation(method.Left,body,scope,owner,sm,task) is { } relation) return relation;
+                    (HandleSlot(method.Left,body,scope,owner,sm,task) ??
+                     ObjectRelation(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);

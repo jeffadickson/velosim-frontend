@@ -1456,3 +1456,15 @@ incremental cache copies on exFAT. StrictDoc export passed. The existing
 C++ inline token harness ran 4096 cases, seed 2238, without claiming
 comprehensive generation of this new shape. See VeloSim handle-foreach.json
 for C++ host results. Executing C# and Rust graphs remains unverified.
+
+## VFE-M10-INTERVAL-010 selected handle comparisons
+
+The handle_slot packed reload tests failed on all ports before the change.
+C++ 180/180, C# 103/103 and Rust 106/106 passed after it. All writers
+recognize both identifier selectors and subscripts after member access.
+The tests retain 8'd3 and reject a different receiver index. Clang 19
+inline token libFuzzer completed 4096 runs with seed 2238. LLVM line and
+branch coverage on elaborator.cpp was 78.24% and 56.98%, Coverlet on Vfe
+49.75% and 32.94%, Rust elaborator.rs 67.58% line (branches unavailable).
+StrictDoc export passed. See VeloSim verification/m10/selected-solves.json
+for the C++ consumer and reference observations. One slot only.

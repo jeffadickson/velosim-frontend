@@ -2322,6 +2322,28 @@ fn formal_defaults_roundtrip() {
 }
 
 #[test]
+fn handle_slot() {
+    let tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    let wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.handle_slot.1"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    let lhs=g.node(pair[0]).get_list_field("Path_elems");
+    assert_eq!(lhs.len(),2);
+    assert_eq!(g.node(lhs[0]).get_string(VPI_NAME),Some("items"));
+    assert_eq!(g.node(g.node(lhs[0]).get_ref_field("VpiIndex").unwrap()).get_string_field("VpiValue"),Some("INT:1"));
+    assert_eq!(g.node(lhs[1]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(8));
+}
+
+#[test]
 fn handle_foreach() {
     let tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
     let wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");

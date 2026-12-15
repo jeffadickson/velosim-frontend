@@ -12608,6 +12608,113 @@ private:
         return call;
     }
 
+    // A selected restriction follows object identity, unlike foreach.
+    // Prove a repeated receiver has the same simple root and subscript,
+    // then retain only the receiver-relative path in each comparison.
+    bool lower_handle_slot(const ExpressionSyntax* receiver, const ConstraintBlockSyntax* body,
+                           UhdmNode* block, ScopeContext& scope, const text::SourceManager* sm) {
+        using Part=std::pair<std::string,const ExpressionSyntax*>;
+        auto split=[](auto&& self,const ExpressionSyntax* e,std::vector<Part>& path)->bool {
+            if (!e || path.size()>=3) return false;
+            if (e->kind==SyntaxKind::ElementSelectExpression) {
+                auto* s=static_cast<const ElementSelectExpressionSyntax*>(e);
+                if (!self(self,s->left,path) || path.empty() || path.back().second ||
+                    !s->select || !s->select->selector || s->select->selector->kind!=SyntaxKind::BitSelect) return false;
+                auto* idx=static_cast<const BitSelectSyntax*>(s->select->selector)->expr;
+                if (!idx || (idx->kind!=SyntaxKind::IdentifierName && idx->kind!=SyntaxKind::IntegerLiteralExpression)) return false;
+                path.back().second=idx;
+                return true;
+            }
+            if (e->kind==SyntaxKind::ScopedName) {
+                auto* dot=static_cast<const ScopedNameSyntax*>(e);
+                return dot->separator.kind==TokenKind::Dot && self(self,dot->left,path) && self(self,dot->right,path);
+            }
+            if (e->kind==SyntaxKind::MemberAccessExpression) {
+                auto* dot=static_cast<const MemberAccessExpressionSyntax*>(e);
+                if (!self(self,dot->left,path)) return false;
+                path.emplace_back(dot->name.value_text(),nullptr);
+                return true;
+            }
+            if (e->kind==SyntaxKind::IdentifierName) {
+                path.emplace_back(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text(),nullptr);
+                return true;
+            }
+            if (e->kind!=SyntaxKind::IdentifierSelectName) return false;
+            auto* name=static_cast<const IdentifierSelectNameSyntax*>(e);
+            if (name->selectors.size()!=1 || !name->selectors[0]) return false;
+            auto* sel=name->selectors[0]->selector;
+            if (!sel || sel->kind!=SyntaxKind::BitSelect) return false;
+            auto* idx=static_cast<const BitSelectSyntax*>(sel)->expr;
+            if (!idx || (idx->kind!=SyntaxKind::IdentifierName && idx->kind!=SyntaxKind::IntegerLiteralExpression)) return false;
+            path.emplace_back(name->identifier.value_text(),idx);
+            return true;
+        };
+        std::vector<Part> root;
+        if (!body || body->items.empty() || !split(split,receiver,root) || root.size()!=1 ||
+            !scope.lookup_decl(root[0].first)) return false;
+        struct Term {const BinaryExpressionSyntax* expr; Part array; std::string member;};
+        std::vector<Term> terms;
+        for (auto* item:body->items) {
+            if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return false;
+            auto* term=static_cast<const ExpressionConstraintSyntax*>(item);
+            if (!term->soft.is_empty() || !term->expr) return false;
+            switch (term->expr->kind) {
+                case SyntaxKind::EqualityExpression: case SyntaxKind::LessThanExpression:
+                case SyntaxKind::GreaterThanExpression: case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanEqualExpression: break;
+                default: return false;
+            }
+            auto* b=static_cast<const BinaryExpressionSyntax*>(term->expr);
+            std::vector<Part> path;
+            if (!b->attributes.empty() || !split(split,b->left,path) || path.size()<2 ||
+                path.size()>3 || path.back().second || !b->right) return false;
+            if (path.size()==3) {
+                auto* idx=path[0].second;
+                auto* other=root[0].second;
+                if (path[0].first!=root[0].first || bool(idx)!=bool(other) ||
+                    (idx && (idx->kind!=other->kind ||
+                    (idx->kind==SyntaxKind::IdentifierName ?
+                       static_cast<const IdentifierNameSyntax*>(idx)->identifier.value_text()!=static_cast<const IdentifierNameSyntax*>(other)->identifier.value_text() :
+                       static_cast<const LiteralExpressionSyntax*>(idx)->literal.raw_text!=static_cast<const LiteralExpressionSyntax*>(other)->literal.raw_text)))) return false;
+            }
+            auto array=path[path.size()-2];
+            if (!array.second || array.second->kind!=SyntaxKind::IntegerLiteralExpression) return false;
+            auto decimal=[](const ExpressionSyntax* x) {
+                auto raw=static_cast<const LiteralExpressionSyntax*>(x)->literal.raw_text;
+                return !raw.empty() && raw.size()<=10 && (raw.size()<10 || raw<="2147483647") &&
+                       raw.find_first_not_of("0123456789")==std::string_view::npos;
+            };
+            if (!decimal(array.second)) return false;
+            if (b->right->kind==SyntaxKind::IntegerLiteralExpression) {
+                if (!decimal(b->right)) return false;
+            } else if (b->right->kind==SyntaxKind::IntegerVectorExpression) {
+                auto* v=static_cast<const IntegerVectorExpressionSyntax*>(b->right);
+                if ((v->base.raw_text!="'d" && v->base.raw_text!="'D") || v->size.raw_text.empty() ||
+                    v->value.raw_text.empty() || v->value.raw_text.find_first_not_of("0123456789")!=std::string_view::npos) return false;
+            } else return false;
+            terms.push_back({b,array,path.back().first});
+        }
+        for (const auto& t:terms) {
+            auto* op=db_.create(UhdmObjectType::Operation);
+            op->parent=block;
+            set_loc(op,t.expr,sm);
+            op->set_int("VpiOpType",binary_vpi_op(t.expr->kind));
+            auto* path=db_.create(UhdmObjectType::HierPath);
+            path->parent=op;
+            set_loc(path,t.expr->left,sm);
+            auto* slot=db_.create(UhdmObjectType::BitSelect);
+            slot->parent=path;
+            slot->set_string("VpiName",t.array.first);
+            slot->set_ref("VpiIndex",lower_expr(t.array.second,scope,slot,sm));
+            path->add_list_ref("Path_elems",slot);
+            path->add_list_ref("Path_elems",make_ref_obj(t.member,nullptr,path));
+            op->add_list_ref("Operands",path);
+            op->add_list_ref("Operands",lower_expr(t.expr->right,scope,op,sm));
+            block->add_list_ref("Constraint_items",op);
+        }
+        return true;
+    }
+
     // A uniform projection over every existing element. The loop owns
     // the binder and each comparison names a field of that element.
     bool lower_handle_foreach(const ExpressionSyntax* receiver, const LoopConstraintSyntax* clause,
@@ -12809,8 +12916,10 @@ private:
                     bool captured = false;
                     const bool ordinary=lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays,
                                                              typed, scope, enum_refs, &captured);
-                    if (ordinary || (invoke && invoke->attributes.empty() && block->get_field_list("Constraint_items").empty() &&
-                                     lower_object_relation(member->left,aw->constraints,block,scope,sm))) {
+                    const bool fallback=!ordinary && invoke && invoke->attributes.empty() &&
+                        block->get_field_list("Constraint_items").empty();
+                    const bool slot=fallback && lower_handle_slot(member->left,aw->constraints,block,scope,sm);
+                    if (ordinary || slot || (fallback && lower_object_relation(member->left,aw->constraints,block,scope,sm))) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -12823,7 +12932,7 @@ private:
                         const auto items=block->get_field_list("Constraint_items");
                         const bool projected=!ordinary && items.size()==1 &&
                             items.front()->object_type()==UhdmObjectType::ConstrForeach;
-                        source->set_string("VpiName", projected ? "vfe.handle_foreach.1" : !ordinary ?
+                        source->set_string("VpiName", slot ? "vfe.handle_slot.1" : projected ? "vfe.handle_foreach.1" : !ordinary ?
                             (items.size()==2 ? "vfe.hard_intervals.8" : "vfe.hard_intervals.7") : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);

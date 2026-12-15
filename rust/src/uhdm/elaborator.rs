@@ -12374,6 +12374,124 @@ impl<'a> ElaboratorImpl<'a> {
 
     // Keep receiver-relative names free of caller bindings. A complete
     // dotted target must identify this exact receiver before the field.
+    // Match a simple or indexed receiver structurally before removing
+    // its repeated prefix. Keep the child index as a constant node.
+    fn handle_slot(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
+                   scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
+                   task: bool) -> Option<UhdmNodeId> {
+        fn split<'s>(e:&'s SyntaxNode, p:&mut Vec<(&'s str,Option<&'s SyntaxNode>)>) -> Option<()> {
+            if p.len()>=3 {return None;}
+            match e {
+                SyntaxNode::ElementSelectExpression(s) => {
+                    split(&s.left,p)?;
+                    let entry=p.last_mut()?;
+                    let SyntaxNode::BitSelect(bit)=s.select.selector.as_deref()? else {return None};
+                    if entry.1.is_some() || !matches!(bit.expr.kind(),SyntaxKind::IdentifierName|SyntaxKind::IntegerLiteralExpression) {return None;}
+                    entry.1=Some(&bit.expr);
+                }
+                SyntaxNode::ScopedName(d) if d.separator.kind==TokenKind::Dot => {
+                    split(&d.left,p)?;
+                    split(&d.right,p)?;
+                }
+                SyntaxNode::MemberAccessExpression(m) => {
+                    split(&m.left,p)?;
+                    p.push((m.name.value_text(),None));
+                }
+                SyntaxNode::IdentifierName(id) => p.push((id.identifier.value_text(),None)),
+                SyntaxNode::IdentifierSelectName(id) if id.selectors.len()==1 => {
+                    let SyntaxNode::BitSelect(bit)=id.selectors.iter().next()?.selector.as_deref()? else {return None};
+                    if !matches!(bit.expr.kind(),SyntaxKind::IdentifierName|SyntaxKind::IntegerLiteralExpression) {return None;}
+                    p.push((id.identifier.value_text(),Some(&bit.expr)));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        fn index(e:Option<&SyntaxNode>) -> Option<&str> {
+            match e {
+                Some(SyntaxNode::IdentifierName(n))=>Some(n.identifier.value_text()),
+                Some(SyntaxNode::LiteralExpression(n))=>Some(n.literal.raw_text()),
+                _=>None,
+            }
+        }
+        fn decimal(raw:&str)->bool {
+            raw.len()<=10 && raw.bytes().all(|c| c.is_ascii_digit()) && raw.parse::<i32>().is_ok()
+        }
+        let mut root=Vec::new();
+        split(receiver,&mut root)?;
+        if root.len()!=1 || body.items.is_empty() {return None;}
+        scope.lookup_decl(root[0].0)?;
+        let mut terms=Vec::new();
+        for item in body.items.iter() {
+            let SyntaxNode::ExpressionConstraint(term)=item else {return None};
+            let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
+            if !term.soft.is_empty() || !b.attributes.is_empty() {return None;}
+            let kind=match b.kind {
+                SyntaxKind::EqualityExpression => VPI_EQ_OP,
+                SyntaxKind::LessThanExpression => VPI_LT_OP,
+                SyntaxKind::LessThanEqualExpression => VPI_LE_OP,
+                SyntaxKind::GreaterThanExpression => VPI_GT_OP,
+                SyntaxKind::GreaterThanEqualExpression => VPI_GE_OP,
+                _ => return None,
+            };
+            let mut parts=Vec::new();
+            split(&b.left,&mut parts)?;
+            let (member,None)=parts.pop()? else {return None};
+            let (array,Some(slot))=parts.pop()? else {return None};
+            if !parts.is_empty() && (parts.len()!=1 || parts[0].0!=root[0].0 ||
+                index(parts[0].1)!=index(root[0].1)) {return None;}
+            if slot.kind()!=SyntaxKind::IntegerLiteralExpression || !decimal(index(Some(slot))?) {return None;}
+            match b.right.as_ref() {
+                SyntaxNode::LiteralExpression(l) if l.kind==SyntaxKind::IntegerLiteralExpression &&
+                    decimal(l.literal.raw_text()) => (),
+                SyntaxNode::IntegerVectorExpression(v) if !v.size.raw_text().is_empty() &&
+                    v.base.raw_text().eq_ignore_ascii_case("'d") && !v.value.raw_text().is_empty() &&
+                    v.value.raw_text().bytes().all(|c| c.is_ascii_digit()) => (),
+                _=>return None,
+            }
+            terms.push((term,b,kind,array,slot,member));
+        }
+        let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+        self.db.node_mut(call).parent=Some(owner);
+        self.set_loc(call,receiver,sm);
+        self.db.node_mut(call).set_string("VpiName","randomize");
+        let prefix=self.lower_expr(receiver,scope,call,sm);
+        self.db.node_mut(call).set_ref("Prefix",prefix);
+        let block=self.db.create(UhdmObjectType::Constraint);
+        self.db.node_mut(block).parent=Some(call);
+        self.set_loc_token(block,&body.open_brace,sm);
+        self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+        self.db.node_mut(call).set_ref("With",block);
+        let attr=self.db.create(UhdmObjectType::Attribute);
+        self.db.node_mut(attr).parent=Some(block);
+        self.db.node_mut(attr).set_string("VpiName","vfe.handle_slot.1");
+        self.db.node_mut(block).add_list_ref("Attributes",attr);
+        for (term,b,kind,array,slot,member) in terms {
+            let op=self.db.create(UhdmObjectType::Operation);
+            self.db.node_mut(op).parent=Some(block);
+            self.set_loc(op,&term.expr,sm);
+            self.db.node_mut(op).set_int("VpiOpType",kind as i64);
+            let path=self.db.create(UhdmObjectType::HierPath);
+            self.db.node_mut(path).parent=Some(op);
+            self.set_loc(path,&b.left,sm);
+            let select=self.db.create(UhdmObjectType::BitSelect);
+            self.db.node_mut(select).parent=Some(path);
+            self.db.node_mut(select).set_string("VpiName",array);
+            let ix=self.lower_expr(slot,scope,select,sm);
+            self.db.node_mut(select).set_ref("VpiIndex",ix);
+            let field=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(field).parent=Some(path);
+            self.db.node_mut(field).set_string("VpiName",member);
+            self.db.node_mut(path).add_list_ref("Path_elems",select);
+            self.db.node_mut(path).add_list_ref("Path_elems",field);
+            let rhs=self.lower_expr(&b.right,scope,op,sm);
+            self.db.node_mut(op).add_list_ref("Operands",path);
+            self.db.node_mut(op).add_list_ref("Operands",rhs);
+            self.db.node_mut(block).add_list_ref("Constraint_items",op);
+        }
+        Some(call)
+    }
+
     // The loop binds one index. Every operation projects a member of
     // that exact element. Validate the entire body before publishing it.
     fn handle_foreach(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
@@ -12607,6 +12725,7 @@ impl<'a> ElaboratorImpl<'a> {
         if let SyntaxNode::MemberAccessExpression(m)=inv.left.as_ref() {
             if m.name.value_text()=="randomize" && inv.arguments.as_ref()?.parameters.is_empty() {
                 if aw.args.is_none() && inv.attributes.is_empty() {
+                    if let Some(call)=self.handle_slot(&m.left,body,scope,parent,sm,task) {return Some(call);}
                     if let Some(call)=self.object_relation(&m.left,body,scope,parent,sm,task) {return Some(call);}
                 }
                 let bad=self.db.create(if task {UhdmObjectType::UnsupportedStmt} else {UhdmObjectType::UnsupportedExpr});

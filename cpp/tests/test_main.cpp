@@ -4103,6 +4103,23 @@ endclass
         }
     });
 
+    run_test("handle_slot", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject foreign receiver index");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"selected child");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_slot.1","foreach contract");
+        auto ops=block->get_field_list("Constraint_items");
+        auto lhs=ops.at(0)->get_field_list("Operands").at(0)->get_field_list("Path_elems");
+        assert_true(ops.size()==2 && lhs.size()==2 && lhs[0]->name()=="items" &&
+            lhs[0]->get_field_ref("VpiIndex")->get_field_string("VpiValue")=="INT:1" &&
+            lhs[1]->name()=="x" && ops[0]->get_field_list("Operands").at(1)->get_field_int("VpiSize")==8,
+            "selected path and bound width");
+    });
+
     run_test("handle_foreach", [&]() {
         auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
         auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");

@@ -3245,6 +3245,25 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("handle_slot", () =>
+{
+    var tree=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject foreign receiver index");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.handle_slot.1");
+    var ops=block.GetFieldList("Constraint_items");
+    AssertEq(ops.Count,2);
+    var lhs=ops[0].GetFieldList("Operands")[0].GetFieldList("Path_elems");
+    AssertEq(lhs.Count,2);
+    AssertEq(lhs[0].Name,"items");
+    AssertEq(lhs[0].GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"),"INT:1");
+    AssertEq(lhs[1].Name,"x");
+    AssertEq(ops[0].GetFieldList("Operands")[1].GetFieldInt("VpiSize"),8L);
+});
+
 RunTest("handle_foreach", () =>
 {
     var tree=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
