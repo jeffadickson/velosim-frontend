@@ -2300,11 +2300,15 @@ private:
         return true;
     }
 
-    std::optional<std::string> eval_const_string(const ExpressionSyntax* expr, const ScopeContext& scope) {
-        if (!expr) return std::nullopt;
+    struct ConstEvalFrame;
+    std::optional<std::string> eval_const_string(const ExpressionSyntax* expr, const ScopeContext& scope,
+                                                 ConstEvalFrame* frame = nullptr, int depth = 0) {
+        if (!expr || depth > 16) return std::nullopt;
+        if (expr->kind == SyntaxKind::InvocationExpression)
+            return fold_string_call(static_cast<const InvocationExpressionSyntax*>(expr), scope, frame, depth);
         switch (expr->kind) {
             case SyntaxKind::ParenthesizedExpression:
-                return eval_const_string(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope);
+                return eval_const_string(static_cast<const ParenthesizedExpressionSyntax*>(expr)->expression, scope, frame, depth + 1);
             case SyntaxKind::StringLiteralExpression: {
                 const auto* lit = static_cast<const LiteralExpressionSyntax*>(expr);
                 return std::string(lit->literal.value_text());
@@ -2319,7 +2323,7 @@ private:
                 if (!c0) return std::nullopt;
                 auto c = eval_const(c0->expr, scope);
                 if (!c) return std::nullopt;
-                return *c != 0 ? eval_const_string(cond->left, scope) : eval_const_string(cond->right, scope);
+                return eval_const_string(*c != 0 ? cond->left : cond->right, scope, frame, depth + 1);
             }
             default:
                 return std::nullopt;
@@ -2376,6 +2380,67 @@ private:
         SvMap<LocalConstArray> arrays{16};
         mutable SvMap<ConstBits> param_cache{16};
     };
+
+    // String results share the bounded constant-function interpreter. Keep
+    // bytes apart from ConstBits so a string never becomes integer zero.
+    std::optional<std::string> fold_string_call(const InvocationExpressionSyntax* call,
+                                                const ScopeContext& scope, ConstEvalFrame* frame, int depth) {
+        if (!call->left || depth > 16) return std::nullopt;
+        std::vector<const ExpressionSyntax*> operands;
+        if (call->arguments) for (auto* a : call->arguments->parameters) {
+            if (a->kind != SyntaxKind::OrderedArgument) return std::nullopt;
+            auto* expr = unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(a)->expr);
+            if (!expr) return std::nullopt;
+            operands.push_back(expr);
+        }
+        if (call->left->kind == SyntaxKind::IdentifierName) {
+            auto* fn = scope.lookup_func_decl(std::string(static_cast<const IdentifierNameSyntax*>(call->left)->identifier.value_text()));
+            if (!fn || !fn->prototype || !fn->prototype->returnType ||
+                fn->prototype->returnType->kind != SyntaxKind::StringType) return std::nullopt;
+            std::vector<ConstBits> values;
+            for (auto* e : operands) {
+                auto v = eval_const_bits(e, scope, frame, depth + 1);
+                if (!v) return std::nullopt;
+                values.push_back(*v);
+            }
+            std::string out;
+            if (!eval_const_func_bits(fn, values, scope, depth + 1, &out)) return std::nullopt;
+            return out;
+        }
+        if (call->left->kind != SyntaxKind::SystemName ||
+            static_cast<const SystemNameSyntax*>(call->left)->systemIdentifier.value_text() != "$sformatf" ||
+            operands.empty()) return std::nullopt;
+        auto format = eval_const_string(operands[0], scope, frame, depth + 1);
+        if (!format) return std::nullopt;
+        size_t next = 1;
+        std::string out;
+        for (size_t i = 0; i < format->size(); ++i) {
+            if ((*format)[i] != '%') { out += (*format)[i]; continue; }
+            if (++i >= format->size()) return std::nullopt;
+            if ((*format)[i] == '%') { out += '%'; continue; }
+            const bool minimal = (*format)[i] == '0';
+            if (minimal && ++i >= format->size()) return std::nullopt;
+            if (next >= operands.size()) return std::nullopt;
+            auto* arg = operands[next++];
+            if ((*format)[i] == 's') {
+                auto s = eval_const_string(arg, scope, frame, depth + 1);
+                if (!s) return std::nullopt;
+                out += *s;
+            } else if ((*format)[i] == 'd') {
+                auto v = eval_const_bits(arg, scope, frame, depth + 1);
+                if (!v || !v->width || v->width > 64) return std::nullopt;
+                const auto dec = v->is_signed ? std::to_string(v->to_i64()) : std::to_string(v->to_u64());
+                // Signed fields reserve a sign and the digits of the most negative magnitude.
+                const auto limit = v->is_signed ? (uint64_t{1} << (v->width - 1)) : ConstBits::top_mask(v->width);
+                const auto columns = std::to_string(limit).size() + v->is_signed;
+                if (!minimal && columns > dec.size()) out.append(columns - dec.size(), ' ');
+                out += dec;
+            } else return std::nullopt;
+            if (out.size() > (1u << 20)) return std::nullopt;
+        }
+        if (next != operands.size()) return std::nullopt;
+        return out;
+    }
 
     std::pair<uint32_t, bool> resolve_type_width_const(const DataTypeSyntax* dt, const ScopeContext& scope) {
         if (!dt) return {1u, false};
@@ -3192,7 +3257,7 @@ private:
     std::optional<ConstBits> eval_const_func_bits(const FunctionDeclarationSyntax* fd,
                                                   const std::vector<ConstBits>& args,
                                                   const ScopeContext& outer_scope,
-                                                  int depth) {
+                                                  int depth, std::string* string_result = nullptr) {
         if (!fd || !fd->prototype || depth > 16) return std::nullopt;
         if (fd->prototype->returnType) {
             const auto rk = fd->prototype->returnType->kind;
@@ -3202,7 +3267,8 @@ private:
                 const auto* ti = outer_scope.lookup_typedef(extract_name_text(named->name));
                 if (ti && !ti->typedef_udims.empty()) return std::nullopt;
             }
-            if (rk == SyntaxKind::StringType || rk == SyntaxKind::RealType || rk == SyntaxKind::ShortRealType || rk == SyntaxKind::RealTimeType)
+            if ((rk == SyntaxKind::StringType) != (string_result != nullptr) ||
+                rk == SyntaxKind::RealType || rk == SyntaxKind::ShortRealType || rk == SyntaxKind::RealTimeType)
                 return std::nullopt;
         }
         std::string fname = extract_name_text(fd->prototype->name);
@@ -3231,6 +3297,13 @@ private:
         auto [ret_w, ret_s] = resolve_type_width_const(fd->prototype->returnType, active_scope());
         bind_struct_type(fname, fd->prototype->returnType);
         frame.vars[fname] = ConstBits::zero(ret_w, ret_s);
+        if (string_result) ensure_local_scope().string_params[fname] = {};
+        auto assign_result = [&](const ExpressionSyntax* expr) {
+            auto v = eval_const_string(expr, active_scope(), &frame, depth + 1);
+            if (!v) return false;
+            ensure_local_scope().string_params[fname] = std::move(*v);
+            return true;
+        };
 
         size_t arg_idx = 0;
         if (fd->prototype->portList) {
@@ -3250,6 +3323,7 @@ private:
                         bind_struct_type(pname, eff_type);
                         auto [pw, ps] = resolve_type_width_const(eff_type, active_scope());
                         ConstBits val = ConstBits::zero(pw, ps);
+                        if (string_result && arg_idx >= args.size()) return std::nullopt;
                         if (arg_idx < args.size()) {
                             val = args[arg_idx].resize(pw, ps);
                         } else if (fp->declarator->initializer && fp->declarator->initializer->expr) {
@@ -3407,6 +3481,9 @@ private:
             SyntaxKind ek = e->kind;
             if (ek == SyntaxKind::AssignmentExpression || compound_assign_op(ek) != 0) {
                 const auto* bin = static_cast<const BinaryExpressionSyntax*>(e);
+                if (string_result && bin->left && bin->left->kind == SyntaxKind::IdentifierName &&
+                    static_cast<const IdentifierNameSyntax*>(bin->left)->identifier.value_text() == fname)
+                    return ek == SyntaxKind::AssignmentExpression && assign_result(bin->right);
                 ConstBits rv;
                 if (!try_eval_const_bits(bin->right, active_scope(), &frame, depth + 1, rv)) return false;
                 if (!bin->left) return false;
@@ -3688,6 +3765,10 @@ private:
                 }
                 case SyntaxKind::ReturnStatement: {
                     const auto* rs = static_cast<const ReturnStatementSyntax*>(item);
+                    if (string_result) {
+                        if (rs->returnValue && !assign_result(rs->returnValue)) { aborted = true; return ConstFlow::Abort; }
+                        return ConstFlow::Return;
+                    }
                     if (rs->returnValue) {
                         ConstBits rv;
                         if (!try_eval_const_bits(rs->returnValue, active_scope(), &frame, depth + 1, rv)) { aborted = true; return ConstFlow::Abort; }
@@ -3864,6 +3945,10 @@ private:
             if (fl == ConstFlow::Abort || fl == ConstFlow::Return) break;
         }
         if (aborted) return std::nullopt;
+        if (string_result) {
+            if (arg_idx != args.size()) return std::nullopt;
+            *string_result = ensure_local_scope().string_params.at(fname);
+        }
         return ret_val.has_value() ? ret_val : std::optional<ConstBits>(frame.vars[fname].resize(ret_w, ret_s));
     }
 
@@ -8217,6 +8302,14 @@ private:
                             if (!overridden && decl->initializer && decl->initializer->expr) {
                                 if (auto sv = eval_const_string(decl->initializer->expr, scope)) {
                                     scope.string_params[pname] = *sv;
+                                    continue;
+                                } else if (pd->type && pd->type->kind == SyntaxKind::StringType &&
+                                           decl->initializer->expr->kind == SyntaxKind::InvocationExpression) {
+                                    auto* bad = db_.create(UhdmObjectType::UnsupportedExpr);
+                                    bad->parent = inst;
+                                    set_loc(bad, decl, sm);
+                                    add_error("VFE_UNSUPPORTED_STRING_PARAMETER " + bad->file + ":" +
+                                              std::to_string(bad->line_no) + " cannot evaluate " + pname);
                                     continue;
                                 } else if (auto st = eval_const_struct_param(pd->type, decl->initializer->expr, scope)) {
                                     emit_parameter(scope, inst, pd->type, decl, pname, st->first.to_i64(),

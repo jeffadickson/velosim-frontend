@@ -770,3 +770,18 @@ signed expressions and nonconstant bounds without enumeration.
 Trace case statement lowering to ordered_case_ranges packed reload
 and scripts/svtests/ordered_case.sv.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CONST-STRING-001
+STATUS: Draft
+TITLE: Preserve formatted constant function results
+STATEMENT: >>>
+String return statements and assignments to a string function name
+shall retain their bytes across constant-function evaluation and packed
+UHDM reload. Support positional integral arguments, literal percent,
+string and decimal conversions with default or minimal fields. Reject
+malformed format invocations in explicit module body string parameters.
+Trace fold_string_call and eval_const_func_bits to constant_string_returns
+and the original t_const_string_func and t_display_string simulations.
+C# and Rust parity is tracked in issue 42.
+<<<

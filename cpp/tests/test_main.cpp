@@ -4144,6 +4144,32 @@ endmodule
         assert_true(count == 2, "class and inline membership");
     });
 
+    run_test("constant_string_returns", [&]() {
+        auto tree = parse_ok(R"SV(module t;
+            function automatic string f(int n);
+                return $sformatf("'%d'", n);
+            endfunction
+            function automatic string g();
+                g = "x";
+                for (int i=0; i<3; i++) g=$sformatf("%s%0d",g,i);
+            endfunction
+            localparam string F=f(-5), G=g();
+            initial $display("%s%s", F, G);
+        endmodule)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "string constants");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool padded = false, loop = false;
+        for (auto* c : db.get_factory(UhdmObjectType::Constant)) {
+            auto v = c->get_field_string("VpiValue");
+            padded |= v == "STRING:'         -5'";
+            loop |= v == "STRING:x012";
+        }
+        assert_true(padded && loop, "function results after reload");
+        auto bad = parse_ok(R"SV(module t; localparam string X=$sformatf("%d"); endmodule)SV");
+        assert_true(!UhdmElaborator::elaborate(bad).ok(), "missing argument must not become zero");
+    });
+
     run_test("ordered_case_ranges", [&]() {
         auto tree = parse_ok("module t; int x; initial case(x) inside [5:1], [x:900]: x=1; endcase endmodule");
         auto result = UhdmElaborator::elaborate(tree);
