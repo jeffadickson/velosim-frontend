@@ -4103,6 +4103,23 @@ endclass
         }
     });
 
+    run_test("handle_foreach", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject foreign iterator");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"member foreach");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_foreach.1","foreach contract");
+        auto* loop=block->get_field_list("Constraint_items").at(0);
+        assert_true(loop->object_type()==UhdmObjectType::ConstrForeach &&
+            loop->get_field_ref("Variable")->name()=="items" && loop->get_field_list("VpiLoopVars").at(0)->name()=="i","loop binding");
+        auto ops=loop->get_field_list("Constraint_exprs");
+        assert_true(ops.size()==2 && ops[0]->get_field_list("Operands").at(0)->name()=="x" &&
+            ops[1]->get_field_list("Operands").at(1)->get_field_string("VpiValue")=="INT:22","projected fields");
+    });
+
     run_test("object_path_inputs", [&]() {
         auto tree=parse_ok("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
         auto result=UhdmElaborator::elaborate(tree);

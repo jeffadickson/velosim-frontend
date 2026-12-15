@@ -12608,6 +12608,77 @@ private:
         return call;
     }
 
+    // A uniform projection over every existing element. The loop owns
+    // the binder and each comparison names a field of that element.
+    bool lower_handle_foreach(const ExpressionSyntax* receiver, const LoopConstraintSyntax* clause,
+                              UhdmNode* block, ScopeContext& scope, const text::SourceManager* sm) {
+        auto id=[](const ExpressionSyntax* e) -> std::string {
+            if (!e || e->kind!=SyntaxKind::IdentifierName) return {};
+            return std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
+        };
+        auto* list=clause->loopList;
+        if (id(receiver).empty() || !scope.lookup_decl(id(receiver)) || !list ||
+            list->loopVariables.size()!=1 || !clause->constraints ||
+            clause->constraints->kind!=SyntaxKind::ConstraintBlock) return false;
+        auto array=id(list->arrayName), index=id(list->loopVariables.first_node());
+        auto& terms=static_cast<const ConstraintBlockSyntax*>(clause->constraints)->items;
+        if (array.empty() || index.empty() || array==index || terms.empty()) return false;
+        auto* loop=db_.create(UhdmObjectType::ConstrForeach);
+        loop->parent=block;
+        set_loc(loop,clause,sm);
+        loop->set_ref("Variable",make_ref_obj(array,nullptr,loop));
+        auto* binder=db_.create(UhdmObjectType::IntVar);
+        binder->parent=loop;
+        binder->set_string("VpiName",index);
+        loop->add_list_ref("VpiLoopVars",binder);
+        for (auto* term:terms) {
+            if (!term || term->kind!=SyntaxKind::ExpressionConstraint) return false;
+            auto* part=static_cast<const ExpressionConstraintSyntax*>(term);
+            if (!part->soft.is_empty() || !part->expr) return false;
+            switch (part->expr->kind) {
+                case SyntaxKind::EqualityExpression: case SyntaxKind::LessThanExpression:
+                case SyntaxKind::GreaterThanExpression: case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanEqualExpression: break;
+                default: return false;
+            }
+            auto* b=static_cast<const BinaryExpressionSyntax*>(part->expr);
+            if (!b->attributes.empty() || !b->left || !b->right ||
+                b->right->kind!=SyntaxKind::IntegerLiteralExpression) return false;
+            auto raw=static_cast<const LiteralExpressionSyntax*>(b->right)->literal.raw_text;
+            if (raw.empty() || raw.size()>10 || (raw.size()==10 && raw>"2147483647") ||
+                raw.find_first_not_of("0123456789")!=std::string_view::npos) return false;
+            const ExpressionSyntax* base=nullptr;
+            std::string field;
+            if (b->left->kind==SyntaxKind::ScopedName) {
+                auto* dot=static_cast<const ScopedNameSyntax*>(b->left);
+                if (dot->separator.kind!=TokenKind::Dot) return false;
+                base=dot->left;
+                field=id(dot->right);
+            } else if (b->left->kind==SyntaxKind::MemberAccessExpression) {
+                auto* dot=static_cast<const MemberAccessExpressionSyntax*>(b->left);
+                base=dot->left;
+                field=dot->name.value_text();
+            }
+            if (!base || field.empty() || base->kind!=SyntaxKind::IdentifierSelectName) return false;
+            auto* path=static_cast<const IdentifierSelectNameSyntax*>(base);
+            if (path->identifier.value_text()!=array || path->selectors.size()!=1 || !path->selectors[0]) return false;
+            auto* sel=path->selectors[0]->selector;
+            if (!sel || sel->kind!=SyntaxKind::BitSelect ||
+                id(static_cast<const BitSelectSyntax*>(sel)->expr)!=index) return false;
+            auto* op=db_.create(UhdmObjectType::Operation);
+            op->parent=loop;
+            set_loc(op,b,sm);
+            op->set_int("VpiOpType",binary_vpi_op(b->kind));
+            auto* lhs=make_ref_obj(field,nullptr,op);
+            set_loc(lhs,b->left,sm);
+            op->add_list_ref("Operands",lhs);
+            op->add_list_ref("Operands",lower_expr(b->right,scope,op,sm));
+            loop->add_list_ref("Constraint_exprs",op);
+        }
+        block->add_list_ref("Constraint_items",loop);
+        return true;
+    }
+
     // Preserve the complete receiver path. Unqualified field names are
     // deliberately unbound until the receiver's static class is known.
     // Only explicit local:: references bind to caller storage here.
@@ -12615,6 +12686,8 @@ private:
                                UhdmNode* block, ScopeContext& scope, const text::SourceManager* sm) {
         if (!body || body->items.size()!=1) return false;
         const ConstraintItemSyntax* item=*body->items.begin();
+        if (item && item->kind==SyntaxKind::LoopConstraint)
+            return lower_handle_foreach(receiver,static_cast<const LoopConstraintSyntax*>(item),block,scope,sm);
         // Contract .8 has two ordered equalities. An absent else arm
         // leaves the target unconstrained when the selector is false.
         const BinaryExpressionSyntax* guard=nullptr;
@@ -12747,8 +12820,11 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", !ordinary ?
-                            (block->get_field_list("Constraint_items").size()==2 ? "vfe.hard_intervals.8" : "vfe.hard_intervals.7") : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        const auto items=block->get_field_list("Constraint_items");
+                        const bool projected=!ordinary && items.size()==1 &&
+                            items.front()->object_type()==UhdmObjectType::ConstrForeach;
+                        source->set_string("VpiName", projected ? "vfe.handle_foreach.1" : !ordinary ?
+                            (items.size()==2 ? "vfe.hard_intervals.8" : "vfe.hard_intervals.7") : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);

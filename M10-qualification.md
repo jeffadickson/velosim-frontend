@@ -1432,3 +1432,27 @@ C++ inline token fuzz completed 4096 runs, seed 2238. StrictDoc 0.33.1
 export passed. See VeloSim verification/m10/guarded-members.json for
 native execution using the C++ writer. The other ports were verified
 at packed graph level only.
+
+## VFE-M10-INTERVAL-009 • December 15, 2026
+
+A single inline foreach over an unqualified sequence on a simple
+object receiver can carry a block of hard comparisons on scalar
+members. The vfe.handle_foreach.1 attribute identifies a ConstrForeach
+whose Variable is the sequence name, VpiLoopVars contains one int
+binder and Constraint_exprs lists the comparisons in source order.
+Within this contract each left RefObj denotes a member of the current
+element. Every source subscript must match the same binder. Right
+operands are nonnegative decimal int literals. Reject unknown tags,
+other selectors and unsupported terms. Run handle_foreach in all
+three suites. It checks collection, iterator, member and literal after
+packed reload, plus rejection when the second term changes its index.
+
+The test failed before implementation in all three ports. Using SCOPE-002
+procedures and the 56698d6 support library the C++ suite passed 179/179
+(elaborator.cpp 78.07% lines and 56.95% branches), C# passed 102/102
+(Vfe 49.65% lines and 32.83% branches), Rust passed 105/105 (elaborator.rs
+8052/11953 lines, 67.36%, branch measurement unavailable). Rust used
+incremental cache copies on exFAT. StrictDoc export passed. The existing
+C++ inline token harness ran 4096 cases, seed 2238, without claiming
+comprehensive generation of this new shape. See VeloSim handle-foreach.json
+for C++ host results. Executing C# and Rust graphs remains unverified.

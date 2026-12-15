@@ -1046,3 +1046,16 @@ distinguish caller int input from receiver state as in INTERVAL-007.
 Trace UhdmElaborator in all three ports to object_path_inputs and
 VeloSim verification/m10/guarded-members.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-009
+STATUS: Draft
+TITLE: Preserve uniform member comparisons in a foreach constraint
+STATEMENT: >>>
+For a simple receiver and a single array iterator, preserve the
+collection, binder and ordered integral comparisons on element fields
+in a ConstrForeach node. Validate each reference against the same
+collection and iterator. Reject a foreign index or unsupported term
+without accepting a partial predicate. Trace UhdmElaborator in all
+three ports to handle_foreach and VeloSim verification/m10/handle-foreach.json.
+<<<

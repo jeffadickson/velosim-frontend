@@ -12374,10 +12374,106 @@ impl<'a> ElaboratorImpl<'a> {
 
     // Keep receiver-relative names free of caller bindings. A complete
     // dotted target must identify this exact receiver before the field.
+    // The loop binds one index. Every operation projects a member of
+    // that exact element. Validate the entire body before publishing it.
+    fn handle_foreach(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
+                      scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
+                      task: bool) -> Option<UhdmNodeId> {
+        let SyntaxNode::IdentifierName(root)=receiver else {return None};
+        scope.lookup_decl(root.identifier.value_text())?;
+        let source=body.items.iter().next()?;
+        let SyntaxNode::LoopConstraint(clause)=source else {return None};
+        let list=&clause.loop_list;
+        let SyntaxNode::IdentifierName(array)=list.array_name.as_ref() else {return None};
+        let SyntaxNode::IdentifierName(index)=list.loop_variables.nodes().next()? else {return None};
+        let array=array.identifier.value_text();
+        let index=index.identifier.value_text();
+        let SyntaxNode::ConstraintBlock(arm)=clause.constraints.as_ref() else {return None};
+        if list.loop_variables.len()!=1 || array==index || array.is_empty() || index.is_empty() ||
+            arm.items.is_empty() {return None;}
+        let mut terms=Vec::new();
+        for item in arm.items.iter() {
+            let SyntaxNode::ExpressionConstraint(term)=item else {return None};
+            let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
+            let kind=match b.kind {
+                SyntaxKind::EqualityExpression => VPI_EQ_OP,
+                SyntaxKind::LessThanExpression => VPI_LT_OP,
+                SyntaxKind::LessThanEqualExpression => VPI_LE_OP,
+                SyntaxKind::GreaterThanExpression => VPI_GT_OP,
+                SyntaxKind::GreaterThanEqualExpression => VPI_GE_OP,
+                _ => return None,
+            };
+            let SyntaxNode::LiteralExpression(value)=b.right.as_ref() else {return None};
+            let raw=value.literal.raw_text();
+            if !term.soft.is_empty() || !b.attributes.is_empty() ||
+                value.kind!=SyntaxKind::IntegerLiteralExpression || raw.len()>10 ||
+                !raw.bytes().all(|c| c.is_ascii_digit()) || raw.parse::<i32>().is_err() {return None;}
+            let (base,field)=match b.left.as_ref() {
+                SyntaxNode::ScopedName(dot) if dot.separator.kind==TokenKind::Dot => {
+                    let SyntaxNode::IdentifierName(name)=dot.right.as_ref() else {return None};
+                    (dot.left.as_ref(),name.identifier.value_text())
+                }
+                SyntaxNode::MemberAccessExpression(dot) => (dot.left.as_ref(),dot.name.value_text()),
+                _ => return None,
+            };
+            let SyntaxNode::IdentifierSelectName(path)=base else {return None};
+            if path.identifier.value_text()!=array || path.selectors.len()!=1 || field.is_empty() {return None;}
+            let SyntaxNode::BitSelect(bit)=path.selectors.iter().next()?.selector.as_deref()? else {return None};
+            let SyntaxNode::IdentifierName(key)=bit.expr.as_ref() else {return None};
+            if key.identifier.value_text()!=index {return None;}
+            terms.push((term,b,kind,field));
+        }
+        let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+        self.db.node_mut(call).parent=Some(owner);
+        self.set_loc(call,receiver,sm);
+        self.db.node_mut(call).set_string("VpiName","randomize");
+        let prefix=self.lower_expr(receiver,scope,call,sm);
+        self.db.node_mut(call).set_ref("Prefix",prefix);
+        let block=self.db.create(UhdmObjectType::Constraint);
+        self.db.node_mut(block).parent=Some(call);
+        self.set_loc_token(block,&body.open_brace,sm);
+        self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+        self.db.node_mut(call).set_ref("With",block);
+        let attr=self.db.create(UhdmObjectType::Attribute);
+        self.db.node_mut(attr).parent=Some(block);
+        self.db.node_mut(attr).set_string("VpiName","vfe.handle_foreach.1");
+        self.db.node_mut(block).add_list_ref("Attributes",attr);
+        let group=self.db.create(UhdmObjectType::ConstrForeach);
+        self.db.node_mut(group).parent=Some(block);
+        self.set_loc(group,source,sm);
+        self.db.node_mut(block).add_list_ref("Constraint_items",group);
+        let variable=self.db.create(UhdmObjectType::RefObj);
+        self.db.node_mut(variable).parent=Some(group);
+        self.db.node_mut(variable).set_string("VpiName",array);
+        self.db.node_mut(group).set_ref("Variable",variable);
+        let binder=self.db.create(UhdmObjectType::IntVar);
+        self.db.node_mut(binder).parent=Some(group);
+        self.db.node_mut(binder).set_string("VpiName",index);
+        self.db.node_mut(group).add_list_ref("VpiLoopVars",binder);
+        for (term,b,kind,field) in terms {
+            let op=self.db.create(UhdmObjectType::Operation);
+            self.db.node_mut(op).parent=Some(group);
+            self.set_loc(op,&term.expr,sm);
+            self.db.node_mut(op).set_int("VpiOpType",kind as i64);
+            let lhs=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(lhs).parent=Some(op);
+            self.db.node_mut(lhs).set_string("VpiName",field);
+            self.set_loc(lhs,&b.left,sm);
+            let rhs=self.lower_expr(&b.right,scope,op,sm);
+            self.db.node_mut(op).add_list_ref("Operands",lhs);
+            self.db.node_mut(op).add_list_ref("Operands",rhs);
+            self.db.node_mut(group).add_list_ref("Constraint_exprs",op);
+        }
+        Some(call)
+    }
+
     fn object_relation(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
                        scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
                        task: bool) -> Option<UhdmNodeId> {
         if body.items.len()!=1 {return None;}
+        if matches!(body.items.iter().next()?,SyntaxNode::LoopConstraint(_)) {
+            return self.handle_foreach(receiver,body,scope,owner,sm,task);
+        }
         // The .8 selector controls the second equality. It is not a hard pin.
         let mut item=body.items.iter().next()?;
         let mut selector=Vec::new();

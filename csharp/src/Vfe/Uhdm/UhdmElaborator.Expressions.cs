@@ -110,12 +110,96 @@ public sealed partial class UhdmElaborator
 
         // Lower single scalar relations without resolving bare names in
         // caller scope. Only explicit local:: captures get a caller binding.
+        // Keep exactly one binder for the element projection. Reject
+        // any foreign subscript before attaching operations to the graph.
+        private UhdmNode? HandleForeach(ExpressionSyntax receiver, ConstraintBlockSyntax body,
+            LoopConstraintSyntax clause, ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            var list=clause.LoopList;
+            if (receiver is not IdentifierNameSyntax root || scope.LookupDecl(root.Identifier.ValueText)==null ||
+                list.ArrayName is not IdentifierNameSyntax array || list.LoopVariables.Count!=1 ||
+                list.LoopVariables.FirstNode is not IdentifierNameSyntax index ||
+                clause.Constraints is not ConstraintBlockSyntax arm || arm.Items.Count==0) return null;
+            var name=array.Identifier.ValueText;
+            var key=index.Identifier.ValueText;
+            if (name==key || name.Length==0 || key.Length==0) return null;
+            List<(BinaryExpressionSyntax Expr,string Field)> terms=[];
+            foreach (var item in arm.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                    term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.LessThanExpression or
+                        SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
+                        SyntaxKind.GreaterThanEqualExpression) ||
+                    b.Right is not LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } value ||
+                    value.Literal.RawText.Length>10 || !int.TryParse(value.Literal.RawText,NumberStyles.None,
+                        CultureInfo.InvariantCulture,out _)) return null;
+                ExpressionSyntax target;
+                string field;
+                if (b.Left is ScopedNameSyntax dot && dot.Separator.Kind==TokenKind.Dot &&
+                    dot.Right is IdentifierNameSyntax member)
+                {
+                    target=dot.Left;
+                    field=member.Identifier.ValueText;
+                }
+                else if (b.Left is MemberAccessExpressionSyntax access)
+                {
+                    target=access.Left;
+                    field=access.Name.ValueText;
+                }
+                else return null;
+                if (target is not IdentifierSelectNameSyntax path || path.Identifier.ValueText!=name ||
+                    path.Selectors.Count!=1 || path.Selectors[0].Selector is not BitSelectSyntax bit ||
+                    bit.Expr is not IdentifierNameSyntax sub || sub.Identifier.ValueText!=key ||
+                    field.Length==0) return null;
+                terms.Add((b,field));
+            }
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,receiver,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.handle_foreach.1");
+            block.AddListRef("Attributes",attr);
+            var group=db.Create(UhdmObjectType.ConstrForeach);
+            group.Parent=block;
+            SetLoc(group,clause,sm);
+            block.AddListRef("Constraint_items",group);
+            group.SetRef("Variable",MakeRefObj(name,null,group));
+            var binder=db.Create(UhdmObjectType.IntVar);
+            binder.Parent=group;
+            binder.SetString("VpiName",key);
+            group.AddListRef("VpiLoopVars",binder);
+            foreach (var (expr,field) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=group;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
+                var lhs=MakeRefObj(field,null,op);
+                SetLoc(lhs,expr.Left,sm);
+                op.AddListRef("Operands",lhs);
+                op.AddListRef("Operands",LowerExpr(expr.Right,scope,op,sm));
+                group.AddListRef("Constraint_exprs",op);
+            }
+            return call;
+        }
+
         private UhdmNode? ObjectRelation(ExpressionSyntax receiver, ConstraintBlockSyntax body,
             ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
         {
             List<string> names=[], path=[];
             if (body.Items.Count!=1) return null;
             var item=body.Items.Items.First();
+            if (item is LoopConstraintSyntax clause)
+                return HandleForeach(receiver,body,clause,scope,owner,sm,task);
             // Contract .8 stores a selector comparison followed by its
             // conditional equality, without an implicit else constraint.
             List<string> selector=[];

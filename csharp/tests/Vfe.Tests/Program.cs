@@ -3245,6 +3245,25 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("handle_foreach", () =>
+{
+    var tree=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
+    var wrong=SyntaxTree.FromText("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");
+    var bad=UhdmElaborator.ElaborateResult([wrong],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"reject foreign iterator");
+    var g=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var block=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.handle_foreach.1");
+    var loop=block.GetFieldList("Constraint_items").Single();
+    AssertEq(loop.ObjectType,UhdmObjectType.ConstrForeach);
+    AssertEq(loop.GetFieldRef("Variable")!.Name,"items");
+    AssertEq(loop.GetFieldList("VpiLoopVars").Single().Name,"i");
+    var ops=loop.GetFieldList("Constraint_exprs");
+    AssertEq(ops.Count,2);
+    AssertEq(ops[0].GetFieldList("Operands")[0].Name,"x");
+    AssertEq(ops[1].GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:22");
+});
+
 RunTest("object_path_inputs", () =>
 {
     var tree=SyntaxTree.FromText("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
