@@ -10646,10 +10646,20 @@ private:
             case SyntaxKind::ConditionalStatement: {
                 const auto* cs = static_cast<const ConditionalStatementSyntax*>(stmt);
                 bool has_else = (cs->elseClause && cs->elseClause->clause);
-                // Retain direct parameter pruning. Compound conditions need
-                // expression sizing and four-state evaluation before branching.
+                // A direct constant string comparison needs no numeric sizing.
+                // Keep all other compound predicates for runtime evaluation.
+                auto string_test = [&](const ExpressionSyntax* e) {
+                    if (e->kind != SyntaxKind::EqualityExpression && e->kind != SyntaxKind::InequalityExpression)
+                        return false;
+                    auto* b = static_cast<const BinaryExpressionSyntax*>(e);
+                    auto known = [&](const ExpressionSyntax* v) {
+                        return v && (v->kind == SyntaxKind::StringLiteralExpression || v->kind == SyntaxKind::IdentifierName)
+                            && eval_const_string(v, scope).has_value();
+                    };
+                    return known(b->left) && known(b->right);
+                };
                 if (auto* c0 = cs->predicate ? cs->predicate->conditions.first_node() : nullptr;
-                    c0 && c0->expr && c0->expr->kind == SyntaxKind::IdentifierName) {
+                    c0 && c0->expr && (c0->expr->kind == SyntaxKind::IdentifierName || string_test(c0->expr))) {
                     if (auto cv = eval_const(c0->expr, scope)) {
                         if (*cv != 0)
                             return lower_stmt(cs->statement, scope, parent, sm);

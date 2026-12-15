@@ -785,3 +785,16 @@ Trace fold_string_call and eval_const_func_bits to constant_string_returns
 and the original t_const_string_func and t_display_string simulations.
 C# and Rust parity is tracked in issue 42.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-PROC-PRED-002
+STATUS: Draft
+TITLE: Resolve direct constant string guards
+STATEMENT: >>>
+All ports shall select the reachable arm of procedural equality and
+inequality between known string identifiers and string literals.
+Numeric compound predicates still follow VFE-M10-PROC-PRED-001.
+Trace conditional statement lowering to procedural_conditions_are_preserved
+and scripts/svtests/procedural_conditions.sv. Integration covers the empty
+memory image parameter and its nonempty override in VeloSim.
+<<<

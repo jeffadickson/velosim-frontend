@@ -9696,10 +9696,18 @@ impl<'a> ElaboratorImpl<'a> {
             }
             SyntaxNode::ExpressionStatement(es) => self.lower_expr_stmt(&es.expr, scope, parent, sm),
             SyntaxNode::ConditionalStatement(cs) => {
-                // Retain direct parameter pruning. Compound conditions need
-                // expression sizing and four-state evaluation before branching.
+                // Direct constant string equality needs no numeric sizing.
+                let direct = |v: &SyntaxNode| matches!(v, SyntaxNode::IdentifierName(_))
+                    || matches!(v, SyntaxNode::LiteralExpression(lit) if lit.kind == SyntaxKind::StringLiteralExpression);
                 if let Some(first_cond) = cs.predicate.conditions.nodes().next()
-                    .filter(|c| matches!(c.expr.as_ref(), SyntaxNode::IdentifierName(_))) {
+                    .filter(|c| match c.expr.as_ref() {
+                        SyntaxNode::IdentifierName(_) => true,
+                        SyntaxNode::BinaryExpression(b) if matches!(b.kind, SyntaxKind::EqualityExpression | SyntaxKind::InequalityExpression) =>
+                            direct(&b.left) && direct(&b.right) &&
+                            self.eval_const_string(&b.left, scope).is_some() &&
+                            self.eval_const_string(&b.right, scope).is_some(),
+                        _ => false,
+                    }) {
                     if let Some(cv) = self.eval_const(&first_cond.expr, scope) {
                         if cv != 0 {
                             return self.lower_stmt(&cs.statement, scope, parent, sm);
