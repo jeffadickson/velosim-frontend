@@ -9786,31 +9786,15 @@ impl<'a> ElaboratorImpl<'a> {
                             self.set_loc(ci, item, sm);
                             for e in sc.expressions.nodes() {
                                 if let SyntaxNode::ValueRangeExpression(vre) = e {
-                                    if let (Some(lv), Some(rv)) = (
-                                        self.eval_const(&vre.left, scope),
-                                        self.eval_const(&vre.right, scope),
-                                    ) {
-                                        if (rv - lv).abs() <= 256 {
-                                            let step = if lv <= rv { 1 } else { -1 };
-                                            let mut v = lv;
-                                            loop {
-                                                let c = if v < 0 {
-                                                    self.make_int_const(v, 32)
-                                                } else {
-                                                    self.make_uint_const(v, 32)
-                                                };
-                                                self.db.node_mut(c).parent = Some(ci);
-                                                self.db.node_mut(ci).add_list_ref("VpiExprs", c);
-                                                if v == rv {
-                                                    break;
-                                                }
-                                                v += step;
-                                            }
-                                            continue;
-                                        }
-                                    }
-                                    let ce = self.lower_expr(&vre.left, scope, ci, sm);
-                                    self.db.node_mut(ci).add_list_ref("VpiExprs", ce);
+                                    // Preserve order and dynamic bounds without enumerating.
+                                    let range = self.db.create(UhdmObjectType::Range);
+                                    self.db.node_mut(range).parent = Some(ci);
+                                    self.set_loc(range, e, sm);
+                                    let lo = self.lower_expr(&vre.left, scope, range, sm);
+                                    let hi = self.lower_expr(&vre.right, scope, range, sm);
+                                    self.db.node_mut(range).set_ref("Left_expr", lo);
+                                    self.db.node_mut(range).set_ref("Right_expr", hi);
+                                    self.db.node_mut(ci).add_list_ref("VpiExprs", range);
                                 } else {
                                     let ce = self.lower_expr(e, scope, ci, sm);
                                     self.db.node_mut(ci).add_list_ref("VpiExprs", ce);

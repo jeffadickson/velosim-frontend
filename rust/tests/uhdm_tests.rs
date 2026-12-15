@@ -837,7 +837,13 @@ endmodule
         .filter(|n| n.object_type() == UhdmObjectType::CaseItem)
         .collect();
     assert!(!citems.is_empty());
-    assert_eq!(citems[0].many(VPI_EXPR).len(), 3);
+    let bounds = citems[0].many(VPI_EXPR);
+    assert_eq!(bounds.len(), 1);
+    let range = reloaded.node(bounds[0]);
+    for (field, expected) in [("Left_expr", "DEC:2"), ("Right_expr", "DEC:4")] {
+        let value = reloaded.node(range.get_ref_field(field).unwrap());
+        assert_eq!(value.get_string_field("VpiValue"), Some(expected));
+    }
     let sub_mods = top.many(VPI_MODULE);
     assert_eq!(sub_mods.len(), 1);
     let mut bound_default = false;

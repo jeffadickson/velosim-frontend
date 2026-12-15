@@ -10767,19 +10767,14 @@ private:
                         for (const auto* e : sci->expressions) {
                             if (e->kind == SyntaxKind::ValueRangeExpression) {
                                 const auto* vre = static_cast<const ValueRangeExpressionSyntax*>(e);
-                                auto lv = eval_const(vre->left, scope);
-                                auto rv = eval_const(vre->right, scope);
-                                if (lv && rv && std::abs(*rv - *lv) <= 256) {
-                                    int64_t step = (*lv <= *rv) ? 1 : -1;
-                                    for (int64_t v = *lv; ; v += step) {
-                                        UhdmNode* c = make_uint_const(v, 32, v < 0);
-                                        c->parent = ci;
-                                        ci->add_list_ref("VpiExprs", c);
-                                        if (v == *rv) break;
-                                    }
-                                } else {
-                                    ci->add_list_ref("VpiExprs", lower_expr(vre->left, scope, ci, sm));
-                                }
+                                // An inside range is an ordered predicate, not a set of
+                                // integers. Keep both expressions, including dynamic bounds.
+                                auto* range = db_.create(UhdmObjectType::Range);
+                                range->parent = ci;
+                                set_loc(range, e, sm);
+                                range->set_ref("Left_expr", lower_expr(vre->left, scope, range, sm));
+                                range->set_ref("Right_expr", lower_expr(vre->right, scope, range, sm));
+                                ci->add_list_ref("VpiExprs", range);
                             } else {
                                 ci->add_list_ref("VpiExprs", lower_expr(e, scope, ci, sm));
                             }

@@ -1929,10 +1929,13 @@ endmodule
         assert_eq(rev_ops.size(), size_t{4});
         assert_eq_str(rev_ops[0]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:7");
         assert_eq_str(rev_ops[3]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:31");
-        // case inside expanded [2:4] -> 3 case item expressions
+        // The closed interval retains its two original sized bounds.
         auto citems = reloaded.get_factory(UhdmObjectType::CaseItem);
         assert_true(citems.size() >= 1, "expected CaseItem");
-        assert_eq(citems[0]->many(UhdmVpi::VpiExpr).size(), size_t{3});
+        auto bounds = citems[0]->many(UhdmVpi::VpiExpr);
+        assert_eq(bounds.size(), size_t{1});
+        assert_eq_str(bounds[0]->get_field_ref("Left_expr")->get_field_string("VpiValue"), "DEC:2");
+        assert_eq_str(bounds[0]->get_field_ref("Right_expr")->get_field_string("VpiValue"), "DEC:4");
         // ANSI port default value bound to High_conn of sub_def.a
         auto sub_mods = top->many(UhdmVpi::VpiModule);
         assert_eq(sub_mods.size(), size_t{1});
@@ -4139,6 +4142,22 @@ endmodule
             ++count;
         }
         assert_true(count == 2, "class and inline membership");
+    });
+
+    run_test("ordered_case_ranges", [&]() {
+        auto tree = parse_ok("module t; int x; initial case(x) inside [5:1], [x:900]: x=1; endcase endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "inside case");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto items = db.get_factory(UhdmObjectType::CaseItem);
+        assert_true(items.size() == 1, "one action");
+        auto es = items[0]->get_field_list("VpiExprs");
+        assert_true(es.size() == 2 && es[0]->object_type() == UhdmObjectType::Range &&
+                    es[1]->object_type() == UhdmObjectType::Range, "no enumeration");
+        assert_true(es[0]->get_field_ref("Left_expr")->get_field_string("VpiValue") == "INT:5" &&
+                    es[0]->get_field_ref("Right_expr")->get_field_string("VpiValue") == "INT:1" &&
+                    es[1]->get_field_ref("Left_expr")->object_type() == UhdmObjectType::RefObj,
+                    "direction and dynamic bounds after reload");
     });
 
     run_test("weighted_branches", [&]() {

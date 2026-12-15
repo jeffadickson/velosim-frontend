@@ -274,22 +274,15 @@ public sealed partial class UhdmElaborator
                         {
                             foreach (var e in sci.Expressions.Nodes)
                             {
-                                if (e is ValueRangeExpressionSyntax vre &&
-                                    EvalConst(vre.Left, scope) is long lv && EvalConst(vre.Right, scope) is long rv &&
-                                    Math.Abs(rv - lv) <= 256)
+                                if (e is ValueRangeExpressionSyntax vre)
                                 {
-                                    long step = lv <= rv ? 1 : -1;
-                                    for (long v = lv; ; v += step)
-                                    {
-                                        var c = MakeUIntConst(v, 32, v < 0);
-                                        c.Parent = ci;
-                                        ci.AddListRef("VpiExprs", c);
-                                        if (v == rv) break;
-                                    }
-                                }
-                                else if (e is ValueRangeExpressionSyntax vre2)
-                                {
-                                    ci.AddListRef("VpiExprs", LowerExpr(vre2.Left, scope, ci, sm));
+                                    // Preserve order and dynamic bounds without enumerating.
+                                    var range = db.Create(UhdmObjectType.Range);
+                                    range.Parent = ci;
+                                    SetLoc(range, e, sm);
+                                    range.SetRef("Left_expr", LowerExpr(vre.Left, scope, range, sm));
+                                    range.SetRef("Right_expr", LowerExpr(vre.Right, scope, range, sm));
+                                    ci.AddListRef("VpiExprs", range);
                                 }
                                 else
                                 {

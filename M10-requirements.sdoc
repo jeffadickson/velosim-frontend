@@ -758,3 +758,15 @@ Trace statement lowering in all three ports to
 procedural_conditions_are_preserved, scripts/svtests/procedural_conditions.sv
 and uhdm_const_if_shortcircuit_pow2_shift_and_param_override.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-CASE-RANGE-001
+STATUS: Draft
+TITLE: Preserve ordered case ranges
+STATEMENT: >>>
+All three elaborators shall retain both bounds of each case inside
+interval in one Range under CaseItem.VpiExprs. Preserve source order,
+signed expressions and nonconstant bounds without enumeration.
+Trace case statement lowering to ordered_case_ranges packed reload
+and scripts/svtests/ordered_case.sv.
+<<<

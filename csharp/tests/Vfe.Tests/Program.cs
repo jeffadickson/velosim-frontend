@@ -1802,7 +1802,10 @@ RunTest("uhdm_inside_assign_pattern_streaming_and_port_defaults", () =>
     AssertEq(revOps[3].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
     var citems = reloaded.GetFactory(UhdmObjectType.CaseItem);
     AssertTrue(citems.Count >= 1, "expected CaseItem");
-    AssertEq(citems[0].Many(UhdmVpi.VpiExpr).Count, 3);
+    var bounds = citems[0].Many(UhdmVpi.VpiExpr);
+    AssertEq(bounds.Count, 1);
+    AssertEq(bounds[0].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"), "DEC:2");
+    AssertEq(bounds[0].GetFieldRef("Right_expr")?.GetFieldString("VpiValue"), "DEC:4");
     var subMods = top.Many(UhdmVpi.VpiModule);
     AssertEq(subMods.Count, 1);
     bool boundDefault = false;
