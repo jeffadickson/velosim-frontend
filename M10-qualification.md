@@ -1202,3 +1202,19 @@ StrictDoc export passed. Re-elaborate affected source. C# and Rust
 [issue 50](https://github.com/jeffadickson/velosim-frontend/issues/50)
 extends issue 16. Procedural targets requiring hierarchical type lookup
 remain outside the direct declaration path. See VeloSim shape-owners.json.
+
+## VFE-M10-QUEUE-004 • December 15, 2026
+
+In Ubuntu clang++-19 O0, iter204 cpp/tests/test_main.cpp passed
+169/169. llvm-cov-19 elaborator.cpp 76.82% lines and 55.68% branches.
+array_constraint_fuzz -seed=2238 -runs=4096 -max_len=24 completed.
+StrictDoc HTML export passed. VeloSim nested_sequences.cmake exercises
+the actual generated module, class and descending row loops. A
+shadowing example previously compiled with the wrong j and stopped.
+The corrected probe passed. Removing live row lengths from a generated
+copy tripped the directed check. See VeloSim iterator-owners.json.
+
+Direct nested ArrayVar graphs only. Unpacked dimensions flattened
+before lowering, multi-key associative iteration and solver predicates
+need separate work. [Issue 51](https://github.com/jeffadickson/velosim-frontend/issues/51)
+tracks C# and Rust, both of which still read only the first iterator.

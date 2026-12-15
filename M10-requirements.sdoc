@@ -896,3 +896,16 @@ lowering at the leaf. Verify packed reload in procedural_queue_rows.
 Trace cpp/src/uhdm/elaborator.cpp nested_rank and lower_sequence_pattern
 to cpp/tests/test_main.cpp. Port parity remains open in issue 50.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-QUEUE-004
+STATUS: Draft
+TITLE: Bind both cursors in rank-two procedural foreach loops
+STATEMENT: >>>
+For direct nested ArrayVar targets with two named indices, bind both
+iterators in loop-local scopes. Query each variable inner extent from
+the selected row and traverse fixed bounds in declaration order.
+Verify the packed graph in jagged_foreach_binding and execute the
+VeloSim nested_sequences.cmake iterator case. Trace C++ elaborator
+ForeachLoopStatement. C# and Rust scope remains open in issue 51.
+<<<

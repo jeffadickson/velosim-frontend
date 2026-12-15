@@ -11319,6 +11319,108 @@ private:
                         node->set_ref("VpiStmt", body);
                     return node;
                 }
+                // Lower each declared axis separately. A jagged row has no
+                // global extent. Its length must come from the current outer
+                // selection, and both iterators must shadow enclosing names.
+                auto* array = scope.lookup_decl(arr_name);
+                if (array && array->object_type()==UhdmObjectType::ArrayVar &&
+                    fe->loopList->loopVariables.size()>1) {
+                    const auto children = array->get_field_list("Variables");
+                    if (children.size()==1 && children[0]->object_type()==UhdmObjectType::ArrayVar) {
+                        std::vector<std::string> names;
+                        for (auto* var : fe->loopList->loopVariables)
+                            names.push_back(var ? extract_name_text(var) : std::string());
+                        auto reject = [&]() {
+                            add_error("VFE_UNSUPPORTED_FOREACH "+node->file+":"+
+                                      std::to_string(node->line_no)+" expected two explicit sequence indices");
+                            return node;
+                        };
+                        if (names.size()!=2 || names[0].empty() || names[1].empty() ||
+                            names[0]==names[1]) return reject();
+                        auto* inner = db_.create(UhdmObjectType::ForStmt);
+                        inner->parent = node;
+                        set_loc(inner,fe,sm);
+                        node->set_ref("VpiStmt",inner);
+                        ScopeContext row_scope;
+                        row_scope.scope_node = inner;
+                        row_scope.parent = &loop_scope;
+                        row_scope.hier_path = scope.hier_path;
+                        UhdmNode* outer_index = nullptr;
+                        for (unsigned axis=0; axis<2; ++axis) {
+                            auto* dimension = axis ? children.front() : array;
+                            auto kind = dimension->get_field_int("VpiArrayType");
+                            auto* loop = axis ? inner : node;
+                            const auto& name = names[axis];
+                            auto* index = emit_signal_decl(axis ? row_scope : loop_scope,loop,name,int_ti,
+                                                           false,nullptr,true,sm);
+                            if (!axis) outer_index = index;
+                            int64_t start = 0, end = 0;
+                            const bool fixed = kind==UhdmVpi::VpiStaticArray;
+                            if (fixed) {
+                                auto ranges = dimension->get_field_list("Ranges");
+                                if (ranges.size()!=1) return reject();
+                                auto l = parse_const_node_i64(ranges.front()->get_field_ref("Left_expr"));
+                                auto r = parse_const_node_i64(ranges.front()->get_field_ref("Right_expr"));
+                                // Leave room for the terminal increment in a signed int.
+                                if (!l || !r || std::min(*l,*r)<=INT32_MIN || std::max(*l,*r)>=INT32_MAX)
+                                    return reject();
+                                start=*l;
+                                end=*r;
+                            } else if (kind!=UhdmVpi::VpiQueueArray && kind!=UhdmVpi::VpiDynamicArray)
+                                return reject();
+                            const bool down = start>end;
+                            auto assignment = [&](UhdmNode* rhs) {
+                                auto* stmt = db_.create(UhdmObjectType::Assignment);
+                                stmt->parent=loop;
+                                stmt->set_bool("VpiBlocking",true);
+                                stmt->set_ref("Lhs",make_ref_obj(name,index,stmt));
+                                rhs->parent=stmt;
+                                stmt->set_ref("Rhs",rhs);
+                                return stmt;
+                            };
+                            auto* init=assignment(make_uint_const(start,32,true));
+                            loop->set_ref("VpiForInitStmt",init);
+                            loop->add_list_ref("VpiForInitStmts",init);
+                            auto* test=db_.create(UhdmObjectType::Operation);
+                            test->parent=loop;
+                            test->set_int("VpiOpType",!fixed ? UhdmVpi::VpiLtOp :
+                                          down ? UhdmVpi::VpiGeOp : UhdmVpi::VpiLeOp);
+                            test->add_list_ref("Operands",make_ref_obj(name,index,test));
+                            UhdmNode* limit=nullptr;
+                            if (fixed) limit=make_uint_const(end,32,true);
+                            else {
+                                limit=db_.create(UhdmObjectType::MethodFuncCall);
+                                limit->set_string("VpiName","size");
+                                set_loc(limit,fe,sm);
+                                if (!axis) limit->set_ref("Prefix",make_ref_obj(arr_name,array,limit));
+                                else {
+                                    auto* row=db_.create(UhdmObjectType::BitSelect);
+                                    row->parent=limit;
+                                    set_loc(row,fe,sm);
+                                    row->set_string("VpiName",arr_name);
+                                    row->set_ref("Actual_group",array);
+                                    row->set_ref("VpiIndex",make_ref_obj(names[0],outer_index,row));
+                                    limit->set_ref("Prefix",row);
+                                }
+                            }
+                            limit->parent=test;
+                            test->add_list_ref("Operands",limit);
+                            loop->set_ref("VpiCondition",test);
+                            auto* step=db_.create(UhdmObjectType::Operation);
+                            step->set_int("VpiOpType",down ? UhdmVpi::VpiSubOp : UhdmVpi::VpiAddOp);
+                            step->add_list_ref("Operands",make_ref_obj(name,index,step));
+                            auto* one=make_uint_const(1,32,true);
+                            one->parent=step;
+                            step->add_list_ref("Operands",one);
+                            auto* inc=assignment(step);
+                            loop->set_ref("VpiForIncStmt",inc);
+                            loop->add_list_ref("VpiForIncStmts",inc);
+                        }
+                        if (auto* body = lower_stmt(fe->statement,row_scope,inner,sm))
+                            inner->set_ref("VpiStmt",body);
+                        return node;
+                    }
+                }
                 UhdmNode* v = emit_signal_decl(loop_scope, mod_owner, vname, int_ti, false, nullptr, true, sm);
 
                 UhdmNode* init_a = db_.create(UhdmObjectType::Assignment);

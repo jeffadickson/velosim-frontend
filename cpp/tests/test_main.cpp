@@ -4103,6 +4103,29 @@ endclass
         }
     });
 
+    run_test("jagged_foreach_binding", [&]() {
+        auto tree = parse_ok("module t; int j=77; int a[][]; initial foreach (a[i,j]) a[i][j]=i+j; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"jagged foreach");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto loops = db.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size()==2,"two axes");
+        auto* outer = loops[0]->get_field_ref("VpiStmt")==loops[1] ? loops[0] : loops[1];
+        auto* inner = outer->get_field_ref("VpiStmt");
+        assert_true(inner && inner->object_type()==UhdmObjectType::ForStmt,"nested loop");
+        auto vars=outer->get_field_list("Variables");
+        auto cols=inner->get_field_list("Variables");
+        assert_true(vars.size()==1 && cols.size()==1 && vars[0]->name()=="i" &&
+                    cols[0]->name()=="j","local cursors");
+        auto operands=inner->get_field_ref("VpiCondition")->get_field_list("Operands");
+        assert_true(operands.size()==2 && operands[0]->get_field_ref("Actual_group")==cols[0],
+                    "shadow enclosing j");
+        auto* row=operands[1]->get_field_ref("Prefix");
+        assert_true(row && row->object_type()==UhdmObjectType::BitSelect &&
+                    row->get_field_ref("VpiIndex")->get_field_ref("Actual_group")==vars[0],
+                    "live length of selected row");
+    });
+
     run_test("procedural_queue_rows", [&]() {
         auto tree = parse_ok("module t; int q[$][$]; initial begin "
                              "q='{'{5},{7,8}}; q[0]={9}; q.push_back('{11}); end endmodule");
