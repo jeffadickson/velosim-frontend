@@ -860,3 +860,14 @@ and source location for diagnostics. Trace TimingControlStatement in
 elaborator.cpp to expanded_delay_operands and t_timing_delay_callstack.
 Port verification is tracked in issue 47.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-QUEUE-001
+STATUS: Draft
+TITLE: Identify queue bounds before permitting growth
+STATEMENT: >>>
+Mark ArrayVar declarations containing an explicitly bounded queue
+dimension with vfe.bounded_queue.1, including inner queue axes.
+Preserve this distinction across packed serialization. Trace the
+C++ elaborator to queue_bounds. C# and Rust gaps are tracked in issue 48.
+<<<

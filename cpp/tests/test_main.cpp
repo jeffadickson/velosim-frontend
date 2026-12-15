@@ -4103,6 +4103,23 @@ endclass
         }
     });
 
+    run_test("queue_bounds", [&]() {
+        auto tree = parse_ok("module t; int flat[$:2]; int nested[$][$:3]; int freeq[$][$]; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "bounded queue declaration");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned seen=0;
+        for (auto* a : db.get_factory(UhdmObjectType::ArrayVar)) {
+            if (a->name()!="flat" && a->name()!="nested" && a->name()!="freeq") continue;
+            bool bounded=false;
+            for (auto* tag : a->get_field_list("Attributes"))
+                bounded |= tag->name()=="vfe.bounded_queue.1";
+            assert_true(bounded==(a->name()!="freeq"), "queue bound "+a->name());
+            ++seen;
+        }
+        assert_true(seen==3,"all named queues");
+    });
+
     run_test("expanded_delay_operands", [&]() {
         auto tree = parse_ok(R"SV(
 `define PAUSE(n) # n;

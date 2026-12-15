@@ -10605,6 +10605,18 @@ private:
                 shape->set_string("VpiName", "vfe.fixed_sequence.1");
                 arr->add_list_ref("Attributes", shape);
             }
+            // Preserve boundedness across nested axes. Consumers which cannot
+            // enforce a maximum must diagnose growth instead of overfilling.
+            for (const auto* dim : all_dims) {
+                if (dim && dim->specifier && dim->specifier->kind==SyntaxKind::QueueDimensionSpecifier &&
+                    static_cast<const QueueDimensionSpecifierSyntax*>(dim->specifier)->maxSizeClause) {
+                    auto* marker = db_.create(UhdmObjectType::Attribute);
+                    marker->parent = arr;
+                    marker->set_string("VpiName","vfe.bounded_queue.1");
+                    arr->add_list_ref("Attributes",marker);
+                    break;
+                }
+            }
             // VpiQueueArray alone loses the distinction between [$] and
             // [$:limit]. Permit resizing only for known unbounded axes.
             if (owner->object_type() == UhdmObjectType::ClassDefn && all_dims.size() == 1 &&

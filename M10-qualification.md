@@ -1161,3 +1161,18 @@ macro expansion and comment handling. llvm-cov-19 measured elaborator.cpp
 4096 inputs, seed 2238, max_len 24. This does not fuzz timing.
 No dedicated include or frontend mutation run. StrictDoc HTML export
 passed.
+
+## VFE-M10-QUEUE-001
+
+The C++ ArrayVar builder emits vfe.bounded_queue.1 if any queue
+dimension has a maximum. The marker allows consumers to reject
+unsupported growth. It does not encode or enforce capacity. Earlier
+packed graphs cannot establish boundedness and must be regenerated.
+[C# and Rust tracking](https://github.com/jeffadickson/velosim-frontend/issues/48)
+includes flat and nested reproductions.
+
+Clang 19 instrumented test_main passed 166/166 including queue_bounds
+round trips. llvm-cov-19 measured elaborator.cpp at 76.70% lines and
+55.58% branches. Existing array_constraint_fuzz ran 4096 inputs with
+seed 2238 and max_len 24. This harness does not target bounded queues.
+StrictDoc HTML export passed. No frontend mutation run.
