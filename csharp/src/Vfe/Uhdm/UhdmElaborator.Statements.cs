@@ -518,6 +518,8 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
+                SelectedDraw(aw,scope,parent,sm,true) is { } draw) return draw;
             if (expr is BinaryExpressionSyntax bin && bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression
                 or SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression
                 or SyntaxKind.MultiplyAssignmentExpression or SyntaxKind.DivideAssignmentExpression

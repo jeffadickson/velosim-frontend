@@ -1298,3 +1298,36 @@ Only the harness used -fsanitize=fuzzer. No sanitizer claim.
 See VeloSim verification/m10/scope-constraints.json for end-to-end
 checks. [Issue 55](https://github.com/jeffadickson/velosim-frontend/issues/55)
 tracks missing C# and Rust behavior.
+
+## VFE-M10-SCOPE-002 • December 15, 2026
+
+The three selected_scope_draws tests exercise the same SV source and
+packed reload checks. Before implementation C++ rejected elaboration,
+C# and Rust produced zero of three MethodFuncCall nodes. All three
+now retain the root declaration, ordered member path, subscript argument,
+shared Prefix and inside operand for the three cases. Four negatives
+cover index mismatch, reversed ranges, unbound sources and soft constraints.
+The protocol vfe.std.randomize.2 carries terminal indices in Tf_call_args
+and member names in HierPath.Path_elems. A single plain reference with
+a plain set still uses version 1. This is a graph contract. Class storage,
+array lifetime and simulator execution were checked on C++ only.
+[Issue 55](https://github.com/jeffadickson/velosim-frontend/issues/55)
+remains open for the broader scope contract.
+
+* C++ Clang 19 instrumented test and elaborator units linked with the
+  Release library from 02f4422 passed 174/174. LLVM line and branch
+  coverage on elaborator.cpp was 77.55% and 56.51%. The inline token
+  harness ran 4,096 inputs with seed 2238, max_len 24 and rss_limit_mb 0.
+  Initial bytes were 612322251e201f0b0c1e0224071f0d03,
+  612322251e071f0b0c1e0724021f0d03 and 78000b0c2322250d03.
+  Only the harness used fuzzer instrumentation.
+* C# .NET SDK 11.0.101 Release passed 97/97. Coverlet console 10.1.0
+  on Vfe with Vfe.Tests.dll measured 49.23% lines and 32.27% branches.
+  Same RailwayForge reference as the packed member test.
+* Rust 1.99.1 cargo nextest and cargo llvm-cov nextest --json --summary-only
+  each passed 100/100. elaborator.rs covered 7,686/11,606 lines (66.22%).
+  Stable Rust supplied no branch counts. Tests used --locked --build-jobs 2
+  --test-threads 2. The exFAT cache fell back to file copies.
+* StrictDoc 0.33.1 exported M10-requirements.sdoc. See VeloSim
+  verification/m10/selected-constraints.json for the matching simulator
+  and mutation evidence.

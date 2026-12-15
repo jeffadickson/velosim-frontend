@@ -967,3 +967,19 @@ target lists and partial predicates. Trace cpp/src/uhdm/elaborator.cpp
 to scope_randomize_targets and cpp/tests/inline_constraint_fuzz.cpp.
 C# and Rust parity is tracked in issue 55.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SCOPE-002
+STATUS: Draft
+TITLE: Preserve selected storage and member sources in all three elaborators
+STATEMENT: >>>
+For one supported std::randomize target with one inside predicate, retain
+the declaration of the path root, ordered receiver names and terminal
+index operands. A selected target and the matching predicate shall
+share the same prefix after packed reload. Keep read-only sources separate.
+Reject mismatched indices, unresolved roots, reversed ranges and soft
+predicates. Trace selected_draw in cpp/src/uhdm/elaborator.cpp and
+rust/src/uhdm/elaborator.rs and SelectedDraw in the C# UhdmElaborator
+to selected_scope_draws in all three test suites and to
+VeloSim verification/m10/selected-constraints.json.
+<<<

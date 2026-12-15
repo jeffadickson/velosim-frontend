@@ -32,9 +32,132 @@ public sealed partial class UhdmElaborator
             return c;
         }
 
+        // A single selected draw shares one bound path with its predicate.
+        // Preserve terminal indices separately so the runtime samples once.
+        private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
+            UhdmNode owner, SourceManager sm, bool task)
+        {
+            if (aw.Method is not InvocationExpressionSyntax inv ||
+                inv.Left is not ScopedNameSyntax sc || sc.Separator.Kind != TokenKind.DoubleColon ||
+                ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize" ||
+                aw.Constraints is not { } body) return null;
+            UhdmNode Reject()
+            {
+                var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
+                bad.Parent = owner;
+                SetLoc(bad, inv, sm);
+                AddError($"VFE_UNSUPPORTED_SCOPE_RANDOMIZE {bad.File}:{bad.LineNo} invalid selected target or membership predicate");
+                return bad;
+            }
+            static bool Path(ExpressionSyntax e, List<string> names, List<ExpressionSyntax> indices)
+            {
+                bool Index(ElementSelectSyntax s)
+                {
+                    if (s.Selector is not BitSelectSyntax bit ||
+                        bit.Expr.Kind is not (SyntaxKind.IdentifierName or SyntaxKind.IntegerLiteralExpression)) return false;
+                    indices.Add(bit.Expr);
+                    return true;
+                }
+                if (e is ElementSelectExpressionSyntax es) return Path(es.Left,names,indices) && Index(es.Select);
+                if (e is ScopedNameSyntax dot)
+                    return dot.Separator.Kind == TokenKind.Dot && CollectDottedParts(dot.Left,names) && Path(dot.Right,names,indices);
+                if (e is IdentifierSelectNameSyntax id)
+                {
+                    names.Add(id.Identifier.ValueText);
+                    for (int i=0; i<id.Selectors.Count; ++i) if (!Index(id.Selectors[i])) return false;
+                    return true;
+                }
+                return CollectDottedParts(e,names);
+            }
+            if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||
+                inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
+                UnwrapPropExpr(arg.Expr) is not { } value || body.Items.Count != 1 ||
+                body.Items[0] is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                term.Expr is not InsideExpressionSyntax inside || inside.Ranges.ValueRanges.Count != 1 ||
+                inside.Ranges.ValueRanges.FirstNode is not { } item) return Reject();
+            List<string> target = [], predicate = [], source = [];
+            List<ExpressionSyntax> indices = [], other = [];
+            if (!Path(value,target,indices) || !Path(inside.Expr,predicate,other) ||
+                !target.SequenceEqual(predicate) || indices.Count != other.Count ||
+                scope.LookupDecl(target[0]) is not { } decl) return Reject();
+            for (int i=0; i<indices.Count; ++i)
+            {
+                if (indices[i].Kind != other[i].Kind) return Reject();
+                if (indices[i] is IdentifierNameSyntax id)
+                {
+                    if (scope.LookupDecl(id.Identifier.ValueText) == null ||
+                        id.Identifier.ValueText != ((IdentifierNameSyntax)other[i]).Identifier.ValueText) return Reject();
+                }
+                else if (((LiteralExpressionSyntax)indices[i]).Literal.RawText !=
+                         ((LiteralExpressionSyntax)other[i]).Literal.RawText) return Reject();
+            }
+            static bool Bound(ExpressionSyntax e, out int n)
+            {
+                n = 0;
+                return e is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } lit &&
+                    lit.Literal.RawText.Length <= 10 &&
+                    int.TryParse(lit.Literal.RawText, NumberStyles.None, CultureInfo.InvariantCulture, out n);
+            }
+            int lo=0, hi=0;
+            if (item is ValueRangeExpressionSyntax range)
+            {
+                if (range.Op.RawText != ":" || !Bound(range.Left,out lo) || !Bound(range.Right,out hi) || lo>hi)
+                    return Reject();
+            }
+            else if (!CollectDottedParts(item,source) || scope.LookupDecl(source[0]) == null) return Reject();
+            if (target.Count == 1 && (decl.GetFieldBool("VpiConstantVariable") ||
+                (indices.Count != 0) != (decl.ObjectType == UhdmObjectType.ArrayVar))) return Reject();
+
+            UhdmNode Reference(List<string> path, UhdmNode parent, ExpressionSyntax loc)
+            {
+                var root = scope.LookupDecl(path[0]);
+                var node = path.Count == 1 ? MakeRefObj(path[0],root,parent) : db.Create(UhdmObjectType.HierPath);
+                node.Parent = parent;
+                SetLoc(node,loc,sm);
+                if (path.Count > 1)
+                    for (int i=0; i<path.Count; ++i)
+                        node.AddListRef("Path_elems",MakeRefObj(path[i],i==0 ? root : null,node));
+                return node;
+            }
+            var call = db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent = owner;
+            SetLoc(call,inv,sm);
+            call.SetString("VpiName",target.Count == 1 && indices.Count == 0 && source.Count < 2
+                ? "vfe.std.randomize.1" : "vfe.std.randomize.2");
+            var prefix = Reference(target,call,value);
+            call.SetRef("Prefix",prefix);
+            foreach (var ix in indices) call.AddListRef("Tf_call_args",LowerExpr(ix,scope,call,sm));
+            var block = db.Create(UhdmObjectType.Constraint);
+            block.Parent = call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var op = db.Create(UhdmObjectType.Operation);
+            op.Parent = block;
+            SetLoc(op,inside,sm);
+            op.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+            block.AddListRef("Constraint_items",op);
+            op.AddListRef("Operands",prefix);
+            if (source.Count > 0) op.AddListRef("Operands",Reference(source,op,item));
+            else
+            {
+                var r = db.Create(UhdmObjectType.Range);
+                r.Parent = op;
+                var l = MakeUIntConst(lo,32,true);
+                var h = MakeUIntConst(hi,32,true);
+                l.Parent = h.Parent = r;
+                r.SetRef("Left_expr",l);
+                r.SetRef("Right_expr",h);
+                op.AddListRef("Operands",r);
+            }
+            return call;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
+            if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
+                SelectedDraw(aw,scope,parent,sm,false) is { } draw) return draw;
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax pe:

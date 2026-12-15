@@ -12304,12 +12304,13 @@ private:
         return kind==UhdmVpi::VpiQueueArray || kind==UhdmVpi::VpiDynamicArray;
     }
 
-    std::unordered_set<UhdmNode*> scope_draw_targets_;
+    std::unordered_set<UhdmNode*> scope_draw_targets_, scope_draw_elements_;
     void record_draw_target(UhdmNode* v, const DataDeclarationSyntax* dd, const DeclaratorSyntax* decl,
                             const TypeInfo& ti, bool immutable=false) {
-        if (!v || immutable || ti.width<1 || ti.width>32 ||
-            decl->dimensions.size()+ti.typedef_udims.size()>1) return;
-        for (const auto& mod : dd->modifiers) if (mod.kind==TokenKind::ConstKeyword) return;
+        if (!v) return;
+        for (const auto& mod : dd->modifiers) if (mod.kind==TokenKind::ConstKeyword) immutable=true;
+        if (immutable) { v->set_bool("VpiConstantVariable",true); return; }
+        if (ti.width<1 || ti.width>32) return;
         switch (ti.var_kind) {
             case UhdmObjectType::ByteVar: case UhdmObjectType::ShortIntVar:
             case UhdmObjectType::IntVar: case UhdmObjectType::IntegerVar:
@@ -12319,10 +12320,136 @@ private:
                 break;
             default: return;
         }
+        if (v->object_type()==UhdmObjectType::ArrayVar) scope_draw_elements_.insert(v);
+        if (decl->dimensions.size()+ti.typedef_udims.size()>1) return;
         if (v->object_type()==UhdmObjectType::ArrayVar &&
             v->get_field_int("VpiArrayType")!=UhdmVpi::VpiQueueArray &&
             v->get_field_int("VpiArrayType")!=UhdmVpi::VpiDynamicArray) return;
         scope_draw_targets_.insert(v);
+    }
+
+    // A selection is a declaration-rooted path plus terminal subscripts.
+    // Only pure index expressions can be compared and sampled once.
+    struct DrawPath {
+        std::vector<std::string> names;
+        std::vector<const ExpressionSyntax*> indices;
+    };
+
+    static bool draw_path(const ExpressionSyntax* e, DrawPath& p) {
+        auto add_index=[&](const ElementSelectSyntax* s) {
+            if (!s || !s->selector || s->selector->kind!=SyntaxKind::BitSelect) return false;
+            auto* x=static_cast<const BitSelectSyntax*>(s->selector)->expr;
+            if (!x || (x->kind!=SyntaxKind::IdentifierName && x->kind!=SyntaxKind::IntegerLiteralExpression))
+                return false;
+            p.indices.push_back(x);
+            return true;
+        };
+        if (!e) return false;
+        if (e->kind==SyntaxKind::ElementSelectExpression) {
+            auto* s=static_cast<const ElementSelectExpressionSyntax*>(e);
+            return draw_path(s->left,p) && add_index(s->select);
+        }
+        if (e->kind==SyntaxKind::ScopedName) {
+            auto* n=static_cast<const ScopedNameSyntax*>(e);
+            return n->separator.kind==TokenKind::Dot && collect_dotted_parts(n->left,p.names) &&
+                   draw_path(n->right,p);
+        }
+        if (e->kind==SyntaxKind::IdentifierSelectName) {
+            auto* n=static_cast<const IdentifierSelectNameSyntax*>(e);
+            p.names.emplace_back(n->identifier.value_text());
+            for (auto* s:n->selectors) if (!add_index(s)) return false;
+            return true;
+        }
+        return collect_dotted_parts(e,p.names);
+    }
+
+    // Version 2 shares the target node between the call and the predicate.
+    // Subscripts travel in Tf_call_args in source order, never in a name.
+    UhdmNode* selected_draw(const ExpressionSyntax* value, const ConstraintBlockSyntax* body,
+                            ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm,
+                            const InvocationExpressionSyntax* inv, bool task) {
+        if (!body || body->items.size()!=1 || !body->items[0] ||
+            body->items[0]->kind!=SyntaxKind::ExpressionConstraint) return nullptr;
+        auto* term=static_cast<const ExpressionConstraintSyntax*>(body->items[0]);
+        if (!term->soft.is_empty() || !term->expr || term->expr->kind!=SyntaxKind::InsideExpression) return nullptr;
+        auto* in=static_cast<const InsideExpressionSyntax*>(term->expr);
+        DrawPath target, predicate;
+        if (!draw_path(value,target) || !draw_path(in->expr,predicate) ||
+            target.names!=predicate.names || target.names.empty() ||
+            target.indices.size()!=predicate.indices.size() || !scope.lookup_decl(target.names[0]) ||
+            !in->ranges || in->ranges->valueRanges.size()!=1) return nullptr;
+        for (size_t i=0;i<target.indices.size();++i) {
+            auto* a=target.indices[i]; auto* b=predicate.indices[i];
+            if (a->kind!=b->kind) return nullptr;
+            if (a->kind==SyntaxKind::IdentifierName) {
+                const std::string name(static_cast<const IdentifierNameSyntax*>(a)->identifier.value_text());
+                if (!scope.lookup_decl(name) || name!=static_cast<const IdentifierNameSyntax*>(b)->identifier.value_text())
+                    return nullptr;
+            } else if (static_cast<const LiteralExpressionSyntax*>(a)->literal.raw_text!=
+                       static_cast<const LiteralExpressionSyntax*>(b)->literal.raw_text) return nullptr;
+        }
+        auto* item=in->ranges->valueRanges.first_node();
+        if (!item) return nullptr;
+        DrawPath source;
+        std::optional<int64_t> lo,hi;
+        if (item->kind==SyntaxKind::ValueRangeExpression) {
+            auto* r=static_cast<const ValueRangeExpressionSyntax*>(item);
+            auto decimal=[](const ExpressionSyntax* e)->std::optional<int64_t> {
+                if (!e || e->kind!=SyntaxKind::IntegerLiteralExpression) return {};
+                auto text=static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
+                if (text.empty() || text.size()>10 || text.find_first_not_of("0123456789")!=std::string_view::npos)
+                    return {};
+                int64_t v=0;
+                for (char c:text) v=v*10+c-'0';
+                return v<=2147483647 ? std::optional<int64_t>(v) : std::nullopt;
+            };
+            lo=decimal(r->left); hi=decimal(r->right);
+            if (!lo || !hi || *hi<*lo || r->op.raw_text!=":") return nullptr;
+        } else if (!collect_dotted_parts(item,source.names) || source.names.empty() ||
+                   !scope.lookup_decl(source.names[0])) return nullptr;
+        if (target.names.size()==1) {
+            auto* decl=scope.lookup_decl(target.names[0]);
+            if (target.indices.empty()) {
+                if (source.names.size()<2 || !scope_draw_targets_.contains(decl) ||
+                    decl->object_type()==UhdmObjectType::ArrayVar) return nullptr;
+            } else if (!scope_draw_elements_.contains(decl)) return nullptr;
+        }
+        auto path=[&](const DrawPath& p,UhdmNode* owner,const ExpressionSyntax* loc) {
+            auto* decl=scope.lookup_decl(p.names.front());
+            auto* ref=p.names.size()==1 ? make_ref_obj(p.names[0],decl,owner) : db_.create(UhdmObjectType::HierPath);
+            ref->parent=owner;
+            set_loc(ref,loc,sm);
+            if (p.names.size()>1) for (size_t i=0;i<p.names.size();++i)
+                ref->add_list_ref("Path_elems",make_ref_obj(p.names[i],i?nullptr:decl,ref));
+            return ref;
+        };
+        auto* call=db_.create(task?UhdmObjectType::MethodTaskCall:UhdmObjectType::MethodFuncCall);
+        call->parent=parent;
+        set_loc(call,inv,sm);
+        call->set_string("VpiName","vfe.std.randomize.2");
+        auto* prefix=path(target,call,value);
+        call->set_ref("Prefix",prefix);
+        for (auto* ix:target.indices) call->add_list_ref("Tf_call_args",lower_expr(ix,scope,call,sm));
+        auto* block=db_.create(UhdmObjectType::Constraint);
+        block->parent=call;
+        set_loc(block,body,sm);
+        block->set_bool("VpiIsConstraintEnabled",true);
+        call->set_ref("With",block);
+        auto* op=db_.create(UhdmObjectType::Operation);
+        op->parent=block;
+        set_loc(op,in,sm);
+        op->set_int("VpiOpType",UhdmVpi::VpiInsideOp);
+        block->add_list_ref("Constraint_items",op);
+        op->add_list_ref("Operands",prefix);
+        if (lo) {
+            auto* range=db_.create(UhdmObjectType::Range);
+            range->parent=op;
+            auto* l=make_uint_const(*lo,32,true); auto* h=make_uint_const(*hi,32,true);
+            l->parent=h->parent=range;
+            range->set_ref("Left_expr",l); range->set_ref("Right_expr",h);
+            op->add_list_ref("Operands",range);
+        } else op->add_list_ref("Operands",path(source,op,item));
+        return call;
     }
 
     // Use a versioned method node with a declaration-bound prefix so old
@@ -12345,7 +12472,8 @@ private:
         auto* arg=inv->arguments->parameters.first_node();
         auto* value=arg && arg->kind==SyntaxKind::OrderedArgument
             ? unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr) : nullptr;
-        if (!value || value->kind!=SyntaxKind::IdentifierName) return reject("expected a simple variable");
+        if (auto* call=selected_draw(value,body,scope,parent,sm,inv,task)) return call;
+        if (!value || value->kind!=SyntaxKind::IdentifierName) return reject("invalid selected target or membership predicate");
         auto name=std::string(static_cast<const IdentifierNameSyntax*>(value)->identifier.value_text());
         auto* target=scope.lookup_decl(name);
         if (!target || !scope_draw_targets_.contains(target))

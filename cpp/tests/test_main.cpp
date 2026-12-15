@@ -4103,6 +4103,32 @@ endclass
         }
     });
 
+    run_test("selected_scope_draws", [&]() {
+        auto tree=parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"selection");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=db.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==3,"three calls");
+        for (auto* call:calls) {
+            auto* p=call->get_field_ref("Prefix");
+            assert_true(call->name()=="vfe.std.randomize.2" && p,"selection protocol");
+            auto* root=p->object_type()==UhdmObjectType::HierPath ? p->get_field_list("Path_elems").front() : p;
+            auto* decl=root->get_field_ref("Actual_group");
+            assert_true(decl && decl->name()==root->name(),"bound root");
+            auto args=call->get_field_ref("With")->get_field_list("Constraint_items").front()->get_field_list("Operands");
+            assert_true(args.size()==2 && args[0]==p,"shared selector");
+            assert_true(call->get_field_list("Tf_call_args").size()==(root->name()=="x"?0u:1u),"selection rank");
+            if (root->name()=="x") assert_true(args[1]->get_field_list("Path_elems")[1]->name()=="q","member source");
+            else assert_true(args[1]->get_field_ref("Right_expr")->get_field_string("VpiValue")==
+                             (root->name()=="a"?"INT:6":"INT:8"),"interval bound");
+        }
+        for (auto term:{"a[2] inside {[2:6]}", "a[i] inside {[8:2]}", "a[i] inside {missing.q}", "soft a[i] inside {[2:6]}"}) {
+            auto invalid=parse_ok(std::string("module t; int a[4]; int i,ok; initial ok=std::randomize(a[i]) with {")+term+";}; endmodule");
+            assert_true(!UhdmElaborator::elaborate(invalid).ok(),term);
+        }
+    });
+
     run_test("scope_randomize_targets", [&]() {
         auto tree=parse_ok("module t; int x,ok; int q[$]; initial begin "
                            "ok=std::randomize(x) with {x inside {q};}; "

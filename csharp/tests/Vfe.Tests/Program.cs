@@ -3245,6 +3245,35 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("selected_scope_draws", () =>
+{
+    var tree = SyntaxTree.FromText("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
+    var result = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.TryGetValue(out var db, out var error), $"selections {error?.Message}");
+    var graph = UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls = graph.GetFactory(UhdmObjectType.MethodFuncCall);
+    AssertEq(calls.Count, 3);
+    foreach (var call in calls)
+    {
+        AssertEq(call.Name, "vfe.std.randomize.2");
+        var path = call.GetFieldRef("Prefix")!;
+        var root = path.ObjectType == UhdmObjectType.HierPath ? path.GetFieldList("Path_elems")[0] : path;
+        AssertEq(root.GetFieldRef("Actual_group")!.Name, root.Name);
+        var op = call.GetFieldRef("With")!.GetFieldList("Constraint_items").Single();
+        AssertTrue(op.GetFieldList("Operands")[0] == path, "target identity");
+        AssertEq(call.GetFieldList("Tf_call_args").Count, root.Name == "x" ? 0 : 1);
+        var rhs = op.GetFieldList("Operands")[1];
+        if (root.Name == "x") AssertEq(rhs.GetFieldList("Path_elems")[1].Name, "q");
+        else AssertEq(rhs.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"), root.Name == "a" ? "INT:6" : "INT:8");
+    }
+    foreach (var term in new[] { "a[2] inside {[2:6]}", "a[i] inside {[8:2]}", "a[i] inside {missing.q}", "soft a[i] inside {[2:6]}" })
+    {
+        var invalid = SyntaxTree.FromText("module t; int a[4]; int i,ok; initial ok=std::randomize(a[i]) with {" + term + ";}; endmodule");
+        var failed = UhdmElaborator.ElaborateResult([invalid], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!failed.TryGetValue(out _, out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE"), term);
+    }
+});
+
 RunTest("packed_member_sign_survives_select_roundtrip", () =>
 {
     var tree = SyntaxTree.FromText("""

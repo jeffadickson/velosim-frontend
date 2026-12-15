@@ -10993,6 +10993,7 @@ impl<'a> ElaboratorImpl<'a> {
         parent: UhdmNodeId,
         sm: &SourceManager,
     ) -> Option<UhdmNodeId> {
+        if let Some(draw)=self.selected_draw(expr,scope,parent,sm,true) { return Some(draw); }
         match expr {
             SyntaxNode::BinaryExpression(b) => {
                 let (is_assign, is_blocking, compound_op) = match b.kind {
@@ -12260,6 +12261,148 @@ impl<'a> ElaboratorImpl<'a> {
         }
     }
 
+    // Keep a pure terminal subscript list separate from the bound path.
+    // Sharing Prefix with the predicate prevents a second index evaluation.
+    fn selected_draw(
+        &mut self,
+        expr: &SyntaxNode,
+        scope: &mut ScopeContext,
+        parent: UhdmNodeId,
+        sm: &SourceManager,
+        task: bool,
+    ) -> Option<UhdmNodeId> {
+        let SyntaxNode::ArrayOrRandomizeMethodExpression(aw) = expr else { return None };
+        let SyntaxNode::InvocationExpression(inv) = aw.method.as_ref() else { return None };
+        let SyntaxNode::ScopedName(sc) = inv.left.as_ref() else { return None };
+        let body = aw.constraints.as_ref()?;
+        if sc.separator.kind != TokenKind::DoubleColon || Self::name_text(&sc.left) != "std"
+            || Self::name_text(&sc.right) != "randomize" { return None; }
+        fn path<'s>(e: &'s SyntaxNode, names: &mut Vec<String>, indices: &mut Vec<&'s SyntaxNode>) -> bool {
+            fn index<'s>(s: &'s ElementSelectSyntax, indices: &mut Vec<&'s SyntaxNode>) -> bool {
+                let Some(SyntaxNode::BitSelect(bit)) = s.selector.as_deref() else { return false };
+                if !matches!(bit.expr.kind(),SyntaxKind::IdentifierName|SyntaxKind::IntegerLiteralExpression) {
+                    return false;
+                }
+                indices.push(&bit.expr);
+                true
+            }
+            match e {
+                SyntaxNode::ElementSelectExpression(es) => path(&es.left,names,indices) && index(&es.select,indices),
+                SyntaxNode::ScopedName(dot) => dot.separator.kind == TokenKind::Dot &&
+                    ElaboratorImpl::collect_dotted_parts(&dot.left,names) && path(&dot.right,names,indices),
+                SyntaxNode::IdentifierSelectName(id) => {
+                    names.push(id.identifier.value_text().to_string());
+                    id.selectors.iter().all(|s| index(s,indices))
+                }
+                _ => ElaboratorImpl::collect_dotted_parts(e,names),
+            }
+        }
+        fn bound(e: &SyntaxNode) -> Option<i32> {
+            let SyntaxNode::LiteralExpression(lit) = e else {return None};
+            let raw = lit.literal.raw_text();
+            if lit.kind != SyntaxKind::IntegerLiteralExpression || raw.len()>10 ||
+                !raw.bytes().all(|b| b.is_ascii_digit()) {return None;}
+            raw.parse().ok()
+        }
+        let mut lower = || -> Option<UhdmNodeId> {
+            let args = &inv.arguments.as_ref()?.parameters;
+            if aw.args.is_some() || !inv.attributes.is_empty() || args.len()!=1 || body.items.len()!=1 { return None; }
+            let SyntaxNode::OrderedArgument(arg) = args.nodes().next()? else {return None};
+            let value = Self::unwrap_prop_expr(&arg.expr)?;
+            let SyntaxNode::ExpressionConstraint(term) = body.items.iter().next()? else {return None};
+            let SyntaxNode::InsideExpression(inside) = term.expr.as_ref() else {return None};
+            if !term.soft.is_empty() || inside.ranges.value_ranges.len()!=1 {return None;}
+            let item = inside.ranges.value_ranges.nodes().next()?;
+            let (mut target, mut predicate, mut source) = (Vec::new(),Vec::new(),Vec::new());
+            let (mut indices, mut other) = (Vec::new(),Vec::new());
+            if !path(value,&mut target,&mut indices) || !path(&inside.expr,&mut predicate,&mut other) ||
+                target!=predicate || indices.len()!=other.len() {return None;}
+            let decl = scope.lookup_decl(target.first()?)?;
+            for (x,y) in indices.iter().zip(other) {
+                if x.kind()!=y.kind() || x.first_token()?.raw_text()!=y.first_token()?.raw_text() {return None;}
+                if let SyntaxNode::IdentifierName(id) = x {scope.lookup_decl(id.identifier.value_text())?;}
+            }
+            let bounds = if let SyntaxNode::ValueRangeExpression(range) = item {
+                let (lo,hi) = (bound(&range.left)?,bound(&range.right)?);
+                if range.op.raw_text()!=":" || lo>hi {return None;}
+                Some((lo,hi))
+            } else {
+                if !Self::collect_dotted_parts(item,&mut source) {return None;}
+                scope.lookup_decl(source.first()?)?;
+                None
+            };
+            if target.len()==1 && (self.db.node(decl).get_bool_field("VpiConstantVariable") ||
+                indices.is_empty()==(self.db.node(decl).object_type()==UhdmObjectType::ArrayVar)) {return None;}
+            let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+            self.db.node_mut(call).parent=Some(parent);
+            self.set_loc(call,&aw.method,sm);
+            let tag=if target.len()==1 && indices.is_empty() && source.len()<2 {
+                "vfe.std.randomize.1"
+            } else {"vfe.std.randomize.2"};
+            self.db.node_mut(call).set_string("VpiName",tag.to_string());
+            let prefix=self.draw_reference(&target,scope,call,value,sm);
+            self.db.node_mut(call).set_ref("Prefix",prefix);
+            for ix in indices {
+                let arg=self.lower_expr(ix,scope,call,sm);
+                self.db.node_mut(call).add_list_ref("Tf_call_args",arg);
+            }
+            let block=self.db.create(UhdmObjectType::Constraint);
+            self.db.node_mut(block).parent=Some(call);
+            self.set_loc_token(block,&body.open_brace,sm);
+            self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+            self.db.node_mut(call).set_ref("With",block);
+            let op=self.db.create(UhdmObjectType::Operation);
+            self.db.node_mut(op).parent=Some(block);
+            self.set_loc(op,&term.expr,sm);
+            self.db.node_mut(op).set_int("VpiOpType",VPI_INSIDE_OP as i64);
+            self.db.node_mut(block).add_list_ref("Constraint_items",op);
+            self.db.node_mut(op).add_list_ref("Operands",prefix);
+            let rhs=if let Some((lo,hi))=bounds {
+                let r=self.db.create(UhdmObjectType::Range);
+                self.db.node_mut(r).parent=Some(op);
+                for (key,v) in [("Left_expr",lo),("Right_expr",hi)] {
+                    let c=self.make_uint_const(v as i64,32);
+                    self.db.node_mut(c).parent=Some(r);
+                    self.db.node_mut(c).set_int("VpiConstType",VPI_INT_CONST as i64);
+                    self.db.node_mut(c).set_string("VpiValue",format!("INT:{v}"));
+                    self.db.node_mut(r).set_ref(key,c);
+                }
+                r
+            } else {self.draw_reference(&source,scope,op,item,sm)};
+            self.db.node_mut(op).add_list_ref("Operands",rhs);
+            Some(call)
+        };
+        if let Some(call)=lower() {return Some(call);}
+        let bad=self.db.create(if task {UhdmObjectType::UnsupportedStmt} else {UhdmObjectType::UnsupportedExpr});
+        self.db.node_mut(bad).parent=Some(parent);
+        self.set_loc(bad,&aw.method,sm);
+        let n=self.db.node(bad);
+        let message=format!("VFE_UNSUPPORTED_SCOPE_RANDOMIZE {}:{} invalid selected target or membership predicate",n.file,n.line_no);
+        self.db.add_elaboration_error(message);
+        Some(bad)
+    }
+
+    // The root has declaration identity. Member lookup is relative to the
+    // receiver and must never fall back to a same-named local declaration.
+    fn draw_reference(&mut self, names: &[String], scope: &ScopeContext, owner: UhdmNodeId,
+                      loc: &SyntaxNode, sm: &SourceManager) -> UhdmNodeId {
+        let path = (names.len()>1).then(|| self.db.create(UhdmObjectType::HierPath));
+        let mut result=owner;
+        for (i,name) in names.iter().enumerate() {
+            let r=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(r).parent=Some(path.unwrap_or(owner));
+            self.db.node_mut(r).set_string("VpiName",name.clone());
+            if i==0 {
+                if let Some(root)=scope.lookup_decl(name) {self.db.node_mut(r).set_ref("Actual_group",root);}
+            }
+            if let Some(p)=path { self.db.node_mut(p).add_list_ref("Path_elems",r); }
+            result=path.unwrap_or(r);
+        }
+        self.db.node_mut(result).parent=Some(owner);
+        self.set_loc(result,loc,sm);
+        result
+    }
+
     fn lower_expr(
         &mut self,
         expr: &SyntaxNode,
@@ -12267,6 +12410,7 @@ impl<'a> ElaboratorImpl<'a> {
         parent: UhdmNodeId,
         sm: &SourceManager,
     ) -> UhdmNodeId {
+        if let Some(draw)=self.selected_draw(expr,scope,parent,sm,false) { return draw; }
         match expr {
             SyntaxNode::ParenthesizedExpression(pe) => {
                 self.lower_expr(&pe.expression, scope, parent, sm)

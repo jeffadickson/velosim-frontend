@@ -2323,6 +2323,41 @@ fn formal_defaults_roundtrip() {
 
 #[test]
 
+fn selected_scope_draws() {
+    let tree = parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty(), "{:?}", db.elaboration_errors());
+    let g = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut count = 0;
+    for call in g.all_nodes() {
+        if call.object_type() != UhdmObjectType::MethodFuncCall { continue; }
+        count += 1;
+        assert_eq!(call.get_string(VPI_NAME), Some("vfe.std.randomize.2"));
+        let p = call.get_ref_field("Prefix").unwrap();
+        let path = g.node(p);
+        let root = if path.object_type()==UhdmObjectType::HierPath { g.node(path.get_list_field("Path_elems")[0]) } else { path };
+        let name = root.get_string(VPI_NAME).unwrap();
+        assert_eq!(g.node(root.get_ref_field("Actual_group").unwrap()).get_string(VPI_NAME),Some(name));
+        let block = g.node(call.get_ref_field("With").unwrap());
+        let op = g.node(block.get_list_field("Constraint_items")[0]);
+        assert_eq!(op.get_list_field("Operands")[0],p);
+        assert_eq!(call.get_list_field("Tf_call_args").len(),usize::from(name!="x"));
+        let rhs = g.node(op.get_list_field("Operands")[1]);
+        if name=="x" {
+            assert_eq!(g.node(rhs.get_list_field("Path_elems")[1]).get_string(VPI_NAME),Some("q"));
+        } else {
+            assert_eq!(g.node(rhs.get_ref_field("Right_expr").unwrap()).get_string_field("VpiValue"),Some(if name=="a" {"INT:6"} else {"INT:8"}));
+        }
+    }
+    assert_eq!(count,3);
+    for term in ["a[2] inside {[2:6]}", "a[i] inside {[8:2]}", "a[i] inside {missing.q}", "soft a[i] inside {[2:6]}"] {
+        let tree = parse_ok(&("module t; int a[4]; int i,ok; initial ok=std::randomize(a[i]) with {".to_string()+term+";}; endmodule"));
+        let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+        assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")), "{term}");
+    }
+}
+
+#[test]
 fn packed_member_sign_survives_select_roundtrip() {
     let tree = parse_ok(r#"
 module top;
