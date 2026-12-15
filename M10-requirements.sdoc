@@ -1164,3 +1164,17 @@ LowerStmt to class_parameter_identity, class_invalid_bindings,
 class_sequence_graph, class_method_and_failure_tasks, filtered_order,
 ClassConstraintTests and VeloSim verification/m10/csharp-packed.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-018
+STATUS: Draft
+TITLE: Preserve caller property binding in object equality constraints
+STATEMENT: >>>
+In an instance method, a supported local:: int right operand shall retain
+the lexical class property declaration through packing, including inherited
+declarations shared by the receiver. Leave bare names receiver-first.
+Do not silently resolve a missing name, static property, static method
+or unrelated declaration as an instance capture. Trace HasCallerInstance
+and ObjectRelation to caller_scope_inherited_identity, ClassConstraintTests
+and VeloSim verification/m10/csharp-caller.json.
+<<<

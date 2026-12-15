@@ -7,6 +7,50 @@ namespace Vfe.FuzzTests;
 /// <summary>Exercise the serialized constraint contract through real source input.</summary>
 public sealed class ClassConstraintTests
 {
+    // Walk through distinct inheritance depths to exercise lexical lookup
+    // independently of the receiver instance.
+    [Fact]
+    public void LocalQualifier_PreservesInheritedOwnerAcrossPacking()
+    {
+        var gen=Gen.Select(Gen.Int[1,500],Gen.Int[0,6],Gen.Bool,
+            static (key,depth,qualified)=>(key,depth,qualified));
+        Check.Sample(gen,sample=>
+        {
+            var (key,depth,qualified)=sample;
+            string name=$"limit{key}";
+            string bases=string.Concat(Enumerable.Range(1,depth)
+                .Select(i=>$"class B{i} extends B{i-1}; endclass "));
+            string rhs=qualified ? "local::"+name : name;
+            string source=$$"""
+                class B0; int {{name}}; endclass
+                {{bases}}
+                class R extends B0; rand int x; endclass
+                class C extends B{{depth}};
+                  R r;
+                  function void run();
+                    begin
+                      if (!r.randomize() with { x=={{rhs}}; }) $stop;
+                    end
+                  endfunction
+                endclass
+                module t; C caller; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],
+                new ElaborationOptions { TopModule="t" });
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            var op=Assert.Single(call.GetFieldRef("With")!.GetFieldList("Constraint_items"));
+            var captured=op.GetFieldList("Operands")[1].GetFieldRef("Actual_group");
+            if (qualified)
+            {
+                var first=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="B0");
+                Assert.Same(Assert.Single(first.GetFieldList("Variables")),captured);
+            }
+            else Assert.Null(captured);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
+    }
+
     [Fact]
     public void FilteredOrder_RetainsDeclarationIdentityAndRejectsMalformedFilters()
     {

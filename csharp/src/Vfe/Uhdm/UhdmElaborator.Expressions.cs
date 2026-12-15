@@ -465,8 +465,14 @@ public sealed partial class UhdmElaborator
             {
                 name=key.Identifier.ValueText;
                 input=scope.LookupDecl(name);
-                if (input?.ObjectType!=UhdmObjectType.IntVar || input.Parent?.ObjectType!=UhdmObjectType.ModuleInst)
-                    return null;
+                if (input?.ObjectType!=UhdmObjectType.IntVar) return null;
+                // An explicit local:: bypasses receiver lookup, including
+                // when both instances inherit the same declaration.
+                if (input.Parent?.ObjectType==UhdmObjectType.ClassDefn)
+                {
+                    if (!HasCallerInstance(scope) || !input.GetFieldBool("VpiAutomatic")) return null;
+                }
+                else if (input.Parent?.ObjectType!=UhdmObjectType.ModuleInst) return null;
             }
             else if (b.Right is IdentifierNameSyntax id && scope.LookupEnum(id.Identifier.ValueText)==null)
                 name=id.Identifier.ValueText;

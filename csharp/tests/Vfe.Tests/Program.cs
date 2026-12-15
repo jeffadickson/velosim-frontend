@@ -3283,6 +3283,43 @@ RunTest("decimal_exclusion", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("caller_scope_inherited_identity", () =>
+{
+    var tree=SyntaxTree.FromText("""
+        class B; int limit; endclass
+        class R extends B; rand int x; endclass
+        class C extends B;
+          R r;
+          function void run();
+            if (!r.randomize() with { x==local::limit; }) $stop;
+            if (!r.randomize() with { x==limit; }) $stop;
+          endfunction
+        endclass
+        module t; C c; endmodule
+        """);
+    var result=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions { TopModule="t" });
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "inherited scope");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var limit=g.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="B").GetFieldList("Variables").Single();
+    var rhs=g.GetFactory(UhdmObjectType.MethodFuncCall).Select(c=>c.GetFieldRef("With")!
+        .GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1]).ToArray();
+    AssertEq(rhs.Length,2);
+    AssertEq(rhs[0].GetFieldRef("Actual_group"),limit);
+    AssertTrue(rhs[1].GetFieldRef("Actual_group")==null,"receiver lookup must remain unbound");
+    var invalid=SyntaxTree.FromText("class R; rand int x; endclass class C; int limit; "+
+        "static function void run(R r); if (!r.randomize() with {x==local::limit;}) $stop; endfunction endclass module t; C c; endmodule");
+    var noInstance=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions { TopModule="t" });
+    AssertTrue(!noInstance.TryGetValue(out _,out var diagnostic) &&
+        diagnostic!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),"static method has no caller instance");
+    foreach (var field in new[] { "static int limit;", "byte limit;", "int missing;" })
+    {
+        var bad=SyntaxTree.FromText("class R; rand int x; endclass class C; "+field+
+            " R r; function void run(); if (!r.randomize() with {x==local::limit;}) $stop; endfunction endclass module t; C c; endmodule");
+        var rejected=UhdmElaborator.ElaborateResult([bad],new ElaborationOptions { TopModule="t" });
+        AssertTrue(!rejected.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),field);
+    }
+});
+
 RunTest("class_parameter_identity", () =>
 {
     var tree=SyntaxTree.FromText("""

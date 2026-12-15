@@ -1587,3 +1587,27 @@ the xUnit property and simulation runs. StrictDoc 0.33.1 exported both
 documents. See VeloSim verification/m10/csharp-packed.json for the nine
 standalone executions, two shared-source driver variants and seven
 remaining rejected inputs.
+
+## VFE-M10-INTERVAL-018 | C# inherited caller identity
+
+A caller and target can share one base field declaration and have
+different stored values. The C# writer now binds an explicit local::
+reference to the caller declaration inside an instance method. A bare
+name is resolved against the receiver first. Static methods, static
+properties and unsupported property types fail closed. The native
+consumer independently checks the active class and field identity.
+C++ and Rust writer parity remains deferred under
+[issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+Run the same Release, CsCheck and Coverlet commands as INTERVAL-017.
+114/114 tests passed. Both ClassConstraintTests passed with 256 samples
+each, one worker and PCG stream 1. Seed 268001 varied qualification,
+field spelling and inheritance depth 0 through 6. Seed 266005 retained
+the duplicate-filter and shadowing tests. Vfe measured 50.47% line and
+33.94% branch coverage. The Impl entries for Classes.cs and Expressions.cs
+measured 73.61/57.97% and 80.65/66.19% respectively. Removing the first
+local:: from the directed simulator input triggered the source check
+at line 23. No new Stryker score. See VeloSim csharp-caller.json for
+execution evidence. Two original input diagnostics were removed at
+t_randomize_method_with_scoping line 62 and t_randomize_method_with
+line 58. Both inputs still contain unsupported predicates.

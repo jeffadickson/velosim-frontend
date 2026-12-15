@@ -256,6 +256,21 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        // Blocks add lexical scopes without changing the current instance.
+        // Static class methods and class initializers have no supported
+        // instance capture at the randomize call site.
+        private static bool HasCallerInstance(ScopeContext? scope)
+        {
+            for (;scope!=null;scope=scope.Parent)
+            {
+                var owner=scope.ScopeNode;
+                if (owner?.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task)
+                    return owner.Parent?.ObjectType==UhdmObjectType.ClassDefn && owner.GetFieldBool("VpiAutomatic");
+                if (owner?.ObjectType==UhdmObjectType.ClassDefn) break;
+            }
+            return false;
+        }
+
         // Method calls have an evaluated receiver. A string name alone
         // loses both null checks and the instance used for dynamic dispatch.
         private UhdmNode? MethodCall(ExpressionSyntax expression, ArgumentListSyntax? arguments,
