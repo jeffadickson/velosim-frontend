@@ -4103,6 +4103,46 @@ endclass
         }
     });
 
+    run_test("caller_interval_operands", [&]() {
+        auto tree=parse_ok("class C; rand int x; endclass "
+                           "class D; function int solve_it(C c, int x); "
+                           "return c.randomize() with {x == local::x;}; endfunction endclass "
+                           "module t; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"capture caller input");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size()==1,"one inline constraint");
+        auto terms=blocks[0]->get_field_list("Constraint_items");
+        auto attrs=blocks[0]->get_field_list("Attributes");
+        assert_true(terms.size()==1 && attrs.size()==1 && attrs[0]->name()=="vfe.hard_intervals.6",
+                    "versioned captured input");
+        auto args=terms[0]->get_field_list("Operands");
+        assert_true(args.size()==2 && args[1]->line_no==1 && args[1]->name()=="x","capture location");
+        auto* bound=args[1]->get_field_ref("Actual_group");
+        assert_true(bound && bound->object_type()==UhdmObjectType::IoDecl &&
+                    bound->parent && bound->parent->name()=="solve_it" &&
+                    bound->get_field_int("VpiSize")==32 && !args[0]->get_field_ref("Actual_group"),
+                    "packed RHS belongs to caller, LHS resolves on receiver");
+        // Fixed arrays in separate prototypes and old-style declarations
+        // can carry the scalar element typespec on their IoDecl.
+        for (const char* declaration : {
+                 "class D; function int apply; input C c; input int x[2]; "
+                 "return c.randomize() with {x==local::x;}; endfunction endclass ",
+                 "class D; extern function int apply(input C c, input int x[2]); endclass "
+                 "function int D::apply(input C c, input int x[2]); "
+                 "return c.randomize() with {x==local::x;}; endfunction "}) {
+            auto bad=parse_ok(std::string("class C; rand int x; endclass ")+declaration+"module t; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),"do not capture an array as its first element");
+        }
+        for (const char* arg : {"output int x", "ref int x", "int x[2]", "int y",
+                                "string x", "longint x", "int x[]"}) {
+            auto bad=parse_ok(std::string("class C; rand int x; endclass class D; function int f(C c, ")+
+                              arg+"); return c.randomize() with {x == local::x;}; endfunction endclass module t; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),std::string("invalid capture ")+arg);
+        }
+    });
+
     run_test("enum_interval_operands", [&]() {
         auto tree=parse_ok("typedef enum int { READY=20, DONE=33 } state_e; "
                            "class C; rand state_e r; constraint k {r != DONE;} endclass "

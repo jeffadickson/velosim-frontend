@@ -6607,7 +6607,8 @@ private:
 
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
-                              bool& typed, const ScopeContext& scope, bool& enum_refs) {
+                              bool& typed, const ScopeContext& scope, bool& enum_refs,
+                              bool* captured = nullptr) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -6634,7 +6635,7 @@ private:
             UhdmNode* rhs_projection = nullptr;
             bool negative_limit = false;
             std::optional<ConstBits> literal{}; // Sized scalar RHS retains its own signedness.
-            UhdmNode* enumerator = nullptr; // Preserve identity through packed reload.
+            UhdmNode* reference = nullptr; // Bound enum label or caller input, never resolved by spelling.
         };
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
@@ -7021,8 +7022,31 @@ private:
             }
             Term term{e, target(bin->left), {}};
             if (term.field.name.empty()) return false;
-            if (term.field.kind.empty() && loop.empty() && bin->right &&
-                bin->right->kind==SyntaxKind::IntegerVectorExpression) {
+            if (captured && term.field.kind.empty() && loop.empty() && bin->right &&
+                e->kind == SyntaxKind::EqualityExpression && bin->right->kind == SyntaxKind::ScopedName) {
+                // local:: bypasses receiver lookup. Only an input formal whose
+                // value is passed by copy can be captured before pre_randomize.
+                auto* name = static_cast<const ScopedNameSyntax*>(bin->right);
+                if (!name->left || name->left->kind != SyntaxKind::LocalScope ||
+                    name->separator.kind != TokenKind::DoubleColon) return false;
+                auto key = id(name->right);
+                auto* input = key.empty() ? nullptr : scope.lookup_decl(key);
+                if (!input || input->object_type()!=UhdmObjectType::IoDecl ||
+                    input->get_field_int("VpiDirection")!=UhdmVpi::VpiInput ||
+                    input->get_field_int("VpiSize")<1 || input->get_field_int("VpiSize")>32 ||
+                    unpacked_formals_.contains(input)) return false;
+                auto* ts = unwrap_ref_typespec(input->get_field_ref("Typespec"));
+                if (!ts) return false;
+                switch (ts->object_type()) {
+                    case UhdmObjectType::ByteTypespec: case UhdmObjectType::ShortIntTypespec:
+                    case UhdmObjectType::IntTypespec: case UhdmObjectType::IntegerTypespec:
+                    case UhdmObjectType::LogicTypespec: case UhdmObjectType::BitTypespec: break;
+                    default: return false;
+                }
+                term.reference = input;
+                *captured = true;
+            } else if (term.field.kind.empty() && loop.empty() && bin->right &&
+                       bin->right->kind==SyntaxKind::IntegerVectorExpression) {
                 // Bound the width before invoking the normal bit-vector parser.
                 // Unknown digits must keep the entire block unsupported.
                 auto* vector = static_cast<const IntegerVectorExpressionSyntax*>(bin->right);
@@ -7046,7 +7070,7 @@ private:
                     label->width < 1 || label->width > 32 ||
                     (e->kind != SyntaxKind::EqualityExpression && e->kind != SyntaxKind::InequalityExpression))
                     return false;
-                term.enumerator = label->node;
+                term.reference = label->node;
                 enum_refs = true;
             } else if (auto value = decimal(bin->right)) {
                 if (e->kind == SyntaxKind::InequalityExpression) return false;
@@ -7173,8 +7197,8 @@ private:
                     op->add_list_ref("Operands", rhs);
                 }
             }
-            if (term.enumerator) {
-                auto* rhs = make_ref_obj(term.enumerator->name(), term.enumerator, op);
+            if (term.reference) {
+                auto* rhs = make_ref_obj(term.reference->name(), term.reference, op);
                 set_loc(rhs, static_cast<const BinaryExpressionSyntax*>(term.source)->right, sm);
                 op->add_list_ref("Operands", rhs);
             } else if (term.literal) {
@@ -7715,6 +7739,8 @@ private:
                                 io->parent = tf;
                                 io->set_string("VpiName", pname);
                                 io->set_int("VpiDirection", token_to_vpi_dir(fp->direction.kind));
+                                if ((fp->declarator && !fp->declarator->dimensions.empty()) ||
+                                    !pti.typedef_udims.empty()) unpacked_formals_.insert(io);
                                 io->set_int("VpiSize", pti.width);
                                 io->set_bool("VpiSigned", pti.is_signed);
                                 if (pti.typespec) io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
@@ -9318,6 +9344,8 @@ private:
                 io->set_string("VpiName", pname);
                 fn_scope.decls[pname] = io;
                 fn_scope.decl_types[pname] = resolve_data_type(fp->dataType, fn_scope, tf, sm);
+                if (!fp->declarator->dimensions.empty() || !fn_scope.decl_types[pname].typedef_udims.empty())
+                    unpacked_formals_.insert(io);
             }
         } else if (fd->prototype->portList) {
             // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port
@@ -9349,6 +9377,7 @@ private:
                 io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
                 const VariableDimensionSyntax* fdim0 = (fp->declarator && !fp->declarator->dimensions.empty()) ? fp->declarator->dimensions[0] : (!pti.typedef_udims.empty() ? pti.typedef_udims[0] : nullptr);
                 if (fdim0) {
+                    unpacked_formals_.insert(io);
                     const auto* dim0 = fdim0;
                     int64_t at = 0; std::string key;
                     if (!dim0->specifier) at = UhdmVpi::VpiDynamicArray;
@@ -9436,6 +9465,7 @@ private:
                     io->set_int("VpiSize", pti.width);
                     io->set_bool("VpiSigned", pti.is_signed);
                     io->set_ref("Typespec", wrap_ref_typespec(pti.typespec, io));
+                    if (!decl->dimensions.empty() || !pti.typedef_udims.empty()) unpacked_formals_.insert(io);
                     tf->add_list_ref("Io_decls", io);
                     fn_scope.decls[pname] = io;
                     fn_scope.decl_types[pname] = pti;
@@ -12260,7 +12290,9 @@ private:
                     auto* block = db_.create(UhdmObjectType::Constraint);
                     set_loc(block, aw->constraints, sm);
                     bool has_sets = false, has_arrays = false, typed = false, enum_refs = false;
-                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed, scope, enum_refs)) {
+                    bool captured = false;
+                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed,
+                                             scope, enum_refs, &captured)) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -12270,7 +12302,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);
@@ -14843,6 +14875,8 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_vars_;
     std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>> pkg_typedefs_;
     std::unordered_set<UhdmNode*> unresolved_enum_types_;
+    // Fixed unpacked dimensions may share their element typespec.
+    std::unordered_set<UhdmNode*> unpacked_formals_;
     std::unordered_map<std::string, std::unordered_map<std::string, EnumConstInfo>> pkg_enums_;
     std::unordered_map<std::string, std::unordered_map<std::string, const FunctionDeclarationSyntax*>> pkg_func_decls_;
     std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_functions_;

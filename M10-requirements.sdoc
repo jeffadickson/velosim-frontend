@@ -938,3 +938,18 @@ to enum_interval_operands in cpp/tests/test_main.cpp and
 cpp/tests/inline_constraint_fuzz.cpp. Consumer checks remain necessary
 for receiver shadowing and field type ownership. See issue 53 for parity.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-006
+STATUS: Draft
+TITLE: Bind explicit caller inputs in inline scalar constraints
+STATEMENT: >>>
+When a supported inline hard equality uses local:: followed by an integral
+input formal of 1 through 32 bits, keep the receiver selector separate
+and bind the RHS RefObj.Actual_group to that caller IoDecl through packed
+reload. Emit vfe.hard_intervals.6. Reject unbound names, ref or output
+directions and unpacked inputs, including fixed arrays declared in
+a prototype or a separate port statement. Trace cpp/src/uhdm/elaborator.cpp
+to caller_interval_operands and cpp/tests/inline_constraint_fuzz.cpp.
+See issue 54 for the C# and Rust implementations.
+<<<

@@ -1257,3 +1257,23 @@ See VeloSim verification/m10/enum-constraints.json for paired tests.
 C# and Rust do not yet encode these blocks. Track the missing lowering,
 shadowing and parity regressions in
 [issue 53](https://github.com/jeffadickson/velosim-frontend/issues/53).
+
+## VFE-M10-INTERVAL-006 • December 15, 2026
+
+C++ marks explicit local::input scalar equality with vfe.hard_intervals.6.
+The RHS uses the caller IoDecl, even if the receiver has a same-name field.
+Existing tags retain their meanings. Earlier readers must reject version 6.
+A fixed unpacked formal originally survived the scalar check in separate
+port declarations and extern methods. Both now produce a located rejection.
+
+Ubuntu clang++ 19.1.1 -O0 -fprofile-instr-generate -fcoverage-mapping
+on the elaborator and test translation units with build214 Release library
+passed 172/172 including packed reload and nine invalid forms.
+llvm-cov-19 measured elaborator.cpp lines 11858/15375 (77.13%) and
+branches 6780/12088 (56.09%). The token harness linked with
+-fsanitize=fuzzer ran -seed=2238 -max_len=24 -runs=4096 -rss_limit_mb=0
+with initial hex seeds 16011703 and 0001191a1b03. Only the harness had
+fuzzer instrumentation. No sanitizer or complete syntax coverage claim.
+See VeloSim verification/m10/caller-constraints.json. Scoped-name handling
+in C# and Rust still lacks this call-local contract, tracked in
+[issue 54](https://github.com/jeffadickson/velosim-frontend/issues/54).

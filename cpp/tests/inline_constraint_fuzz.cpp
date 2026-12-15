@@ -11,15 +11,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     if (size > 24) return 0;
     constexpr const char* tokens[] = {"x", "==", "0", ";", "&&", ">", "<=", "1", "soft",
                                       "(", ")", "inside", "{", "}", "y", "2147483648",
-                                      "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!=", "r", "READY", "DONE"};
+                                      "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!=", "r", "READY", "DONE",
+                                      "local", "::", "arg"};
     std::string source = "typedef enum int {READY=20,DONE=33} E; "
-                         "class C; rand int x; rand E r; endclass module t; C c; initial begin "
-                         "if(c.randomize() with { ";
+                         "class C; rand int x; rand E r; endclass module t; C c; "
+                         "function int f(int arg); return c.randomize() with { ";
     for (size_t i = 0; i < size; ++i) {
         source += tokens[bytes[i] % std::size(tokens)];
         source += ' ';
     }
-    source += " }) $finish; end endmodule";
+    source += " }; endfunction endmodule";
     auto tree = vfe::syntax::SyntaxTree::from_text(std::move(source));
     if (!tree.diagnostics().has_errors()) {
         auto result = vfe::uhdm::UhdmElaborator::elaborate(tree);
