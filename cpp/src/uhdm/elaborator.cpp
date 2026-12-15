@@ -6598,7 +6598,7 @@ private:
     }
 
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                              const text::SourceManager* sm, bool& has_sets, bool& has_arrays) {
+                              const text::SourceManager* sm, bool& has_sets, bool& has_arrays, bool& typed) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -6624,6 +6624,7 @@ private:
             UhdmNode* projection = nullptr;
             UhdmNode* rhs_projection = nullptr;
             bool negative_limit = false;
+            std::optional<ConstBits> literal{}; // Sized scalar RHS retains its own signedness.
         };
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
@@ -7010,7 +7011,18 @@ private:
             }
             Term term{e, target(bin->left), {}};
             if (term.field.name.empty()) return false;
-            if (auto value = decimal(bin->right)) {
+            if (term.field.kind.empty() && loop.empty() && bin->right &&
+                bin->right->kind==SyntaxKind::IntegerVectorExpression) {
+                // Bound the width before invoking the normal bit-vector parser.
+                // Unknown digits must keep the entire block unsupported.
+                auto* vector = static_cast<const IntegerVectorExpressionSyntax*>(bin->right);
+                if (vector->size.raw_text.size()>10) return false;
+                auto width = parse_int_text(vector->size.raw_text);
+                if (!width || *width<1 || *width>32 || vector->value.raw_text.empty()) return false;
+                term.literal = parse_vector_literal_bits(vector);
+                if (!term.literal || term.literal->width!=*width) return false;
+                typed = true;
+            } else if (auto value = decimal(bin->right)) {
                 if (e->kind == SyntaxKind::InequalityExpression) return false;
                 term.ranges.emplace_back(*value, *value);
             } else {
@@ -7134,6 +7146,13 @@ private:
                     }
                     op->add_list_ref("Operands", rhs);
                 }
+            }
+            if (term.literal) {
+                const auto& bits = *term.literal;
+                auto* bound = make_uint_const(static_cast<int64_t>(bits.lo), bits.width, bits.is_signed);
+                bound->parent = op;
+                set_loc(bound, static_cast<const BinaryExpressionSyntax*>(term.source)->right, sm);
+                op->add_list_ref("Operands", bound);
             }
             for (const auto& [lo, hi] : term.ranges) {
                 auto* bound = make_uint_const(lo, 32, true);
@@ -7524,14 +7543,14 @@ private:
                 source->parent = constraint;
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
-                bool has_sets = false, has_arrays = false;
+                bool has_sets = false, has_arrays = false, typed = false;
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
                 bool extended = false, conditional = false, guarded = false;
                 const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional, guarded);
                 const bool complete = eligible && !dist &&
-                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
+                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed);
                 source->set_string("VpiName", guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
-                                   has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                                   typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
                 cd->add_list_ref("Constraints", constraint);
@@ -12206,8 +12225,8 @@ private:
                 if (member->left && member->name.value_text() == "randomize") {
                     auto* block = db_.create(UhdmObjectType::Constraint);
                     set_loc(block, aw->constraints, sm);
-                    bool has_sets = false, has_arrays = false;
-                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays)) {
+                    bool has_sets = false, has_arrays = false, typed = false;
+                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed)) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -12217,7 +12236,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);
@@ -12229,7 +12248,7 @@ private:
             bad->parent = parent;
             set_loc(bad, aw, sm);
             add_error("VFE_UNSUPPORTED_INLINE_CONSTRAINT " + bad->file + ":" + std::to_string(bad->line_no) +
-                      " randomize with requires an object and hard comparisons or inside sets with decimal constants");
+                      " randomize with requires an object and supported hard comparisons or decimal inside sets");
             return bad;
         }
         if (!aw->args || aw->args->expressions.empty()) return nullptr;

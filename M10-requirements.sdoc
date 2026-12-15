@@ -909,3 +909,17 @@ Verify the packed graph in jagged_foreach_binding and execute the
 VeloSim nested_sequences.cmake iterator case. Trace C++ elaborator
 ForeachLoopStatement. C# and Rust scope remains open in issue 51.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-004
+STATUS: Draft
+TITLE: Preserve the width and sign of sized scalar comparisons
+STATEMENT: >>>
+For supported declared and inline hard scalar comparisons, preserve
+the width, signedness and truncated low bits of known sized literal
+operands from 1 through 32 bits. Version typed blocks with
+vfe.hard_intervals.4. Unsupported items shall prevent partial lowering.
+Trace cpp/src/uhdm/elaborator.cpp lower_hard_intervals to the packed
+sized_interval_operands test and inline_constraint_fuzz.cpp. C# and Rust
+remain open in issue 52.
+<<<

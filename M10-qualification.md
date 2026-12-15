@@ -1218,3 +1218,20 @@ Direct nested ArrayVar graphs only. Unpacked dimensions flattened
 before lowering, multi-key associative iteration and solver predicates
 need separate work. [Issue 51](https://github.com/jeffadickson/velosim-frontend/issues/51)
 tracks C# and Rust, both of which still read only the first iterator.
+
+## VFE-M10-INTERVAL-004 • December 15, 2026
+
+Named and inline hard blocks containing known sized scalar RHS operands
+use vfe.hard_intervals.4. INT and UINT encode sign, VpiSize encodes
+literal width, payload is the width-masked bit pattern. An older reader
+must reject the version. Keep range endpoints and iterator constraints
+on their existing paths. The previous frontend 3b0e37a rejected both
+inline calls of t_randomize_prepost_with_baseref.
+
+Ubuntu clang++-19 O0 instrumented typed207 passed 170/170 tests including
+packed reload, unknown digits and unsupported width. llvm-cov-19 measured
+elaborator.cpp 76.86% lines and 55.74% branches. The updated
+inline_constraint_fuzz.cpp completed -seed=2238 -max_len=24 -runs=4096.
+StrictDoc HTML export passed. C# and Rust lack this block encoding,
+tracked in [issue 52](https://github.com/jeffadickson/velosim-frontend/issues/52).
+See VeloSim sized-constraints.json for driver controls.

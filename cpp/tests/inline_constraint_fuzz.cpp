@@ -10,7 +10,8 @@
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     if (size > 24) return 0;
     constexpr const char* tokens[] = {"x", "==", "0", ";", "&&", ">", "<=", "1", "soft",
-                                      "(", ")", "inside", "{", "}", "y", "2147483648"};
+                                      "(", ")", "inside", "{", "}", "y", "2147483648",
+                                      "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!="};
     std::string source = "class C; rand int x; endclass module t; C c; initial begin "
                          "if(c.randomize() with { ";
     for (size_t i = 0; i < size; ++i) {

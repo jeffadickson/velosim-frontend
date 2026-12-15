@@ -4103,6 +4103,33 @@ endclass
         }
     });
 
+    run_test("sized_interval_operands", [&]() {
+        auto tree=parse_ok("class C; rand bit [7:0] x; constraint k { x <= 8'hf0; } endclass "
+                           "module t; C c; initial c.randomize() with { x == 4'shf; }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"typed hard literals");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size()==2,"declaration and inline block");
+        for (auto* block : blocks) {
+            auto tags=block->get_field_list("Attributes");
+            auto terms=block->get_field_list("Constraint_items");
+            assert_true(tags.size()==1 && tags[0]->name()=="vfe.hard_intervals.4" &&
+                        terms.size()==1,"versioned typed block");
+            auto args=terms[0]->get_field_list("Operands");
+            assert_true(args.size()==2,"two comparison operands");
+            const bool decl=block->name()=="k";
+            assert_true(args[1]->get_field_int("VpiSize")==(decl ? 8 : 4) &&
+                        args[1]->get_field_string("VpiValue")== (decl ? "UINT:240" : "INT:15"),
+                        "preserve literal width, sign and masked bits");
+        }
+        for (const auto* bad : {"8'hx1","8'b1z","33'h1"}) {
+            auto negative=parse_ok(std::string("class C; rand int x; endclass module t; C c; ")+
+                "initial c.randomize() with {x>1; x=="+bad+";}; endmodule");
+            assert_true(!UhdmElaborator::elaborate(negative).ok(),"no partially solved block");
+        }
+    });
+
     run_test("jagged_foreach_binding", [&]() {
         auto tree = parse_ok("module t; int j=77; int a[][]; initial foreach (a[i,j]) a[i][j]=i+j; endmodule");
         auto result = UhdmElaborator::elaborate(tree);
