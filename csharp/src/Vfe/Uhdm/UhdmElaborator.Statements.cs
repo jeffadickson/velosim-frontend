@@ -66,7 +66,7 @@ public sealed partial class UhdmElaborator
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
                             foreach (var d in dd.Declarators.Nodes)
-                                EmitSignalDecl(blkScope, b, d.Name.ValueText, ti, false, d, false, sm);
+                                MarkConstant(EmitSignalDecl(blkScope, b, d.Name.ValueText, ti, false, d, false, sm),dd);
                         }
                         else if (item is StatementSyntax sub && LowerStmt(sub, blkScope, b, sm) is { } lowered)
                         {

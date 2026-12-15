@@ -1331,3 +1331,23 @@ remains open for the broader scope contract.
 * StrictDoc 0.33.1 exported M10-requirements.sdoc. See VeloSim
   verification/m10/selected-constraints.json for the matching simulator
   and mutation evidence.
+
+## VFE-M10-SCOPE-003 • December 15, 2026
+
+All three selected_dimensions tests failed on the missing axes before
+the fix. With flattening, each resolved fixed axis has an ordered
+vfe.fixed_axis.1 attribute containing signed decimal left:right. Physical
+Ranges stays flat. The original 4:3 and 1:3 ranges survive packed reload,
+as do both arguments. Constant storage is rejected. The shared
+vfe.object.selection.1 example retains r.child.d and one index.
+Object calls require separate downstream checks for active random
+variables and class behavior. They do not grant write access to d.
+
+Using the SCOPE-002 toolchain and coverage commands with the new tests,
+C++ passed 175/175 (elaborator.cpp 77.65% lines, 56.59% branches),
+C# passed 98/98 (Vfe assembly 49.28% lines, 32.34% branches) and Rust
+passed 101/101 (elaborator.rs 7736/11637 lines, 66.48%, branches
+unmeasured). The C++ inline token harness ran another 4096 inputs with
+the same three seeds and options. StrictDoc 0.33.1 export passed.
+See VeloSim verification/m10/member-constraints.json for mutations,
+runtime limitations and reference comparisons. Issue 55 stays open.

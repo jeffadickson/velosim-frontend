@@ -4103,6 +4103,31 @@ endclass
         }
     });
 
+    run_test("selected_dimensions", [&]() {
+        auto tree=parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"two indices");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall).front();
+        auto* arr=call->get_field_ref("Prefix")->get_field_ref("Actual_group");
+        auto axes=arr->get_field_list("Attributes");
+        assert_true(axes.size()==2 && axes[0]->name()=="vfe.fixed_axis.1" &&
+                    axes[0]->get_field_string("VpiValue")=="4:3" &&
+                    axes[1]->get_field_string("VpiValue")=="1:3" &&
+                    call->get_field_list("Tf_call_args").size()==2,"original axes and selector rank");
+        auto invalid=parse_ok("module t; const int a[2]='{1,2}; int ok; initial ok=std::randomize(a[1]) with {a[1] inside {[1:2]};}; endmodule");
+        assert_true(!UhdmElaborator::elaborate(invalid).ok(),"constant storage");
+        auto observer=parse_ok("class Leaf; int d[2]; endclass class Root; Leaf child; endclass module t; Root r; int ok; initial ok=r.randomize(child) with {child.d[1] inside {[2:6]};}; endmodule");
+        auto guarded=UhdmElaborator::elaborate(observer);
+        assert_true(guarded.ok(),"explicit handle predicate");
+        auto check=UhdmDatabase::load(guarded.database.to_packed_bytes());
+        auto* guard=check.get_factory(UhdmObjectType::MethodFuncCall).front();
+        auto parts=guard->get_field_ref("Prefix")->get_field_list("Path_elems");
+        assert_true(guard->name()=="vfe.object.selection.1" && parts.size()==3 &&
+                    parts[0]->name()=="r" && parts[1]->name()=="child" && parts[2]->name()=="d" &&
+                    guard->get_field_list("Tf_call_args").size()==1,"receiver-relative predicate");
+    });
+
     run_test("selected_scope_draws", [&]() {
         auto tree=parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
         auto result=UhdmElaborator::elaborate(tree);

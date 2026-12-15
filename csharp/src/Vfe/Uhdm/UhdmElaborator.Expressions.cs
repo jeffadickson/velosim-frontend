@@ -37,10 +37,13 @@ public sealed partial class UhdmElaborator
         private UhdmNode? SelectedDraw(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
             UhdmNode owner, SourceManager sm, bool task)
         {
-            if (aw.Method is not InvocationExpressionSyntax inv ||
-                inv.Left is not ScopedNameSyntax sc || sc.Separator.Kind != TokenKind.DoubleColon ||
-                ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize" ||
-                aw.Constraints is not { } body) return null;
+            if (aw.Method is not InvocationExpressionSyntax inv || aw.Constraints is not { } body) return null;
+            // Keep explicit handle predicates distinct from writable scope draws.
+            var receiver = inv.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax idRoot } member &&
+                member.Name.ValueText == "randomize" && inv.Arguments?.Parameters.Count == 1
+                ? idRoot.Identifier.ValueText : null;
+            if (receiver == null && (inv.Left is not ScopedNameSyntax sc || sc.Separator.Kind != TokenKind.DoubleColon ||
+                ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize")) return null;
             UhdmNode Reject()
             {
                 var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
@@ -77,9 +80,20 @@ public sealed partial class UhdmElaborator
                 inside.Ranges.ValueRanges.FirstNode is not { } item) return Reject();
             List<string> target = [], predicate = [], source = [];
             List<ExpressionSyntax> indices = [], other = [];
-            if (!Path(value,target,indices) || !Path(inside.Expr,predicate,other) ||
-                !target.SequenceEqual(predicate) || indices.Count != other.Count ||
-                scope.LookupDecl(target[0]) is not { } decl) return Reject();
+            if (!Path(inside.Expr,predicate,other)) return Reject();
+            if (receiver != null)
+            {
+                if (value is not IdentifierNameSyntax handle || predicate.Count!=2 ||
+                    predicate[0]!=handle.Identifier.ValueText || other.Count==0 ||
+                    other.Any(ix => ix.Kind!=SyntaxKind.IntegerLiteralExpression) ||
+                    item is not ValueRangeExpressionSyntax) return Reject();
+                target.Add(receiver);
+                target.AddRange(predicate);
+                indices.AddRange(other);
+            }
+            else if (!Path(value,target,indices) || !target.SequenceEqual(predicate) || indices.Count != other.Count)
+                return Reject();
+            if (scope.LookupDecl(target[0]) is not { } decl) return Reject();
             for (int i=0; i<indices.Count; ++i)
             {
                 if (indices[i].Kind != other[i].Kind) return Reject();
@@ -122,7 +136,7 @@ public sealed partial class UhdmElaborator
             var call = db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent = owner;
             SetLoc(call,inv,sm);
-            call.SetString("VpiName",target.Count == 1 && indices.Count == 0 && source.Count < 2
+            call.SetString("VpiName",receiver != null ? "vfe.object.selection.1" : target.Count == 1 && indices.Count == 0 && source.Count < 2
                 ? "vfe.std.randomize.1" : "vfe.std.randomize.2");
             var prefix = Reference(target,call,value);
             call.SetRef("Prefix",prefix);

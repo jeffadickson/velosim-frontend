@@ -2323,6 +2323,34 @@ fn formal_defaults_roundtrip() {
 
 #[test]
 
+fn selected_dimensions() {
+    let tree = parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let g = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call = g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let prefix = g.node(call.get_ref_field("Prefix").unwrap());
+    let axes = g.node(prefix.get_ref_field("Actual_group").unwrap()).get_list_field("Attributes");
+    assert_eq!(axes.len(),2);
+    assert_eq!(g.node(axes[0]).get_string(VPI_NAME),Some("vfe.fixed_axis.1"));
+    assert_eq!(g.node(axes[0]).get_string_field("VpiValue"),Some("4:3"));
+    assert_eq!(g.node(axes[1]).get_string_field("VpiValue"),Some("1:3"));
+    assert_eq!(call.get_list_field("Tf_call_args").len(),2);
+    let observer = parse_ok("class Leaf; int d[2]; endclass class Root; Leaf child; endclass module t; Root r; int ok; initial ok=r.randomize(child) with {child.d[1] inside {[2:6]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&observer], &ElaborationOptions::new());
+    let check = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let guard = check.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(guard.get_string(VPI_NAME),Some("vfe.object.selection.1"));
+    let path = check.node(guard.get_ref_field("Prefix").unwrap());
+    let parts: Vec<_> = path.get_list_field("Path_elems").iter().map(|p| check.node(*p).get_string(VPI_NAME).unwrap()).collect();
+    assert_eq!(parts,["r","child","d"]);
+    assert_eq!(guard.get_list_field("Tf_call_args").len(),1);
+    let invalid = parse_ok("module t; const int a[2]='{1,2}; int ok; initial ok=std::randomize(a[1]) with {a[1] inside {[1:2]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&invalid], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")));
+}
+
+#[test]
+
 fn selected_scope_draws() {
     let tree = parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
     let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());

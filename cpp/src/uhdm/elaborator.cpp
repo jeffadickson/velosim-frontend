@@ -10774,9 +10774,12 @@ private:
                 all_dims[1]->specifier->kind==SyntaxKind::QueueDimensionSpecifier;
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;
+                bool fixed=true;
                 for (const auto* dim : all_dims) {
                     if (queue_rows && dim==all_dims[1]) break;
-                    eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
+                    auto range=eval_dim_range(dim,scope);
+                    fixed &= range.has_value();
+                    eval_ranges.push_back(range.value_or(std::pair<int64_t, int64_t>{0, 0}));
                 }
                 if (!eval_ranges.empty()) {
                     ArrayDimInfo adi;
@@ -10791,6 +10794,15 @@ private:
                     }
                     adi.total_depth = stride;
                     if (options_.flatten_multidim_arrays && eval_ranges.size() > 1) {
+                        // Flat storage loses the original axes. Keep resolved bounds
+                        // for member paths that cannot use the lexical dimension map.
+                        if (fixed) for (auto [left,right] : eval_ranges) {
+                            auto* axis=db_.create(UhdmObjectType::Attribute);
+                            axis->parent=arr;
+                            axis->set_string("VpiName","vfe.fixed_axis.1");
+                            axis->set_string("VpiValue",std::to_string(left)+":"+std::to_string(right));
+                            arr->add_list_ref("Attributes",axis);
+                        }
                         arr->add_list_ref("Ranges", make_range(0, std::max<int64_t>(0, adi.total_depth - 1), arr));
                     } else {
                         for (const auto& rng : eval_ranges)
@@ -12367,14 +12379,27 @@ private:
     // Subscripts travel in Tf_call_args in source order, never in a name.
     UhdmNode* selected_draw(const ExpressionSyntax* value, const ConstraintBlockSyntax* body,
                             ScopeContext& scope, UhdmNode* parent, const text::SourceManager* sm,
-                            const InvocationExpressionSyntax* inv, bool task) {
+                            const InvocationExpressionSyntax* inv, bool task,
+                            const IdentifierNameSyntax* receiver=nullptr) {
         if (!body || body->items.size()!=1 || !body->items[0] ||
             body->items[0]->kind!=SyntaxKind::ExpressionConstraint) return nullptr;
         auto* term=static_cast<const ExpressionConstraintSyntax*>(body->items[0]);
         if (!term->soft.is_empty() || !term->expr || term->expr->kind!=SyntaxKind::InsideExpression) return nullptr;
         auto* in=static_cast<const InsideExpressionSyntax*>(term->expr);
         DrawPath target, predicate;
-        if (!draw_path(value,target) || !draw_path(in->expr,predicate) ||
+        if (receiver) {
+            // An explicit object argument selects a field of the receiver,
+            // even when a local has the same spelling. Keep it distinct from
+            // a writable scope target until the class qualifiers are checked.
+            if (!value || value->kind!=SyntaxKind::IdentifierName || !draw_path(in->expr,target) ||
+                target.names.size()!=2 || target.names.front()!=static_cast<const IdentifierNameSyntax*>(value)->identifier.value_text() ||
+                target.indices.empty()) return nullptr;
+            for (auto* ix:target.indices) if (ix->kind!=SyntaxKind::IntegerLiteralExpression) return nullptr;
+            target.names.insert(target.names.begin(),std::string(receiver->identifier.value_text()));
+            if (!scope.lookup_decl(target.names.front()) || !in->ranges || in->ranges->valueRanges.size()!=1)
+                return nullptr;
+            predicate=target;
+        } else if (!draw_path(value,target) || !draw_path(in->expr,predicate) ||
             target.names!=predicate.names || target.names.empty() ||
             target.indices.size()!=predicate.indices.size() || !scope.lookup_decl(target.names[0]) ||
             !in->ranges || in->ranges->valueRanges.size()!=1) return nullptr;
@@ -12405,7 +12430,7 @@ private:
             };
             lo=decimal(r->left); hi=decimal(r->right);
             if (!lo || !hi || *hi<*lo || r->op.raw_text!=":") return nullptr;
-        } else if (!collect_dotted_parts(item,source.names) || source.names.empty() ||
+        } else if (receiver || !collect_dotted_parts(item,source.names) || source.names.empty() ||
                    !scope.lookup_decl(source.names[0])) return nullptr;
         if (target.names.size()==1) {
             auto* decl=scope.lookup_decl(target.names[0]);
@@ -12426,7 +12451,7 @@ private:
         auto* call=db_.create(task?UhdmObjectType::MethodTaskCall:UhdmObjectType::MethodFuncCall);
         call->parent=parent;
         set_loc(call,inv,sm);
-        call->set_string("VpiName","vfe.std.randomize.2");
+        call->set_string("VpiName",receiver?"vfe.object.selection.1":"vfe.std.randomize.2");
         auto* prefix=path(target,call,value);
         call->set_ref("Prefix",prefix);
         for (auto* ix:target.indices) call->add_list_ref("Tf_call_args",lower_expr(ix,scope,call,sm));
@@ -12514,6 +12539,17 @@ private:
             if (!aw->args)
                 if (auto* draw=lower_scope_draw(invoke,aw->constraints,scope,parent,sm,as_task)) return draw;
             const auto* target = invoke ? invoke->left : aw->method;
+            if (!aw->args && invoke && invoke->attributes.empty() && invoke->arguments &&
+                invoke->arguments->parameters.size()==1 && target && target->kind==SyntaxKind::MemberAccessExpression) {
+                auto* member=static_cast<const MemberAccessExpressionSyntax*>(target);
+                auto* arg=invoke->arguments->parameters.first_node();
+                if (member->name.value_text()=="randomize" && member->left &&
+                    member->left->kind==SyntaxKind::IdentifierName && arg && arg->kind==SyntaxKind::OrderedArgument) {
+                    auto* value=unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr);
+                    if (auto* result=selected_draw(value,aw->constraints,scope,parent,sm,invoke,as_task,
+                            static_cast<const IdentifierNameSyntax*>(member->left))) return result;
+                }
+            }
             if (!aw->args && (!invoke || !invoke->arguments || invoke->arguments->parameters.empty()) &&
                 target && target->kind == SyntaxKind::MemberAccessExpression) {
                 const auto* member = static_cast<const MemberAccessExpressionSyntax*>(target);

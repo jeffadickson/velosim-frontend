@@ -5041,24 +5041,25 @@ impl<'a> ElaboratorImpl<'a> {
     }
 
     fn eval_dim_range(&mut self, dim: &VariableDimensionSyntax, scope: &ScopeContext) -> (i64, i64) {
-        let Some(spec) = &dim.specifier else {
-            return (0, 0);
-        };
+        self.resolved_axis(dim,scope).unwrap_or((0,0))
+    }
+
+    // A fallback dimension cannot be used to authorize a selected write.
+    fn resolved_axis(&mut self, dim: &VariableDimensionSyntax, scope: &ScopeContext) -> Option<(i64,i64)> {
+        let spec = dim.specifier.as_ref()?;
         let inner = match spec.as_ref() {
             SyntaxNode::RangeDimensionSpecifier(rds) => rds.selector.as_ref(),
             other => other,
         };
         match inner {
             SyntaxNode::RangeSelect(rs) => {
-                let lv = self.eval_const(&rs.left, scope).unwrap_or(0);
-                let rv = self.eval_const(&rs.right, scope).unwrap_or(0);
-                (lv, rv)
+                Some((self.eval_const(&rs.left,scope)?,self.eval_const(&rs.right,scope)?))
             }
             SyntaxNode::BitSelect(bs) => {
-                let sz = self.eval_const(&bs.expr, scope).unwrap_or(1);
-                (0, (sz - 1).max(0))
+                let sz = self.eval_const(&bs.expr,scope)?;
+                (sz>0).then(|| (0,sz-1))
             }
-            _ => (0, 0),
+            _ => None,
         }
     }
 
@@ -5486,9 +5487,12 @@ impl<'a> ElaboratorImpl<'a> {
         let is_array = !unpacked_dims.is_empty();
         let mut eval_ranges: Vec<(i64, i64)> = Vec::new();
         let mut flat_range: Option<(i64, i64)> = None;
+        let mut resolved = true;
         if is_array {
             for d in unpacked_dims.iter() {
-                eval_ranges.push(self.eval_dim_range(d, scope));
+                let range = self.resolved_axis(d,scope);
+                resolved &= range.is_some();
+                eval_ranges.push(range.unwrap_or((0,0)));
             }
             if !eval_ranges.is_empty() {
                 let mut dims = vec![
@@ -5594,6 +5598,16 @@ impl<'a> ElaboratorImpl<'a> {
                 .node_mut(av)
                 .set_int("VpiArrayType", VPI_STATIC_ARRAY as i64);
             if let Some((fl, fr)) = flat_range {
+                // Keep signed bounds in declaration order, including descending axes.
+                if resolved {
+                    for (left,right) in &eval_ranges {
+                        let axis = self.db.create(UhdmObjectType::Attribute);
+                        self.db.node_mut(axis).parent = Some(av);
+                        self.db.node_mut(axis).set_string("VpiName","vfe.fixed_axis.1");
+                        self.db.node_mut(axis).set_string("VpiValue",format!("{left}:{right}"));
+                        self.db.node_mut(av).add_list_ref("Attributes",axis);
+                    }
+                }
                 let rng = self.make_range(fl, fr, Some(av));
                 self.db.node_mut(av).add_list_ref("Ranges", rng);
             } else {
@@ -7870,6 +7884,9 @@ impl<'a> ElaboratorImpl<'a> {
                 Some(&decl.name),
                 sm,
             );
+            if dd.modifiers.iter().any(|m| m.kind==TokenKind::ConstKeyword) {
+                self.db.node_mut(sig).set_bool("VpiConstantVariable",true);
+            }
             self.attach_attributes(sig, &dd.attributes, scope, sm);
             if let Some(init) = &decl.initializer {
                 let expr = self.lower_expr(&init.expr, scope, sig, sm);
@@ -12273,10 +12290,18 @@ impl<'a> ElaboratorImpl<'a> {
     ) -> Option<UhdmNodeId> {
         let SyntaxNode::ArrayOrRandomizeMethodExpression(aw) = expr else { return None };
         let SyntaxNode::InvocationExpression(inv) = aw.method.as_ref() else { return None };
-        let SyntaxNode::ScopedName(sc) = inv.left.as_ref() else { return None };
         let body = aw.constraints.as_ref()?;
-        if sc.separator.kind != TokenKind::DoubleColon || Self::name_text(&sc.left) != "std"
-            || Self::name_text(&sc.right) != "randomize" { return None; }
+        // Preserve the object receiver for explicit subobject predicates.
+        let receiver = match inv.left.as_ref() {
+            SyntaxNode::ScopedName(sc) if sc.separator.kind == TokenKind::DoubleColon &&
+                Self::name_text(&sc.left)=="std" && Self::name_text(&sc.right)=="randomize" => None,
+            SyntaxNode::MemberAccessExpression(m) if m.name.value_text()=="randomize" &&
+                inv.arguments.as_ref()?.parameters.len()==1 => {
+                let SyntaxNode::IdentifierName(id)=m.left.as_ref() else {return None};
+                Some(id.identifier.value_text())
+            }
+            _ => return None,
+        };
         fn path<'s>(e: &'s SyntaxNode, names: &mut Vec<String>, indices: &mut Vec<&'s SyntaxNode>) -> bool {
             fn index<'s>(s: &'s ElementSelectSyntax, indices: &mut Vec<&'s SyntaxNode>) -> bool {
                 let Some(SyntaxNode::BitSelect(bit)) = s.selector.as_deref() else { return false };
@@ -12315,7 +12340,16 @@ impl<'a> ElaboratorImpl<'a> {
             let item = inside.ranges.value_ranges.nodes().next()?;
             let (mut target, mut predicate, mut source) = (Vec::new(),Vec::new(),Vec::new());
             let (mut indices, mut other) = (Vec::new(),Vec::new());
-            if !path(value,&mut target,&mut indices) || !path(&inside.expr,&mut predicate,&mut other) ||
+            if !path(&inside.expr,&mut predicate,&mut other) {return None;}
+            if let Some(root) = receiver {
+                let SyntaxNode::IdentifierName(handle)=value else {return None};
+                if predicate.len()!=2 || predicate[0]!=handle.identifier.value_text() || other.is_empty() ||
+                    other.iter().any(|ix| ix.kind()!=SyntaxKind::IntegerLiteralExpression) ||
+                    !matches!(item,SyntaxNode::ValueRangeExpression(_)) {return None;}
+                target.push(root.to_string());
+                target.extend_from_slice(&predicate);
+                indices.extend_from_slice(&other);
+            } else if !path(value,&mut target,&mut indices) ||
                 target!=predicate || indices.len()!=other.len() {return None;}
             let decl = scope.lookup_decl(target.first()?)?;
             for (x,y) in indices.iter().zip(other) {
@@ -12336,7 +12370,7 @@ impl<'a> ElaboratorImpl<'a> {
             let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
             self.db.node_mut(call).parent=Some(parent);
             self.set_loc(call,&aw.method,sm);
-            let tag=if target.len()==1 && indices.is_empty() && source.len()<2 {
+            let tag=if receiver.is_some() {"vfe.object.selection.1"} else if target.len()==1 && indices.is_empty() && source.len()<2 {
                 "vfe.std.randomize.1"
             } else {"vfe.std.randomize.2"};
             self.db.node_mut(call).set_string("VpiName",tag.to_string());

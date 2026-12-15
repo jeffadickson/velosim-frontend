@@ -983,3 +983,16 @@ rust/src/uhdm/elaborator.rs and SelectedDraw in the C# UhdmElaborator
 to selected_scope_draws in all three test suites and to
 VeloSim verification/m10/selected-constraints.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SCOPE-003
+STATUS: Draft
+TITLE: Preserve fixed array domains and object-relative predicates
+STATEMENT: >>>
+Retain ordered signed axis bounds alongside flattened fixed array storage
+in all three writers. Reject a selected draw into a constant array. Preserve
+a receiver-relative indexed predicate on an explicit handle argument as
+a distinct operation from a writable scope draw. Trace the UhdmElaborator
+implementations to selected_dimensions in each frontend suite and
+VeloSim verification/m10/member-constraints.json.
+<<<

@@ -510,6 +510,7 @@ public sealed partial class UhdmElaborator
                         foreach (var decl in dd.Declarators.Nodes)
                         {
                             var v = EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            MarkConstant(v,dd);
                             AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
                         }
                         break;
@@ -933,7 +934,7 @@ public sealed partial class UhdmElaborator
                 {
                     var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
                     foreach (var decl in dd.Declarators.Nodes)
-                        EmitSignalDecl(fnScope, tf, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                        MarkConstant(EmitSignalDecl(fnScope, tf, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm),dd);
                 }
                 else if (item is PortDeclarationSyntax pd)
                 {
@@ -1074,7 +1075,7 @@ public sealed partial class UhdmElaborator
                     {
                         var ti = ResolveDataType(dd.Type, scope, gs, sm);
                         foreach (var d in dd.Declarators.Nodes)
-                            EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm);
+                            MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm),dd);
                     }
                 }
                 ElaborateScopeBehavior(gb.Members.Items, scope, gs, sm, depth);
@@ -1107,7 +1108,7 @@ public sealed partial class UhdmElaborator
             else if (mem is DataDeclarationSyntax dd)
             {
                 var ti = ResolveDataType(dd.Type, scope, gs, sm);
-                foreach (var d in dd.Declarators.Nodes) EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm);
+                foreach (var d in dd.Declarators.Nodes) MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm),dd);
             }
             else
             {
@@ -1763,6 +1764,13 @@ public sealed partial class UhdmElaborator
             return v;
         }
 
+        // Selected writes must reject constant storage even through an index.
+        private static void MarkConstant(UhdmNode variable, DataDeclarationSyntax declaration)
+        {
+            foreach (var modifier in declaration.Modifiers.Tokens)
+                if (modifier.Kind == TokenKind.ConstKeyword) variable.SetBool("VpiConstantVariable",true);
+        }
+
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
             bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
         {
@@ -1776,8 +1784,13 @@ public sealed partial class UhdmElaborator
                 arr.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
+                bool resolved = true;
                 foreach (var dim in decl.Dimensions.Items)
-                    evalRanges.Add(EvalDimRange(dim, scope) ?? (0L, 0L));
+                {
+                    var range = EvalDimRange(dim, scope);
+                    resolved &= range.HasValue;
+                    evalRanges.Add(range ?? (0L, 0L));
+                }
 
                 if (evalRanges.Count > 0)
                 {
@@ -1792,6 +1805,15 @@ public sealed partial class UhdmElaborator
                     }
                     if (options.FlattenMultidimArrays && evalRanges.Count > 1)
                     {
+                        // Preserve each original subscript domain alongside flat storage.
+                        if (resolved) foreach (var (left,right) in evalRanges)
+                        {
+                            var axis = db.Create(UhdmObjectType.Attribute);
+                            axis.Parent = arr;
+                            axis.SetString("VpiName","vfe.fixed_axis.1");
+                            axis.SetString("VpiValue",FormattableString.Invariant($"{left}:{right}"));
+                            arr.AddListRef("Attributes",axis);
+                        }
                         arr.AddListRef("Ranges", MakeRange(0, Math.Max(0, stride - 1), arr));
                     }
                     else

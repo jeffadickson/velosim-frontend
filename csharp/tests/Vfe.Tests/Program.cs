@@ -3245,6 +3245,28 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("selected_dimensions", () =>
+{
+    var tree = SyntaxTree.FromText("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
+    var graph = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var call = graph.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    var axes = call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.GetFieldList("Attributes");
+    AssertEq(axes.Count,2);
+    AssertEq(axes[0].Name,"vfe.fixed_axis.1");
+    AssertEq(axes[0].GetFieldString("VpiValue"),"4:3");
+    AssertEq(axes[1].GetFieldString("VpiValue"),"1:3");
+    AssertEq(call.GetFieldList("Tf_call_args").Count,2);
+    var invalid = SyntaxTree.FromText("module t; const int a[2]='{1,2}; int ok; initial ok=std::randomize(a[1]) with {a[1] inside {[1:2]};}; endmodule");
+    var result = UhdmElaborator.ElaborateResult([invalid], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE"),"constant storage");
+    var observer = SyntaxTree.FromText("class Leaf; int d[2]; endclass class Root; Leaf child; endclass module t; Root r; int ok; initial ok=r.randomize(child) with {child.d[1] inside {[2:6]};}; endmodule");
+    var check = UhdmDatabase.Load(UhdmElaborator.Elaborate([observer]).Database.ToPackedBytes());
+    var guard = check.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    AssertEq(guard.Name,"vfe.object.selection.1");
+    AssertEq(string.Join(".",guard.GetFieldRef("Prefix")!.GetFieldList("Path_elems").Select(p => p.Name)),"r.child.d");
+    AssertEq(guard.GetFieldList("Tf_call_args").Count,1);
+});
+
 RunTest("selected_scope_draws", () =>
 {
     var tree = SyntaxTree.FromText("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
