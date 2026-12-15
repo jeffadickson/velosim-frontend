@@ -1370,3 +1370,24 @@ seed 2238. These are scoped graph checks. Only the C++ frontend ran the
 original simulator drivers. Broader scope parity remains open in #55.
 See VeloSim verification/m10/joint-constraints.json for finite enumeration
 and two generated-model mutation checks.
+
+## VFE-M10-SCOPE-005 • December 15, 2026
+
+guarded_scope_draws initially failed on all three ports. After adding
+the vfe.std.guarded.1 operation, checking only the comparison, range
+and exclusion passed but missed a defect. Checking the receiver of
+b.q[i].n then failed on C# and Rust, which emitted a bare field. They
+now reuse the C++ HierPath shape for a non-dotted receiver after the
+typed struct case. All three tests check packed reload of the bound
+index, queue, field and operations. Prefix is the target, Tf_call_args
+contains the guard and With holds the hard block. Backend validation
+is still required before this graph can be simulated.
+
+The SCOPE-002 test and coverage procedures measured C++ 177/177
+(elaborator.cpp 77.86% lines and 56.80% branches), C# 100/100 (Vfe
+49.40% lines and 32.60% branches) and Rust 103/103 (elaborator.rs
+7846/11732 lines, 66.88%, branches unavailable). The same C++ inline
+token harness passed 4096 runs with seed 2238. StrictDoc 0.33.1
+exported the requirements. See VeloSim verification/m10/guarded-constraints.json
+for C++ host simulation and two killed mutations. Other class paths
+and simulation via the other two ports remain unverified.

@@ -2323,6 +2323,35 @@ fn formal_defaults_roundtrip() {
 
 #[test]
 
+fn guarded_scope_draws() {
+    let tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(call.get_string(VPI_NAME),Some("vfe.std.guarded.1"));
+    assert_eq!(g.node(call.get_ref_field("Prefix").unwrap()).get_string(VPI_NAME),Some("a"));
+    let args=call.get_list_field("Tf_call_args");
+    assert_eq!(args.len(),1);
+    assert_eq!(g.node(args[0]).get_int_field("VpiOpType"),Some(VPI_GT_OP as i64));
+    let terms=g.node(call.get_ref_field("With").unwrap()).get_list_field("Constraint_items");
+    assert_eq!(terms.len(),2);
+    assert_eq!(g.node(terms[0]).get_int_field("VpiOpType"),Some(VPI_LOG_AND_OP as i64));
+    assert_eq!(g.node(terms[1]).get_int_field("VpiOpType"),Some(VPI_NEQ_OP as i64));
+    let member=g.node(g.node(args[0]).get_list_field("Operands")[0]);
+    let path=member.get_list_field("Path_elems");
+    assert_eq!(path.len(),2);
+    assert_eq!(g.node(path[1]).get_string(VPI_NAME),Some("n"));
+    let selected=g.node(path[0]);
+    assert_eq!(selected.object_type(),UhdmObjectType::BitSelect);
+    let idx=g.node(selected.get_ref_field("VpiIndex").unwrap());
+    assert_eq!(idx.get_string(VPI_NAME),Some("i"));
+    assert!(idx.get_ref_field("Actual_group").is_some());
+    let base=g.node(selected.get_ref_field("Actual_group").unwrap());
+    assert_eq!(g.node(base.get_list_field("Path_elems")[1]).get_string(VPI_NAME),Some("q"));
+}
+
+#[test]
+
 fn joint_scope_draws() {
     let tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
     let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());

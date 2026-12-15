@@ -12496,6 +12496,18 @@ private:
         }
         if (paths.empty() || paths.size()>8) return nullptr;
         bool joint=paths.size()>1 || paths[0].size()>1;
+        // A single conditional block has no fall-through constraint. Keep
+        // its guard separate from the hard predicates for lazy evaluation.
+        const ExpressionSyntax* guard=nullptr;
+        if (body->items.size()==1 && (*body->items.begin())->kind==SyntaxKind::ConditionalConstraint) {
+            auto* branch=static_cast<const ConditionalConstraintSyntax*>(*body->items.begin());
+            if (joint || branch->elseClause || !branch->condition || !branch->constraints ||
+                branch->constraints->kind!=SyntaxKind::ConstraintBlock) return nullptr;
+            guard=branch->condition;
+            body=static_cast<const ConstraintBlockSyntax*>(branch->constraints);
+            if (body->items.empty()) return nullptr;
+            joint=true;
+        }
         auto operand=[&](const ExpressionSyntax* e)->int {
             if (!e) return -1;
             if (e->kind==SyntaxKind::IntegerLiteralExpression) {
@@ -12513,6 +12525,7 @@ private:
             if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return nullptr;
             auto* term=static_cast<const ExpressionConstraintSyntax*>(item);
             if (!term->soft.is_empty() || !term->expr) return nullptr;
+            if (guard) continue;
             switch (term->expr->kind) {
                 case SyntaxKind::EqualityExpression: case SyntaxKind::LessThanExpression:
                 case SyntaxKind::GreaterThanExpression: case SyntaxKind::LessThanEqualExpression:
@@ -12533,9 +12546,10 @@ private:
         if (!joint) return nullptr;
         auto* call=db_.create(task?UhdmObjectType::MethodTaskCall:UhdmObjectType::MethodFuncCall);
         call->parent=owner;
-        call->set_string("VpiName","vfe.std.joint.1");
+        call->set_string("VpiName",guard?"vfe.std.guarded.1":"vfe.std.joint.1");
         set_loc(call,inv,sm);
         call->set_ref("Prefix",lower_expr(targets[0],scope,call,sm));
+        if (guard) call->add_list_ref("Tf_call_args",lower_expr(guard,scope,call,sm));
         for (size_t i=1;i<targets.size();++i) call->add_list_ref("Tf_call_args",lower_expr(targets[i],scope,call,sm));
         auto* block=db_.create(UhdmObjectType::Constraint);
         block->parent=call;

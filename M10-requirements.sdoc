@@ -1009,3 +1009,15 @@ paths, soft clauses and predicates with no target in such tuples.
 Trace the UhdmElaborator implementations to joint_scope_draws in each
 frontend suite and VeloSim verification/m10/joint-constraints.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-SCOPE-005
+STATUS: Draft
+TITLE: Preserve the indexed receiver in guarded scope constraints
+STATEMENT: >>>
+Retain the bound draw target, the condition and all hard predicates of a
+single guarded block through packed reload in all writers. For an indexed
+class queue member retain the queue, index expression, index declaration
+and terminal field. Trace the UhdmElaborator implementations to
+guarded_scope_draws and VeloSim verification/m10/guarded-constraints.json.
+<<<

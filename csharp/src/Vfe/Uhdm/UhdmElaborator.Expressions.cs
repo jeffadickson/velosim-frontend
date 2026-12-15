@@ -60,12 +60,22 @@ public sealed partial class UhdmElaborator
                 if (!CollectDottedParts(e,path) || scope.LookupDecl(path[0])==null) return -1;
                 return paths.Any(p => p.SequenceEqual(path)) ? 1 : path.Count==1 ? 0 : -1;
             }
-            List<BinaryExpressionSyntax> terms = [];
+            List<ExpressionSyntax> terms = [];
             bool relational = targets.Count>1 || paths[0].Count>1;
+            // A false guard removes the whole block, leaving a full draw.
+            ExpressionSyntax? guard = null;
+            if (body.Items.Count==1 && body.Items.Items.First() is ConditionalConstraintSyntax branch)
+            {
+                if (relational || branch.ElseClause!=null || branch.Constraints is not ConstraintBlockSyntax arm ||
+                    arm.Items.Count==0) return null;
+                guard=branch.Condition;
+                body=arm;
+            }
             foreach (var item in body.Items.Items)
             {
-                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
-                    term.Expr is not BinaryExpressionSyntax b || b.Kind is not (SyntaxKind.EqualityExpression or
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+                if (guard!=null) { terms.Add(term.Expr); continue; }
+                if (term.Expr is not BinaryExpressionSyntax b || b.Kind is not (SyntaxKind.EqualityExpression or
                     SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or
                     SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression)) return null;
                 int l=Operand(b.Left), r=Operand(b.Right);
@@ -83,9 +93,11 @@ public sealed partial class UhdmElaborator
             }
             var call = db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
-            call.SetString("VpiName",relational ? "vfe.std.joint.1" : "vfe.std.randomize.1");
+            call.SetString("VpiName",guard!=null ? "vfe.std.guarded.1" :
+                relational ? "vfe.std.joint.1" : "vfe.std.randomize.1");
             SetLoc(call,inv,sm);
             call.SetRef("Prefix",LowerExpr(targets[0],scope,call,sm));
+            if (guard!=null) call.AddListRef("Tf_call_args",LowerExpr(guard,scope,call,sm));
             for (int i=1;i<targets.Count;i++) call.AddListRef("Tf_call_args",LowerExpr(targets[i],scope,call,sm));
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=call;
@@ -478,9 +490,14 @@ public sealed partial class UhdmElaborator
                         ps.SetInt("VpiSize", (long)(hi - lo + 1));
                         return ps;
                     }
-                    var ro = MakeRefObj(fieldName, null, parent);
-                    SetLoc(ro, mae, sm);
-                    return ro;
+                    // Preserve a non-dotted receiver such as a queue
+                    // selection. A bare field loses both owner and index.
+                    var hp = db.Create(UhdmObjectType.HierPath);
+                    hp.Parent = parent;
+                    SetLoc(hp, mae, sm);
+                    hp.AddListRef("Path_elems", LowerExpr(mae.Left, scope, hp, sm));
+                    hp.AddListRef("Path_elems", MakeRefObj(fieldName, null, hp));
+                    return hp;
                 }
                 case ConcatenationExpressionSyntax ce:
                     return LowerConcatList(ce.Expressions, ce, scope, parent, sm);

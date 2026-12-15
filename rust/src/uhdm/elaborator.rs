@@ -12313,10 +12313,25 @@ impl<'a> ElaboratorImpl<'a> {
         };
         let mut terms=Vec::new();
         let mut relational=targets.len()>1 || paths[0].len()>1;
+        // Keep one conditional arm intact so the runtime can skip its
+        // bounds when the constraint is inactive.
+        let mut guard=None;
+        let mut body=body;
+        if body.items.len()==1 {
+            if let SyntaxNode::ConditionalConstraint(branch)=body.items.iter().next()? {
+                if relational || branch.else_clause.is_some() {return None;}
+                let SyntaxNode::ConstraintBlock(arm)=branch.constraints.as_ref() else {return None};
+                if arm.items.is_empty() {return None;}
+                guard=Some(branch.condition.as_ref());
+                body=arm;
+            }
+        }
         for item in body.items.iter() {
             let SyntaxNode::ExpressionConstraint(term)=item else {return None};
+            if !term.soft.is_empty() {return None;}
+            if guard.is_some() {terms.push(term.expr.as_ref()); continue;}
             let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
-            if !term.soft.is_empty() || !matches!(b.kind,SyntaxKind::EqualityExpression |
+            if !matches!(b.kind,SyntaxKind::EqualityExpression |
                 SyntaxKind::LessThanExpression | SyntaxKind::GreaterThanExpression |
                 SyntaxKind::LessThanEqualExpression | SyntaxKind::GreaterThanEqualExpression) {return None;}
             let l=operand(&b.left)?;
@@ -12334,7 +12349,12 @@ impl<'a> ElaboratorImpl<'a> {
         let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
         self.db.node_mut(call).parent=Some(owner);
         self.set_loc(call,method,sm);
-        self.db.node_mut(call).set_string("VpiName",if relational {"vfe.std.joint.1"} else {"vfe.std.randomize.1"});
+        self.db.node_mut(call).set_string("VpiName",if guard.is_some() {"vfe.std.guarded.1"}
+            else if relational {"vfe.std.joint.1"} else {"vfe.std.randomize.1"});
+        if let Some(condition)=guard {
+            let id=self.lower_expr(condition,scope,call,sm);
+            self.db.node_mut(call).add_list_ref("Tf_call_args",id);
+        }
         for (i,e) in targets.iter().enumerate() {
             let id=self.lower_expr(e,scope,call,sm);
             if i==0 {self.db.node_mut(call).set_ref("Prefix",id);}
@@ -12837,11 +12857,18 @@ impl<'a> ElaboratorImpl<'a> {
                         return ps;
                     }
                 }
-                let ro = self.db.create(UhdmObjectType::RefObj);
-                self.db.node_mut(ro).parent = Some(parent);
-                self.db.node_mut(ro).set_string("VpiName", field_name);
-                self.set_loc(ro, expr, sm);
-                ro
+                // Preserve a non-dotted receiver such as a queue
+                // selection. A bare field loses both owner and index.
+                let hp = self.db.create(UhdmObjectType::HierPath);
+                self.db.node_mut(hp).parent = Some(parent);
+                self.set_loc(hp, expr, sm);
+                let receiver = self.lower_expr(&ma.left, scope, hp, sm);
+                let field = self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(field).parent = Some(hp);
+                self.db.node_mut(field).set_string("VpiName", field_name);
+                self.db.node_mut(hp).add_list_ref("Path_elems", receiver);
+                self.db.node_mut(hp).add_list_ref("Path_elems", field);
+                hp
             }
             SyntaxNode::ScopedName(sn) => {
                 if sn.separator.kind == TokenKind::Dot {

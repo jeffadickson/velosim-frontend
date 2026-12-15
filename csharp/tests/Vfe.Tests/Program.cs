@@ -3245,6 +3245,29 @@ RunTest("formal_defaults_roundtrip", () =>
             "explicit zero differs from absent default");
 });
 
+RunTest("guarded_scope_draws", () =>
+{
+    var tree=SyntaxTree.FromText("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
+    var db=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
+    var call=db.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    AssertEq(call.Name,"vfe.std.guarded.1");
+    AssertEq(call.GetFieldRef("Prefix")!.Name,"a");
+    AssertEq(call.GetFieldList("Tf_call_args").Single().GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGtOp);
+    var terms=call.GetFieldRef("With")!.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    AssertEq(terms[0].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiLogAndOp);
+    AssertEq(terms[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiNeqOp);
+    var member=call.GetFieldList("Tf_call_args").Single().GetFieldList("Operands")[0];
+    var path=member.GetFieldList("Path_elems");
+    AssertEq(path.Count,2);
+    AssertEq(path[1].Name,"n");
+    AssertTrue(path[0].ObjectType==UhdmObjectType.BitSelect,"indexed receiver");
+    var idx=path[0].GetFieldRef("VpiIndex")!;
+    AssertEq(idx.Name,"i");
+    AssertTrue(idx.GetFieldRef("Actual_group")!=null,"bound iterator");
+    AssertEq(path[0].GetFieldRef("Actual_group")!.GetFieldList("Path_elems")[1].Name,"q");
+});
+
 RunTest("joint_scope_draws", () =>
 {
     var tree = SyntaxTree.FromText("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");

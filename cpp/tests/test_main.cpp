@@ -4103,6 +4103,30 @@ endclass
         }
     });
 
+    run_test("guarded_scope_draws", [&]() {
+        auto tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"guarded draw");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=graph.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==1 && calls.front()->name()=="vfe.std.guarded.1","guarded tag");
+        auto* call=calls.front();
+        auto args=call->get_field_list("Tf_call_args");
+        auto terms=call->get_field_ref("With")->get_field_list("Constraint_items");
+        assert_true(call->get_field_ref("Prefix")->name()=="a" && args.size()==1 &&
+                    args.front()->get_field_int("VpiOpType")==UhdmVpi::VpiGtOp && terms.size()==2 &&
+                    terms[0]->get_field_int("VpiOpType")==UhdmVpi::VpiLogAndOp &&
+                    terms[1]->get_field_int("VpiOpType")==UhdmVpi::VpiNeqOp,"retain guard, range and exclusion");
+        auto* member=args.front()->get_field_list("Operands").at(0);
+        auto path=member->get_field_list("Path_elems");
+        assert_true(path.size()==2 && path[1]->name()=="n" &&
+                    path[0]->object_type()==UhdmObjectType::BitSelect,"indexed receiver");
+        auto* idx=path[0]->get_field_ref("VpiIndex");
+        auto* base=path[0]->get_field_ref("Actual_group");
+        assert_true(idx && idx->name()=="i" && idx->get_field_ref("Actual_group") && base &&
+                    base->get_field_list("Path_elems").at(1)->name()=="q","retain queue and bound iterator");
+    });
+
     run_test("joint_scope_draws", [&]() {
         auto tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
         auto result=UhdmElaborator::elaborate(tree);
