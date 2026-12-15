@@ -848,3 +848,15 @@ nested implication. Reject captured loop indices and else branches
 without partial terms. Trace lower_distribution to distribution_domains.
 C# and Rust parity is open under issue 46.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DELAY-002
+STATUS: Draft
+TITLE: Preserve expanded procedural delay operands
+STATEMENT: >>>
+The packed VpiDelay text of a procedural delay shall retain expanded
+macro and include operands without trivia. Keep the expression tree
+and source location for diagnostics. Trace TimingControlStatement in
+elaborator.cpp to expanded_delay_operands and t_timing_delay_callstack.
+Port verification is tracked in issue 47.
+<<<

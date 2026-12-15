@@ -1145,3 +1145,19 @@ measured elaborator.cpp at 76.54% lines and 55.44% branches.
 array_constraint_fuzz with seed 2238 ran 4096 inputs, max_len 24.
 This existing array harness does not specifically fuzz guard syntax.
 StrictDoc HTML export included VFE-M10-DIST-004.
+
+## VFE-M10-DELAY-002
+
+The C++ procedural delay path now prints preprocessed tokens without
+trivia. With ae3910a, a timed task backend still rejected the macro
+at line 52 of t_timing_delay_callstack. After this change the driver
+passed and both elapsed-time and counter guards ran in a separate
+replay. No change to driver delay lowering. [Issue 47](https://github.com/jeffadickson/velosim-frontend/issues/47)
+tracks C# and Rust verification.
+
+Clang 19 instrumented test_main passed 165/165 including packed
+macro expansion and comment handling. llvm-cov-19 measured elaborator.cpp
+76.69% lines, 55.55% branches. Existing array_constraint_fuzz ran
+4096 inputs, seed 2238, max_len 24. This does not fuzz timing.
+No dedicated include or frontend mutation run. StrictDoc HTML export
+passed.

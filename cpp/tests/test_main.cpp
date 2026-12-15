@@ -4103,6 +4103,30 @@ endclass
         }
     });
 
+    run_test("expanded_delay_operands", [&]() {
+        auto tree = parse_ok(R"SV(
+`define PAUSE(n) # n;
+module t;
+  task run;
+    `PAUSE(1)
+    # /* delay */ 2.5ns;
+  endtask
+  initial run();
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "expanded delays");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned first=0, second=0;
+        for (auto* control : db.get_factory(UhdmObjectType::DelayControl)) {
+            auto text = control->get_field_string("VpiDelay");
+            if (text=="#1") ++first;
+            if (text=="#2.5ns") ++second;
+            assert_true(control->get_field_ref("Delay") && control->line_no>0, "retain expression and location");
+        }
+        assert_true(first==1 && second==1, "expanded delay text");
+    });
+
     run_test("distribution_domains", [&]() {
         auto tree = parse_ok(R"SV(
 class P;

@@ -10847,7 +10847,13 @@ private:
                     node->parent = parent;
                     set_loc(node, tcs, sm);
                     if (dc->delayValue) {
-                        node->set_string("VpiDelay", "#" + SyntaxPrinter::print_node(*dc->delayValue, sm));
+                        // A delay is executable metadata. Source reproduction can
+                        // omit operands originating inside a macro or included file.
+                        SyntaxPrinter delay_text(sm, 32);
+                        delay_text.expand_macros = delay_text.expand_includes = true;
+                        delay_text.include_trivia = false;
+                        delay_text.print(*dc->delayValue);
+                        node->set_string("VpiDelay", "#" + delay_text.str());
                         node->set_ref("Delay", lower_expr(dc->delayValue, scope, node, sm));
                     }
                     if (UhdmNode* body = lower_stmt(tcs->statement, scope, node, sm))
