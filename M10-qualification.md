@@ -1086,3 +1086,26 @@ dist, but neither has parity for the prerequisite class constraint
 metadata. [Issue 43](https://github.com/jeffadickson/velosim-frontend/issues/43)
 tracks the typed distribution contract and tests alongside issue 23.
 Do not claim cross-port support.
+
+## VFE-M10-DIST-002
+
+The packed vfe.dist.2 contract adds signed unsized decimal lower and
+upper bounds, simple endpoint references, and foreach selectors.
+A vfe.dist.foreach.each or vfe.dist.foreach.range target is emitted only
+for an exact match of array name and binder. Dynamic bounds are RefObj
+nodes. Existing nonnegative scalar terms retain vfe.dist.1. The combined
+entry point is now lower_distribution. Rust parser_expressions.rs and
+C# Parser.Expressions.cs parse distributions but do not have the same
+constraint metadata. [Issue 44](https://github.com/jeffadickson/velosim-frontend/issues/44)
+tracks the extension. Scalar parity remains open in issue 43.
+
+Using the same Ubuntu Clang 19 instrumentation as VFE-M10-DIST-001,
+164/164 C++ tests passed, including packed reload of negative and live
+bounds and three malformed iterator cases. Initial seed 2238 fuzzing
+found a stale harness assertion on bytes 88 00 (minus zero). The old
+oracle required v1 for every accepted distribution. The revised harness
+validates both tags and scalar target and argument invariants. The saved
+input and 4096 runs at max length 24 then passed. No product change to
+bypass this case. LLVM 19 coverage of elaborator.cpp was 76.36% lines
+and 55.29% branches. The consumer detected changing the range multiplier
+to per-value on the four-element distribution at line 30.

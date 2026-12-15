@@ -811,3 +811,16 @@ opaque without partial constraint items. Trace lower_scalar_dist in
 cpp/src/uhdm/elaborator.cpp to scalar_distribution in cpp/tests/test_main.cpp
 and cpp/tests/array_constraint_fuzz.cpp. Rust and C# parity is open in #43.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DIST-002
+STATUS: Draft
+TITLE: Preserve distribution loop binding and range endpoint identity
+STATEMENT: >>>
+Packed distributions shall distinguish scalar and foreach targets,
+bind the selector to the exact named iterator, preserve negative
+unsized decimal literals and represent live endpoint names by RefObj.
+Unsupported iterator dependencies shall leave the entire block opaque.
+Trace lower_distribution to distribution_domains in cpp/tests/test_main.cpp.
+C# and Rust parity is tracked under issue 44.
+<<<

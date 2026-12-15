@@ -6375,16 +6375,46 @@ private:
     // Reject the entire block before publishing a partial conjunction.
     // Scalar dist is a separate versioned contract. Validate the whole
     // declaration before attaching any terms, including unknown weights.
-    bool lower_scalar_dist(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                           const text::SourceManager* sm) {
+    bool lower_distribution(const ConstraintBlockSyntax* block, UhdmNode* constraint,
+                            const text::SourceManager* sm, bool& extended) {
         if (block->items.size() != 1) return false;
         const auto* part = *block->items.begin();
+        auto id = [](const ExpressionSyntax* e) -> std::string {
+            if (!e || e->kind!=SyntaxKind::IdentifierName) return {};
+            return std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
+        };
+        std::string array, iterator;
+        if (part && part->kind == SyntaxKind::LoopConstraint) {
+            auto* clause = static_cast<const LoopConstraintSyntax*>(part);
+            auto* list = clause->loopList;
+            if (!list || list->loopVariables.size()!=1) return false;
+            array = id(list->arrayName);
+            for (auto* v : list->loopVariables) iterator = id(v);
+            if (array.empty() || iterator.empty() || array==iterator) return false;
+            part = clause->constraints;
+            if (part && part->kind == SyntaxKind::ConstraintBlock) {
+                const auto& body = static_cast<const ConstraintBlockSyntax*>(part)->items;
+                if (body.size()!=1) return false;
+                part = *body.begin();
+            }
+            extended = true;
+        }
         if (!part || part->kind != SyntaxKind::ExpressionConstraint) return false;
         auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
         if (!expr->soft.is_empty() || !expr->expr || expr->expr->kind != SyntaxKind::ExpressionOrDist) return false;
         auto* dist = static_cast<const ExpressionOrDistSyntax*>(expr->expr);
-        if (!dist->expr || dist->expr->kind != SyntaxKind::IdentifierName || !dist->distribution) return false;
-        const auto field = std::string(static_cast<const IdentifierNameSyntax*>(dist->expr)->identifier.value_text());
+        if (!dist->expr || !dist->distribution) return false;
+        std::string field = id(dist->expr);
+        if (!array.empty()) {
+            // Only the binder from this exact loop may select the target.
+            if (dist->expr->kind != SyntaxKind::IdentifierSelectName) return false;
+            auto* sel = static_cast<const IdentifierSelectNameSyntax*>(dist->expr);
+            if (sel->identifier.value_text()!=array || sel->selectors.size()!=1 || !sel->selectors[0]) return false;
+            auto* index = sel->selectors[0]->selector;
+            if (!index || index->kind!=SyntaxKind::BitSelect ||
+                id(static_cast<const BitSelectSyntax*>(index)->expr)!=iterator) return false;
+            field = array;
+        }
         // Exact nonnegative decimal literals only. Do not erase truncation,
         // unknown digits or signed reinterpretations during normalization.
         auto number = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
@@ -6411,7 +6441,19 @@ private:
             const DistItemSyntax* syntax;
             int64_t lo, hi, weight;
             bool shared;
-            std::string variable;
+            std::string variable, low_field, high_field;
+        };
+        auto endpoint = [&](const ExpressionSyntax* e, int64_t& value, std::string& ref) {
+            if (auto n = number(e)) { value = *n; return true; }
+            extended = true;
+            if (e && e->kind==SyntaxKind::UnaryMinusExpression) {
+                auto* arg = static_cast<const PrefixUnaryExpressionSyntax*>(e)->operand;
+                if (!arg || arg->kind!=SyntaxKind::IntegerLiteralExpression) return false;
+                if (auto n = number(arg)) { value = -*n; return true; }
+                return false;
+            }
+            ref = id(e);
+            return !ref.empty() && ref!=iterator;
         };
         std::vector<Item> entries;
         for (auto* element : dist->distribution->items) {
@@ -6425,16 +6467,16 @@ private:
                 left = r->left;
                 right = r->right;
             }
-            auto lo = number(left), hi = number(right);
-            if (!lo || !hi || *hi < *lo) return false;
-            Item item{entry,*lo,*hi,1,false,{}};
+            Item item{entry,0,0,1,false,{},{},{}};
+            if (!endpoint(left,item.lo,item.low_field) || !endpoint(right,item.hi,item.high_field) ||
+                (item.low_field.empty() && item.high_field.empty() && item.hi < item.lo)) return false;
             if (auto* weight = entry->weight) {
                 item.shared = weight->op.raw_text == ":/";
                 if (!item.shared && weight->op.raw_text != ":=") return false;
                 if (auto w = number(weight->expr)) item.weight = *w;
                 else if (weight->expr && weight->expr->kind == SyntaxKind::IdentifierName) {
                     item.variable = static_cast<const IdentifierNameSyntax*>(weight->expr)->identifier.value_text();
-                    if (item.variable.empty()) return false;
+                    if (item.variable.empty() || item.variable==iterator) return false;
                 } else return false;
             }
             entries.push_back(std::move(item));
@@ -6444,14 +6486,16 @@ private:
             auto* term = db_.create(UhdmObjectType::SysFuncCall);
             term->parent = constraint;
             set_loc(term, item.syntax, sm);
-            term->set_string("VpiName", item.shared ? "vfe.dist.range" : "vfe.dist.each");
+            term->set_string("VpiName", !array.empty() ?
+                (item.shared ? "vfe.dist.foreach.range" : "vfe.dist.foreach.each") :
+                (item.shared ? "vfe.dist.range" : "vfe.dist.each"));
             auto add = [&](UhdmNode* arg) {
                 arg->parent = term;
                 term->add_list_ref("Tf_call_args", arg);
             };
             add(make_ref_obj(field, nullptr, term));
-            add(make_uint_const(item.lo, 32, true));
-            add(make_uint_const(item.hi, 32, true));
+            add(item.low_field.empty() ? make_uint_const(item.lo,32,true) : make_ref_obj(item.low_field,nullptr,term));
+            add(item.high_field.empty() ? make_uint_const(item.hi,32,true) : make_ref_obj(item.high_field,nullptr,term));
             add(item.variable.empty() ? make_uint_const(item.weight, 32, true) :
                                         make_ref_obj(item.variable, nullptr, term));
             constraint->add_list_ref("Constraint_items", term);
@@ -7388,10 +7432,11 @@ private:
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
                 bool has_sets = false, has_arrays = false;
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
-                const bool dist = eligible && lower_scalar_dist(decl->block, constraint, sm);
+                bool extended = false;
+                const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended);
                 const bool complete = eligible && !dist &&
                     lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
-                source->set_string("VpiName", dist ? "vfe.dist.1" : !complete ? "vfe.unsolved_constraint" :
+                source->set_string("VpiName", dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
                                    has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);

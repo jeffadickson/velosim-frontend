@@ -39,9 +39,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
         if (tags.front()->name()=="vfe.unsolved_constraint") {
             if (!terms.empty()) std::abort();
         } else if (dist) {
-            if (tags.front()->name()!="vfe.dist.1" || terms.size()<2) std::abort();
-            for (auto* term : terms)
-                if (term->get_field_list("Tf_call_args").size()!=4) std::abort();
+            // A unary minus (including -0, corpus 88 00) or live bound
+            // requires v2. Scalar generation never produces a foreach item.
+            const auto version = tags.front()->name();
+            if ((version!="vfe.dist.1" && version!="vfe.dist.2") || terms.size()<2) std::abort();
+            for (auto* term : terms) {
+                auto args = term->get_field_list("Tf_call_args");
+                if (args.size()!=4 || args[0]->name()!="r" ||
+                    (term->name()!="vfe.dist.each" && term->name()!="vfe.dist.range")) std::abort();
+                if (version=="vfe.dist.1" && (args[1]->object_type()!=UhdmObjectType::Constant ||
+                                              args[2]->object_type()!=UhdmObjectType::Constant)) std::abort();
+            }
         } else if (tags.front()->name()!="vfe.hard_intervals.3" || terms.empty()) {
             std::abort();
         }

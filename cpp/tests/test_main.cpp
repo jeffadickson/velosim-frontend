@@ -4103,6 +4103,42 @@ endclass
         }
     });
 
+    run_test("distribution_domains", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand bit [3:0] a[4];
+  rand int x;
+  int hi;
+  constraint d { foreach (a[i]) { a[i] dist {0 := 3, [1:hi] :/ 1}; } }
+  constraint s { x dist {[-9:0]}; }
+  constraint wrong { foreach (a[i]) a[j] dist {0}; }
+  constraint bound { foreach (a[i]) a[i] dist {[0:i]}; }
+  constraint weight { foreach (a[i]) a[i] dist {1 := i}; }
+endclass
+module t; P p; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "distribution domains");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count=0;
+        for (auto* c : db.get_factory(UhdmObjectType::Constraint)) {
+            ++count;
+            auto tags=c->get_field_list("Attributes");
+            auto terms=c->get_field_list("Constraint_items");
+            assert_true(tags.size()==1, "one distribution tag");
+            if (c->name()=="d" || c->name()=="s") {
+                assert_true(tags.front()->name()=="vfe.dist.2" && !terms.empty(), "extended distribution");
+                auto args=terms.back()->get_field_list("Tf_call_args");
+                assert_true(args.size()==4, "dist item shape");
+                if (c->name()=="d")
+                    assert_true(terms.size()==2 && terms.back()->name()=="vfe.dist.foreach.range" &&
+                                args[0]->name()=="a" && args[2]->name()=="hi", "foreach binding and live bound");
+                else assert_true(args[1]->get_field_string("VpiValue")=="INT:-9", "signed lower endpoint");
+            } else assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "invalid binder");
+        }
+        assert_true(count==5, "distribution cases");
+    });
+
     run_test("scalar_distribution", [&]() {
         auto tree = parse_ok(R"SV(
 class P;
