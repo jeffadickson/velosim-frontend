@@ -4103,6 +4103,26 @@ endclass
         }
     });
 
+    run_test("queue_outer_domains", [&]() {
+        auto tree = parse_ok("module t; int fixed_rows[5:3][$]; int mapped[int][$]; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "outer domains");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned count=0;
+        for (auto* a : db.get_factory(UhdmObjectType::ArrayVar)) {
+            if (a->name()!="fixed_rows" && a->name()!="mapped") continue;
+            auto rows=a->get_field_list("Variables");
+            assert_true(rows.size()==1 && rows.front()->object_type()==UhdmObjectType::ArrayVar &&
+                        rows.front()->get_field_int("VpiArrayType")==UhdmVpi::VpiQueueArray, "inner queue");
+            if (a->name()=="fixed_rows")
+                assert_true(a->get_field_list("Ranges").size()==1 &&
+                            a->get_field_int("VpiArrayType")==UhdmVpi::VpiStaticArray, "one fixed dimension");
+            else assert_true(a->get_field_int("VpiArrayType")==UhdmVpi::VpiAssocArray, "map domain");
+            ++count;
+        }
+        assert_true(count==2,"both outer domains");
+    });
+
     run_test("queue_bounds", [&]() {
         auto tree = parse_ok("module t; int flat[$:2]; int nested[$][$:3]; int freeq[$][$]; endmodule");
         auto result = UhdmElaborator::elaborate(tree);

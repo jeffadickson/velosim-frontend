@@ -1176,3 +1176,14 @@ round trips. llvm-cov-19 measured elaborator.cpp at 76.70% lines and
 55.58% branches. Existing array_constraint_fuzz ran 4096 inputs with
 seed 2238 and max_len 24. This harness does not target bounded queues.
 StrictDoc HTML export passed. No frontend mutation run.
+
+## December 15, 2026 • VFE-M10-QUEUE-002
+
+C++ queue_outer_domains covers packed round-trip for fixed and
+associative outer domains. Ubuntu clang++-19 instrumented O0 test_main
+(outer196) passed 167/167. llvm-cov-19 elaborator.cpp 76.71% lines,
+55.62% branches. array_constraint_fuzz -seed=2238 -max_len=24 -runs=4096
+completed without a crash (general array checks). StrictDoc export passed.
+See VeloSim outer-queues.json for consumer replay. Re-elaborate existing
+inputs. [Issue 49](https://github.com/jeffadickson/velosim-frontend/issues/49)
+tracks C# and Rust parity. No cross-port closure claimed.

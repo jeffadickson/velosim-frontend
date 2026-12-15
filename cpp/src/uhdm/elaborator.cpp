@@ -10629,9 +10629,14 @@ private:
                 shape->set_string("VpiName", "vfe.unbounded_sequence.1");
                 arr->add_list_ref("Attributes", shape);
             }
+            // A queue has no static stride. Preserve the outer domain and
+            // attach a separate row instead of inventing a [0:0] dimension.
+            const bool queue_rows = all_dims.size()==2 && all_dims[1]->specifier &&
+                all_dims[1]->specifier->kind==SyntaxKind::QueueDimensionSpecifier;
             if (arr_type == UhdmVpi::VpiStaticArray) {
                 std::vector<std::pair<int64_t, int64_t>> eval_ranges;
                 for (const auto* dim : all_dims) {
+                    if (queue_rows && dim==all_dims[1]) break;
                     eval_ranges.push_back(eval_dim_range(dim, scope).value_or(std::pair<int64_t, int64_t>{0, 0}));
                 }
                 if (!eval_ranges.empty()) {
@@ -10657,8 +10662,8 @@ private:
             }
             // A dynamic outer axis cannot be represented by a fixed flat
             // stride. Describe each inner domain before the scalar leaf.
-            const bool nested = all_dims.size() > 1 &&
-                (arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray);
+            const bool nested = queue_rows || (all_dims.size() > 1 &&
+                (arr_type == UhdmVpi::VpiDynamicArray || arr_type == UhdmVpi::VpiQueueArray));
             UhdmNode* container = arr;
             if (nested) {
                 for (size_t i = 1; i < all_dims.size(); ++i) {

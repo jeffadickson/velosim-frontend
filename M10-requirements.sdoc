@@ -871,3 +871,15 @@ dimension with vfe.bounded_queue.1, including inner queue axes.
 Preserve this distinction across packed serialization. Trace the
 C++ elaborator to queue_bounds. C# and Rust gaps are tracked in issue 48.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-QUEUE-002
+STATUS: Draft
+TITLE: Preserve queue rows in fixed and associative arrays
+STATEMENT: >>>
+For a two-dimensional fixed or associative array of queues, preserve
+the outer domain and encode the inner queue as an ArrayVar child
+through packed serialization. Never assign a fixed stride to a queue.
+Trace cpp/src/uhdm/elaborator.cpp to queue_outer_domains in test_main.cpp.
+C# and Rust parity tracked in issue 49.
+<<<
