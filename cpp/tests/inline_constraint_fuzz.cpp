@@ -11,8 +11,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
     if (size > 24) return 0;
     constexpr const char* tokens[] = {"x", "==", "0", ";", "&&", ">", "<=", "1", "soft",
                                       "(", ")", "inside", "{", "}", "y", "2147483648",
-                                      "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!="};
-    std::string source = "class C; rand int x; endclass module t; C c; initial begin "
+                                      "4'shf", "8'hxx", "32'hffff_ffff", "0'd1", "33'b1", "!=", "r", "READY", "DONE"};
+    std::string source = "typedef enum int {READY=20,DONE=33} E; "
+                         "class C; rand int x; rand E r; endclass module t; C c; initial begin "
                          "if(c.randomize() with { ";
     for (size_t i = 0; i < size; ++i) {
         source += tokens[bytes[i] % std::size(tokens)];

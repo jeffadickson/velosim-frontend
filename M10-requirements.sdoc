@@ -923,3 +923,18 @@ Trace cpp/src/uhdm/elaborator.cpp lower_hard_intervals to the packed
 sized_interval_operands test and inline_constraint_fuzz.cpp. C# and Rust
 remain open in issue 52.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-005
+STATUS: Draft
+TITLE: Bind enum label operands to their declarations
+STATEMENT: >>>
+For a supported hard scalar equality or inequality, preserve the source
+position and exact EnumConst target of a named enum RHS in both declared
+and inline constraints through packed database reload. Mark the block
+vfe.hard_intervals.5. Do not guess a successor after an unresolved
+initializer or sample a truncated label range. Trace cpp/src/uhdm/elaborator.cpp
+to enum_interval_operands in cpp/tests/test_main.cpp and
+cpp/tests/inline_constraint_fuzz.cpp. Consumer checks remain necessary
+for receiver shadowing and field type ownership. See issue 53 for parity.
+<<<

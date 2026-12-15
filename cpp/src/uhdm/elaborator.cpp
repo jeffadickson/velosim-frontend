@@ -5803,16 +5803,21 @@ private:
                     ts->add_list_ref("Enum_consts", ec);
                     scope.enums[ename] = EnumConstInfo{ename, next_val, base_ti.width, base_ti.is_signed, ec};
                     scope.wide_params[ename] = ConstBits::from_i64(next_val, static_cast<uint32_t>(std::max<int64_t>(1, base_ti.width)), base_ti.is_signed);
-                    ++next_val;
+                    if (next_val == std::numeric_limits<int64_t>::max())
+                        unresolved_enum_types_.insert(ts);
+                    else ++next_val;
                 };
                 for (const auto* decl : en->members) {
                     if (decl->initializer && decl->initializer->expr) {
                         if (auto v = eval_const(decl->initializer->expr, scope))
                             next_val = *v;
+                        else unresolved_enum_types_.insert(ts);
                     }
                     std::string base_name(decl->name.value_text());
                     if (!decl->dimensions.empty()) {
                         if (auto rng = eval_dim_range(decl->dimensions[0], scope)) {
+                            if (decl->dimensions.size()!=1 || rng->first<0 || rng->second<0)
+                                unresolved_enum_types_.insert(ts);
                             int64_t start_i = rng->first;
                             int64_t end_i = rng->second;
                             int64_t step = (start_i <= end_i) ? 1 : -1;
@@ -5821,8 +5826,11 @@ private:
                                 add_enum_const(base_name + std::to_string(idx), decl);
                                 if (idx == end_i) break;
                             }
+                            // A truncated set of labels would bias every random draw.
+                            if (count == 1024) unresolved_enum_types_.insert(ts);
                             continue;
                         }
+                        unresolved_enum_types_.insert(ts);
                     }
                     add_enum_const(base_name, decl);
                 }
@@ -6598,7 +6606,8 @@ private:
     }
 
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                              const text::SourceManager* sm, bool& has_sets, bool& has_arrays, bool& typed) {
+                              const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
+                              bool& typed, const ScopeContext& scope, bool& enum_refs) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -6625,6 +6634,7 @@ private:
             UhdmNode* rhs_projection = nullptr;
             bool negative_limit = false;
             std::optional<ConstBits> literal{}; // Sized scalar RHS retains its own signedness.
+            UhdmNode* enumerator = nullptr; // Preserve identity through packed reload.
         };
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind != SyntaxKind::IdentifierName) return {};
@@ -7022,6 +7032,22 @@ private:
                 term.literal = parse_vector_literal_bits(vector);
                 if (!term.literal || term.literal->width!=*width) return false;
                 typed = true;
+            } else if (term.field.kind.empty() && loop.empty() && !id(bin->right).empty()) {
+                const auto name = id(bin->right);
+                // A caller variable must never be folded to an outer label.
+                // The consumer also checks for receiver shadowing and verifies
+                // identity in the target's own Enum_typespec.
+                for (auto* s = &scope; s; s = s->parent) {
+                    if (s->params.contains(name)) return false;
+                    if (s->enums.contains(name)) break;
+                }
+                const auto* label = scope.lookup_enum(name);
+                if (!label || !label->node || scope.lookup_decl(name) ||
+                    label->width < 1 || label->width > 32 ||
+                    (e->kind != SyntaxKind::EqualityExpression && e->kind != SyntaxKind::InequalityExpression))
+                    return false;
+                term.enumerator = label->node;
+                enum_refs = true;
             } else if (auto value = decimal(bin->right)) {
                 if (e->kind == SyntaxKind::InequalityExpression) return false;
                 term.ranges.emplace_back(*value, *value);
@@ -7147,7 +7173,11 @@ private:
                     op->add_list_ref("Operands", rhs);
                 }
             }
-            if (term.literal) {
+            if (term.enumerator) {
+                auto* rhs = make_ref_obj(term.enumerator->name(), term.enumerator, op);
+                set_loc(rhs, static_cast<const BinaryExpressionSyntax*>(term.source)->right, sm);
+                op->add_list_ref("Operands", rhs);
+            } else if (term.literal) {
                 const auto& bits = *term.literal;
                 auto* bound = make_uint_const(static_cast<int64_t>(bits.lo), bits.width, bits.is_signed);
                 bound->parent = op;
@@ -7543,14 +7573,14 @@ private:
                 source->parent = constraint;
                 auto* decl = item->kind == SyntaxKind::ConstraintDeclaration
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
-                bool has_sets = false, has_arrays = false, typed = false;
+                bool has_sets = false, has_arrays = false, typed = false, enum_refs = false;
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
                 bool extended = false, conditional = false, guarded = false;
                 const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional, guarded);
                 const bool complete = eligible && !dist &&
-                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed);
+                    lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays, typed, cscope, enum_refs);
                 source->set_string("VpiName", guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
-                                   typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                                   enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
                 cd->add_list_ref("Constraints", constraint);
@@ -7572,6 +7602,10 @@ private:
                     for (const auto* d : dd->declarators) {
                         std::string vname(d->name.value_text());
                         if (UhdmNode* v = emit_signal_decl(cscope, cd, vname, vti, false, d, false, sm)) {
+                            // Never admit a guessed successor after an unresolved enum initializer.
+                            if (rand_type != 1 && unresolved_enum_types_.contains(vti.typespec))
+                                add_error("VFE_UNSUPPORTED_RAND_ENUM " + v->file + ":" + std::to_string(v->line_no) +
+                                          " incomplete enum initializer or label range");
                             v->set_bool("VpiAutomatic", !is_static);
                             v->set_int("VpiRandType", rand_type);
                             v->set_bool("VpiIsRandomized", rand_type != 1);
@@ -12225,8 +12259,8 @@ private:
                 if (member->left && member->name.value_text() == "randomize") {
                     auto* block = db_.create(UhdmObjectType::Constraint);
                     set_loc(block, aw->constraints, sm);
-                    bool has_sets = false, has_arrays = false, typed = false;
-                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed)) {
+                    bool has_sets = false, has_arrays = false, typed = false, enum_refs = false;
+                    if (lower_hard_intervals(aw->constraints, block, sm, has_sets, has_arrays, typed, scope, enum_refs)) {
                         auto* call = db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
                         call->parent = parent;
                         set_loc(call, aw, sm);
@@ -12236,7 +12270,7 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);
@@ -14808,6 +14842,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, LocalConstArray>> pkg_const_arrays_;
     std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_vars_;
     std::unordered_map<std::string, std::unordered_map<std::string, TypeInfo>> pkg_typedefs_;
+    std::unordered_set<UhdmNode*> unresolved_enum_types_;
     std::unordered_map<std::string, std::unordered_map<std::string, EnumConstInfo>> pkg_enums_;
     std::unordered_map<std::string, std::unordered_map<std::string, const FunctionDeclarationSyntax*>> pkg_func_decls_;
     std::unordered_map<std::string, std::unordered_map<std::string, UhdmNode*>> pkg_functions_;

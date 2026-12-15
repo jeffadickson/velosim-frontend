@@ -1235,3 +1235,25 @@ inline_constraint_fuzz.cpp completed -seed=2238 -max_len=24 -runs=4096.
 StrictDoc HTML export passed. C# and Rust lack this block encoding,
 tracked in [issue 52](https://github.com/jeffadickson/velosim-frontend/issues/52).
 See VeloSim sized-constraints.json for driver controls.
+
+## VFE-M10-INTERVAL-005 • December 15, 2026
+
+The C++ elaborator stores RefObj.Actual_group pointing at the EnumConst
+for an unqualified scalar RHS label of width 1–32 in == or !=. Consumers
+must check receiver visibility and membership by declaration identity.
+Reject unresolved initializers and incomplete expanded label sets for
+random fields. Older readers must reject the vfe.hard_intervals.5 tag.
+2fcafb7 rejected t_randomize_prepost.v:85 before elaboration completed.
+
+Ubuntu clang++ 19.1.1 -O0 -fprofile-instr-generate -fcoverage-mapping
+on the changed elaborator and test translation units with the prior
+Release library passed 171/171 including packed reload and rejections.
+llvm-cov-19 measured elaborator.cpp lines 11786/15325 (76.91%) and
+branches 6715/12024 (55.85%). The token harness inline_constraint_fuzz.cpp
+linked with -fsanitize=fuzzer ran -seed=2238 -max_len=24 -runs=4096
+-rss_limit_mb=0 with initial input hex 16 01 17 03. Only the harness
+had fuzzer instrumentation. No full-library sanitizer claim.
+See VeloSim verification/m10/enum-constraints.json for paired tests.
+C# and Rust do not yet encode these blocks. Track the missing lowering,
+shadowing and parity regressions in
+[issue 53](https://github.com/jeffadickson/velosim-frontend/issues/53).

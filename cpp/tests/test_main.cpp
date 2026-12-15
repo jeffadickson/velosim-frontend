@@ -4103,6 +4103,43 @@ endclass
         }
     });
 
+    run_test("enum_interval_operands", [&]() {
+        auto tree=parse_ok("typedef enum int { READY=20, DONE=33 } state_e; "
+                           "class C; rand state_e r; constraint k {r != DONE;} endclass "
+                           "module t; C c; initial c.randomize() with {r == READY;}; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"named and inline enum label");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        auto labels=db.get_factory(UhdmObjectType::EnumConst);
+        assert_true(blocks.size()==2 && labels.size()==2,"both blocks and both labels");
+        for (auto* block : blocks) {
+            auto tags=block->get_field_list("Attributes");
+            auto terms=block->get_field_list("Constraint_items");
+            assert_true(tags.size()==1 && tags.front()->name()=="vfe.hard_intervals.5" &&
+                        terms.size()==1,"versioned enum block");
+            auto args=terms.front()->get_field_list("Operands");
+            assert_true(args.size()==2,"selector and RHS");
+            auto* rhs=args[1];
+            auto* label=rhs->get_field_ref("Actual_group");
+            const bool named=block->name()=="k";
+            assert_true(rhs->object_type()==UhdmObjectType::RefObj && rhs->line_no==1 &&
+                        label==labels[named ? 1 : 0] && label->name()==(named ? "DONE" : "READY") &&
+                        rhs->name()==label->name(),"enum identity survives packed reload");
+        }
+        for (const char* value : {"MISSING","4'hx"}) {
+            auto bad=parse_ok(std::string("typedef enum logic [3:0] { BAD=")+value+
+                " } E; class C; rand E x; endclass module t; C c; initial c.randomize(); endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),"no guessed enum ordinal");
+        }
+        auto partial=parse_ok("typedef enum int { LABEL[0:1024] } E; class C; rand E r; endclass "
+                              "module t; C c; initial c.randomize(); endmodule");
+        assert_true(!UhdmElaborator::elaborate(partial).ok(),"no truncated random enum domain");
+        auto hidden=parse_ok("typedef enum int { READY=20 } E; class C; rand E r; endclass "
+                             "module t; C c; int READY; initial c.randomize() with {r==READY;}; endmodule");
+        assert_true(!UhdmElaborator::elaborate(hidden).ok(),"do not capture a shadowed enum label");
+    });
+
     run_test("sized_interval_operands", [&]() {
         auto tree=parse_ok("class C; rand bit [7:0] x; constraint k { x <= 8'hf0; } endclass "
                            "module t; C c; initial c.randomize() with { x == 4'shf; }; endmodule");
