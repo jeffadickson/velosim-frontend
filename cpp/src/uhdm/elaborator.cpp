@@ -6737,6 +6737,18 @@ private:
             if (!e) return {};
             if (loop.empty()) {
                 if (auto name = id(e); !name.empty()) return {name, {}};
+                // Inside randomize-with, this names the randomized object,
+                // including when the call appears inside another class.
+                if (!scope_target && e->kind==SyntaxKind::ScopedName) {
+                    auto* p=static_cast<const ScopedNameSyntax*>(e);
+                    if (p->left && p->left->kind==SyntaxKind::ThisHandle && p->separator.raw_text==".")
+                        return {id(p->right), {}};
+                }
+                if (!scope_target && e->kind==SyntaxKind::MemberAccessExpression) {
+                    auto* p=static_cast<const MemberAccessExpressionSyntax*>(e);
+                    if (p->left && p->left->kind==SyntaxKind::ThisHandle)
+                        return {std::string(p->name.value_text()), {}};
+                }
                 if (auto name = method_base(e, "size"); !name.empty()) return {name, "size"};
             }
             if (e->kind != SyntaxKind::IdentifierSelectName) return {};
@@ -6895,7 +6907,8 @@ private:
                             auto* r = static_cast<const ValueRangeExpressionSyntax*>(item);
                             if (r->op.raw_text != ":") return false;
                             auto lo = decimal(r->left), hi = decimal(r->right);
-                            if (!lo && !hi && term.field.kind=="each" && in->ranges->valueRanges.size()==1) {
+                            if (!lo && !hi && (term.field.kind=="each" || (!scope_target && term.field.kind.empty())) &&
+                                in->ranges->valueRanges.size()==1) {
                                 // Retain exact-width unsigned bounds. A different
                                 // width or mixed base requires expression sizing.
                                 auto sized = [&](const ExpressionSyntax* x) -> std::optional<int64_t> {
@@ -6915,6 +6928,7 @@ private:
                                 };
                                 lo = sized(r->left);
                                 hi = sized(r->right);
+                                if (term.field.kind.empty()) typed = true;
                             }
                             // Preserve [0 : iterator * scale] as a separate
                             // selector. A union with other ranges is not this domain.
@@ -7229,7 +7243,10 @@ private:
                 op->add_list_ref("Operands", bound);
             }
             for (const auto& [lo, hi] : term.ranges) {
-                auto* bound = make_uint_const(lo, 32, true);
+                // Scalar ranges carry the unsigned width on both endpoints.
+                // Array ranges already encode width in their selector.
+                const int width=inside && term.field.kind.empty() ? term.hex_width : 0;
+                auto* bound = make_uint_const(lo, width ? width : 32, !width);
                 if (term.negative_limit) {
                     auto* neg = db_.create(UhdmObjectType::Operation);
                     neg->set_int("VpiOpType", UhdmVpi::VpiSubOp);
@@ -7244,7 +7261,7 @@ private:
                     range->parent = op;
                     bound->parent = range;
                     range->set_ref("Left_expr", bound);
-                    auto* right = make_uint_const(hi, 32, true);
+                    auto* right = make_uint_const(hi, width ? width : 32, !width);
                     right->parent = range;
                     range->set_ref("Right_expr", right);
                     op->add_list_ref("Operands", range);

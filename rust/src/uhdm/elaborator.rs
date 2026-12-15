@@ -12585,6 +12585,77 @@ impl<'a> ElaboratorImpl<'a> {
         Some(call)
     }
 
+    // Preserve unsigned bounds and leave field binding to the receiver,
+    // even when the caller also has a field of that name.
+    fn receiver_bounds(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
+                       scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
+                       task: bool) -> Option<UhdmNodeId> {
+        if body.items.is_empty() {return None;}
+        let mut terms=Vec::new();
+        for item in body.items.iter() {
+            let SyntaxNode::ExpressionConstraint(term)=item else {return None};
+            let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
+            if !term.soft.is_empty() || !b.attributes.is_empty() {return None;}
+            let kind=match b.kind {
+                SyntaxKind::EqualityExpression => VPI_EQ_OP,
+                SyntaxKind::InequalityExpression => VPI_NEQ_OP,
+                SyntaxKind::LessThanExpression => VPI_LT_OP,
+                SyntaxKind::LessThanEqualExpression => VPI_LE_OP,
+                SyntaxKind::GreaterThanExpression => VPI_GT_OP,
+                SyntaxKind::GreaterThanEqualExpression => VPI_GE_OP,
+                _ => return None,
+            };
+            let name=match b.left.as_ref() {
+                SyntaxNode::IdentifierName(n) => n.identifier.value_text(),
+                SyntaxNode::ScopedName(d) if d.left.kind()==SyntaxKind::ThisHandle && d.separator.kind==TokenKind::Dot => {
+                    let SyntaxNode::IdentifierName(n)=d.right.as_ref() else {return None};
+                    n.identifier.value_text()
+                }
+                SyntaxNode::MemberAccessExpression(m) if m.left.kind()==SyntaxKind::ThisHandle => m.name.value_text(),
+                _=>return None,
+            };
+            let SyntaxNode::IntegerVectorExpression(v)=b.right.as_ref() else {return None};
+            if name.is_empty() || !v.base.raw_text().eq_ignore_ascii_case("'d") ||
+                !v.size.raw_text().bytes().all(|c| c.is_ascii_digit()) ||
+                !v.value.raw_text().bytes().all(|c| c.is_ascii_digit()) {return None;}
+            let width=v.size.raw_text().parse::<i32>().ok()?;
+            let value=v.value.raw_text().parse::<u32>().ok()? as i64;
+            if !(1..=32).contains(&width) || value>=(1i64<<width) {return None;}
+            terms.push((term,b,kind,name,width,value));
+        }
+        let call=self.db.create(if task {UhdmObjectType::MethodTaskCall} else {UhdmObjectType::MethodFuncCall});
+        self.db.node_mut(call).parent=Some(owner);
+        self.set_loc(call,receiver,sm);
+        self.db.node_mut(call).set_string("VpiName","randomize");
+        let prefix=self.lower_expr(receiver,scope,call,sm);
+        self.db.node_mut(call).set_ref("Prefix",prefix);
+        let block=self.db.create(UhdmObjectType::Constraint);
+        self.db.node_mut(block).parent=Some(call);
+        self.set_loc_token(block,&body.open_brace,sm);
+        self.db.node_mut(block).set_bool("VpiIsConstraintEnabled",true);
+        self.db.node_mut(call).set_ref("With",block);
+        let attr=self.db.create(UhdmObjectType::Attribute);
+        self.db.node_mut(attr).parent=Some(block);
+        self.db.node_mut(attr).set_string("VpiName","vfe.hard_intervals.4");
+        self.db.node_mut(block).add_list_ref("Attributes",attr);
+        for (term,b,kind,name,width,value) in terms {
+            let op=self.db.create(UhdmObjectType::Operation);
+            self.db.node_mut(op).parent=Some(block);
+            self.set_loc(op,&term.expr,sm);
+            self.db.node_mut(op).set_int("VpiOpType",kind as i64);
+            let field=self.db.create(UhdmObjectType::RefObj);
+            self.db.node_mut(field).parent=Some(op);
+            self.db.node_mut(field).set_string("VpiName",name);
+            let bound=self.make_uint_const(value,width);
+            self.db.node_mut(bound).parent=Some(op);
+            self.set_loc(bound,&b.right,sm);
+            self.db.node_mut(op).add_list_ref("Operands",field);
+            self.db.node_mut(op).add_list_ref("Operands",bound);
+            self.db.node_mut(block).add_list_ref("Constraint_items",op);
+        }
+        Some(call)
+    }
+
     fn object_relation(&mut self, receiver: &SyntaxNode, body: &ConstraintBlockSyntax,
                        scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
                        task: bool) -> Option<UhdmNodeId> {
@@ -12725,6 +12796,7 @@ impl<'a> ElaboratorImpl<'a> {
         if let SyntaxNode::MemberAccessExpression(m)=inv.left.as_ref() {
             if m.name.value_text()=="randomize" && inv.arguments.as_ref()?.parameters.is_empty() {
                 if aw.args.is_none() && inv.attributes.is_empty() {
+                    if let Some(call)=self.receiver_bounds(&m.left,body,scope,parent,sm,task) {return Some(call);}
                     if let Some(call)=self.handle_slot(&m.left,body,scope,parent,sm,task) {return Some(call);}
                     if let Some(call)=self.object_relation(&m.left,body,scope,parent,sm,task) {return Some(call);}
                 }

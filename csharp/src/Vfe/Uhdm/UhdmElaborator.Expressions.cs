@@ -289,6 +289,67 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // A field in an inline constraint belongs to the randomized object.
+        // Defer binding until its class is known, including explicit this.x.
+        private UhdmNode? ReceiverBounds(ExpressionSyntax receiver, ConstraintBlockSyntax body,
+            ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        {
+            if (body.Items.Count==0) return null;
+            List<(BinaryExpressionSyntax Expr,string Field,int Width,uint Value)> terms=[];
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                    term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                        SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
+                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression) ||
+                    b.Right is not IntegerVectorExpressionSyntax v ||
+                    !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
+                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
+                    width is <1 or >32 ||
+                    !uint.TryParse(v.Value.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out uint value) ||
+                    value>=(1UL<<width)) return null;
+                string? name=b.Left switch
+                {
+                    IdentifierNameSyntax n => n.Identifier.ValueText,
+                    ScopedNameSyntax d when d.Left.Kind==SyntaxKind.ThisHandle && d.Separator.Kind==TokenKind.Dot &&
+                        d.Right is IdentifierNameSyntax member => member.Identifier.ValueText,
+                    MemberAccessExpressionSyntax m when m.Left.Kind==SyntaxKind.ThisHandle => m.Name.ValueText,
+                    _ => null
+                };
+                if (string.IsNullOrEmpty(name)) return null;
+                terms.Add((b,name,width,value));
+            }
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,receiver,sm);
+            call.SetString("VpiName","randomize");
+            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=call;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            call.SetRef("With",block);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=block;
+            attr.SetString("VpiName","vfe.hard_intervals.4");
+            block.AddListRef("Attributes",attr);
+            foreach (var (expr,field,width,value) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
+                var c=MakeUIntConst(value,width);
+                c.Parent=op;
+                SetLoc(c,expr.Right,sm);
+                op.AddListRef("Operands",MakeRefObj(field,null,op));
+                op.AddListRef("Operands",c);
+                block.AddListRef("Constraint_items",op);
+            }
+            return call;
+        }
+
         private UhdmNode? ObjectRelation(ExpressionSyntax receiver, ConstraintBlockSyntax body,
             ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
         {
@@ -393,7 +454,8 @@ public sealed partial class UhdmElaborator
                 inv.Arguments?.Parameters.Count==0)
             {
                 if (aw.Args==null && inv.Attributes.Count==0 &&
-                    (HandleSlot(method.Left,body,scope,owner,sm,task) ??
+                    (ReceiverBounds(method.Left,body,scope,owner,sm,task) ??
+                     HandleSlot(method.Left,body,scope,owner,sm,task) ??
                      ObjectRelation(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;

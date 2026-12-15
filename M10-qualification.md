@@ -1468,3 +1468,16 @@ branch coverage on elaborator.cpp was 78.24% and 56.98%, Coverlet on Vfe
 49.75% and 32.94%, Rust elaborator.rs 67.58% line (branches unavailable).
 StrictDoc export passed. See VeloSim verification/m10/selected-solves.json
 for the C++ consumer and reference observations. One slot only.
+
+## VFE-M10-INTERVAL-011 receiver bounds
+
+All ports rejected the new positive example before implementation.
+Receiver_bounds now survives packed reload and 8'dx fails. Full suites
+passed C++ 181, C# 104 and Rust 107. LLVM elaborator.cpp measured 78.25%
+lines and 56.98% branches, Coverlet Vfe 49.86% and 33.09%, and Rust
+elaborator.rs 67.71% lines (no branches). Inline libFuzzer completed
+4096 runs, seed 2238. StrictDoc exported. See VeloSim receiver-bounds.json.
+The shared test covers a receiver plus unsigned decimal comparisons.
+Full ClassDefn metadata including declared inside ranges remains tracked
+in [23](https://github.com/jeffadickson/velosim-frontend/issues/23) and
+[52](https://github.com/jeffadickson/velosim-frontend/issues/52).

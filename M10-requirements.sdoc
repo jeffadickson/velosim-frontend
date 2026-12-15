@@ -1071,3 +1071,16 @@ slot, member, operator and decimal literal width, and diagnose foreign
 receiver indices. Trace vfe.handle_slot.1 in all three UhdmElaborator
 implementations to handle_slot tests and VeloSim selected-solves.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-011
+STATUS: Draft
+TITLE: Bind this to the randomized object for sized scalar comparisons
+STATEMENT: >>>
+Inside an object randomize-with block, preserve this.field and a bare
+field as receiver references with no caller binding. Preserve comparison
+order, width and unsigned decimal value in vfe.hard_intervals.4, rejecting
+unknown digits. Trace the three elaborators to receiver_bounds tests and
+VeloSim verification/m10/receiver-bounds.json. Declared class ranges
+require ClassDefn lowering tracked for the other ports in issues 23 and 52.
+<<<

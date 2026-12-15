@@ -4103,6 +4103,22 @@ endclass
         }
     });
 
+    run_test("receiver_bounds", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'dx; y<8'd22; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unknown bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"receiver bounds");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="UINT:3" && pair[1]->get_field_int("VpiSize")==8 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver and unsigned bound");
+    });
+
     run_test("handle_slot", [&]() {
         auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
         auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
