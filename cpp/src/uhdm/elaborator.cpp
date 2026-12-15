@@ -6376,7 +6376,7 @@ private:
     // Scalar dist is a separate versioned contract. Validate the whole
     // declaration before attaching any terms, including unknown weights.
     bool lower_distribution(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                            const text::SourceManager* sm, bool& extended, bool& conditional) {
+                            const text::SourceManager* sm, bool& extended, bool& conditional, bool& guarded) {
         if (block->items.size() != 1) return false;
         const auto* part = *block->items.begin();
         auto id = [](const ExpressionSyntax* e) -> std::string {
@@ -6423,10 +6423,54 @@ private:
             }
             extended = true;
         }
+        // Outside parentheses an implication is a constraint item. Inside
+        // parentheses it is a binary expression. Both forms guard the same
+        // distribution and all antecedents must hold simultaneously.
+        std::vector<std::string> gates;
+        auto add_gate = [&](const ExpressionSyntax* predicate) {
+            if (!predicate || array.empty() || gates.size()>=32) return false;
+            if (predicate->kind==SyntaxKind::EqualityExpression) {
+                auto* eq = static_cast<const BinaryExpressionSyntax*>(predicate);
+                if (!eq->right || eq->right->kind!=SyntaxKind::IntegerVectorExpression) return false;
+                auto* one = static_cast<const IntegerVectorExpressionSyntax*>(eq->right);
+                if (one->size.raw_text!="1" || one->base.raw_text!="'b" || one->value.raw_text!="1") return false;
+                predicate = eq->left;
+            }
+            const auto name = id(predicate);
+            if (name.empty() || name==iterator || name==array) return false;
+            gates.push_back(name);
+            return true;
+        };
+        while (part && !array.empty()) {
+            if (part->kind==SyntaxKind::ImplicationConstraint) {
+                auto* arrow = static_cast<const ImplicationConstraintSyntax*>(part);
+                if (!add_gate(arrow->left)) return false;
+                part = arrow->constraints;
+            } else if (part->kind==SyntaxKind::ConditionalConstraint) {
+                auto* branch = static_cast<const ConditionalConstraintSyntax*>(part);
+                if (branch->elseClause || !add_gate(branch->condition)) return false;
+                part = branch->constraints;
+            } else if (part->kind==SyntaxKind::ConstraintBlock) {
+                auto& body = static_cast<const ConstraintBlockSyntax*>(part)->items;
+                if (body.size()!=1) return false;
+                part = *body.begin();
+            } else break;
+        }
         if (!part || part->kind != SyntaxKind::ExpressionConstraint) return false;
         auto* expr = static_cast<const ExpressionConstraintSyntax*>(part);
-        if (!expr->soft.is_empty() || !expr->expr || expr->expr->kind != SyntaxKind::ExpressionOrDist) return false;
-        auto* dist = static_cast<const ExpressionOrDistSyntax*>(expr->expr);
+        if (!expr->soft.is_empty()) return false;
+        const ExpressionSyntax* leaf = expr->expr;
+        while (leaf && !array.empty()) {
+            if (leaf->kind==SyntaxKind::ParenthesizedExpression)
+                leaf = static_cast<const ParenthesizedExpressionSyntax*>(leaf)->expression;
+            else if (leaf->kind==SyntaxKind::LogicalImplicationExpression) {
+                auto* arrow = static_cast<const BinaryExpressionSyntax*>(leaf);
+                if (!add_gate(arrow->left)) return false;
+                leaf = arrow->right;
+            } else break;
+        }
+        if (!leaf || leaf->kind!=SyntaxKind::ExpressionOrDist) return false;
+        auto* dist = static_cast<const ExpressionOrDistSyntax*>(leaf);
         if (!dist->expr || !dist->distribution) return false;
         std::string field = id(dist->expr);
         if (!array.empty()) {
@@ -6525,6 +6569,7 @@ private:
             if (other_weights.size()!=entries.size()) return false;
             conditional = true;
         }
+        guarded = !gates.empty();
         size_t index = 0;
         for (const auto& item : entries) {
             auto* term = db_.create(UhdmObjectType::SysFuncCall);
@@ -6542,6 +6587,7 @@ private:
             add(item.high_field.empty() ? make_uint_const(item.hi,32,true) : make_ref_obj(item.high_field,nullptr,term));
             add(item.variable.empty() ? make_uint_const(item.weight, 32, true) :
                                         make_ref_obj(item.variable, nullptr, term));
+            for (const auto& gate : gates) add(make_ref_obj(gate,nullptr,term));
             if (alternate) {
                 add(make_ref_obj(guard,nullptr,term));
                 add(make_uint_const(other_weights[index++],32,true));
@@ -7480,11 +7526,11 @@ private:
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
                 bool has_sets = false, has_arrays = false;
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
-                bool extended = false, conditional = false;
-                const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional);
+                bool extended = false, conditional = false, guarded = false;
+                const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional, guarded);
                 const bool complete = eligible && !dist &&
                     lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
-                source->set_string("VpiName", conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
+                source->set_string("VpiName", guarded ? "vfe.dist.4" : conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
                                    has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);

@@ -4120,6 +4120,11 @@ class P;
   constraint missing { if(mode) x dist {0,1}; }
   constraint longer { if(mode) x dist {0}; else x dist {0,1}; }
   constraint shorter { if(mode) x dist {0,1}; else x dist {0}; }
+  bit en, live;
+  constraint gated { foreach(a[i]) if(en==1'b1) { a[i] dist {1,2}; } }
+  constraint chained { foreach(a[i]) en -> (live -> (a[i] dist {1,2})); }
+  constraint capture { foreach(a[i]) i -> a[i] dist {1,2}; }
+  constraint otherwise { foreach(a[i]) if(en) a[i] dist {1}; else a[i] dist {2}; }
 endclass
 module t; P p; endmodule
 )SV");
@@ -4140,6 +4145,13 @@ module t; P p; endmodule
                     assert_true(terms.size()==2 && terms.back()->name()=="vfe.dist.foreach.range" &&
                                 args[0]->name()=="a" && args[2]->name()=="hi", "foreach binding and live bound");
                 else assert_true(args[1]->get_field_string("VpiValue")=="INT:-9", "signed lower endpoint");
+            } else if (c->name()=="gated" || c->name()=="chained") {
+                assert_true(tags.front()->name()=="vfe.dist.4" && terms.size()==2, "guarded "+c->name());
+                for (auto* t : terms) {
+                    auto args=t->get_field_list("Tf_call_args");
+                    assert_true(args.size()==(c->name()=="gated" ? 5 : 6) && args[4]->name()=="en" &&
+                                (args.size()==5 || args[5]->name()=="live"), "preserve guard order");
+                }
             } else if (c->name()=="choose") {
                 assert_true(tags.front()->name()=="vfe.dist.3" && terms.size()==2, "conditional tag");
                 auto args=terms.back()->get_field_list("Tf_call_args");
@@ -4148,7 +4160,7 @@ module t; P p; endmodule
                     args[5]->get_field_string("VpiValue")=="INT:1", "preserve both masses");
             } else assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "invalid binder or branch");
         }
-        assert_true(count==10, "distribution cases");
+        assert_true(count==14, "distribution cases");
     });
 
     run_test("scalar_distribution", [&]() {

@@ -1128,3 +1128,20 @@ array_constraint_fuzz ran 4096 inputs with seed 2238, max_len 24.
 It does not specifically fuzz conditional arms. In the consumer,
 inverting selector polarity in the generated model triggered the
 seeded conditional test at line 21. StrictDoc HTML export passed.
+
+## VFE-M10-DIST-004
+
+For a guarded foreach, vfe.dist.4 adds one to 32 ordered guard
+RefObjs to the four operands of each vfe.dist.foreach term. Both
+constraint arrows and parenthesized expression arrows contribute
+antecedents. An if without else can also contribute a named condition
+or equality to 1'b1. Consumers must validate that the referenced
+fields are stable one-bit values. [Issue 46](https://github.com/jeffadickson/velosim-frontend/issues/46)
+covers the C# and Rust ports.
+
+Clang 19 O0 coverage build of test_main passed 164/164 including
+packed round trips, captured iterator and else rejection. llvm-cov-19
+measured elaborator.cpp at 76.54% lines and 55.44% branches.
+array_constraint_fuzz with seed 2238 ran 4096 inputs, max_len 24.
+This existing array harness does not specifically fuzz guard syntax.
+StrictDoc HTML export included VFE-M10-DIST-004.

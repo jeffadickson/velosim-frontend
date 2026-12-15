@@ -836,3 +836,15 @@ Reject mismatched support or an absent branch without publishing terms.
 Trace lower_distribution to distribution_domains in cpp/tests/test_main.cpp.
 C# and Rust parity remains open under issue 45.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DIST-004
+STATUS: Draft
+TITLE: Preserve ordered foreach distribution guards
+STATEMENT: >>>
+Preserve every named antecedent of a foreach distribution through
+packed roundtrip, including single-arm if, equality to 1'b1, and
+nested implication. Reject captured loop indices and else branches
+without partial terms. Trace lower_distribution to distribution_domains.
+C# and Rust parity is open under issue 46.
+<<<
