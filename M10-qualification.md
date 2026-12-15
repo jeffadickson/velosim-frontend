@@ -1027,3 +1027,14 @@ infrastructure failure. See VeloSim verification/m10/interface-alias.json.
 A separate header probe with `module t #(parameter type T = x.data_t) (); endmodule`
 was rejected by all ports. C++ reran all 158 tests with this guard.
 The cross-port probes check diagnostic rejection only.
+
+## VFE-M10-IFACE-ALIAS-002
+
+C++ delays transitively dependent named aliases, packed struct and
+union declarations until the body pass. Validate with vfe_cpp_tests
+including interface_dependent_struct_width. Clang 19 with LLVM
+instrumentation passed 159/159, with elaborator.cpp line coverage
+75.65% and branch coverage 54.72%. No new mutation or fuzz run.
+This covers preceding local declarations, with the same limitations
+on forward parameters and late defparam as VFE-M10-IFACE-ALIAS-001.
+No C# or Rust credit pending issue 41.

@@ -4245,6 +4245,29 @@ endmodule
         assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
     });
 
+    run_test("interface_dependent_struct_width", [&]() {
+        auto tree = parse_ok(R"SV(
+interface sample_bus #(parameter W=1)();
+  typedef logic [W-1:0] element_t;
+endinterface
+module t;
+  localparam int N=13;
+  sample_bus #(N) source();
+  typedef source.element_t item_t;
+  typedef struct packed { item_t first; item_t last; logic valid; } pair_t;
+  pair_t pair;
+  localparam int TOTAL=$bits(pair_t);
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "dependent consumer");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        bool width = false;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "TOTAL" && p->get_field_string("VpiValue") == "INT:27") width = true;
+        assert_true(width, "packed consumer must use the specialized member size");
+    });
+
     run_test("interface_actual_type_parameters", [&]() {
         auto tree = parse_ok(R"SV(
 interface chan #(parameter W=3)();

@@ -7857,6 +7857,61 @@ private:
         };
         flatten_gen_regions(flatten_gen_regions, mod->members, flat_members);
 
+        // Only types that depend on local interface instances need a
+        // second phase. Leave ordinary typedefs visible to ANSI ports.
+        using InterfaceDecl = const HierarchyInstantiationSyntax*;
+        std::unordered_map<std::string, InterfaceDecl> local_interfaces;
+        std::unordered_set<InterfaceDecl> type_sources;
+        std::unordered_set<std::string> delayed_aliases;
+        for (auto* m : flat_members) {
+            if (m->kind != SyntaxKind::HierarchyInstantiation) continue;
+            auto* hi = static_cast<InterfaceDecl>(m);
+            if (!interfaces_.contains(std::string(hi->type.value_text()))) continue;
+            for (auto* actual : hi->instances)
+                if (actual->decl) local_interfaces.emplace(actual->decl->name.value_text(), hi);
+        }
+        auto depends_on_interface = [&](auto&& visit, const DataTypeSyntax* type) -> bool {
+            if (!type) return false;
+            if (type->kind == SyntaxKind::StructType || type->kind == SyntaxKind::UnionType) {
+                bool found = false;
+                for (auto* member : static_cast<const StructUnionTypeSyntax*>(type)->members)
+                    found |= visit(visit, member->type);
+                return found;
+            }
+            if (type->kind != SyntaxKind::NamedType) return false;
+            auto* root = static_cast<const NamedTypeSyntax*>(type)->name;
+            bool dotted = false;
+            while (root && root->kind == SyntaxKind::ScopedName) {
+                const auto* path = static_cast<const ScopedNameSyntax*>(root);
+                if (path->separator.kind != TokenKind::Dot) return false;
+                dotted = true;
+                root = path->left;
+            }
+            if (!root) return false;
+            const std::string key = root->kind == SyntaxKind::IdentifierSelectName
+                ? std::string(static_cast<const IdentifierSelectNameSyntax*>(root)->identifier.value_text())
+                : extract_name_text(root);
+            if (!dotted) return delayed_aliases.contains(key);
+            auto it = local_interfaces.find(key);
+            if (it == local_interfaces.end()) return false;
+            type_sources.insert(it->second);
+            return true;
+        };
+        auto register_alias = [&](const TypedefDeclarationSyntax* td) {
+            const std::string name(td->name.value_text());
+            auto ti = resolve_data_type(td->type, scope, inst, sm);
+            for (auto* d : td->dimensions) ti.typedef_udims.push_back(d);
+            // A qualified member borrows the original typespec. Renaming it
+            // would change the declaration for every other consumer.
+            const bool borrowed = ti.typespec && bound_iface_types &&
+                std::any_of(bound_iface_types->begin(), bound_iface_types->end(),
+                            [&](const auto& member) { return member.second.typespec == ti.typespec; });
+            if (ti.typespec && !borrowed && ti.typespec->parent == inst) {
+                ti.typespec->set_string("VpiName", name);
+                inst->add_list_ref("Typespecs", ti.typespec);
+            }
+            scope.typedefs[name] = ti;
+        };
         // 3a. Pre-register body imports, typedefs, function ASTs, and let declarations
         for (const auto* m : flat_members) {
             if (m->kind == SyntaxKind::PackageImportDeclaration) {
@@ -7870,19 +7925,9 @@ private:
                 elaborate_class_decl(static_cast<const ClassDeclarationSyntax*>(m), scope, inst, sm);
             } else if (m->kind == SyntaxKind::TypedefDeclaration) {
                 const auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
-                std::string tname(td->name.value_text());
-                TypeInfo ti = resolve_data_type(td->type, scope, inst, sm);
-                for (const auto* d : td->dimensions) ti.typedef_udims.push_back(d);
-                // A port alias borrows its actual's typespec. Do not rename
-                // that declaration for the next consumer of the same instance.
-                const bool borrowed = ti.typespec && bound_iface_types &&
-                    std::any_of(bound_iface_types->begin(), bound_iface_types->end(),
-                                [&](const auto& member) { return member.second.typespec == ti.typespec; });
-                if (ti.typespec && !borrowed) {
-                    ti.typespec->set_string("VpiName", tname);
-                    inst->add_list_ref("Typespecs", ti.typespec);
-                }
-                scope.typedefs[tname] = ti;
+                if (!local_interfaces.empty() && depends_on_interface(depends_on_interface, td->type))
+                    delayed_aliases.emplace(td->name.value_text());
+                else register_alias(td);
             } else if (m->kind == SyntaxKind::FunctionDeclaration) {
                 const auto* fd = static_cast<const FunctionDeclarationSyntax*>(m);
                 std::string fname = extract_name_text(fd->prototype->name);
@@ -8103,6 +8148,18 @@ private:
         bool has_task_funcs = false;
         for (const auto* m : flat_members) {
             switch (m->kind) {
+                case SyntaxKind::HierarchyInstantiation: {
+                    auto* hi = static_cast<InterfaceDecl>(m);
+                    if (type_sources.contains(hi) && scope.early_interfaces.insert(hi).second)
+                        elaborate_instantiation(hi, scope, inst, sm, depth);
+                    break;
+                }
+                case SyntaxKind::TypedefDeclaration: {
+                    auto* td = static_cast<const TypedefDeclarationSyntax*>(m);
+                    if (delayed_aliases.contains(std::string(td->name.value_text())))
+                        register_alias(td);
+                    break;
+                }
                 case SyntaxKind::ParameterDeclarationStatement: {
                     const auto* pds = static_cast<const ParameterDeclarationStatementSyntax*>(m);
                     if (pds->parameter && pds->parameter->kind == SyntaxKind::ParameterDeclaration) {
