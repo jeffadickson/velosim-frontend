@@ -4114,6 +4114,12 @@ class P;
   constraint wrong { foreach (a[i]) a[j] dist {0}; }
   constraint bound { foreach (a[i]) a[i] dist {[0:i]}; }
   constraint weight { foreach (a[i]) a[i] dist {1 := i}; }
+  rand bit mode;
+  constraint choose { if(mode) { x dist {0:=1,1:=3}; } else x dist {0:=3,1:=1}; }
+  constraint mismatch { if(mode) x dist {0,1}; else x dist {0,2}; }
+  constraint missing { if(mode) x dist {0,1}; }
+  constraint longer { if(mode) x dist {0}; else x dist {0,1}; }
+  constraint shorter { if(mode) x dist {0,1}; else x dist {0}; }
 endclass
 module t; P p; endmodule
 )SV");
@@ -4134,9 +4140,15 @@ module t; P p; endmodule
                     assert_true(terms.size()==2 && terms.back()->name()=="vfe.dist.foreach.range" &&
                                 args[0]->name()=="a" && args[2]->name()=="hi", "foreach binding and live bound");
                 else assert_true(args[1]->get_field_string("VpiValue")=="INT:-9", "signed lower endpoint");
-            } else assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "invalid binder");
+            } else if (c->name()=="choose") {
+                assert_true(tags.front()->name()=="vfe.dist.3" && terms.size()==2, "conditional tag");
+                auto args=terms.back()->get_field_list("Tf_call_args");
+                assert_true(args.size()==6 && args[4]->name()=="mode" &&
+                    args[3]->get_field_string("VpiValue")=="INT:3" &&
+                    args[5]->get_field_string("VpiValue")=="INT:1", "preserve both masses");
+            } else assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "invalid binder or branch");
         }
-        assert_true(count==5, "distribution cases");
+        assert_true(count==10, "distribution cases");
     });
 
     run_test("scalar_distribution", [&]() {

@@ -824,3 +824,15 @@ Unsupported iterator dependencies shall leave the entire block opaque.
 Trace lower_distribution to distribution_domains in cpp/tests/test_main.cpp.
 C# and Rust parity is tracked under issue 44.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-DIST-003
+STATUS: Draft
+TITLE: Common-support conditional distributions
+STATEMENT: >>>
+Preserve both positive masses and selector identity in packed scalar
+if/else distribution terms over identical ordered decimal singletons.
+Reject mismatched support or an absent branch without publishing terms.
+Trace lower_distribution to distribution_domains in cpp/tests/test_main.cpp.
+C# and Rust parity remains open under issue 45.
+<<<

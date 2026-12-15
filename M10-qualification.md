@@ -1109,3 +1109,22 @@ input and 4096 runs at max length 24 then passed. No product change to
 bypass this case. LLVM 19 coverage of elaborator.cpp was 76.36% lines
 and 55.29% branches. The consumer detected changing the range multiplier
 to per-value on the four-element distribution at line 30.
+
+## VFE-M10-DIST-003
+
+C++ lower_distribution emits vfe.dist.3 for a scalar if/else with
+matching ordered singleton values and positive literal masses. Each
+term extends the four distribution operands with the guard RefObj
+and false-arm mass. The fourth operand holds the true-arm mass.
+Consumers must check the selector type and reject unsupported graphs.
+The C# and Rust ports lack the tag. See [issue 45](https://github.com/jeffadickson/velosim-frontend/issues/45).
+
+Clang 19 O0 instrumented C++ test_main passed 164/164. The initial
+distribution_domains run failed because separated list size counted
+commas. Tests now cover packed round trips, both length mismatches,
+different values and an absent else. llvm-cov-19 measured elaborator.cpp
+76.45% lines and 55.33% branches on the final unit run. The existing
+array_constraint_fuzz ran 4096 inputs with seed 2238, max_len 24.
+It does not specifically fuzz conditional arms. In the consumer,
+inverting selector polarity in the generated model triggered the
+seeded conditional test at line 21. StrictDoc HTML export passed.

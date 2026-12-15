@@ -6376,13 +6376,37 @@ private:
     // Scalar dist is a separate versioned contract. Validate the whole
     // declaration before attaching any terms, including unknown weights.
     bool lower_distribution(const ConstraintBlockSyntax* block, UhdmNode* constraint,
-                            const text::SourceManager* sm, bool& extended) {
+                            const text::SourceManager* sm, bool& extended, bool& conditional) {
         if (block->items.size() != 1) return false;
         const auto* part = *block->items.begin();
         auto id = [](const ExpressionSyntax* e) -> std::string {
             if (!e || e->kind!=SyntaxKind::IdentifierName) return {};
             return std::string(static_cast<const IdentifierNameSyntax*>(e)->identifier.value_text());
         };
+        // A common support means the selector can be drawn independently.
+        // Keep both masses in one typed term, never publish a partial branch.
+        std::string guard;
+        const ExpressionOrDistSyntax* alternate = nullptr;
+        if (part && part->kind==SyntaxKind::ConditionalConstraint) {
+            auto* branch = static_cast<const ConditionalConstraintSyntax*>(part);
+            guard = id(branch->condition);
+            if (guard.empty() || !branch->elseClause) return false;
+            auto single = [](const ConstraintItemSyntax* arm) -> const ExpressionConstraintSyntax* {
+                if (arm && arm->kind==SyntaxKind::ConstraintBlock) {
+                    auto& body = static_cast<const ConstraintBlockSyntax*>(arm)->items;
+                    if (body.size()!=1) return nullptr;
+                    arm = *body.begin();
+                }
+                return arm && arm->kind==SyntaxKind::ExpressionConstraint
+                    ? static_cast<const ExpressionConstraintSyntax*>(arm) : nullptr;
+            };
+            part = single(branch->constraints);
+            auto* other = single(branch->elseClause->constraints);
+            if (!other || !other->soft.is_empty() || !other->expr ||
+                other->expr->kind!=SyntaxKind::ExpressionOrDist) return false;
+            alternate = static_cast<const ExpressionOrDistSyntax*>(other->expr);
+            if (!alternate->distribution) return false;
+        }
         std::string array, iterator;
         if (part && part->kind == SyntaxKind::LoopConstraint) {
             auto* clause = static_cast<const LoopConstraintSyntax*>(part);
@@ -6482,6 +6506,26 @@ private:
             entries.push_back(std::move(item));
         }
         if (entries.empty() || field.empty()) return false;
+        std::vector<int64_t> other_weights;
+        if (alternate) {
+            if (field==guard || id(alternate->expr)!=field) return false;
+            // SeparatedSyntaxList counts commas in size(), iteration skips them.
+            for (auto* elem : alternate->distribution->items) {
+                if (other_weights.size()>=entries.size()) return false;
+                const auto& item = entries[other_weights.size()];
+                if (!elem || elem->kind!=SyntaxKind::DistItem || item.lo!=item.hi ||
+                    !item.low_field.empty() || !item.high_field.empty() ||
+                    !item.variable.empty() || item.weight<=0) return false;
+                auto* other = static_cast<const DistItemSyntax*>(elem);
+                if (number(other->range)!=item.lo) return false;
+                auto mass = other->weight ? number(other->weight->expr) : std::optional<int64_t>{1};
+                if (!mass || *mass<=0) return false;
+                other_weights.push_back(*mass);
+            }
+            if (other_weights.size()!=entries.size()) return false;
+            conditional = true;
+        }
+        size_t index = 0;
         for (const auto& item : entries) {
             auto* term = db_.create(UhdmObjectType::SysFuncCall);
             term->parent = constraint;
@@ -6498,6 +6542,10 @@ private:
             add(item.high_field.empty() ? make_uint_const(item.hi,32,true) : make_ref_obj(item.high_field,nullptr,term));
             add(item.variable.empty() ? make_uint_const(item.weight, 32, true) :
                                         make_ref_obj(item.variable, nullptr, term));
+            if (alternate) {
+                add(make_ref_obj(guard,nullptr,term));
+                add(make_uint_const(other_weights[index++],32,true));
+            }
             constraint->add_list_ref("Constraint_items", term);
         }
         return true;
@@ -7432,11 +7480,11 @@ private:
                     ? static_cast<const ConstraintDeclarationSyntax*>(item) : nullptr;
                 bool has_sets = false, has_arrays = false;
                 const bool eligible = decl && decl->block && decl->qualifiers.empty() && decl->specifiers.empty();
-                bool extended = false;
-                const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended);
+                bool extended = false, conditional = false;
+                const bool dist = eligible && lower_distribution(decl->block, constraint, sm, extended, conditional);
                 const bool complete = eligible && !dist &&
                     lower_hard_intervals(decl->block, constraint, sm, has_sets, has_arrays);
-                source->set_string("VpiName", dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
+                source->set_string("VpiName", conditional ? "vfe.dist.3" : dist ? (extended ? "vfe.dist.2" : "vfe.dist.1") : !complete ? "vfe.unsolved_constraint" :
                                    has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                 source->set_string("VpiValue", SyntaxPrinter::print_node(*item, sm));
                 constraint->add_list_ref("Attributes", source);
