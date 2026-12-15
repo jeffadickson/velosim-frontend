@@ -12614,7 +12614,17 @@ private:
     bool lower_object_relation(const ExpressionSyntax* receiver, const ConstraintBlockSyntax* body,
                                UhdmNode* block, ScopeContext& scope, const text::SourceManager* sm) {
         if (!body || body->items.size()!=1) return false;
-        auto* item=*body->items.begin();
+        const ConstraintItemSyntax* item=*body->items.begin();
+        // Contract .8 has two ordered equalities. An absent else arm
+        // leaves the target unconstrained when the selector is false.
+        const BinaryExpressionSyntax* guard=nullptr;
+        if (item && item->kind==SyntaxKind::ConditionalConstraint) {
+            auto* branch=static_cast<const ConditionalConstraintSyntax*>(item);
+            if (branch->elseClause || !branch->condition ||
+                branch->condition->kind!=SyntaxKind::EqualityExpression) return false;
+            guard=static_cast<const BinaryExpressionSyntax*>(branch->condition);
+            item=branch->constraints;
+        }
         if (!item || item->kind!=SyntaxKind::ExpressionConstraint) return false;
         auto* term=static_cast<const ExpressionConstraintSyntax*>(item);
         if (!term->soft.is_empty() || !term->expr) return false;
@@ -12630,11 +12640,22 @@ private:
             !expr->left || !expr->right || !collect_dotted_parts(expr->left,path) || path.empty()) return false;
         if (path.size()>1 && (path.size()!=owner.size()+1 ||
             !std::equal(owner.begin(),owner.end(),path.begin()))) return false;
+        std::vector<std::string> selector;
+        if (guard) {
+            if (expr->kind!=SyntaxKind::EqualityExpression || !guard->left || !guard->right ||
+                !collect_dotted_parts(guard->left,selector) || selector.empty() ||
+                (selector.size()>1 && (selector.size()!=owner.size()+1 ||
+                  !std::equal(owner.begin(),owner.end(),selector.begin()))) ||
+                guard->right->kind!=SyntaxKind::IntegerLiteralExpression) return false;
+            auto raw=static_cast<const LiteralExpressionSyntax*>(guard->right)->literal.raw_text;
+            if (raw.empty() || raw.size()>10 || (raw.size()==10 && raw>"2147483647") ||
+                raw.find_first_not_of("0123456789")!=std::string_view::npos) return false;
+        }
         const auto* rhs=expr->right;
         UhdmNode* input=nullptr;
         if (rhs->kind==SyntaxKind::IntegerLiteralExpression) {
             auto raw=static_cast<const LiteralExpressionSyntax*>(rhs)->literal.raw_text;
-            if (path.size()==1 || raw.empty() || raw.size()>10 || (raw.size()==10 && raw>"2147483647") ||
+            if ((!guard && path.size()==1) || raw.empty() || raw.size()>10 || (raw.size()==10 && raw>"2147483647") ||
                 raw.find_first_not_of("0123456789")!=std::string_view::npos) return false;
         } else {
             if (expr->kind!=SyntaxKind::EqualityExpression) return false;
@@ -12650,6 +12671,18 @@ private:
             } else if (rhs->kind!=SyntaxKind::IdentifierName ||
                        scope.lookup_enum(std::string(static_cast<const IdentifierNameSyntax*>(rhs)->identifier.value_text())))
                 return false;
+        }
+        if (guard) {
+            auto* test=db_.create(UhdmObjectType::Operation);
+            test->parent=block;
+            set_loc(test,guard,sm);
+            test->set_int("VpiOpType",binary_vpi_op(guard->kind));
+            auto* key=selector.size()==1 ? make_ref_obj(selector.front(),nullptr,test) :
+                lower_expr(guard->left,scope,test,sm);
+            set_loc(key,guard->left,sm);
+            test->add_list_ref("Operands",key);
+            test->add_list_ref("Operands",lower_expr(guard->right,scope,test,sm));
+            block->add_list_ref("Constraint_items",test);
         }
         auto* op=db_.create(UhdmObjectType::Operation);
         op->parent=block;
@@ -12714,7 +12747,8 @@ private:
                         block->set_bool("VpiIsConstraintEnabled", true);
                         auto* source = db_.create(UhdmObjectType::Attribute);
                         source->parent = block;
-                        source->set_string("VpiName", !ordinary ? "vfe.hard_intervals.7" : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
+                        source->set_string("VpiName", !ordinary ?
+                            (block->get_field_list("Constraint_items").size()==2 ? "vfe.hard_intervals.8" : "vfe.hard_intervals.7") : captured ? "vfe.hard_intervals.6" : enum_refs ? "vfe.hard_intervals.5" : typed ? "vfe.hard_intervals.4" : has_arrays ? "vfe.hard_intervals.3" : has_sets ? "vfe.hard_intervals.2" : "vfe.hard_intervals.1");
                         source->set_string("VpiValue", SyntaxPrinter::print_node(*aw->constraints, sm));
                         block->add_list_ref("Attributes", source);
                         call->set_ref("With", block);

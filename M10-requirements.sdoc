@@ -1033,3 +1033,16 @@ and keep explicit local module int references distinct from unqualified
 receiver inputs after packed reload. Trace UhdmElaborator in C++, Rust
 and C# to object_path_inputs and VeloSim verification/m10/receiver-inputs.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-008
+STATUS: Draft
+TITLE: Retain a conditional object equality through packed reload
+STATEMENT: >>>
+For one inline if without else, preserve the equality of a receiver
+selector to a decimal literal and its consequent equality as ordered
+operations under vfe.hard_intervals.8. Bind full receiver paths and
+distinguish caller int input from receiver state as in INTERVAL-007.
+Trace UhdmElaborator in all three ports to object_path_inputs and
+VeloSim verification/m10/guarded-members.json.
+<<<

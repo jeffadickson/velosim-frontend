@@ -1410,3 +1410,25 @@ Rust tests (elaborator.rs 7935/11828 lines, 67.09%, branches unavailable).
 C++ inline token fuzz completed 4096 runs with seed 2238. StrictDoc
 0.33.1 export passed. See VeloSim verification/m10/receiver-inputs.json
 for C++ simulator results and two killed generated-model mutations.
+
+## VFE-M10-INTERVAL-008 • December 15, 2026
+
+A lone inline if without else can now retain two ordered operations in
+vfe.hard_intervals.8. Only the second comparison constrains the target,
+and only when the first is true. Both left operands must be relative
+fields or match the exact receiver. The selector compares to an unsigned
+decimal spelling within signed int range. The consequent compares to
+such a literal, receiver input or explicit local:: module int. Consumers
+must reject unsupported tags. Do not flatten this pair into a conjunction.
+
+Before the change object_path_inputs failed in all three writers. After
+packed reload, all retained three guarded and three ordinary calls in
+that fixture. Using SCOPE-002 commands against the existing Release
+support library, C++ passed 178/178 (elaborator.cpp 77.98% lines,
+56.92% branches), C# 101/101 (Vfe 49.53% lines, 32.76% branches) and
+Rust 104/104 (elaborator.rs 7970/11863 lines, 67.18%, branches unavailable).
+Rust used exFAT incremental cache copies after hard link warnings.
+C++ inline token fuzz completed 4096 runs, seed 2238. StrictDoc 0.33.1
+export passed. See VeloSim verification/m10/guarded-members.json for
+native execution using the C++ writer. The other ports were verified
+at packed graph level only.

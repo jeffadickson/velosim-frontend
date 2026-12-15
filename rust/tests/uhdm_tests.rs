@@ -2324,15 +2324,34 @@ fn formal_defaults_roundtrip() {
 #[test]
 
 fn object_path_inputs() {
-    let tree=parse_ok("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+    let tree=parse_ok("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
     let other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
     let bad=UhdmElaborator::elaborate(&[&other],&ElaborationOptions::new());
     assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
     let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
     let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
     let calls:Vec<_>=g.all_nodes().into_iter().filter(|n| n.object_type()==UhdmObjectType::MethodFuncCall).collect();
-    assert_eq!(calls.len(),3);
-    for (i,call) in calls.iter().enumerate() {
+    assert_eq!(calls.len(),6);
+    for (i,call) in calls.iter().enumerate().skip(3) {
+        let block=g.node(call.get_ref_field("With").unwrap());
+        assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.8"));
+        let items=block.get_list_field("Constraint_items");
+        assert_eq!(items.len(),2);
+        let guard=g.node(items[0]).get_list_field("Operands");
+        let rhs=g.node(g.node(items[1]).get_list_field("Operands")[1]);
+        if i==3 {
+            let path=g.node(guard[0]).get_list_field("Path_elems");
+            let root=g.node(g.node(call.get_ref_field("Prefix").unwrap()).get_list_field("Path_elems")[0]);
+            assert_eq!(path.len(),3);
+            assert_eq!(g.node(path[2]).get_string(VPI_NAME),Some("sel"));
+            let decl=g.node(path[0]).get_ref_field("Actual_group").unwrap();
+            assert_eq!(root.get_ref_field("Actual_group"),Some(decl));
+        } else {
+            assert_eq!(g.node(guard[0]).get_string(VPI_NAME),Some(if i==4 {"sel"} else {"wanted"}));
+        }
+        assert_eq!(rhs.get_ref_field("Actual_group").is_some(),i==3);
+    }
+    for (i,call) in calls.iter().enumerate().take(3) {
         let block=g.node(call.get_ref_field("With").unwrap());
         assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.7"));
         let operands=g.node(block.get_list_field("Constraint_items")[0]).get_list_field("Operands");

@@ -114,12 +114,31 @@ public sealed partial class UhdmElaborator
             ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
         {
             List<string> names=[], path=[];
-            if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||
+            if (body.Items.Count!=1) return null;
+            var item=body.Items.Items.First();
+            // Contract .8 stores a selector comparison followed by its
+            // conditional equality, without an implicit else constraint.
+            List<string> selector=[];
+            BinaryExpressionSyntax? guard=null;
+            if (item is ConditionalConstraintSyntax branch)
+            {
+                if (branch.ElseClause!=null || branch.Condition is not BinaryExpressionSyntax test ||
+                    test.Kind!=SyntaxKind.EqualityExpression ||
+                    test.Right is not LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } value ||
+                    value.Literal.RawText.Length>10 || !int.TryParse(value.Literal.RawText,NumberStyles.None,
+                        CultureInfo.InvariantCulture,out _) ||
+                    !CollectDottedParts(test.Left,selector) || selector.Count==0) return null;
+                guard=test;
+                item=branch.Constraints;
+            }
+            if (item is not ExpressionConstraintSyntax term ||
                 !term.Soft.IsEmpty || term.Expr is not BinaryExpressionSyntax b ||
                 b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.LessThanExpression or
                     SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
                     SyntaxKind.GreaterThanEqualExpression) ||
                 !CollectDottedParts(receiver,names) || names.Count==0 || scope.LookupDecl(names[0])==null ||
+                (guard!=null && (b.Kind!=SyntaxKind.EqualityExpression || (selector.Count>1 &&
+                    (selector.Count!=names.Count+1 || !selector.Take(names.Count).SequenceEqual(names))))) ||
                 !CollectDottedParts(b.Left,path) || path.Count==0 ||
                 (path.Count>1 && (path.Count!=names.Count+1 || !path.Take(names.Count).SequenceEqual(names)))) return null;
             UhdmNode? input=null;
@@ -154,8 +173,21 @@ public sealed partial class UhdmElaborator
             call.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName",path.Count==1 && name==null ? "vfe.hard_intervals.1" : "vfe.hard_intervals.7");
+            attr.SetString("VpiName",guard!=null ? "vfe.hard_intervals.8" :
+                path.Count==1 && name==null ? "vfe.hard_intervals.1" : "vfe.hard_intervals.7");
             block.AddListRef("Attributes",attr);
+            if (guard!=null)
+            {
+                var check=db.Create(UhdmObjectType.Operation);
+                check.Parent=block;
+                SetLoc(check,guard,sm);
+                check.SetInt("VpiOpType",BinaryVpiOp(guard.Kind));
+                var keyRef=selector.Count==1 ? MakeRefObj(selector[0],null,check) : LowerExpr(guard.Left,scope,check,sm);
+                SetLoc(keyRef,guard.Left,sm);
+                check.AddListRef("Operands",keyRef);
+                check.AddListRef("Operands",LowerExpr(guard.Right,scope,check,sm));
+                block.AddListRef("Constraint_items",check);
+            }
             var op=db.Create(UhdmObjectType.Operation);
             op.Parent=block;
             SetLoc(op,b,sm);

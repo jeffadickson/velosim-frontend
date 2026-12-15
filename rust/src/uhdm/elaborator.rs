@@ -12378,7 +12378,21 @@ impl<'a> ElaboratorImpl<'a> {
                        scope: &mut ScopeContext, owner: UhdmNodeId, sm: &SourceManager,
                        task: bool) -> Option<UhdmNodeId> {
         if body.items.len()!=1 {return None;}
-        let SyntaxNode::ExpressionConstraint(term)=body.items.iter().next()? else {return None};
+        // The .8 selector controls the second equality. It is not a hard pin.
+        let mut item=body.items.iter().next()?;
+        let mut selector=Vec::new();
+        let guard=if let SyntaxNode::ConditionalConstraint(branch)=item {
+            let SyntaxNode::BinaryExpression(test)=branch.condition.as_ref() else {return None};
+            let SyntaxNode::LiteralExpression(value)=test.right.as_ref() else {return None};
+            let raw=value.literal.raw_text();
+            if branch.else_clause.is_some() || test.kind!=SyntaxKind::EqualityExpression ||
+                value.kind!=SyntaxKind::IntegerLiteralExpression || raw.len()>10 ||
+                !raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<i32>().is_err() ||
+                !Self::collect_dotted_parts(&test.left,&mut selector) || selector.is_empty() {return None;}
+            item=branch.constraints.as_ref();
+            Some((branch.condition.as_ref(),test))
+        } else {None};
+        let SyntaxNode::ExpressionConstraint(term)=item else {return None};
         if !term.soft.is_empty() {return None;}
         let SyntaxNode::BinaryExpression(b)=term.expr.as_ref() else {return None};
         let kind=match b.kind {
@@ -12396,6 +12410,8 @@ impl<'a> ElaboratorImpl<'a> {
             return None;
         }
         scope.lookup_decl(names.first()?)?;
+        if guard.is_some() && (kind!=VPI_EQ_OP || (selector.len()>1 &&
+            (selector.len()!=names.len()+1 || !selector.starts_with(&names)))) {return None;}
         let mut input=None;
         let name=match b.right.as_ref() {
             SyntaxNode::LiteralExpression(lit) if lit.kind==SyntaxKind::IntegerLiteralExpression => {
@@ -12431,10 +12447,29 @@ impl<'a> ElaboratorImpl<'a> {
         self.db.node_mut(call).set_ref("With",block);
         let attr=self.db.create(UhdmObjectType::Attribute);
         self.db.node_mut(attr).parent=Some(block);
-        self.db.node_mut(attr).set_string("VpiName",if path.len()==1 && name.is_none() {
+        self.db.node_mut(attr).set_string("VpiName",if guard.is_some() {
+            "vfe.hard_intervals.8"
+        } else if path.len()==1 && name.is_none() {
             "vfe.hard_intervals.1"
         } else {"vfe.hard_intervals.7"});
         self.db.node_mut(block).add_list_ref("Attributes",attr);
+        if let Some((condition,test))=guard {
+            let op=self.db.create(UhdmObjectType::Operation);
+            self.db.node_mut(op).parent=Some(block);
+            self.set_loc(op,condition,sm);
+            self.db.node_mut(op).set_int("VpiOpType",VPI_EQ_OP as i64);
+            let key=if selector.len()==1 {
+                let r=self.db.create(UhdmObjectType::RefObj);
+                self.db.node_mut(r).parent=Some(op);
+                self.db.node_mut(r).set_string("VpiName",&selector[0]);
+                r
+            } else {self.lower_expr(&test.left,scope,op,sm)};
+            self.set_loc(key,&test.left,sm);
+            let value=self.lower_expr(&test.right,scope,op,sm);
+            self.db.node_mut(op).add_list_ref("Operands",key);
+            self.db.node_mut(op).add_list_ref("Operands",value);
+            self.db.node_mut(block).add_list_ref("Constraint_items",op);
+        }
         let op=self.db.create(UhdmObjectType::Operation);
         self.db.node_mut(op).parent=Some(block);
         self.set_loc(op,&term.expr,sm);

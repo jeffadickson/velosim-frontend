@@ -4104,14 +4104,29 @@ endclass
     });
 
     run_test("object_path_inputs", [&]() {
-        auto tree=parse_ok("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+        auto tree=parse_ok("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"bind object paths");
         auto other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
         assert_true(!UhdmElaborator::elaborate(other).ok(),"different receiver");
         auto g=UhdmDatabase::load(result.database.to_packed_bytes());
         auto calls=g.get_factory(UhdmObjectType::MethodFuncCall);
-        assert_true(calls.size()==3,"three calls");
+        assert_true(calls.size()==6,"ordinary and guarded object relations");
+        for (size_t i=3;i<6;i++) {
+            auto* block=calls[i]->get_field_ref("With");
+            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.8","guard contract");
+            auto items=block->get_field_list("Constraint_items");
+            assert_true(items.size()==2,"ordered guard and consequent");
+            auto guard=items[0]->get_field_list("Operands");
+            auto rhs=items[1]->get_field_list("Operands").at(1);
+            if (i==3) {
+                auto path=guard[0]->get_field_list("Path_elems");
+                auto root=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems").at(0);
+                assert_true(path.size()==3 && path[2]->name()=="sel" && path[0]->get_field_ref("Actual_group") &&
+                    path[0]->get_field_ref("Actual_group")==root->get_field_ref("Actual_group"),"guard root");
+            } else assert_true(guard[0]->name()==(i==4 ? "sel" : "wanted"),"relative guard");
+            assert_true(bool(rhs->get_field_ref("Actual_group"))==(i==3),"guarded local binding");
+        }
         for (size_t i=0;i<3;i++) {
             auto* block=calls[i]->get_field_ref("With");
             assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.7","path contract");

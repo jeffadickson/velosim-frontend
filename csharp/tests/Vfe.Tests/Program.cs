@@ -3247,14 +3247,34 @@ RunTest("formal_defaults_roundtrip", () =>
 
 RunTest("object_path_inputs", () =>
 {
-    var tree=SyntaxTree.FromText("class B; rand int x; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; end endmodule");
+    var tree=SyntaxTree.FromText("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
     var other=SyntaxTree.FromText("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
     var result=UhdmElaborator.ElaborateResult([other],new ElaborationOptions { TopModule="t" });
     AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),
                "different receiver");
     var db=UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var calls=db.GetFactory(UhdmObjectType.MethodFuncCall).ToArray();
-    AssertEq(calls.Length,3);
+    AssertEq(calls.Length,6);
+    for (int i=3;i<6;i++)
+    {
+        var block=calls[i].GetFieldRef("With")!;
+        AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.hard_intervals.8");
+        var items=block.GetFieldList("Constraint_items");
+        AssertEq(items.Count,2);
+        var guard=items[0].GetFieldList("Operands");
+        var rhs=items[1].GetFieldList("Operands")[1];
+        if (i==3)
+        {
+            var path=guard[0].GetFieldList("Path_elems");
+            var root=calls[i].GetFieldRef("Prefix")!.GetFieldList("Path_elems")[0];
+            AssertEq(path.Count,3);
+            AssertEq(path[2].Name,"sel");
+            var decl=path[0].GetFieldRef("Actual_group");
+            AssertTrue(decl!=null && decl==root.GetFieldRef("Actual_group"),"guard root");
+        }
+        else AssertEq(guard[0].Name,i==4 ? "sel" : "wanted");
+        AssertEq(rhs.GetFieldRef("Actual_group")!=null,i==3);
+    }
     for (int i=0;i<3;i++)
     {
         var block=calls[i].GetFieldRef("With")!;
