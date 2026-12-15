@@ -6608,7 +6608,8 @@ private:
     bool lower_hard_intervals(const ConstraintBlockSyntax* block, UhdmNode* constraint,
                               const text::SourceManager* sm, bool& has_sets, bool& has_arrays,
                               bool& typed, const ScopeContext& scope, bool& enum_refs,
-                              bool* captured = nullptr, UhdmNode* scope_target = nullptr) {
+                              bool* captured = nullptr, UhdmNode* scope_target = nullptr,
+                              bool implicit_inputs = false) {
         const auto decimal = [](const ExpressionSyntax* e) -> std::optional<int64_t> {
             if (!e || e->kind != SyntaxKind::IntegerLiteralExpression) return std::nullopt;
             const auto raw = static_cast<const LiteralExpressionSyntax*>(e)->literal.raw_text;
@@ -7047,13 +7048,18 @@ private:
             Term term{e, target(bin->left), {}};
             if (term.field.name.empty()) return false;
             if (captured && term.field.kind.empty() && loop.empty() && bin->right &&
-                e->kind == SyntaxKind::EqualityExpression && bin->right->kind == SyntaxKind::ScopedName) {
-                // local:: bypasses receiver lookup. Only an input formal whose
-                // value is passed by copy can be captured before pre_randomize.
-                auto* name = static_cast<const ScopedNameSyntax*>(bin->right);
-                if (!name->left || name->left->kind != SyntaxKind::LocalScope ||
-                    name->separator.kind != TokenKind::DoubleColon) return false;
-                auto key = id(name->right);
+                e->kind == SyntaxKind::EqualityExpression &&
+                (implicit_inputs ? bin->right->kind==SyntaxKind::IdentifierName :
+                                   bin->right->kind==SyntaxKind::ScopedName)) {
+                // Bare formals additionally require a receiver shadow check
+                // in the consumer. local:: bypasses that lookup.
+                auto key=id(bin->right);
+                if (!implicit_inputs) {
+                    auto* name=static_cast<const ScopedNameSyntax*>(bin->right);
+                    if (!name->left || name->left->kind!=SyntaxKind::LocalScope ||
+                        name->separator.kind!=TokenKind::DoubleColon) return false;
+                    key=id(name->right);
+                }
                 auto* input = key.empty() ? nullptr : scope.lookup_decl(key);
                 if (!input || input->object_type()!=UhdmObjectType::IoDecl ||
                     input->get_field_int("VpiDirection")!=UhdmVpi::VpiInput ||
@@ -12921,6 +12927,40 @@ private:
                     auto* value=unwrap_prop_expr(static_cast<const OrderedArgumentSyntax*>(arg)->expr);
                     if (auto* result=selected_draw(value,aw->constraints,scope,parent,sm,invoke,as_task,
                             static_cast<const IdentifierNameSyntax*>(member->left))) return result;
+                }
+            }
+            // A bare call inside a class method uses its current object.
+            // Keep caller input identity and the original call line for
+            // diagnostics after serialization. Never infer missing inputs.
+            if (!aw->args && invoke && invoke->attributes.empty() && invoke->arguments &&
+                invoke->arguments->parameters.empty() && target && target->kind==SyntaxKind::IdentifierName &&
+                static_cast<const IdentifierNameSyntax*>(target)->identifier.value_text()=="randomize") {
+                const auto* p=&scope;
+                while (p && (!p->scope_node || p->scope_node->object_type()!=UhdmObjectType::ClassDefn))
+                    p=p->parent;
+                if (p) {
+                    auto* block=db_.create(UhdmObjectType::Constraint);
+                    bool sets=false,arrays=false,typed=false,labels=false,captured=false;
+                    if (lower_hard_intervals(aw->constraints,block,sm,sets,arrays,typed,scope,labels,
+                                             &captured,nullptr,true) && captured && !arrays && !sets && !labels) {
+                        auto* call=db_.create(as_task ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+                        call->parent=parent;
+                        set_loc(call,aw,sm);
+                        call->set_string("VpiName","randomize");
+                        call->set_ref("Prefix",make_ref_obj("this",nullptr,call));
+                        block->parent=call;
+                        set_loc(block,aw,sm);
+                        block->set_bool("VpiIsConstraintEnabled",true);
+                        auto* attr=db_.create(UhdmObjectType::Attribute);
+                        attr->parent=block;
+                        attr->set_string("VpiName","vfe.hard_intervals.9");
+                        if (auto token=first_token_of(*aw); sm && token && token->location.valid())
+                            if (auto line=sm->get_line_text(token->location))
+                                attr->set_string("VpiValue",std::string(*line));
+                        block->add_list_ref("Attributes",attr);
+                        call->set_ref("With",block);
+                        return call;
+                    }
                 }
             }
             // An explicit property list changes the active set for this call

@@ -4108,6 +4108,26 @@ endclass
         }
     });
 
+    run_test("implicit_formals", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x,y; function int run(bit [7:0] a,bit [7:0] b); return randomize() with { x==a; y==b; }; endfunction endclass module t; E e; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"implicit receiver with input formals");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0);
+        auto* block=call->get_field_ref("With");
+        assert_true(call->get_field_ref("Prefix")->name()=="this" && block &&
+            block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.9","implicit receiver");
+        auto ops=block->get_field_list("Constraint_items");
+        assert_true(ops.size()==2,"both equalities");
+        for (size_t i=0;i<ops.size();++i) {
+            auto* io=ops[i]->get_field_list("Operands").at(1)->get_field_ref("Actual_group");
+            assert_true(io && io->object_type()==UhdmObjectType::IoDecl &&
+                io->name()==(i ? "b" : "a") && io->get_field_int("VpiSize")==8,"bound formal");
+        }
+        auto wrong=parse_ok("class E; rand bit [7:0] x,y; function int run(bit [7:0] a,bit [7:0] b); return randomize() with { x==a; y==absent; }; endfunction endclass module t; E e; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"missing formal must reject the entire block");
+    });
+
     run_test("explicit_field", [&]() {
         auto tree=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<22; }; endmodule");
         auto wrong=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<8'dx; }; endmodule");

@@ -1494,3 +1494,14 @@ line (branches unavailable). The inline fuzz target completed 4096
 runs at seed 2238. StrictDoc export passed. Class method bodies and
 implicit this in C# and Rust remain dependent on issue 23. See VeloSim
 verification/m10/explicit-field.json for execution and mutation checks.
+
+## VFE-M10-INTERVAL-013 implicit input equalities
+
+The implicit_formals test failed on 7c8cc3c. C++ 183/183 passed after
+preserving this and both input identities on packed reload. Unresolved
+input is a negative control. LLVM 19 measured 78.34% lines and 57.01%
+branches in elaborator.cpp. Inline libFuzzer ran 4096 inputs with seed
+2238. StrictDoc export passed. See VeloSim input-capture.json. Class
+method lowering is still missing in C# and Rust, now explicitly tracked
+in [issue 56](https://github.com/jeffadickson/velosim-frontend/issues/56).
+Neither port was changed or requalified for this case.

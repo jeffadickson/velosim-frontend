@@ -1097,3 +1097,15 @@ in the packed graph. Trace UhdmElaborator to explicit_field in all three
 ports and VeloSim verification/m10/explicit-field.json. Full implicit
 class calls require the class support tracked in issue 23.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-013
+STATUS: Draft
+TITLE: Preserve implicit receiver and input identity
+STATEMENT: >>>
+For a bare class call with input equalities preserve the implicit this
+receiver, each input declaration, its width and the location and text
+of the call line. Use vfe.hard_intervals.9 to require receiver shadow
+checks. Reject unresolved inputs. Trace C++ lower_hard_intervals to
+implicit_formals and VeloSim input-capture.json. C# and Rust issue 56.
+<<<
