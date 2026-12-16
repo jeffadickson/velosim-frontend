@@ -289,6 +289,32 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // Interval constraints require an exact known unsigned bound. Do
+        // not erase X/Z, signedness, or high bits the solver cannot represent.
+        private static (uint Value,int Width)? SizedBound(ExpressionSyntax expr)
+        {
+            if (expr is not IntegerVectorExpressionSyntax v ||
+                !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
+                width is <1 or >32 || v.Base.RawText.Length!=2 || v.Value.RawText.Length==0) return null;
+            uint radix=char.ToLowerInvariant(v.Base.RawText[1]) switch
+            {
+                'b'=>2, 'o'=>8, 'd'=>10, 'h'=>16, _=>0
+            };
+            if (radix==0 || v.Value.RawText[0]=='_') return null;
+            ulong value=0;
+            foreach (char raw in v.Value.RawText)
+            {
+                if (raw=='_') continue;
+                char digit=char.ToLowerInvariant(raw);
+                uint d=digit is >= '0' and <= '9' ? (uint)(digit-'0') :
+                    digit is >= 'a' and <= 'f' ? (uint)(digit-'a'+10) : uint.MaxValue;
+                if (d>=radix) return null;
+                value=value*radix+d;
+                if (value>=(1UL<<width)) return null;
+            }
+            return ((uint)value,width);
+        }
+
         // A field in an inline constraint belongs to the randomized object.
         // Defer binding until its class is known, including explicit this.x.
         private UhdmNode? ReceiverBounds(ExpressionSyntax? receiver, ConstraintBlockSyntax body,
@@ -357,12 +383,8 @@ public sealed partial class UhdmElaborator
                     terms.Add((b,left.Identifier.ValueText,0,0,right.Identifier.ValueText));
                     return true;
                 }
-                if (b.Right is not IntegerVectorExpressionSyntax v ||
-                    !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
-                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
-                    width is <1 or >32 ||
-                    !uint.TryParse(v.Value.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out uint value) ||
-                    value>=(1UL<<width)) return false;
+                if (SizedBound(b.Right) is not { } endpoint) return false;
+                var (value,width)=endpoint;
                 string? name=b.Left switch
                 {
                     IdentifierNameSyntax n => n.Identifier.ValueText,

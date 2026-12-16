@@ -3364,6 +3364,45 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("based_bounds_enum_identity_and_hook_dispatch", () =>
+{
+    const string source="""
+        typedef enum int {OFF=0,ON=7} Level;
+        class Item;
+          rand Level level;
+          rand bit [7:0] value;
+          function void pre_randomize(); endfunction
+          function void post_randomize(); endfunction
+          function void other(); endfunction
+        endclass
+        module t;
+          Item obj;
+          initial begin
+            obj=new;
+            if (!obj.randomize() with {level==ON;}) $stop;
+            if (!obj.randomize() with {value==8'h8_0;}) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "typed bounds");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var methods=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Task_funcs");
+    AssertEq(methods.Count,3);
+    foreach (var method in methods) AssertEq(method.GetFieldBool("VpiVirtual"),method.Name!="other");
+    var label=graph.GetFactory(UhdmObjectType.EnumConst).Single(c=>c.Name=="ON");
+    var reference=graph.GetFactory(UhdmObjectType.RefObj).Single(r=>r.Name=="ON");
+    AssertTrue(ReferenceEquals(label,reference.GetFieldRef("Actual_group")),"enum lost declaration identity");
+    foreach (var bad in new[]{source.Replace("pre_randomize()","pre_randomize(int a)"),
+        source.Replace("function void post","static function void post"),
+        source.Replace("8'h8_0","8'hxx"),source.Replace("8'h8_0","8'o400")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && (why!.Message.Contains("VFE_INVALID_RANDOM_HOOK") ||
+            why.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")),"invalid callback or bound accepted");
+    }
+});
+
 RunTest("production_dispatch_join_and_local_return", () =>
 {
     const string source="""

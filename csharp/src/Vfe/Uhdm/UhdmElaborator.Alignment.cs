@@ -75,18 +75,21 @@ public sealed partial class UhdmElaborator
 
         // Resolve a class-qualified enum constant by declaration identity.
         // Numeric equality across distinct enum types is not sufficient.
-        private UhdmNode? EnumPins(ExpressionSyntax receiver,ConstraintBlockSyntax body,ScopeContext scope,
+        private UhdmNode? EnumPins(ExpressionSyntax? receiver,ConstraintBlockSyntax body,ScopeContext scope,
             UhdmNode owner,SourceManager sm,bool task)
         {
-            if (receiver is not IdentifierNameSyntax id) return null;
-            var cls=scope.LookupDecl(id.Identifier.ValueText)?.GetFieldRef("Typespec")?
+            // A declaration lives in its own class environment. For explicit
+            // receivers, scoped caller/receiver capture gets first refusal.
+            var cls=receiver==null ? owner : LookupContainer(receiver,scope)?.GetFieldRef("Typespec")?
                 .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
-            if (cls==null) return null;
+            if (cls?.ObjectType!=UhdmObjectType.ClassDefn) return null;
+            var targetScope=receiver==null ? scope : classEnvironments.GetValueOrDefault(cls);
+            if (targetScope==null) return null;
             List<(BinaryExpressionSyntax Expr,string Field,UhdmNode? Label)> terms=[];
             foreach (var item in body.Items.Items)
             {
                 if (item is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax
-                    { Kind: SyntaxKind.EqualityExpression, Left: IdentifierNameSyntax field } b } expr ||
+                    { Kind: SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression, Left: IdentifierNameSyntax field } b } expr ||
                     !expr.Soft.IsEmpty || b.Attributes.Count!=0) return null;
                 var name=field.Identifier.ValueText;
                 UhdmNode? label=null;
@@ -98,20 +101,32 @@ public sealed partial class UhdmElaborator
                     label=ts?.GetFieldList("Enum_consts").FirstOrDefault(v=>v.Name==key.Identifier.ValueText);
                     if (label==null) return null;
                 }
-                else if (DecimalArgument(b.Right)==null) return null;
+                else if (b.Right is IdentifierNameSyntax plain)
+                {
+                    string spelling=plain.Identifier.ValueText;
+                    if (targetScope.LookupDecl(spelling)!=null) return null;
+                    label=targetScope.LookupEnum(spelling)?.Node;
+                    if (label==null && scope.LookupDecl(spelling)==null) label=scope.LookupEnum(spelling)?.Node;
+                    if (label==null) return null;
+                }
+                else if (b.Kind!=SyntaxKind.EqualityExpression || DecimalArgument(b.Right)==null) return null;
                 terms.Add((b,name,label));
             }
             if (!terms.Any(t=>t.Label!=null)) return null;
-            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
-            call.Parent=owner;
-            SetLoc(call,receiver,sm);
-            call.SetString("VpiName","randomize");
-            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            UhdmNode? call=null;
+            if (receiver!=null)
+            {
+                call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                call.Parent=owner;
+                SetLoc(call,receiver,sm);
+                call.SetString("VpiName","randomize");
+                call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            }
             var block=db.Create(UhdmObjectType.Constraint);
-            block.Parent=call;
+            block.Parent=call ?? owner;
             SetLoc(block,body,sm);
             block.SetBool("VpiIsConstraintEnabled",true);
-            call.SetRef("With",block);
+            call?.SetRef("With",block);
             var tag=db.Create(UhdmObjectType.Attribute);
             tag.Parent=block;
             tag.SetString("VpiName","vfe.hard_intervals.5");
@@ -121,12 +136,12 @@ public sealed partial class UhdmElaborator
                 var op=db.Create(UhdmObjectType.Operation);
                 op.Parent=block;
                 SetLoc(op,expr,sm);
-                op.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
                 op.AddListRef("Operands",MakeRefObj(name,null,op));
                 op.AddListRef("Operands",label==null ? LowerExpr(expr.Right,scope,op,sm) : MakeRefObj(label.Name,label,op));
                 block.AddListRef("Constraint_items",op);
             }
-            return call;
+            return call ?? block;
         }
     }
 }

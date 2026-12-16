@@ -173,6 +173,38 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void SizedBound_PreservesRadixAndWidth()
+    {
+        var gen=Gen.Select(Gen.Int[1,31],Gen.Int[0,3],Gen.Int[0,1_000_000],
+            static (width,index,value)=>(width,index,value));
+        Check.Sample(gen,sample=>
+        {
+            var (width,index,raw)=sample;
+            int value=(int)((uint)raw & ((1u<<width)-1));
+            int radix=new[]{2,8,10,16}[index];
+            string digits=Convert.ToString(value,radix);
+            if (digits.Length>1) digits=digits.Insert(1,"_");
+            string bound=FormattableString.Invariant($"{width}'{"bodh"[index]}{digits}");
+            string source=$$"""
+                class C;
+                  rand bit [{{width-1}}:0] v;
+                  constraint legal { v=={{bound}}; }
+                endclass
+                module t; C c; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rule=Assert.Single(graph.GetFactory(UhdmObjectType.Constraint));
+            var op=Assert.Single(rule.GetFieldList("Constraint_items"));
+            var rhs=op.GetFieldList("Operands")[1];
+            Assert.Equal(width,rhs.GetFieldInt("VpiSize"));
+            Assert.EndsWith(":"+value,rhs.GetFieldString("VpiValue"));
+            Assert.False(rhs.GetFieldBool("VpiSigned"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,290001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void JoinedStreams_EnumerateAllOrderPreservingShuffles()
     {
         var gen=Gen.Select(Gen.Int[1,3],Gen.Int[1,3],Gen.Bool,static (a,b,hold)=>(a,b,hold));

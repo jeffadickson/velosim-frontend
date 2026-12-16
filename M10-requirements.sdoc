@@ -1318,3 +1318,11 @@ TITLE: Finite production dispatch and interleaving
 STATEMENT: >>>
 C# shall preserve production case labels and default selection, single-rule weights, selected action blocks and production-local return. For two finite action streams within the supported bounds, preserve each input order and execute every action once. Unsupported shapes shall report VFE_UNSUPPORTED_RANDSEQUENCE. Trace UhdmElaborator.Productions and Statements to production_dispatch_join_and_local_return, JoinedStreams_EnumerateAllOrderPreservingShuffles and VSIM-M10-QUAL-187.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-036
+STATUS: Draft
+TITLE: Typed bounds and randomization hooks
+STATEMENT: >>>
+C# shall retain exact known binary, octal, hexadecimal and decimal unsigned interval endpoints within supported widths and distinguish enum declaration identity from numeric coincidence. Valid pre_randomize and post_randomize functions shall dispatch on the actual object. Reject invalid signatures. Trace UhdmElaborator.Expressions, Sequence, Alignment and Classes to based_bounds_enum_identity_and_hook_dispatch, SizedBound_PreservesRadixAndWidth and VSIM-M10-QUAL-189.
+<<<

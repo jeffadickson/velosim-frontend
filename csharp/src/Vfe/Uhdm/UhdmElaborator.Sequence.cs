@@ -95,13 +95,8 @@ public sealed partial class UhdmElaborator
                     width??=0;
                     return width==0 ? literal : null;
                 }
-                if (target.Kind!="each" || e is not IntegerVectorExpressionSyntax v ||
-                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int bits) ||
-                    bits is <1 or >31) return null;
-                var format=v.Base.RawText.ToLowerInvariant();
-                if (format is not ("'h" or "'d") ||
-                    !uint.TryParse(v.Value.RawText,format=="'h" ? NumberStyles.AllowHexSpecifier : NumberStyles.None,
-                        CultureInfo.InvariantCulture,out var value) || value>=(1U<<bits)) return null;
+                if (target.Kind!="each" || SizedBound(e) is not {Width:<=31} bound) return null;
+                var (value,bits)=bound;
                 width??=bits;
                 return width==bits ? (int)value : null;
             }

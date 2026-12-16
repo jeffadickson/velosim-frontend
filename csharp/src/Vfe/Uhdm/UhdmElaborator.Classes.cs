@@ -268,6 +268,16 @@ public sealed partial class UhdmElaborator
                         if (q.Kind==TokenKind.StaticKeyword) tf.SetBool("VpiAutomatic",false);
                         if (q.Kind==TokenKind.VirtualKeyword) tf.SetBool("VpiVirtual",true);
                     }
+                    // The built-in draw dispatches callbacks on the actual
+                    // object even if a base class redeclares both hooks.
+                    // Explicit super calls still bind to the named base.
+                    if (key is "pre_randomize" or "post_randomize")
+                    {
+                        if (!tf.GetFieldBool("VpiAutomatic") || fd.Kind!=SyntaxKind.FunctionDeclaration ||
+                            fd.Prototype.ReturnType?.Kind!=SyntaxKind.VoidType || (fd.Prototype.PortList?.Ports.Count ?? 0)!=0)
+                            AddError($"VFE_INVALID_RANDOM_HOOK {tf.File}:{tf.LineNo} expected instance void function {key} without arguments");
+                        else tf.SetBool("VpiVirtual",true);
+                    }
                     cls.AddListRef("Task_funcs",tf);
                     scope.Functions[key]=tf;
                     methods.Add(fd);
@@ -280,6 +290,7 @@ public sealed partial class UhdmElaborator
                         DistributionBlock(rule.Block,cls,sm) ??
                         UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
+                        EnumPins(null,rule.Block,scope,cls,sm,false) ??
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
                         Alignment(rule.Block,scope,cls,sm) ??
@@ -468,13 +479,7 @@ public sealed partial class UhdmElaborator
                 if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n &&
                     int.TryParse(n.Literal.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int decimalValue))
                     return ((uint)decimalValue,32);
-                if (expr is not IntegerVectorExpressionSyntax v ||
-                    !v.Base.RawText.Equals("'d",StringComparison.OrdinalIgnoreCase) ||
-                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int width) ||
-                    width is <1 or >31 ||
-                    !uint.TryParse(v.Value.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out uint value) ||
-                    value>=(1UL<<width)) return null;
-                return (value,width);
+                return SizedBound(expr) is {Width:<=31} bound ? bound : null;
             }
             // Preserve each conjunction as a separate membership. Validate
             // the entire block before publishing any of its constraints.
