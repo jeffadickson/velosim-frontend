@@ -14,12 +14,25 @@ public sealed partial class UhdmElaborator
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
         {
             if (inv.Arguments==null || inv.Attributes.Count!=0 ||
-                inv.Arguments.Parameters.Count is <1 or >8) return null;
+                inv.Arguments.Parameters.Count>8) return null;
             if (body==null && !(inv.Left is ScopedNameSyntax s && s.Separator.Kind==TokenKind.DoubleColon &&
                 ExtractNameText(s.Left)=="std" && ExtractNameText(s.Right)=="randomize") &&
                 !(inv.Left is IdentifierNameSyntax id && id.Identifier.ValueText=="randomize" &&
                   !InClass(scope) && scope.LookupDecl("randomize")==null &&
                   scope.LookupFunction("randomize")==null && scope.LookupFuncDecl("randomize")==null)) return null;
+
+            // Empty scope draws have neither a target nor an implicit
+            // receiver. Keep the empty argument list distinct from a
+            // damaged nonempty graph, and never discard a with clause.
+            if (inv.Arguments.Parameters.Count==0)
+            {
+                if (body!=null) return null;
+                var empty=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                empty.Parent=owner;
+                SetLoc(empty,inv,sm);
+                empty.SetString("VpiName","vfe.std.empty.1");
+                return empty;
+            }
 
             // One-dimensional fixed array selects must retain their index,
             // including the identity of the loop variable in a foreach.

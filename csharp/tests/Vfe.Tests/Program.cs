@@ -3364,6 +3364,25 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("empty_scope_draw_is_explicit_and_unconstrained", () =>
+{
+    const string source="module t; int ok; initial begin ok=std::randomize(); std::randomize(); end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "empty scope");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(var type in new[]{UhdmObjectType.MethodFuncCall,UhdmObjectType.MethodTaskCall})
+    {
+        var draw=graph.GetFactory(type).Single();
+        AssertEq(draw.Name,"vfe.std.empty.1");
+        AssertTrue(draw.GetFieldRef("With")==null && draw.GetFieldRef("Prefix")==null,"unexpected operand");
+        AssertEq(draw.GetFieldList("Tf_call_args").Count,0);
+    }
+    var bad=SyntaxTree.FromText(source.Replace("ok=std::randomize();","ok=std::randomize() with {ok==0;};",StringComparison.Ordinal));
+    var rejected=UhdmElaborator.ElaborateResult([bad],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!rejected.TryGetValue(out _,out var why) &&
+        why?.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",StringComparison.Ordinal)==true,"dropped predicate");
+});
+
 RunTest("mixed_parameter_forwarding_tracks_input_identity", () =>
 {
     const string source="""

@@ -172,6 +172,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Only an argument-free call is allowed to encode the empty tuple.</summary>
+    [Fact]
+    public void ScopeDraws_PreserveArity()
+    {
+        Check.Sample(Gen.Int[0,4],count=>
+        {
+            var variables=Enumerable.Range(0,count).Select(i=>"v"+i).ToArray();
+            var decl=variables.Length==0 ? "" : "int "+string.Join(",",variables)+"; ";
+            string source="module t; int ok; "+decl+"initial ok=std::randomize("+string.Join(",",variables)+"); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var draw=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            Assert.Equal(count==0 ? "vfe.std.empty.1" : "vfe.std.free.1",draw.Name);
+            var args=draw.GetFieldList("Tf_call_args").ToList();
+            if (draw.GetFieldRef("Prefix") is { } first) args.Insert(0,first);
+            Assert.Equal(variables,args.Select(a=>a.GetFieldRef("Actual_group")!.Name));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,305001).ToString(),threads:1);
+    }
+
     /// <summary>Input aliases resolve by specialization, including widths different from the default.</summary>
     [Fact]
     public void MixedClassParameters_ForwardWidths()
