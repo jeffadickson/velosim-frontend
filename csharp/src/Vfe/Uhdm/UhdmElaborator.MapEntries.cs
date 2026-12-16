@@ -301,7 +301,15 @@ public sealed partial class UhdmElaborator
             HashSet<string> seen=new(StringComparer.Ordinal);
             bool Emit(ExpressionSyntax left,ExpressionSyntax? right,ExpressionSyntax value)
             {
-                if (value is AssignmentPatternExpressionSyntax || fixedMapRows.ContainsKey(map) ||
+                // A typed positional record is a single map value. A nested
+                // untyped pattern still belongs to the paired-key path below.
+                if (value is AssignmentPatternExpressionSyntax &&
+                    !(value is AssignmentPatternExpressionSyntax {Type:NamedTypeSyntax named,Pattern:SimpleAssignmentPatternSyntax fields} &&
+                      scope.LookupTypedef(ExtractNameText(named.Name)) is { } record && IsIteratorRecord(record) &&
+                      map.GetFieldList("Variables").FirstOrDefault()?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")==record.Typespec &&
+                      fields.Items.Nodes.Count()==record.Typespec!.GetFieldList("Members").Count &&
+                      fields.Items.Nodes.All(item=>DecimalArgument(item)!=null))) return false;
+                if (fixedMapRows.ContainsKey(map) ||
                     PatternKey(map,left,right,scope,op,sm) is not { } key ||
                     !seen.Add(key.GetFieldString("VpiValue"))) return false;
                 op.AddListRef("Operands",key);

@@ -598,6 +598,37 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Each projection owns its record and signed field slice, including a shadowed iterator.</summary>
+    [Fact]
+    public void MapIterator_BindsFieldByDeclaration()
+    {
+        var gen=Gen.Select(Gen.Int[0,511],Gen.Bool,Gen.Bool,Gen.Bool,static (n,last,wild,bad)=>(n,last,wild,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (n,last,wild,bad)=sample;
+            var name="it"+n;
+            var key=wild ? "*" : "int";
+            var field=bad ? "missing" : last ? "right" : "left";
+            var source="module t; typedef struct {int left,right;} row_t; int "+name+"; "+
+                "initial begin row_t rows["+key+"]; int outq[$]; outq=rows.map("+name+") with ("+name+"."+field+"); end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_METHOD",error!.Message);
+                return;
+            }
+            Assert.True(ok,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            var member=call.GetFieldRef("With")!;
+            Assert.Equal(UhdmObjectType.PartSelect,member.ObjectType);
+            Assert.Same(call,member.GetFieldRef("Actual_group")!.GetFieldRef("Actual_group")!.Parent);
+            Assert.Equal(last ? "INT:0" : "INT:32",member.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,423001).ToString(),threads:1);
+    }
+
     /// <summary>Changing the enum origin must change the map keys, including implicit successors.</summary>
     [Fact]
     public void EnumDictionary_PreservesKeyOwnership()

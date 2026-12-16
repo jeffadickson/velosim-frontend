@@ -52,7 +52,13 @@ public sealed partial class UhdmElaborator
                 t.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LongIntVar or
                     UhdmObjectType.ShortIntVar or UhdmObjectType.ByteVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar;
             var key=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar};
-            if (!IsSequence(array))
+            bool wildcard=IsWildcardMap(array);
+            if (wildcard)
+            {
+                if (task || name.EndsWith("_index",StringComparison.Ordinal))
+                    return Reject($"{name} requires a declared key type");
+            }
+            else if (!IsSequence(array))
             {
                 if (task || !associativeKeys.TryGetValue(array,out key) || !Integral(key) || key.Width>32)
                     return Reject($"{name} requires a sequence or a supported integral key");
@@ -60,19 +66,20 @@ public sealed partial class UhdmElaborator
             else if (array.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
                 scope.LookupArrayDims(source.Identifier.ValueText) is not {Dims:[{Left:0,Right:>=0}]})
                 return Reject($"{name} requires a zero-based ascending dimension");
+            bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
             if (strings ? !IsSequence(array) || name is not ("find_index" or "find_first_index" or "find_last_index")
-                        : !Integral(element))
+                        : !record && !Integral(element))
                 return Reject($"unsupported {name} element type");
 
             call.SetString("VpiName",name);
             call.SetRef("Prefix",LowerExpr(method.Left,scope,call,sm));
             var value=CreateVarNode(element,iterator,call);
-            var position=CreateVarNode(key,iterator+".index",call);
+            var position=wildcard ? null : CreateVarNode(key,iterator+".index",call);
             value.SetBool("VpiAutomatic",true);
-            position.SetBool("VpiAutomatic",true);
+            position?.SetBool("VpiAutomatic",true);
             SetLoc(value,aw,sm);
-            SetLoc(position,aw,sm);
+            if (position!=null) SetLoc(position,aw,sm);
             bool IsIterator(ExpressionSyntax e)=>e is IdentifierNameSyntax id && id.Identifier.ValueText==iterator;
             bool Index(ExpressionSyntax e)=>e switch
             {
@@ -95,6 +102,70 @@ public sealed partial class UhdmElaborator
                     var reference=MakeRefObj(local.Name,local,parent);
                     SetLoc(reference,e,sm);
                     return reference;
+                }
+                // Bind fields to the call-local iterator even when a variable
+                // with the same name is visible outside the projection.
+                if (record && element.Typespec is { } layout)
+                {
+                    string? field=e switch
+                    {
+                        MemberAccessExpressionSyntax m when IsIterator(m.Left) => m.Name.ValueText,
+                        ScopedNameSyntax {Right:IdentifierNameSyntax part} path when
+                            path.Separator.Kind==TokenKind.Dot && IsIterator(path.Left) => part.Identifier.ValueText,
+                        _=>null
+                    };
+                    if (field!=null && FindStructMemberRange(layout,field) is (uint hi,uint lo,var memberType))
+                    {
+                        var slice=db.Create(UhdmObjectType.PartSelect);
+                        slice.Parent=parent;
+                        SetLoc(slice,e,sm);
+                        slice.SetBool("VpiStructMember",true);
+                        slice.SetRef("Typespec",WrapRefTypespec(UnwrapRefTypespec(memberType),slice));
+                        slice.SetRef("Actual_group",MakeRefObj(iterator,value,slice));
+                        var l=MakeUIntConst(hi,32,true);
+                        var r=MakeUIntConst(lo,32,true);
+                        l.Parent=r.Parent=slice;
+                        slice.SetRef("Left_range",l);
+                        slice.SetRef("Right_range",r);
+                        slice.SetInt("VpiSize",hi-lo+1);
+                        return slice;
+                    }
+                    // A reduction may call the function once per value. A
+                    // comparison sort cannot provide that evaluation contract.
+                    if (name is "sum" or "product" or "and" or "or" or "xor" &&
+                        e is InvocationExpressionSyntax {Left:IdentifierNameSyntax fn,Attributes.Count:0} invoke &&
+                        invoke.Arguments?.Parameters.Count==1 &&
+                        invoke.Arguments.Parameters.FirstNode is OrderedArgumentSyntax argument &&
+                        UnwrapPropExpr(argument.Expr) is { } actual && IsIterator(actual) &&
+                        scope.LookupFunction(fn.Identifier.ValueText) is {ObjectType:UhdmObjectType.Function} target &&
+                        target.GetFieldRef("Return")?.ObjectType==UhdmObjectType.IntVar &&
+                        target.GetFieldList("Io_decls") is [var port] &&
+                        port.GetFieldInt("VpiDirection")==UhdmVpi.VpiInput &&
+                        port.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")==layout)
+                    {
+                        var apply=db.Create(UhdmObjectType.FuncCall);
+                        apply.Parent=parent;
+                        SetLoc(apply,e,sm);
+                        apply.SetString("VpiName",target.Name);
+                        apply.SetRef("Function",target);
+                        apply.AddListRef("Tf_call_args",MakeRefObj(iterator,value,apply));
+                        return apply;
+                    }
+                    // Retain one subject. Expanding membership into a chain
+                    // of comparisons would repeat a side-effecting call.
+                    if (e is InsideExpressionSyntax inside && inside.Ranges.ValueRanges.Count>0 &&
+                        inside.Ranges.ValueRanges.Nodes.All(x=>DecimalArgument(x)!=null))
+                    {
+                        var test=db.Create(UhdmObjectType.Operation);
+                        test.Parent=parent;
+                        SetLoc(test,e,sm);
+                        test.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+                        if (Bind(inside.Expr,test,depth+1) is not {ObjectType:UhdmObjectType.FuncCall} subject) return null;
+                        test.AddListRef("Operands",subject);
+                        foreach (var entry in inside.Ranges.ValueRanges.Nodes)
+                            test.AddListRef("Operands",LowerExpr(entry,scope,test,sm));
+                        return test;
+                    }
                 }
                 if (e is IdentifierNameSyntax id &&
                     scope.LookupDecl(id.Identifier.ValueText) is {ObjectType:not UhdmObjectType.ArrayVar} &&

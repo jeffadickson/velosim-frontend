@@ -142,8 +142,15 @@ public sealed partial class UhdmElaborator
         // [*] stores the unsigned packed value of each index expression.
         // There is no declared cursor type. Keep it out of typed projections
         // and reject iteration instead of silently synthesizing an int key.
-        private static bool SupportsWildcard(TypeInfo element) =>
-            element.VarKind is UhdmObjectType.IntVar or UhdmObjectType.StringVar &&
+        // The native scalar iterator transports at most 64 bits. Each
+        // positional int field occupies exactly 32 of those bits.
+        private bool IsIteratorRecord(TypeInfo element) =>
+            element.VarKind==UhdmObjectType.StructVar && element.Width is >0 and <=64 &&
+            element.Typespec is { } layout && scalarLayouts.Contains(layout) &&
+            layout.GetFieldList("Members").All(m=>m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.IntTypespec);
+
+        private bool SupportsWildcard(TypeInfo element) =>
+            (element.VarKind is UhdmObjectType.IntVar or UhdmObjectType.StringVar || IsIteratorRecord(element)) &&
             element.AliasRange==null && element.Typespec!=null;
 
         private bool BindWildcardKey(DeclaratorSyntax decl,UhdmNode array,TypeInfo element)

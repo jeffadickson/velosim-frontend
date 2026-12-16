@@ -3422,6 +3422,46 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("record_projections_bind_the_iterator_and_forbid_wildcard_indices", () =>
+{
+    const string source="""
+        module t;
+          typedef struct {int x,y;} point;
+          function automatic int measure(point p);
+            return p.x*p.x+p.y*p.y;
+          endfunction
+          initial begin
+            point typed[int];
+            automatic point loose[*]='{"a":point'{1,2},"b":point'{2,4}};
+            int ix[$];
+            int total;
+            ix=typed.unique_index(p) with (p.x+p.y);
+            total=loose.sum with (measure(item));
+            total=loose.sum with (measure(item) inside {5,20});
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"iterator.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "iterator");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.GetFieldRef("With")!=null).ToArray();
+    AssertEq(calls.Length,3);
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(n=>n.Name=="loose");
+    AssertEq(map.GetFieldRef("Expr")!.GetFieldList("Operands").Count,4);
+    var locator=calls.Single(c=>c.Name=="unique_index");
+    foreach (var field in locator.GetFieldRef("With")!.GetFieldList("Operands"))
+    {
+        AssertEq(field.ObjectType,UhdmObjectType.PartSelect);
+        AssertTrue(field.GetFieldRef("Actual_group")!.GetFieldRef("Actual_group")!.Parent==locator,"iterator lost");
+    }
+    foreach (var bad in new[]{"loose.unique_index(p) with (p.x)","loose.map(p) with (p.index)","typed.unique_index(p) with (p.z)"})
+    {
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("typed.unique_index(p) with (p.x+p.y)",bad))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),"accepted "+bad);
+    }
+});
+
 RunTest("static_enum_map_uses_the_declaring_enum", () =>
 {
     const string source="""

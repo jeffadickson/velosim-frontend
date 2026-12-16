@@ -1798,3 +1798,11 @@ TITLE: Static associative tables indexed by enumerators
 STATEMENT: >>>
 The C# writer shall bind explicit and implicit labels to the declaring enum. Reject unresolved explicit initializer values, foreign labels and duplicate dictionary entries. Preserve constant string patterns on model-owned associative class fields. Trace UhdmElaborator.Types, Classes and MapEntries to static_enum_map_uses_the_declaring_enum and EnumDictionary_PreservesKeyOwnership. See VSIM-M10-QUAL-255.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-096
+STATUS: Draft
+TITLE: Record projections, sparse indices and wide reductions
+STATEMENT: >>>
+C# shall bind the selected record field to its method iterator, retain membership as a single subject and preserve named one-argument int functions over the same record type. Wildcard methods may consume values but must reject index projections. Trace UhdmElaborator.ArrayMethods, Associative and MapEntries to record_projections_bind_the_iterator_and_forbid_wildcard_indices and MapIterator_BindsFieldByDeclaration. See VSIM-M10-QUAL-256.
+<<<
