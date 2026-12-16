@@ -441,15 +441,58 @@ public sealed partial class UhdmElaborator
                         stepOp.Parent = incA;
                         stepOp.SetInt("VpiOpType", asc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
                         stepOp.AddListRef("Operands", MakeRefObj(vname, v, stepOp));
-                        var oneC = MakeUIntConst(1, 32, false);
-                        oneC.Parent = stepOp;
-                        stepOp.AddListRef("Operands", oneC);
+                        // A shrinking sequence shifts the successor into the
+                        // current slot. Match the Verilator/UVM convention even
+                        // when deletion happens in a callee or before continue.
+                        // Only repeat a simple, side-effect-free receiver.
+                        UhdmNode? capture=null;
+                        if (runtimeBound && !nested && fe.LoopList.ArrayName is IdentifierNameSyntax &&
+                            storage?.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray)
+                        {
+                            var previous=EmitSignalDecl(loopScope,node,"$foreach_size",intTi,false,null,true,sm);
+                            UhdmNode Size(UhdmNode owner)
+                            {
+                                var size=db.Create(UhdmObjectType.MethodFuncCall);
+                                size.Parent=owner;
+                                SetLoc(size,fe,sm);
+                                size.SetString("VpiName","size");
+                                size.SetRef("Prefix",MakeRefObj(arrName,storage,size));
+                                return size;
+                            }
+                            capture=db.Create(UhdmObjectType.Begin);
+                            capture.Parent=node;
+                            SetLoc(capture,fe,sm);
+                            var save=db.Create(UhdmObjectType.Assignment);
+                            save.Parent=capture;
+                            save.SetBool("VpiBlocking",true);
+                            save.SetRef("Lhs",MakeRefObj(previous.Name,previous,save));
+                            save.SetRef("Rhs",Size(save));
+                            capture.AddListRef("Stmts",save);
+                            var advance=db.Create(UhdmObjectType.Operation);
+                            advance.Parent=stepOp;
+                            advance.SetInt("VpiOpType",UhdmVpi.VpiGeOp);
+                            advance.AddListRef("Operands",Size(advance));
+                            advance.AddListRef("Operands",MakeRefObj(previous.Name,previous,advance));
+                            stepOp.AddListRef("Operands",advance);
+                        }
+                        else
+                        {
+                            var oneC = MakeUIntConst(1, 32, false);
+                            oneC.Parent = stepOp;
+                            stepOp.AddListRef("Operands", oneC);
+                        }
                         incA.SetRef("Rhs", stepOp);
                         node.AddListRef("VpiForIncStmts", incA);
                         node.SetRef("VpiForIncStmt", incA);
 
                         if (allAxes && level+1<axes.Length)
                             node.SetRef("VpiStmt",Axis(level+1,loopScope,node));
+                        else if (capture!=null)
+                        {
+                            if (LowerStmt(fe.Statement,loopScope,capture,sm) is { } statement)
+                                capture.AddListRef("Stmts",statement);
+                            node.SetRef("VpiStmt",capture);
+                        }
                         else if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body)
                             node.SetRef("VpiStmt",body);
                         return node;

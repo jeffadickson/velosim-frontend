@@ -598,6 +598,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Signed and hexadecimal spellings of an int key collide after conversion.</summary>
+    [Fact]
+    public void SparseKeys_NormalizeBeforeDuplicateCheck()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,65535],Gen.Bool,static (n,same)=>(n,same)),sample=>
+        {
+            var (n,same)=sample;
+            uint other=unchecked((uint)(-n+(same ? 0 : 1)));
+            string source="module t; int m[int]; initial m='{-"+n+":3,32'h"+other.ToString("x8")+":5}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out _,out var error);
+            Assert.Equal(!same,ok);
+            if (same) Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,425001).ToString(),threads:1);
+    }
+
     /// <summary>Default and explicit handle specializations must not share a field declaration.</summary>
     [Fact]
     public void HandleMap_BindsDefaultsAndOverrides()

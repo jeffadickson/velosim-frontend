@@ -1814,3 +1814,11 @@ TITLE: Class handles in typed associative arrays
 STATEMENT: >>>
 C# shall preserve the default class type in definition scope and resolve explicit class overrides in use scope. A queue and a string dictionary of the same handle type shall have distinct specializations. Input int maps indexed by string shall retain their index type on the formal and on keyed constructor values. Trace UhdmElaborator.Classes, Modules, Types, Expressions, MapEntries, Statements and Associative to class_handle_tables_preserve_specializations_and_map_formals and HandleMap_BindsDefaultsAndOverrides. See VSIM-M10-QUAL-257.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-098
+STATUS: Draft
+TITLE: Sequence deletion and sparse address preservation
+STATEMENT: >>>
+C# shall normalize signed decimal assignment-pattern keys to the declared integral domain before duplicate detection. In the Verilator compatibility mode foreach over a simple queue or dynamic array variable shall retain its current index after a net size decrease, including through continue or an indirect call. Preserve the independent first and next cursors on typed maps. Trace UhdmElaborator.MapEntries and Statements to foreach_tracks_per_iteration_shrink_and_signed_sparse_keys, class_sequence_graph and SparseKeys_NormalizeBeforeDuplicateCheck. See VSIM-M10-QUAL-258.
+<<<

@@ -3422,6 +3422,42 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("foreach_tracks_per_iteration_shrink_and_signed_sparse_keys", () =>
+{
+    const string source="""
+        module t;
+          int q[$], a[], fixed_axis[4], m[int];
+          initial begin
+            m='{-4:1, 37:9};
+            foreach(q[i]) q.delete(i);
+            foreach(a[i]) a.delete();
+            foreach(fixed_axis[i]) fixed_axis[i]=i;
+            foreach(m[i]) m.delete(i);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "foreach");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var loops=graph.GetFactory(UhdmObjectType.ForStmt);
+    AssertEq(loops.Count(),4);
+    var snapshots=loops.SelectMany(n=>n.GetFieldList("Variables")).Where(n=>n.Name=="$foreach_size").ToArray();
+    AssertEq(snapshots.Length,2);
+    foreach (var snapshot in snapshots)
+    {
+        var loop=snapshot.Parent!;
+        var save=loop.GetFieldRef("VpiStmt")!.GetFieldList("Stmts").First();
+        AssertTrue(save.GetFieldRef("Lhs")!.GetFieldRef("Actual_group")==snapshot,"wrong extent target");
+        var step=loop.GetFieldRef("VpiForIncStmt")!.GetFieldRef("Rhs")!.GetFieldList("Operands").Last();
+        AssertEq(step.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGeOp);
+        AssertTrue(step.GetFieldList("Operands").Last().GetFieldRef("Actual_group")==snapshot,"wrong loop extent");
+    }
+    var duplicate=source.Replace("37:9","32'hfffffffc:9");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(duplicate)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_MAP_PATTERN"),
+        "duplicate signed key was accepted");
+});
+
 RunTest("class_handle_tables_preserve_specializations_and_map_formals", () =>
 {
     const string source="""
@@ -6324,7 +6360,11 @@ RunTest("class_sequence_graph", () =>
     AssertEq(fields[0].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
     AssertEq(fields[1].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
     AssertTrue(fields.All(f=>f.GetFieldList("Ranges").Count==0),"no synthetic fixed axis");
-    AssertEq(g.GetFactory(UhdmObjectType.MethodFuncCall).Single().Name,"size");
+    // The condition and both extent reads must target a, never its sibling q.
+    var sizes=g.GetFactory(UhdmObjectType.MethodFuncCall);
+    AssertEq(sizes.Count(),3);
+    AssertTrue(sizes.All(call=>call.Name=="size" &&
+        call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")==fields[0]),"foreach size binding");
     AssertEq(g.GetFactory(UhdmObjectType.FuncCall).Single(f=>f.Name=="__new_array__").GetFieldList("Tf_call_args").Single().Name,"n");
 });
 

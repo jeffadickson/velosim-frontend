@@ -197,7 +197,9 @@ public sealed partial class UhdmElaborator
         private ConstBits? IntegralIndex(ExpressionSyntax expr,long width,ScopeContext scope)
         {
             if (width is <1 or >65536) return null;
-            if (DecimalArgument(expr) is int n) return ConstBits.FromI64(n,(uint)width,false);
+            // Convert the signed decimal before checking duplicate keys.
+            // For example, -4 and 32'hfffffffc name the same int slot.
+            if (SignedDecimalArgument(expr) is int n) return ConstBits.FromI64(n,(uint)width,false);
             return KeyBits(expr,width,scope);
         }
 
