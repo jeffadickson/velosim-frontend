@@ -548,6 +548,18 @@ public sealed partial class UhdmElaborator
             if (inv.Left is MemberAccessExpressionSyntax method && method.Name.ValueText=="randomize" &&
                 inv.Arguments?.Parameters.Count==0)
             {
+                if (inv.Attributes.Count==0 && aw.Args==null && method.Left is IdentifierNameSyntax instance &&
+                    scope.LookupDecl(instance.Identifier.ValueText)?.GetFieldRef("Typespec")?
+                        .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } cls &&
+                    orderedClasses.Contains(cls))
+                {
+                    var request=MethodCall(method,inv.Arguments,scope,owner,sm,task)!;
+                    if (body.Items.Count==0) return request;
+                    if (OrderedBlock(body,scope,request,sm,true) is { } ordered)
+                        request.SetRef("With",ordered);
+                    else AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {request.File}:{request.LineNo} invalid ordered pin");
+                    return request;
+                }
                 if (inv.Attributes.Count==0 &&
                     FilteredOrder(aw,method.Left,body,scope,owner,sm,task) is { } filtered) return filtered;
                 if (aw.Args==null && inv.Attributes.Count==0 &&
@@ -863,6 +875,20 @@ public sealed partial class UhdmElaborator
                         var parts = new List<string>();
                         if (CollectDottedParts(sc, parts) && parts.Count >= 2)
                         {
+                            if (parts.Count==2 && parts[1]=="randomize" &&
+                                scope.LookupDecl(parts[0])?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?
+                                    .GetFieldRef("Class_defn") is { } objectType &&
+                                !objectType.GetFieldList("Variables").Any(v=>v.Name==parts[1]))
+                            {
+                                // An argument-free method can omit parentheses.
+                                // Retain both calls in a Boolean assertion.
+                                var methodRef=db.Create(UhdmObjectType.MethodFuncCall);
+                                SetLoc(methodRef,sc,sm);
+                                methodRef.Parent=parent;
+                                methodRef.SetString("VpiName",parts[1]);
+                                methodRef.SetRef("Prefix",MakeRefObj(parts[0],scope.LookupDecl(parts[0]),methodRef));
+                                return methodRef;
+                            }
                             string dotted = string.Join('.', parts);
                             if (scope.TryLookupWideParam(dotted, out var wbDot))
                                 return MakeWideOrIntConst(in wbDot, sc, parent, sm);
@@ -963,6 +989,11 @@ public sealed partial class UhdmElaborator
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
+                    if (mae.Name.ValueText=="randomize" && mae.Left is IdentifierNameSyntax handle &&
+                        scope.LookupDecl(handle.Identifier.ValueText)?.GetFieldRef("Typespec")?
+                            .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } receiverType &&
+                        !receiverType.GetFieldList("Variables").Any(v=>v.Name==mae.Name.ValueText))
+                        return MethodCall(mae,null,scope,parent,sm,false)!;
                     var parts = new List<string>();
                     if (CollectDottedPartsEval(mae, scope, parts) && parts.Count >= 2)
                     {

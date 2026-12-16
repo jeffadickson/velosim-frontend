@@ -1635,3 +1635,7 @@ Run the INTERVAL-017 commands with SDK 11.0.101. Release passed 117/117, plus al
 ## INTERVAL-022 | Scoped predicates and queue initialization
 
 Use the INTERVAL-017 Release commands with SDK 11.0.101. Vfe.Tests passed 118/118, including three negative edits. Coverlet measured 51.13% lines and 34.95% branches across Vfe. The two entries for ScopedPredicate had line/branch rates of 100/74.41 and 83.6/72.22 percent. Sixteen entries elaborate. The two remaining rejected sources are t_randomize and t_randomize_method_with. Parity tracked under issue 58.
+
+## INTERVAL-023 | Ordered distributions and dependent predicates
+
+Use the INTERVAL-017 Release commands. Vfe.Tests passed 119/119 including five malformed variants. Coverlet 10.1.0 measured Vfe at 51.55% lines and 35.36% branches and Ordered at 95.38% and 72.63%. Seventeen entries elaborate. Remaining blocker is t_randomize_method_with. Other frontends deferred under issue 58.

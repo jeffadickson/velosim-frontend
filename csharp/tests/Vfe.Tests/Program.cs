@@ -3364,6 +3364,55 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("ordered_distribution_factors", () =>
+{
+    const string source="""
+        class Window;
+          rand int size,key,tail;
+          rand bit valid;
+          rand int a[2];
+          constraint z {}
+          constraint order { solve size before key; }
+          constraint bounds { size dist { [1:3] :/ 6, 4 := 2, 4 }; size>=key; key>0 && key<5; }
+          constraint flag { if (key>2) valid=='1; else valid=='0; }
+          constraint leaf { soft tail; disable soft tail; tail<=size; }
+          constraint all { foreach(a[k]) a[k] inside {3,6}; unique { a[0],a[1] }; }
+        endclass
+        module t; Window w; int ok;
+          initial begin
+            automatic bit valid=1;
+            ok=w.randomize() with {valid==local::valid;key==3;};
+            assert(w.randomize && w.randomize);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "ordered distribution");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=g.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="randomize").ToArray();
+    AssertEq(calls.Length,3);
+    var pin=calls.Single(c=>c.GetFieldRef("With")!=null).GetFieldRef("With")!;
+    var term=pin.GetFieldList("Constraint_items")[0].GetFieldList("Operands");
+    AssertTrue(term[0].GetFieldRef("Actual_group")==null &&
+        term[1].GetFieldRef("Actual_group")?.Name=="valid","pin must capture the local bit");
+    var order=g.GetFactory(UhdmObjectType.ConstraintOrdering).Single();
+    AssertEq(order.GetFieldList("Solve_befores").Single().Name,"size");
+    AssertEq(order.GetFieldList("Solve_afters").Single().Name,"key");
+    var dist=g.GetFactory(UhdmObjectType.Distribution).Single();
+    var parts=dist.GetFieldList("Dist_items");
+    AssertEq(string.Join(",",parts.Select(p=>p.GetFieldInt("VpiDistType"))),"2,1,1");
+    AssertEq(string.Join(",",parts.Select(p=>p.GetFieldRef("Weight")!.GetFieldString("VpiValue"))),"INT:6,INT:2,INT:1");
+    AssertEq(g.GetFactory(UhdmObjectType.SoftDisable).Single().GetFieldRef("Expr")!.Name,"tail");
+    AssertEq(g.GetFactory(UhdmObjectType.ConstrIfElse).Count,1);
+    foreach (var broken in new[]{source.Replace("disable soft tail","disable soft key"),
+        source.Replace("a[k] inside","a[other] inside"),source.Replace("[1:3]","[3:1]"),
+        source.Replace(":/ 6",":/ bogus"),source.Replace("soft tail; disable soft tail;","soft tail;")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(broken)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED"),broken);
+    }
+});
+
 RunTest("scoped_predicate_instances", () =>
 {
     const string source="""

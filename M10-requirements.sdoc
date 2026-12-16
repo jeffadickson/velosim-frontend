@@ -1214,3 +1214,11 @@ TITLE: Scoped predicates and queue initialization
 STATEMENT: >>>
 Class method body elaboration shall see compilation-unit constants, preserve separate receiver and caller roots, and retain inherited method, enum, loop and queue initializers through packing. Unsupported class array initializers shall fail explicitly. See UhdmElaborator.ScopedPredicate.cs, Classes, Expressions, UhdmElaborator.cs and scoped_predicate_instances.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-023
+STATUS: Draft
+TITLE: Ordered distributions and dependent predicates
+STATEMENT: >>>
+The C# writer shall preserve solve direction, aggregate versus per-value weights, conditional flags, matching foreach memberships and unique groups in the ordered subset. Only adjacent matching soft and disable-soft terms may cancel. Retain both argument-free randomize calls inside an enabled assertion. See UhdmElaborator.Ordered.cs, Expressions, Classes and ordered_distribution_factors.
+<<<

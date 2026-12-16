@@ -184,6 +184,11 @@ public sealed partial class UhdmElaborator
                     DeclareClass(nested,rootScope,rootScope.ScopeNode!,sm,qualified);
                     scope.Typedefs[local]=rootScope.Typedefs[qualified];
                 }
+            // Preserve factor boundaries only for ordered distributions.
+            var rules=syntax.Items.Items.OfType<ConstraintDeclarationSyntax>().ToArray();
+            bool ordered=rules.Any(r=>r.Block.Items.Items.Any(i=>i is SolveBeforeConstraintSyntax)) &&
+                rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax {Expr:ExpressionOrDistSyntax}));
+            if (ordered) orderedClasses.Add(cls);
             List<FunctionDeclarationSyntax> methods=[];
             foreach (var member in syntax.Items.Items)
             {
@@ -242,6 +247,7 @@ public sealed partial class UhdmElaborator
                 if (member is ConstraintDeclarationSyntax rule)
                 {
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
+                        ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
@@ -285,6 +291,15 @@ public sealed partial class UhdmElaborator
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null))
                             AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
+                    }
+                    if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
+                        field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 &&
+                        field.GetFieldList("Ranges").Count==1)
+                    {
+                        var axis=db.Create(UhdmObjectType.Attribute);
+                        axis.Parent=field;
+                        axis.SetString("VpiName","vfe.fixed_sequence.1");
+                        field.AddListRef("Attributes",axis);
                     }
                     field.SetBool("VpiAutomatic",!shared);
                     field.SetInt("VpiRandType",kind);
