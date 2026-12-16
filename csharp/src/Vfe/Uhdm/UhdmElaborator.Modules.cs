@@ -1870,7 +1870,10 @@ public sealed partial class UhdmElaborator
 
         // A zero extent here means runtime-sized. Keys are declarations,
         // so a local of the same name never inherits another field's axes.
-        private readonly Dictionary<UhdmNode,(long Outer,long Inner)> sequenceAxes=new(ReferenceEqualityComparer.Instance);
+        // A null axis uses the live container length. A fixed axis needs
+        // both declared bounds so foreach can preserve direction and origin.
+        private readonly record struct SequenceAxes((long Left,long Right)? Outer,(long Left,long Right)? Inner);
+        private readonly Dictionary<UhdmNode,SequenceAxes> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
             bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false)
@@ -1899,7 +1902,19 @@ public sealed partial class UhdmElaborator
                 bool mapRow=owner.ObjectType==UhdmObjectType.ClassDefn && recordColumn &&
                     decl.Dimensions.Count==2 && EvalDimRange(decl.Dimensions[1],scope,false) is {Left:0,Right:>=0 and <4096} &&
                     BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
-                bool rows=mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
+                // Static-lifetime module and procedural sequences use the same
+                // nested ArrayVar graph as class storage, without imposing
+                // the randomization subsystem's zero-based row restriction.
+                bool localRows = !isPort && !isNet && !recordColumn && decl.Initializer==null &&
+                    owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
+                    ti.AliasKind==null && ti.Width is >0 and <=64 &&
+                    ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
+                        UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar &&
+                    decl.Dimensions.Count==2 &&
+                    decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
+                    (decl.Dimensions[1].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} ||
+                     EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
+                bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     (ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar ||
                      ti.VarKind==UhdmObjectType.StructVar && ti.Typespec!=null && scalarLayouts.Contains(ti.Typespec)) &&
@@ -2012,16 +2027,15 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    long inner=0;
-                    if (EvalDimRange(decl.Dimensions[1],scope,false) is { } fixedRow)
+                    var inner=EvalDimRange(decl.Dimensions[1],scope,false);
+                    if (inner is { } fixedRow)
                     {
                         container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
                         container.AddListRef("Ranges",MakeRange(fixedRow.Left,fixedRow.Right,container));
-                        inner=fixedRow.Right+1;
                     }
                     else container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
                         UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
-                    sequenceAxes[arr]=(evalRanges.Count==1 ? evalRanges[0].R+1 : 0,inner);
+                    sequenceAxes[arr]=new SequenceAxes(evalRanges.Count==1 ? evalRanges[0] : null,inner);
                     arr.AddListRef("Variables",container);
                 }
                 var elem = CreateVarNode(ti, name, container);

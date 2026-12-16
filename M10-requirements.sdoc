@@ -1894,3 +1894,11 @@ TITLE: Live queue bounds and value slices
 STATEMENT: >>>
 Bind $ to the nearest supported queue selector. Retain variable range expressions with their signedness, preserve positional singleton patterns and initialize explicit static block queues with a simple assignment pattern once. Trace Expressions and Statements to queue_end_uses_nearest_selector_receiver, queue_singleton_pattern_retains_shape and QueueEnd_RetainsReceiver. See VSIM-M10-QUAL-267.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-108
+STATUS: Draft
+TITLE: Dynamic outer axes and declared row direction
+STATEMENT: >>>
+Bind supported ordinary module and procedural sequences as nested ArrayVar nodes. Preserve fixed row origins and directions and use live row bounds for variable length axes. Trace Modules and Statements to runtime_outer_retains_row_direction and FixedRow_RetainsDeclaredAxis. See VSIM-M10-QUAL-268.
+<<<

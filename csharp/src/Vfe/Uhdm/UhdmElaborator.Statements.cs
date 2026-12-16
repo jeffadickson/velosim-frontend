@@ -76,6 +76,9 @@ public sealed partial class UhdmElaborator
                             {
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
                                 MarkConstant(variable,dd);
+                                if (sequenceAxes.ContainsKey(variable) &&
+                                    dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
+                                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {variable.File}:{variable.LineNo} automatic nested array {variable.Name}");
                                 // A static queue owns its initializer. Emitting
                                 // a block statement would reset it on reentry.
                                 if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword) &&
@@ -312,7 +315,7 @@ public sealed partial class UhdmElaborator
                     if (storage!=null && columns.ContainsKey(storage) && arrName!=storage.Name &&
                         fieldAxes[storage].Outer!=axes.Length)
                         AddError($"VFE_UNSUPPORTED_FOREACH {storage.File}:{storage.LineNo} expected complete record axes");
-                    (long Outer,long Inner) lengths=default;
+                    SequenceAxes lengths=default;
                     bool nested=axes.Length==2 && storage!=null && sequenceAxes.TryGetValue(storage,out lengths);
                     bool allAxes=axes.Length>1 && arrName.Length>0 &&
                         (nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
@@ -355,9 +358,9 @@ public sealed partial class UhdmElaborator
                         }
                         else if (nested)
                         {
-                            var length=level==0 ? lengths.Outer : lengths.Inner;
-                            runtimeBound=length==0;
-                            rightB=length-1;
+                            var bounds=level==0 ? lengths.Outer : lengths.Inner;
+                            runtimeBound=bounds==null;
+                            if (bounds is { } axis) (leftB,rightB)=axis;
                         }
                         else if (!runtimeBound && context.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
                         {

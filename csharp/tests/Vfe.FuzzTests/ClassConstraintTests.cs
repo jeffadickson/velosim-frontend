@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Row bounds must survive packing in declaration order, regardless of their origin.</summary>
+    [Fact]
+    public void FixedRow_RetainsDeclaredAxis()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,31],Gen.Int[0,31],Gen.Bool,static (left,right,q)=>(left,right,q)),sample=>
+        {
+            var (left,right,q)=sample;
+            string source=$"module t; int a[{(q ? "$" : "")}][{left}:{right}]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var outer=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),n=>n.Name=="a");
+            Assert.Empty(outer.GetFieldList("Ranges"));
+            var row=Assert.Single(outer.GetFieldList("Variables"));
+            var axis=Assert.Single(row.GetFieldList("Ranges"));
+            Assert.Equal("UINT:"+left,axis.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
+            Assert.Equal("UINT:"+right,axis.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,438001).ToString(),threads:1);
+    }
+
     /// <summary>The queue bound must refer to the selected queue even when assignment targets differ.</summary>
     [Fact]
     public void QueueEnd_RetainsReceiver()

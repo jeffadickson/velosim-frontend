@@ -3816,6 +3816,40 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("runtime_outer_retains_row_direction", () =>
+{
+    const string source="""
+        module t;
+          byte dyn[][3:1];
+          initial begin
+            int q[$][$];
+            q[0][0]=3;
+            dyn=new[1];
+            dyn[0]='{4,5,6};
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"rows.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var outer=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="dyn");
+    AssertEq(outer.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+    var fixedRow=outer.GetFieldList("Variables").Single();
+    AssertEq(fixedRow.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiStaticArray);
+    var range=fixedRow.GetFieldList("Ranges").Single();
+    AssertEq(range.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"),"UINT:3");
+    AssertEq(range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:1");
+    var q=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="q");
+    AssertEq(q.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    foreach (string axis in new[]{"[missing:0]","[0:65536]","[$:3]"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[3:1]",axis),"rows.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE rows.sv:2"),
+            "accepted or mislocated row "+axis);
+    }
+});
+
 RunTest("queue_end_uses_nearest_selector_receiver", () =>
 {
     const string source="""
