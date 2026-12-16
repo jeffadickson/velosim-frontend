@@ -172,6 +172,40 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Vary sparse labels and all ordering operators across packed round-trips.</summary>
+    [Fact]
+    public void OrderedEnum_PreservesTargetAndComparison()
+    {
+        var gen=Gen.Select(Gen.Int[1,253],Gen.Int[0,3],Gen.Int[0,1],
+            static (value,op,target)=>(value,op,target));
+        Check.Sample(gen,sample=>
+        {
+            var (value,index,target)=sample;
+            string token=new[]{"<","<=",">",">="}[index];
+            string label=target==0 ? "LOW" : "HIGH";
+            string source=$$"""
+                typedef enum bit [7:0] { LOW={{value}}, HIGH=255 } E;
+                class C;
+                  randc E x;
+                  constraint legal { x {{token}} {{label}}; }
+                endclass
+                module t; C c; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
+            var field=Assert.Single(cls.GetFieldList("Variables"));
+            var labels=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts");
+            var rule=Assert.Single(cls.GetFieldList("Constraints"));
+            var op=Assert.Single(rule.GetFieldList("Constraint_items"));
+            long expected=new[]{UhdmVpi.VpiLtOp,UhdmVpi.VpiLeOp,UhdmVpi.VpiGtOp,UhdmVpi.VpiGeOp}[index];
+            Assert.Equal(expected,op.GetFieldInt("VpiOpType"));
+            Assert.Same(labels[target],op.GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
+            Assert.Equal(3L,field.GetFieldInt("VpiRandType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,292001).ToString(),threads:1);
+    }
+
     [Fact]
     public void SizedBound_PreservesRadixAndWidth()
     {

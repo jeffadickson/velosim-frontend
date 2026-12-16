@@ -89,7 +89,10 @@ public sealed partial class UhdmElaborator
             foreach (var item in body.Items.Items)
             {
                 if (item is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax
-                    { Kind: SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression, Left: IdentifierNameSyntax field } b } expr ||
+                    { Kind: SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                        SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
+                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression,
+                      Left: IdentifierNameSyntax field } b } expr ||
                     !expr.Soft.IsEmpty || b.Attributes.Count!=0) return null;
                 var name=field.Identifier.ValueText;
                 UhdmNode? label=null;

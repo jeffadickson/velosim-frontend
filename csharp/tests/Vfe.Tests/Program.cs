@@ -3364,6 +3364,32 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("cyclic_enum_relations_preserve_declaration_and_order", () =>
+{
+    const string source="""
+        typedef enum bit [2:0] { LOW=1, MID=3, HIGH=7 } Code;
+        class Item;
+          randc Code c;
+          constraint legal { c>=MID; c<HIGH; }
+        endclass
+        module t; Item obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "ordered enum");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var variable=cls.GetFieldList("Variables").Single();
+    AssertEq(variable.GetFieldInt("VpiRandType"),3L);
+    var labels=variable.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts");
+    var ops=cls.GetFieldList("Constraints").Single().GetFieldList("Constraint_items");
+    AssertEq(ops.Count,2);
+    AssertEq(ops[0].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGeOp);
+    AssertEq(ops[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiLtOp);
+    for (int i=0;i<2;i++)
+        AssertTrue(ReferenceEquals(labels[i+1],ops[i].GetFieldList("Operands")[1].GetFieldRef("Actual_group")),
+            "enum predicate lost declaration identity");
+});
+
 RunTest("based_bounds_enum_identity_and_hook_dispatch", () =>
 {
     const string source="""

@@ -288,9 +288,11 @@ public sealed partial class UhdmElaborator
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
                         DistributionBlock(rule.Block,cls,sm) ??
+                        // Resolve enum declarations before a bare name can
+                        // be treated as a numeric or state-variable bound.
+                        EnumPins(null,rule.Block,scope,cls,sm,false) ??
                         UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
-                        EnumPins(null,rule.Block,scope,cls,sm,false) ??
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
                         Alignment(rule.Block,scope,cls,sm) ??
