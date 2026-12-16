@@ -12,6 +12,66 @@ public sealed partial class UhdmElaborator
         // Do not assign a flat weight per assignment of dependent fields.
         private readonly HashSet<UhdmNode> orderedClasses=new(ReferenceEqualityComparer.Instance);
 
+        // A whole-array unique constraint and per-index comparisons must
+        // be solved together. Preserve all selected positions explicitly.
+        private UhdmNode? WholeUnique(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            var groups=body.Items.Items.OfType<UniquenessConstraintSyntax>().ToArray();
+            if (groups.Length!=1 || groups[0].Ranges.ValueRanges.Count!=1 ||
+                groups[0].Ranges.ValueRanges.FirstNode is not IdentifierNameSyntax id ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} array ||
+                array.Parent!=parent || array.GetFieldInt("VpiRandType")!=2 ||
+                !array.GetFieldList("Attributes").Any(a=>a.Name=="vfe.fixed_sequence.1")) return null;
+            List<(BinaryExpressionSyntax Term,ExpressionSyntax Index)> limits=[];
+            foreach (var row in body.Items.Items)
+            {
+                if (row is UniquenessConstraintSyntax) continue;
+                var current=row;
+                if (row is ConstraintBlockSyntax set && set.Items.Count==1) current=set.Items[0];
+                if (current is not ExpressionConstraintSyntax item || !item.Soft.IsEmpty) return null;
+                var expr=item.Expr;
+                if (expr is ConcatenationExpressionSyntax single && single.Expressions.Count==1)
+                    expr=single.Expressions.FirstNode!;
+                if (expr is not BinaryExpressionSyntax cmp || cmp.Attributes.Count!=0 ||
+                    cmp.Kind is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or
+                        SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression or SyntaxKind.EqualityExpression) ||
+                    DecimalArgument(cmp.Right)==null || cmp.Left is not IdentifierSelectNameSyntax select ||
+                    select.Identifier.ValueText!=array.Name || select.Selectors.Count!=1 ||
+                    select.Selectors[0].Selector is not BitSelectSyntax index || DecimalArgument(index.Expr)==null) return null;
+                limits.Add((cmp,index.Expr));
+            }
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=parent;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.unique_array.1");
+            block.AddListRef("Attributes",tag);
+            var group=db.Create(UhdmObjectType.Operation);
+            group.Parent=block;
+            SetLoc(group,groups[0],sm);
+            group.SetInt("VpiOpType",UhdmVpi.VpiListOp);
+            group.AddListRef("Operands",MakeRefObj(array.Name,array,group));
+            block.AddListRef("Constraint_items",group);
+            foreach (var (cmp,index) in limits)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,cmp,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(cmp.Kind));
+                var sub=db.Create(UhdmObjectType.BitSelect);
+                sub.Parent=op;
+                sub.SetString("VpiName",array.Name);
+                sub.SetRef("Actual_group",array);
+                sub.SetRef("VpiIndex",LowerExpr(index,scope,sub,sm));
+                op.AddListRef("Operands",sub);
+                op.AddListRef("Operands",LowerExpr(cmp.Right,scope,op,sm));
+                block.AddListRef("Constraint_items",op);
+            }
+            return block;
+        }
+
         // An independent all-different group shares the select/list representation
         // with solve-before but does not imply an ordering or distribution.
         private UhdmNode? UniqueBlock(ConstraintBlockSyntax body, ScopeContext scope,

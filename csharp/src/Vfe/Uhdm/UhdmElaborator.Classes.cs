@@ -534,6 +534,7 @@ public sealed partial class UhdmElaborator
                         // empty ones. A foreign tag breaks the joint solve.
                         ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) :
                         rule.Block.Items.Count==0 ? EmptyRule() :
+                        WholeUnique(rule.Block,scope,cls,ruleSource) ??
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
                         DistributionBlock(rule.Block,cls,ruleSource) ??
                         // Resolve enum declarations before a bare name can

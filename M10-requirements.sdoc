@@ -1510,3 +1510,11 @@ TITLE: Preserve scalar aggregate layouts and member constraints
 STATEMENT: >>>
 C# shall preserve unpacked member rand participation and bind supported aggregate member constraints to the class declaration and the selected member or fixed slice. Only mark supported scalar layouts, excluding members with unpacked array dimensions. Trace UhdmElaborator.Types, Classes and ObjectGraph to aggregate_members_keep_storage_and_qualifiers, Member_PreservesRandomQualifiers and VSIM-M10-QUAL-216.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-060
+STATUS: Draft
+TITLE: Bind a unique group to the declared fixed array
+STATEMENT: >>>
+For one whole-array uniqueness group with supported scalar bounds, preserve declaration identity, each constant subscript, the comparison operator and literal bound. Never rebind a comparison on a different array. Trace UhdmElaborator.Classes and Ordered to whole_array_unique_retains_declaration_and_bounds, Unique_RejectForeignSelection and VSIM-M10-QUAL-217.
+<<<

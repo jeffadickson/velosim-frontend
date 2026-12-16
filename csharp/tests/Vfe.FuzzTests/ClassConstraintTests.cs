@@ -191,6 +191,32 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Every selected comparison must refer to the array in the uniqueness group.</summary>
+    [Fact]
+    public void Unique_RejectForeignSelection()
+    {
+        var gen=Gen.Select(Gen.Int[0,7],Gen.Bool,static (n,other)=>(n,other));
+        Check.Sample(gen,pair=>
+        {
+            var (n,other)=pair;
+            string source="class C; rand bit [3:0] a[8],b[8]; constraint r {unique {a}; "+
+                (other?"b":"a")+"["+n+"]>0;} endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (other)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var terms=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            var sub=terms[1].GetFieldList("Operands")[0];
+            Assert.Equal("INT:"+n,sub.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"));
+            Assert.Equal("a",sub.GetFieldRef("Actual_group")?.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,318001).ToString(),threads:1);
+    }
+
     /// <summary>Round-trip rand markers independently for adjacent unpacked members.</summary>
     [Fact]
     public void Member_PreservesRandomQualifiers()

@@ -3364,6 +3364,41 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("whole_array_unique_retains_declaration_and_bounds", () =>
+{
+    const string source="""
+        typedef enum bit [3:0] { A=0, B=2, C=9, D=15 } code_t;
+        class Pool;
+          rand code_t x[2];
+          rand code_t y[2];
+          constraint group_c { unique {x}; {x[0]>0}; x[1]>0; }
+        endclass
+        module t; Pool p; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "whole unique");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rule=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.unique_array.1");
+    var terms=rule.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,3);
+    var decl=terms[0].GetFieldList("Operands").Single().GetFieldRef("Actual_group")!;
+    AssertEq(decl.Name,"x");
+    AssertEq(decl.GetFieldList("Variables").Single().ObjectType,UhdmObjectType.EnumVar);
+    for (int i=0;i<2;i++)
+    {
+        var sub=terms[i+1].GetFieldList("Operands")[0];
+        AssertTrue(sub.GetFieldRef("Actual_group")==decl);
+        AssertEq(sub.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"),"INT:"+i);
+    }
+    foreach (string change in new[]{"y[1]","x[j]"})
+    {
+        var unsupported=SyntaxTree.FromText(source.Replace("x[1]",change,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([unsupported],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
+    }
+});
+
 RunTest("aggregate_members_keep_storage_and_qualifiers", () =>
 {
     const string source="""

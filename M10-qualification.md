@@ -1845,3 +1845,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 158/158 units and 37 Class
 The initial unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (158 passed, one failed). The schema has a Boolean VpiRandType on TypespecMember. Retain the explicit rand bit and mark only supported scalar layouts with vfe.scalar_layout.1. For member equalities, sets, ranges and constant part selects, preserve declaration identity, path elements and operand widths in vfe.member_domains.1. Unpacked arrays inside structs are outside the layout contract. See issue #58 for deferred parity.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 159/159 units and 38 ClassConstraintTests passed with 256 examples each (9,728 examples, new PCG stream 1 state 317001). Removing the member rand markers failed seed 81EzoV8yYiU1 after two shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.63/39.61 for Vfe, 96.16/76.46 for Classes, 87.81/78.66 for Types and 90.85/75.22 for ObjectGraph.
+
+## INTERVAL-060 | Whole-array uniqueness and indexed bounds
+
+The initial unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (159 passed, one failed). Bind vfe.unique_array.1 to a single fixed declaration, including comparisons inside singleton concatenations. Preserve the index constants rather than assuming the first comparison applies to all entries. A predicate on another array is not interchangeable. See issue #58 for deferred parity.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 160/160 units and 39 ClassConstraintTests passed with 256 examples each (9,984 examples, new PCG stream 1 state 318001). Removing the array name check failed seed 76o2rS8Q9q31 after three shrinks to (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.69/39.65 for Vfe, 96.17/76.50 for Classes and 97.33/71.64 for Ordered.
