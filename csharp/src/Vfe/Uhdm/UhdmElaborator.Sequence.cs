@@ -114,7 +114,8 @@ public sealed partial class UhdmElaborator
             return new(set,UhdmVpi.VpiInsideOp,target,Values:values);
         }
 
-        private static SequenceClause? SequenceRelation(BinaryExpressionSyntax b,string? array,string? iterator)
+        private static SequenceClause? SequenceRelation(BinaryExpressionSyntax b,string? array,string? iterator,
+            bool scalarLiteral=false)
         {
             if (b.Attributes.Count!=0 || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
                 SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
@@ -123,7 +124,7 @@ public sealed partial class UhdmElaborator
             if (left==null) return null;
             var code=BinaryVpiOp(b.Kind);
             if (DecimalArgument(b.Right) is int literal)
-                return left.Kind is "" or "select" ? null : new(b,code,left,Number:literal);
+                return left.Kind=="select" || left.Kind=="" && !scalarLiteral ? null : new(b,code,left,Number:literal);
             if (array!=null || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression)) return null;
             var rhs=b.Right;
             int? step=null;
@@ -264,7 +265,8 @@ public sealed partial class UhdmElaborator
             }
             UhdmNode Operand(SequenceOperand target,UhdmNode parent)
             {
-                if (target.Kind=="") return MakeRefObj(target.Field,null,parent);
+                if (target.Kind=="") return MakeRefObj(target.Field,
+                    declaration?.Name==target.Field ? declaration : null,parent);
                 var selector=db.Create(UhdmObjectType.SysFuncCall);
                 selector.Parent=parent;
                 selector.SetString("VpiName","vfe.array."+target.Kind);

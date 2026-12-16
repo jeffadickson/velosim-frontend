@@ -1745,3 +1745,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 141/141 units, including f
 The old graph failed the new unit (141 passed, 1 failed). Give the built-in process class one declaration per design with vfe.process.1. A lexical typedef takes precedence. Emit vfe.process.self as a system function and reject extra arguments. Preserve new followed by an object expression through the existing __copy_new__ call contract. The first process-only preview left the copy as null and failed its first dereference. C++ and Rust writers remain deferred under issue #58.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 142/142 units and 21 ClassConstraintTests with 256 samples each passed (5,376 examples, new PCG stream 1 state 299001). Removing process type reuse in isolation failed seed bgJmFHr6c3c1 reduced to (3,1). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 53.74/38.25 overall for Vfe and 88.17/74.37 for Classes, 87.50/77.53 for Types and 82.92/69.22 for Expressions primary types.
+
+## INTERVAL-043 | Membership conjunctions for scoped draws
+
+The former writer rejected a set mixed with a comparison (142 passed, 1 failed with the new test). Retain existing single-range handling. For hard scalar literal sets use the sequence interval representation, with an explicit declaration on every scalar reference. No new packed format or dependencies. C++ and Rust parity deferred under issue #58.
+
+SDK 11.0.101 Release, INTERVAL-017/027 procedure. 143/143 units and 22 ClassConstraintTests with 256 samples each passed (5,632 examples, new PCG stream 1 state 301001). Replacing the scalar declaration with null in an isolated build failed seed 2xH9x5ZajgE1 reduced to (4,1) after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 53.76/38.32 for Vfe and 94.87/78.07 for ScopeTuple and 88.51/73.84 for Sequence primary types.

@@ -3364,6 +3364,34 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("scope_set_intersection_has_one_declaration", () =>
+{
+    const string source="""
+        module t;
+          int x,y,ok;
+          initial ok=std::randomize(x) with {x>5; x inside {2,[6:8],11};};
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "set intersection");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var draw=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    var target=draw.GetFieldRef("Prefix")!.GetFieldRef("Actual_group");
+    AssertEq(target!.Name,"x");
+    var terms=draw.GetFieldRef("With")!.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    foreach(var term in terms)
+        AssertTrue(ReferenceEquals(target,term.GetFieldList("Operands")[0].GetFieldRef("Actual_group")),"different target");
+    AssertEq(terms[1].GetFieldList("Operands").Count,4);
+    foreach (var invalid in new[]{"x>5; y inside {1,2}","x inside {[8:1],4}","x inside {1,$urandom()}","soft x inside {1,4}"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("x>5; x inside {2,[6:8],11}",invalid,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) &&
+            why?.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",StringComparison.Ordinal)==true,"accepted "+invalid);
+    }
+});
+
 RunTest("process_and_copy_use_distinct_packed_nodes", () =>
 {
     const string source="""

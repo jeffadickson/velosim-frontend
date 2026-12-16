@@ -65,6 +65,36 @@ public sealed partial class UhdmElaborator
                     Key(value,true) is not { } key || !targets.Add(key)) return null;
                 args.Add(value);
             }
+            // Reuse the array interval union for a scalar, retaining its
+            // declaration so a mixed comparison cannot bind a namesake.
+            if (body!=null && args.Count==1 && args[0] is IdentifierNameSyntax scalar &&
+                scope.LookupDecl(scalar.Identifier.ValueText) is { } decl && decl.ObjectType!=UhdmObjectType.ArrayVar &&
+                body.Items.Items.Any(t=>t is ExpressionConstraintSyntax { Expr:InsideExpressionSyntax inside } &&
+                    (body.Items.Count>1 || inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax ||
+                     inside.Ranges.ValueRanges.Nodes.Skip(1).Any())))
+            {
+                List<SequenceClause> clauses=[];
+                foreach (var row in body.Items.Items)
+                {
+                    if (row is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+                    var clause=term.Expr switch
+                    {
+                        InsideExpressionSyntax set=>SequenceInside(set,null,null),
+                        BinaryExpressionSyntax b when DecimalArgument(b.Right)!=null=>SequenceRelation(b,null,null,scalarLiteral:true),
+                        _=>null
+                    };
+                    if (clause==null || clause.Left.Kind!="" || clause.Left.Field!=scalar.Identifier.ValueText ||
+                        clause.Right!=null || clause.Typed!=null) return null;
+                    clauses.Add(clause);
+                }
+                var draw=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                draw.Parent=owner;
+                SetLoc(draw,inv,sm);
+                draw.SetString("VpiName","vfe.std.randomize.1");
+                draw.SetRef("Prefix",LowerExpr(scalar,scope,draw,sm));
+                draw.SetRef("With",EmitSequence(body,draw,sm,clauses,decl));
+                return draw;
+            }
             var loop=body?.Items.Count==1 ? body.Items[0] as LoopConstraintSyntax : null;
             var iterator=loop?.LoopList.LoopVariables.FirstNode as IdentifierNameSyntax;
             if (loop!=null)

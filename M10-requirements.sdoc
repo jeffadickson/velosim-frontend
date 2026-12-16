@@ -1374,3 +1374,11 @@ TITLE: Process handle identity and shallow copy construction
 STATEMENT: >>>
 The C# writer shall bind built-in process variables to a single tagged class in each design, preserve process::self() with its source location, reject arguments to self and preserve the operand of shallow copy construction. Trace UhdmElaborator.Classes, Types and Expressions to process_and_copy_use_distinct_packed_nodes, ProcessHandles_PreserveIdentity and VSIM-M10-QUAL-198.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-043
+STATUS: Draft
+TITLE: Scoped hard membership conjunctions
+STATEMENT: >>>
+For a single scalar std::randomize target, the C# writer shall retain every supported decimal set element, range and comparison as a constraint on the same declaration. Reject another variable, malformed range, effectful endpoint or soft clause in this path. Trace UhdmElaborator.ScopeTuple and Sequence to scope_set_intersection_has_one_declaration, ScopeSets_PreserveBoundsAndIdentity and VSIM-M10-QUAL-200.
+<<<

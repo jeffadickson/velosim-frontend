@@ -172,6 +172,32 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Set endpoints and operand identity survive packing alongside a comparison.</summary>
+    [Fact]
+    public void ScopeSets_PreserveBoundsAndIdentity()
+    {
+        var gen=Gen.Select(Gen.Int[0,100],Gen.Int[1,30],static (lo,size)=>(lo,size));
+        Check.Sample(gen,sample=>
+        {
+            var (lo,size)=sample;
+            string source="module t; int x,ok; initial ok=std::randomize(x) with {x>3; x inside {2,["+
+                lo+":"+(lo+size)+"]};}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var draw=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            var decl=draw.GetFieldRef("Prefix")!.GetFieldRef("Actual_group");
+            Assert.Equal("x",decl?.Name);
+            var terms=draw.GetFieldRef("With")!.GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            foreach(var term in terms)
+                Assert.Same(decl,term.GetFieldList("Operands")[0].GetFieldRef("Actual_group"));
+            var range=terms[1].GetFieldList("Operands")[2];
+            Assert.Equal("INT:"+lo,range.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
+            Assert.Equal("INT:"+(lo+size),range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,301001).ToString(),threads:1);
+    }
+
     /// <summary>All process declarations refer to one built-in class, independent of source names.</summary>
     [Fact]
     public void ProcessHandles_PreserveIdentity()
