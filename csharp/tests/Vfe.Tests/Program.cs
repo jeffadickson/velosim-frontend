@@ -3283,6 +3283,50 @@ RunTest("decimal_exclusion", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("alignment_declarations_and_pins", () =>
+{
+    const string source="""
+        class Req;
+          localparam int W = 39;
+          typedef logic [W-1:0] line_t;
+          typedef enum { A, B, C } kind_t;
+          rand line_t addr;
+          rand bit [3:0] n;
+          rand kind_t kind;
+          constraint rule { kind inside {A, B} -> addr % (1 << n) == 0; }
+        endclass
+        module t; Req q; int ok;
+          initial ok=q.randomize() with { kind == Req::B; n == 4; };
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions { TopModule="t" });
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "alignment");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var fields=cls.GetFieldList("Variables");
+    AssertEq(fields.Single(f=>f.Name=="addr").GetFieldInt("VpiSize"),39);
+    AssertEq(fields.Single(f=>f.Name=="n").GetFieldInt("VpiSize"),4);
+    var rule=cls.GetFieldList("Constraints").Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.alignment.1");
+    var terms=rule.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+    var label=terms[0].GetFieldList("Operands")[2].GetFieldRef("Actual_group");
+    var modulo=terms[1].GetFieldList("Operands")[0];
+    AssertEq(modulo.GetFieldInt("VpiOpType"),UhdmVpi.VpiModOp);
+    var shift=modulo.GetFieldList("Operands")[1];
+    AssertEq(shift.GetFieldInt("VpiOpType"),UhdmVpi.VpiLShiftOp);
+    AssertEq(shift.GetFieldList("Operands")[1].Name,"n");
+    var pin=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    AssertTrue(label?.Name=="B" && label==pin.GetFieldList("Constraint_items")[0]
+        .GetFieldList("Operands")[1].GetFieldRef("Actual_group"),"guard and pin must share enum identity");
+    foreach (var mutant in new[] { source.Replace("1 <<","2 <<"),source.Replace("== 0","== 1"),
+             source.Replace("<< n","<< (n+1)"),source.Replace("Req::B","Req::Missing"),
+             source.Replace("A, B}","A, Missing}"),source.Replace("1 <<","1 >>") })
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mutant)],new ElaborationOptions { TopModule="t" });
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),mutant);
+    }
+});
+
 RunTest("nested_constraint_bindings", () =>
 {
     var tree=SyntaxTree.FromText("""

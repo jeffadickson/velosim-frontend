@@ -195,6 +195,30 @@ public sealed partial class UhdmElaborator
                         PopulateClass(nested,rootScope,scope,sm,name+"::"+local);
                     continue;
                 }
+                if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&
+                    p.Keyword.Kind==TokenKind.LocalParamKeyword && p.Type is IntegerTypeSyntax
+                        { Kind: SyntaxKind.IntType } localType && localType.Signing.Kind!=TokenKind.UnsignedKeyword &&
+                    localType.Dimensions.Count==0)
+                {
+                    foreach (var decl in p.Declarators.Nodes)
+                        if (decl.Dimensions.Count==0 && DecimalArgument(decl.Initializer?.Expr) is int value &&
+                            scope.Params.TryAdd(decl.Name.ValueText,value))
+                            scope.WideParams[decl.Name.ValueText]=ConstBits.FromI64(value,32,true);
+                        else complete=false;
+                    continue;
+                }
+                if (member is TypedefDeclarationSyntax td && td.Dimensions.Count==0 &&
+                    td.Type is IntegerTypeSyntax or EnumTypeSyntax)
+                {
+                    var resolved=ResolveDataType(td.Type,scope,cls,sm);
+                    if (resolved.Typespec==null || !scope.Typedefs.TryAdd(td.Name.ValueText,resolved)) complete=false;
+                    else
+                    {
+                        resolved.Typespec.SetString("VpiName",td.Name.ValueText);
+                        cls.AddListRef("Typespecs",resolved.Typespec);
+                    }
+                    continue;
+                }
                 if (member is ClassMethodDeclarationSyntax method)
                 {
                     var fd=method.Declaration;
@@ -220,7 +244,8 @@ public sealed partial class UhdmElaborator
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,sm) ??
-                        ObjectGraph(rule.Block,scope,cls,sm) : null;
+                        ObjectGraph(rule.Block,scope,cls,sm) ??
+                        Alignment(rule.Block,scope,cls,sm) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");

@@ -554,7 +554,8 @@ public sealed partial class UhdmElaborator
                     (ReceiverBounds(method.Left,body,scope,owner,sm,task) ??
                      HandleSlot(method.Left,body,scope,owner,sm,task) ??
                      ObjectRelation(method.Left,body,scope,owner,sm,task) ??
-                     ObjectGraph(body,scope,owner,sm,method.Left,task)) is { } relation) return relation;
+                     ObjectGraph(body,scope,owner,sm,method.Left,task) ??
+                     EnumPins(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
                 SetLoc(bad,inv,sm);

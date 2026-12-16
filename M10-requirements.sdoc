@@ -1190,3 +1190,11 @@ receivers, unknown digits and unsupported terms without partial blocks.
 Trace ObjectGraph and PopulateClass to nested_constraint_bindings,
 object_path_inputs and VeloSim csharp-graph.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-020
+STATUS: Draft
+TITLE: Packed alignment and enum guards
+STATEMENT: >>>
+The C# writer shall preserve class-local decimal int parameters and packed typedef widths used in addr % (1 << k) == 0, the shift operand and optional enum inside implication. A qualified enum equality must bind a label of the selected field. Reject unknown labels and unsupported arithmetic without dropping terms. See UhdmElaborator.Alignment.cs, Classes.cs, Expressions.cs and alignment_declarations_and_pins in Vfe.Tests.
+<<<

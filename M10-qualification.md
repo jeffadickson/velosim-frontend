@@ -1623,3 +1623,7 @@ test caught it and the writer now resolves inline paths against the
 receiver before producing a block. Slang accepted the new graph fixture.
 C++ and Rust remain deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
 VeloSim csharp-graph.json records the two focused driver runs.
+
+## INTERVAL-020 | Packed alignment and enum guards
+
+Class-local packed aliases and enum tags now survive serialization. Vfe.Tests Release on SDK 11.0.101 passed 116/116, including six rejected edits and identity, width and opcode checks in alignment_declarations_and_pins. Coverlet 10.1.0 measured 100% lines and 74.13% branches on UhdmElaborator.Alignment.cs, 50.78% and 34.39% on Vfe. Four of the 18 source entries still fail elaboration. Use the CLI and test commands from INTERVAL-019. The C# graph through the VeloSim reader passed the original t_constraint_shift_width driver. Other frontend ports deferred under issue 58.
