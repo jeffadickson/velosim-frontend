@@ -248,6 +248,7 @@ public sealed partial class UhdmElaborator
                 {
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
+                        UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??

@@ -3364,6 +3364,54 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("unsigned_state_bound_operands", () =>
+{
+    const string source="""
+        class Packet;
+          rand int unsigned key;
+          int size;
+          constraint upper { key<size; }
+        endclass
+        class Helper;
+          static function int choose(Packet p,int cap);
+            return p.randomize() with {key<=cap; key>1; size%key==0;};
+          endfunction
+        endclass
+        module t;
+          initial begin
+            typedef Packet pkt_t;
+            automatic pkt_t value=new;
+            if (!Helper::choose(value,7)) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "unsigned bounds");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var packet=g.GetFactory(UhdmObjectType.ClassDefn).Single(v=>v.Name=="Packet");
+    var fields=packet.GetFieldList("Variables");
+    AssertTrue(!fields.Single(f=>f.Name=="key").GetFieldBool("VpiSigned") &&
+        fields.Single(f=>f.Name=="size").GetFieldBool("VpiSigned"),"different int signing");
+    var variable=g.GetFactory(UhdmObjectType.ClassVar).Single(f=>f.Name=="value");
+    AssertTrue(variable.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")==packet,
+        "block typedef lost class identity");
+    var rule=packet.GetFieldList("Constraints").Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.unsigned_bounds.1");
+    var args=g.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="randomize")
+        .GetFieldRef("With")!.GetFieldList("Constraint_items");
+    AssertEq(args.Count,3);
+    AssertEq(args[0].GetFieldList("Operands")[1].GetFieldRef("Actual_group")!.ObjectType,UhdmObjectType.IoDecl);
+    var div=args[2].GetFieldList("Operands")[0];
+    AssertEq(div.GetFieldInt("VpiOpType"),UhdmVpi.VpiModOp);
+    AssertEq(string.Join(",",div.GetFieldList("Operands").Select(v=>v.Name)),"size,key");
+    foreach (var edit in new[]{"size%key==1","size%missing==0","size/(key+1)==0","soft size%key==0"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("size%key==0",edit))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),edit);
+    }
+});
+
 RunTest("ordered_distribution_factors", () =>
 {
     const string source="""

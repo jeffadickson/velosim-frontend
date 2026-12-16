@@ -1222,3 +1222,11 @@ TITLE: Ordered distributions and dependent predicates
 STATEMENT: >>>
 The C# writer shall preserve solve direction, aggregate versus per-value weights, conditional flags, matching foreach memberships and unique groups in the ordered subset. Only adjacent matching soft and disable-soft terms may cancel. Retain both argument-free randomize calls inside an enabled assertion. See UhdmElaborator.Ordered.cs, Expressions, Classes and ordered_distribution_factors.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-024
+STATUS: Draft
+TITLE: Unsigned state bounds and class emission
+STATEMENT: >>>
+The C# frontend shall preserve receiver state, caller inputs and operand order for supported unsigned int bounds and dividend % field == 0. A block-local class alias shall preserve class identity. Unsupported combinations shall fail before simulation.
+<<<

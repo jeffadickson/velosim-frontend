@@ -62,7 +62,14 @@ public sealed partial class UhdmElaborator
                     };
                     foreach (var item in blk.Items.Items)
                     {
-                        if (item is DataDeclarationSyntax dd)
+                        if (item is TypedefDeclarationSyntax alias && alias.Dimensions.Count==0)
+                        {
+                            // Keep a class alias attached to its canonical typespec.
+                            var resolved=ResolveDataType(alias.Type,blkScope,b,sm);
+                            if (resolved.Typespec==null || !blkScope.Typedefs.TryAdd(alias.Name.ValueText,resolved))
+                                AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {b.File}:{b.LineNo} {alias.Name.ValueText}");
+                        }
+                        else if (item is DataDeclarationSyntax dd)
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
                             foreach (var d in dd.Declarators.Nodes)

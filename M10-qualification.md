@@ -1639,3 +1639,7 @@ Use the INTERVAL-017 Release commands with SDK 11.0.101. Vfe.Tests passed 118/11
 ## INTERVAL-023 | Ordered distributions and dependent predicates
 
 Use the INTERVAL-017 Release commands. Vfe.Tests passed 119/119 including five malformed variants. Coverlet 10.1.0 measured Vfe at 51.55% lines and 35.36% branches and Ordered at 95.38% and 72.63%. Seventeen entries elaborate. Remaining blocker is t_randomize_method_with. Other frontends deferred under issue 58.
+
+## INTERVAL-024 | Unsigned state bounds and class emission
+
+UhdmElaborator.UnsignedRelations.cs and the class, statement and expression visitors preserve the modulo tree, distinguish unsigned targets from signed state, and retain local aliases. Run the INTERVAL-017 C# procedure including unsigned_state_bound_operands. SDK 11.0.101 Release passed 120/120 including four malformed variants. With VFE_FUZZ_ITER=256 the three ClassConstraintTests passed separately (CsCheck, stream 1, states 266005, 268001, 273001). Coverlet console 10.1 measured 51.68% lines and 35.56% branches for Vfe, 85.88% and 64.17% for UnsignedRelations. C# only. See VeloSim QUAL-175 and verification/m10/csharp-unsigned.json for pinned driver hashes. C++ and Rust parity remains open in issue 58.
