@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("mixed_row_constraints_preserve_rank_and_index_coefficients", () =>
+{
+    const string source="""
+        class Matrix;
+          rand int q[$][];
+          rand int r[3][$];
+          constraint affine { foreach(q[i,j]) q[i][j] == 3*i + j*2 + 1; }
+          constraint point { r[2][0] inside {5,7}; }
+          function new(); q={}; r[2]={4}; endfunction
+          function void check(); foreach(q[i,j]) $display("%d",q[i][j]); endfunction
+        endclass
+        module t; Matrix m; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "row domains");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var rules=cls.GetFieldList("Constraints");
+    AssertEq(rules.Count,2);
+    for (int i=0;i<rules.Count;++i)
+    {
+        var op=rules[i].GetFieldList("Constraint_items").Single();
+        var args=op.GetFieldList("Operands");
+        var target=cls.GetFieldList("Variables").Single(v=>v.Name==(i==0?"q":"r"));
+        AssertTrue(ReferenceEquals(target,args[0].GetFieldRef("Actual_group")),"row storage");
+        AssertEq(string.Join(",",args.Skip(1).Select(v=>v.GetFieldString("VpiValue"))),
+            i==0?"INT:2,INT:3,INT:2,INT:1":"INT:0,INT:2,INT:0,INT:5,INT:7");
+    }
+    AssertTrue(graph.GetFactory(UhdmObjectType.FuncCall).Any(n=>n.Name=="__empty_queue__"),"explicit empty sequence");
+});
+
 RunTest("packed_constraints_bind_later_properties_and_enum_declarations", () =>
 {
     const string source="""

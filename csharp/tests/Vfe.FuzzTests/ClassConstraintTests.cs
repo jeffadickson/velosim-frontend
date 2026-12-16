@@ -191,6 +191,35 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Only selectors in the bound foreach order have affine row semantics.</summary>
+    [Fact]
+    public void RowDomain_RequiresBoundSelectors()
+    {
+        var gen=Gen.Select(Gen.Int[1,100],Gen.Bool,Gen.Bool,static (scale,swap,fixedOuter)=>(scale,swap,fixedOuter));
+        Check.Sample(gen,pair=>
+        {
+            var (scale,swap,fixedOuter)=pair;
+            string dims=fixedOuter?"[3][$]":"[$][]";
+            string select=swap?"[j][i]":"[i][j]";
+            string source="class C; rand int q"+dims+"; constraint rows { foreach(q[i,j]) q"+
+                select+"==i*"+scale+"+(j+2)*4; } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (swap)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var op=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
+            var args=op.GetFieldList("Operands");
+            Assert.Equal("q",args[0].GetFieldRef("Actual_group")!.Name);
+            Assert.Equal("INT:2,INT:"+scale+",INT:4,INT:8",
+                string.Join(",",args.Skip(1).Select(v=>v.GetFieldString("VpiValue"))));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,360001).ToString(),threads:1);
+    }
+
     /// <summary>Union arms must resolve to the same active field regardless of declaration order.</summary>
     [Fact]
     public void PackedUnion_BindsOneTarget()

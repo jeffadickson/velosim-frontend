@@ -216,6 +216,122 @@ public sealed partial class UhdmElaborator
         // A foreach over a state queue constrains other fields. Its
         // iterator belongs to this loop only, even if a sibling reuses
         // the spelling. Never promote the queue to randomized storage.
+        // Bind each index to its own axis. For signed int elements, additions
+        // and products by nonnegative decimal literals are linear modulo
+        // 2^32. Do not fold products of two indices into this representation.
+        private UhdmNode? RowDomains(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            List<(ExpressionSyntax Expr,UhdmNode Target,long Op,List<int> Args)> rules=[];
+            foreach (var item in body.Items.Items)
+            {
+                var loop=item as LoopConstraintSyntax;
+                var entry=loop?.Constraints ?? item;
+                if (entry is not ExpressionConstraintSyntax expr || !expr.Soft.IsEmpty) return null;
+                var binary=expr.Expr as BinaryExpressionSyntax;
+                var set=expr.Expr as InsideExpressionSyntax;
+                if ((binary?.Left ?? set?.Expr) is not IdentifierSelectNameSyntax lhs ||
+                    scope.LookupDecl(lhs.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} arr ||
+                    arr.Parent!=cls || arr.GetFieldInt("VpiRandType")!=2 ||
+                    binary!=null && (binary.Attributes.Count!=0 || binary.Kind is not (SyntaxKind.EqualityExpression
+                        or SyntaxKind.GreaterThanExpression or SyntaxKind.LessThanExpression))) return null;
+                bool nested=sequenceAxes.ContainsKey(arr);
+                bool flat=scope.LookupArrayDims(arr.Name) is ArrayDimInfo shape &&
+                    shape.Dims.Length==2 && shape.Dims.All(d=>d.Low==0);
+                int rank=nested || flat ? 2 : 1;
+                if (lhs.Selectors.Count!=rank || rank==1 && !arr.GetFieldList("Attributes").Any(
+                    a=>a.Name=="vfe.unbounded_sequence.1")) return null;
+                var element=arr.GetFieldList("Variables").SingleOrDefault();
+                if (nested) element=element?.GetFieldList("Variables").SingleOrDefault();
+                if (element?.ObjectType!=UhdmObjectType.IntVar) return null;
+                long op=binary==null ? UhdmVpi.VpiInsideOp : BinaryVpiOp(binary.Kind);
+                if (loop!=null)
+                {
+                    if (flat || binary?.Kind!=SyntaxKind.EqualityExpression ||
+                        loop.LoopList.ArrayName is not IdentifierNameSyntax id || id.Identifier.ValueText!=arr.Name ||
+                        !loop.LoopList.LoopVariables.Nodes.All(v=>v is IdentifierNameSyntax)) return null;
+                    var names=loop.LoopList.LoopVariables.Nodes.Select(v=>ExtractNameText(v)).ToArray();
+                    if (names.Length!=rank || names.Contains(arr.Name) || names.Distinct().Count()!=rank) return null;
+                    for (int j=0;j<rank;++j)
+                        if (lhs.Selectors[j].Selector is not BitSelectSyntax {Expr:IdentifierNameSyntax index} ||
+                            index.Identifier.ValueText!=names[j]) return null;
+                    int[] coeff=new int[3];
+                    bool Accumulate(ExpressionSyntax x,long factor)
+                    {
+                        if (factor>int.MaxValue) return false;
+                        if (x is ParenthesizedExpressionSyntax p) return Accumulate(p.Expression,factor);
+                        if (x is BinaryExpressionSyntax b && b.Attributes.Count==0)
+                        {
+                            if (b.Kind==SyntaxKind.AddExpression)
+                                return Accumulate(b.Left,factor) && Accumulate(b.Right,factor);
+                            if (b.Kind==SyntaxKind.MultiplyExpression)
+                            {
+                                if (DecimalArgument(b.Left) is int left) return Accumulate(b.Right,left*factor);
+                                if (DecimalArgument(b.Right) is int right) return Accumulate(b.Left,right*factor);
+                            }
+                            return false;
+                        }
+                        int n;
+                        if (x is IdentifierNameSyntax name) n=Array.IndexOf(names,name.Identifier.ValueText);
+                        else if (DecimalArgument(x) is int literal) { n=2; factor*=literal; }
+                        else return false;
+                        if (n<0 || factor>int.MaxValue-coeff[n]) return false;
+                        coeff[n]+=(int)factor;
+                        return true;
+                    }
+                    if (!Accumulate(binary.Right,1)) return null;
+                    rules.Add((expr.Expr,arr,op,[rank,..coeff]));
+                }
+                else
+                {
+                    if (rank!=2) return null;
+                    // Rank zero identifies a point rule with literal coordinates.
+                    List<int> cells=[0];
+                    foreach (var select in lhs.Selectors.Items)
+                    {
+                        if (select.Selector is not BitSelectSyntax bit || DecimalArgument(bit.Expr) is not int index)
+                            return null;
+                        cells.Add(index);
+                    }
+                    if (set!=null)
+                    {
+                        if (set.Ranges.ValueRanges.Count==0) return null;
+                        foreach (var value in set.Ranges.ValueRanges.Nodes)
+                        {
+                            if (DecimalArgument(value) is not int literal) return null;
+                            cells.Add(literal);
+                        }
+                    }
+                    else if (DecimalArgument(binary?.Right) is int point) cells.Add(point);
+                    else return null;
+                    rules.Add((expr.Expr,arr,op,cells));
+                }
+            }
+            if (rules.Count==0) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.row_domain.1");
+            block.AddListRef("Attributes",tag);
+            foreach (var (term,target,kind,args) in rules)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,term,sm);
+                op.SetInt("VpiOpType",kind);
+                op.AddListRef("Operands",MakeRefObj(target.Name,target,op));
+                foreach (var value in args)
+                {
+                    var literal=MakeUIntConst((uint)value,32,true);
+                    literal.Parent=op;
+                    op.AddListRef("Operands",literal);
+                }
+                block.AddListRef("Constraint_items",op);
+            }
+            return block;
+        }
+
         // Guarded monotone edges on zero-based fixed axes. A predecessor
         // must select exactly the dimension named by the guard, retaining
         // every other index unchanged. Keep the induction variables bound

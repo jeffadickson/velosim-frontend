@@ -1794,6 +1794,10 @@ public sealed partial class UhdmElaborator
                 if (modifier.Kind == TokenKind.ConstKeyword) variable.SetBool("VpiConstantVariable",true);
         }
 
+        // A zero extent here means runtime-sized. Keys are declarations,
+        // so a local of the same name never inherits another field's axes.
+        private readonly Dictionary<UhdmNode,(long Outer,long Inner)> sequenceAxes=new(ReferenceEqualityComparer.Instance);
+
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
             bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
         {
@@ -1809,18 +1813,29 @@ public sealed partial class UhdmElaborator
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
                 // Preserve both sequence axes for native class storage.
-                // Each unbounded row retains its own queue or dynamic
-                // dimension. Never infer a fixed singleton for either axis.
+                // Fixed axes must be explicit, ascending and zero-based.
+                // Runtime axes use live lengths, never singleton ranges.
                 bool rows=owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar &&
-                    decl.Dimensions.Count==2 && decl.Dimensions.Items.All(axis=>
-                        axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null});
+                    decl.Dimensions.Count==2 && decl.Dimensions.Items.Any(axis=>
+                        axis.Specifier is null or QueueDimensionSpecifierSyntax) &&
+                    decl.Dimensions.Items.All(axis=>
+                        axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} ||
+                        axis.Specifier is RangeDimensionSpecifierSyntax &&
+                        EvalDimRange(axis,scope,false) is {Left:0,Right:>=0 and <65536}) &&
+                    // Fixed rows have been qualified under a queue only.
+                    // Dynamic outer allocation of a fixed row remains unsupported.
+                    (decl.Dimensions[1].Specifier is not RangeDimensionSpecifierSyntax ||
+                        decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax) &&
+                    (decl.Dimensions[0].Specifier is not RangeDimensionSpecifierSyntax ||
+                        decl.Dimensions[1].Specifier is QueueDimensionSpecifierSyntax);
                 foreach (var axis in decl.Dimensions.Items)
                 {
                     if (rows)
                     {
-                        shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
+                        shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray :
+                            axis.Specifier is RangeDimensionSpecifierSyntax ? UhdmVpi.VpiStaticArray : UhdmVpi.VpiQueueArray;
                         break;
                     }
                     if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
@@ -1829,7 +1844,7 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} bounded or nested dynamic dimension {name}");
                     shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
                 }
-                if (shape==UhdmVpi.VpiStaticArray &&
+                if (!rows && shape==UhdmVpi.VpiStaticArray &&
                     (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||
                      BindPairedKey(decl,scope,arr,ti,sm) ||
                      BindMixedKey(decl,scope,arr,ti,sm)))
@@ -1839,7 +1854,7 @@ public sealed partial class UhdmElaborator
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 foreach (var dim in decl.Dimensions.Items)
                 {
-                    if (shape!=UhdmVpi.VpiStaticArray) break;
+                    if (shape!=UhdmVpi.VpiStaticArray || rows && evalRanges.Count!=0) break;
                     // A type key or an unresolved bound cannot be safely
                     // represented by singleton storage. Keep the diagnostic
                     // and never publish a partial stride table.
@@ -1893,8 +1908,16 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
+                    long inner=0;
+                    if (EvalDimRange(decl.Dimensions[1],scope,false) is { } fixedRow)
+                    {
+                        container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
+                        container.AddListRef("Ranges",MakeRange(fixedRow.Left,fixedRow.Right,container));
+                        inner=fixedRow.Right+1;
+                    }
+                    else container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
                         UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
+                    sequenceAxes[arr]=(evalRanges.Count==1 ? evalRanges[0].R+1 : 0,inner);
                     arr.AddListRef("Variables",container);
                 }
                 var elem = CreateVarNode(ti, name, container);

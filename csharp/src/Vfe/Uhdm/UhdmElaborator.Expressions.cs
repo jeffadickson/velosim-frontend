@@ -1099,6 +1099,16 @@ public sealed partial class UhdmElaborator
                     hp.AddListRef("Path_elems", MakeRefObj(fieldName, null, hp));
                     return hp;
                 }
+                case EmptyQueueExpressionSyntax empty:
+                {
+                    // An empty sequence is a value with no elements. A
+                    // scalar fallback would invent one element or a width.
+                    var call=db.Create(UhdmObjectType.FuncCall);
+                    call.Parent=parent;
+                    SetLoc(call,empty,sm);
+                    call.SetString("VpiName","__empty_queue__");
+                    return call;
+                }
                 case ConcatenationExpressionSyntax ce:
                     return LowerConcatList(ce.Expressions, ce, scope, parent, sm);
                 case MultipleConcatenationExpressionSyntax mce:

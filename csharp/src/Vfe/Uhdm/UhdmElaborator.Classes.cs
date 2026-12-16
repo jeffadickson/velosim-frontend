@@ -652,6 +652,7 @@ public sealed partial class UhdmElaborator
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
                         GridBlock(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource,scope) ??
+                        RowDomains(rule.Block,scope,cls,ruleSource) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         ShiftLimit(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??

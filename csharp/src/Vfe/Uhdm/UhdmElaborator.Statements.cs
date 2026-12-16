@@ -299,30 +299,39 @@ public sealed partial class UhdmElaborator
                     // dimension in declaration order. Each inner loop sees
                     // the enclosing indices through its lexical parent.
                     var axes=fe.LoopList.LoopVariables.Nodes.ToArray();
-                    bool fixedAxes=axes.Length>1 && arrName.Length>0 &&
-                        scope.LookupArrayDims(arrName) is ArrayDimInfo shape &&
-                        axes.Length==shape.Dims.Length && axes.All(v=>v is IdentifierNameSyntax) &&
+                    var storage=scope.LookupDecl(arrName);
+                    (long Outer,long Inner) lengths=default;
+                    bool nested=axes.Length==2 && storage!=null && sequenceAxes.TryGetValue(storage,out lengths);
+                    bool allAxes=axes.Length>1 && arrName.Length>0 &&
+                        (nested || scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
+                        axes.All(v=>v is IdentifierNameSyntax && ExtractNameText(v)!=arrName) &&
                         axes.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()==axes.Length;
-                    if (axes.Length>1 && !fixedAxes)
+                    if (axes.Length>1 && !allAxes)
                     {
                         var invalid=db.Create(UhdmObjectType.UnsupportedStmt);
                         invalid.Parent=parent;
                         SetLoc(invalid,fe,sm);
-                        AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} expected complete fixed axes");
+                        AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} expected complete array axes");
                         return invalid;
                     }
                     return Axis(0,scope,parent);
 
                     UhdmNode Axis(int level,ScopeContext context,UhdmNode outer)
                     {
-                        var indexVar=fixedAxes ? axes[level] : firstVar;
+                        var indexVar=allAxes ? axes[level] : firstVar;
                         long leftB = 0, rightB = 0;
                         // A member path needs an evaluated receiver. Never turn
                         // an empty dynamic array into one unconditional iteration.
                         bool runtimeBound=arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
-                        if (!runtimeBound && context.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
+                        if (nested)
+                        {
+                            var length=level==0 ? lengths.Outer : lengths.Inner;
+                            runtimeBound=length==0;
+                            rightB=length-1;
+                        }
+                        else if (!runtimeBound && context.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
                         {
                             leftB = ad.Dims[level].Left; rightB = ad.Dims[level].Right;
                         }
@@ -369,7 +378,8 @@ public sealed partial class UhdmElaborator
                         node.AddListRef("VpiForInitStmts", initA);
                         node.SetRef("VpiForInitStmt", initA);
 
-                        bool asc = leftB <= rightB;
+                        // Runtime-sized axes always start at zero and count upward.
+                        bool asc = runtimeBound || leftB <= rightB;
                         var cond = db.Create(UhdmObjectType.Operation);
                         cond.Parent = node;
                         // A static foreach index is an int. Test the exclusive
@@ -383,7 +393,19 @@ public sealed partial class UhdmElaborator
                         {
                             SetLoc(boundC,fe,sm);
                             boundC.SetString("VpiName","size");
-                            boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,context,boundC,sm));
+                            if (nested && level==1)
+                            {
+                                // Re-evaluate size on the current row, including
+                                // rows of length zero, at every outer iteration.
+                                var row=db.Create(UhdmObjectType.BitSelect);
+                                row.Parent=boundC;
+                                SetLoc(row,fe,sm);
+                                row.SetString("VpiName",arrName);
+                                row.SetRef("Actual_group",storage!);
+                                row.SetRef("VpiIndex",LowerExpr(axes[0],context,row,sm));
+                                boundC.SetRef("Prefix",row);
+                            }
+                            else boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,context,boundC,sm));
                         }
                         boundC.Parent = cond;
                         cond.AddListRef("Operands", boundC);
@@ -404,7 +426,7 @@ public sealed partial class UhdmElaborator
                         node.AddListRef("VpiForIncStmts", incA);
                         node.SetRef("VpiForIncStmt", incA);
 
-                        if (fixedAxes && level+1<axes.Length)
+                        if (allAxes && level+1<axes.Length)
                             node.SetRef("VpiStmt",Axis(level+1,loopScope,node));
                         else if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body)
                             node.SetRef("VpiStmt",body);
@@ -610,7 +632,11 @@ public sealed partial class UhdmElaborator
                     LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar ?
                     RowPattern(rows,scope,asgn,sm) :
                     bin.Right is ConcatenationExpressionSyntax values &&
-                    LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ?
+                    (LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
+                     bin.Left is IdentifierSelectNameSyntax selected && selected.Selectors.Count==1 &&
+                     scope.LookupDecl(selected.Identifier.ValueText) is { } container &&
+                     sequenceAxes.ContainsKey(container) &&
+                     container.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ?
                     QueueValues(values,scope,asgn,sm) :
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&

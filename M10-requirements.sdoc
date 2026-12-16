@@ -1622,3 +1622,11 @@ TITLE: Bind class constraints after member declarations
 STATEMENT: >>>
 Bind constraints to declared fields and enum constants regardless of property order. Preserve rule order and set union on a single unsigned target. Reject cross-field disjunctions that cannot be represented as a union. Normalize upper zero slices and nonzero reductions only for supported forms. Trace UhdmElaborator.Classes to packed_constraints_bind_later_properties_and_enum_declarations, PackedUnion_BindsOneTarget and VSIM-M10-QUAL-231.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-074
+STATUS: Draft
+TITLE: Bind signed integer row constraints to ordered axes
+STATEMENT: >>>
+Preserve empty queue values, queue and dynamic lengths and supported ascending zero-based fixed axes. Lower complete two-index foreach loops against the current row length and advance runtime indices from zero. For signed int elements bind exact in-order selectors to affine coefficients and literal coordinates to their cell restrictions. Reject swapped selectors. Trace UhdmElaborator.Modules, Classes, Expressions, Sequence and Statements to mixed_row_constraints_preserve_rank_and_index_coefficients, RowDomain_RequiresBoundSelectors and VSIM-M10-QUAL-232.
+<<<
