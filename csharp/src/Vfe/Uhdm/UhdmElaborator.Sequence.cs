@@ -14,7 +14,7 @@ public sealed partial class UhdmElaborator
         private sealed record SequenceOperand(string Field,string Kind="",int? Index=null,string? Symbol=null,
             IteratorTerm? Projection=null,int? Mask=null);
         private sealed record SequenceClause(SyntaxNode Source,long Code,SequenceOperand Left,
-            SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null);
+            SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null,(uint Value,int Width)? Typed=null);
 
         private static string? SequenceMethod(ExpressionSyntax expr,out string field)
         {
@@ -141,6 +141,62 @@ public sealed partial class UhdmElaborator
             return new(b,code,left,right,step);
         }
 
+        // Whole-sequence scope draws keep the original array declaration
+        // on each selector. Only conjunctions over the loop's own element
+        // can be split without introducing cross-element dependencies.
+        private UhdmNode? ScopeEach(InvocationExpressionSyntax inv,ConstraintBlockSyntax body,
+            ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
+        {
+            if (inv.Attributes.Count!=0 || inv.Arguments?.Parameters.Count!=1 ||
+                inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
+                UnwrapPropExpr(arg.Expr) is not IdentifierNameSyntax target ||
+                scope.LookupDecl(target.Identifier.ValueText) is not { ObjectType:UhdmObjectType.ArrayVar } decl ||
+                decl.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray) ||
+                decl.GetFieldBool("VpiConstantVariable") || body.Items.Count==0) return null;
+            string name=target.Identifier.ValueText;
+            List<SequenceClause> terms=[];
+            bool Add(ExpressionSyntax e,string index)
+            {
+                if (e is BinaryExpressionSyntax { Kind:SyntaxKind.LogicalAndExpression } andExpr && andExpr.Attributes.Count==0)
+                    return Add(andExpr.Left,index) && Add(andExpr.Right,index);
+                if (e is InsideExpressionSyntax set && SequenceInside(set,name,index) is
+                    { Left.Kind:"each",Left.Index:null } member)
+                {
+                    terms.Add(member);
+                    return true;
+                }
+                if (e is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                        SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
+                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression) ||
+                    SequenceTarget(b.Left,name,index) is not {Kind:"each"} left) return false;
+                if (SizedBound(b.Right) is { } bound)
+                    terms.Add(new(b,BinaryVpiOp(b.Kind),left,Typed:bound));
+                else if (DecimalArgument(b.Right) is int value)
+                    terms.Add(new(b,BinaryVpiOp(b.Kind),left,Number:value));
+                else return false;
+                return true;
+            }
+            foreach (var row in body.Items.Items)
+            {
+                if (row is not LoopConstraintSyntax loop || loop.LoopList.ArrayName is not IdentifierNameSyntax arr ||
+                    arr.Identifier.ValueText!=name || loop.LoopList.LoopVariables.Count!=1 ||
+                    loop.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax ix ||
+                    ix.Identifier.ValueText==name) return null;
+                var item=loop.Constraints;
+                if (item is ConstraintBlockSyntax arm && arm.Items.Count==1) item=arm.Items[0];
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                    !Add(term.Expr,ix.Identifier.ValueText)) return null;
+            }
+            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+            call.Parent=owner;
+            SetLoc(call,inv,sm);
+            call.SetString("VpiName","vfe.std.randomize.1");
+            call.SetRef("Prefix",MakeRefObj(name,decl,call));
+            call.SetRef("With",EmitSequence(body,call,sm,terms,decl));
+            return call;
+        }
+
         private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm)
         {
             List<SequenceClause> clauses=[];
@@ -185,6 +241,12 @@ public sealed partial class UhdmElaborator
             // scalar relations to the declaration-aware binding path.
             if (!clauses.Any(c=>c.Left.Kind!="") &&
                 (clauses.Count==0 || clauses.Any(c=>c.Values==null))) return null;
+            return EmitSequence(body,owner,sm,clauses,null);
+        }
+
+        private UhdmNode EmitSequence(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,
+            List<SequenceClause> clauses,UhdmNode? declaration)
+        {
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=owner;
             SetLoc(block,body,sm);
@@ -206,7 +268,7 @@ public sealed partial class UhdmElaborator
                 var selector=db.Create(UhdmObjectType.SysFuncCall);
                 selector.Parent=parent;
                 selector.SetString("VpiName","vfe.array."+target.Kind);
-                selector.AddListRef("Tf_call_args",MakeRefObj(target.Field,null,selector));
+                selector.AddListRef("Tf_call_args",MakeRefObj(target.Field,declaration,selector));
                 if (target.Projection!=null) selector.AddListRef("Tf_call_args",EmitIterator(target.Projection,selector));
                 if (target.Index is int index) selector.AddListRef("Tf_call_args",Number(index,selector));
                 if (target.Mask is int mask) selector.AddListRef("Tf_call_args",Number(mask,selector));
@@ -230,6 +292,12 @@ public sealed partial class UhdmElaborator
                         range.SetRef("Right_expr",Number(hi,range));
                         op.AddListRef("Operands",range);
                     }
+                }
+                else if (clause.Typed is { } bound)
+                {
+                    var number=MakeUIntConst(bound.Value,bound.Width,false);
+                    number.Parent=op;
+                    op.AddListRef("Operands",number);
                 }
                 else if (clause.Right==null && clause.Number is <0 && clause.Left.Projection!=null)
                     op.AddListRef("Operands",EmitIterator(new(UhdmVpi.VpiSubOp,

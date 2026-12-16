@@ -172,6 +172,44 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Check declaration identity and exact literal width for a whole-sequence draw.</summary>
+    [Fact]
+    public void ScopeEach_BindsEveryOperandToTheSelectedSequence()
+    {
+        var gen=Gen.Select(Gen.Int[1,32],Gen.Int[0,1_000_000],Gen.Bool,
+            static (width,raw,queue)=>(width,raw,queue));
+        Check.Sample(gen,sample=>
+        {
+            var (width,raw,queue)=sample;
+            uint value=(uint)((ulong)raw & ((1UL<<width)-1));
+            string shape=queue ? "[$]" : "[]";
+            string source=$$"""
+                module t;
+                  bit [{{width-1}}:0] q{{shape}};
+                  initial if (!std::randomize(q) with {
+                    foreach(q[k]) q[k]>={{width}}'d{{value}} && q[k]<={{width}}'d{{value}};
+                  }) $stop;
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),m=>m.Name=="vfe.std.randomize.1");
+            var target=call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group");
+            Assert.Equal("q",target?.Name);
+            var terms=call.GetFieldRef("With")!.GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            for (int i=0;i<terms.Count;i++)
+            {
+                Assert.Equal(i==0 ? UhdmVpi.VpiGeOp : UhdmVpi.VpiLeOp,terms[i].GetFieldInt("VpiOpType"));
+                var args=terms[i].GetFieldList("Operands");
+                Assert.Same(target,Assert.Single(args[0].GetFieldList("Tf_call_args")).GetFieldRef("Actual_group"));
+                Assert.Equal(width,args[1].GetFieldInt("VpiSize"));
+                Assert.Equal("UINT:"+value,args[1].GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,294001).ToString(),threads:1);
+    }
+
     /// <summary>Vary sparse labels and all ordering operators across packed round-trips.</summary>
     [Fact]
     public void OrderedEnum_PreservesTargetAndComparison()

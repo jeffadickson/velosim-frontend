@@ -112,7 +112,12 @@ public sealed partial class UhdmElaborator
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
             SetLoc(call,inv,sm);
-            call.SetString("VpiName",body==null ? "vfe.std.free.1" :
+            // Unrestricted draws over a whole queue or dynamic array
+            // still replace its existing elements transactionally.
+            bool whole=body==null && args.Count==1 && args[0] is IdentifierNameSyntax wholeName &&
+                scope.LookupDecl(wholeName.Identifier.ValueText) is { ObjectType:UhdmObjectType.ArrayVar } wholeArray &&
+                wholeArray.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray;
+            call.SetString("VpiName",whole ? "vfe.std.randomize.1" : body==null ? "vfe.std.free.1" :
                 fixedRange ? "vfe.std.fixed.1" : "vfe.std.joint.2");
             call.SetRef("Prefix",LowerExpr(args[0],scope,call,sm));
             foreach (var arg in args.Skip(1)) call.AddListRef("Tf_call_args",LowerExpr(arg,scope,call,sm));

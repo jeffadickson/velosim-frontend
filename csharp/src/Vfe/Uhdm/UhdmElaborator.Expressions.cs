@@ -647,7 +647,8 @@ public sealed partial class UhdmElaborator
                 }
                 return CollectDottedParts(e,names);
             }
-            if (receiver == null && aw.Args == null && (JointDraw(inv,body,scope,owner,sm,task) ??
+            if (receiver == null && aw.Args == null && (ScopeEach(inv,body,scope,owner,sm,task) ??
+                JointDraw(inv,body,scope,owner,sm,task) ??
                 ScopeTuple(inv,body,scope,owner,sm,task)) is { } joint)
                 return joint;
             if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||

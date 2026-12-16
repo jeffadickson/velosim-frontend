@@ -1334,3 +1334,11 @@ TITLE: Ordered enum constraints and finite cyclic draws
 STATEMENT: >>>
 C# shall preserve enum ordering predicates as typed relations with the original label declaration, operator and VpiRandType across packed round trips. Recognize enum labels before numeric receiver-bound matching in a class declaration. Trace UhdmElaborator.Alignment and Classes to cyclic_enum_relations_preserve_declaration_and_order, OrderedEnum_PreservesTargetAndComparison and VSIM-M10-QUAL-191.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-038
+STATUS: Draft
+TITLE: Scope foreach draws and dynamic rows
+STATEMENT: >>>
+For a single dynamic array or queue target, bind all foreach predicates to its declaration and preserve literal width, signedness and conjuncts. Reject a different subscript or array. Preserve both dimensions of supported uninitialized rank-two dynamic class members. Trace UhdmElaborator.Sequence, ScopeTuple, Modules and Expressions through scope_each_requires_matching_array_and_binder, dynamic_class_rows_preserve_both_dimensions, ScopeEach_BindsEveryOperandToTheSelectedSequence and VSIM-M10-QUAL-193.
+<<<

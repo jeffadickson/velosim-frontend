@@ -3364,6 +3364,68 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("dynamic_class_rows_preserve_both_dimensions", () =>
+{
+    const string source="class Grid; logic [7:0] grid[][]; endclass module t; Grid g; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "dynamic rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var node=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Variables").Single();
+    for (int i=0;i<2;i++)
+    {
+        AssertEq(node.ObjectType,UhdmObjectType.ArrayVar);
+        AssertEq(node.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+        AssertEq(node.GetFieldList("Ranges").Count,0);
+        node=node.GetFieldList("Variables").Single();
+    }
+    AssertEq(node.ObjectType,UhdmObjectType.LogicVar);
+    AssertEq(node.GetFieldInt("VpiSize"),8L);
+    foreach (string unsupported in new[]{"[][][]","[][3]","[][$:3]"})
+    {
+        var invalid=SyntaxTree.FromText(source.Replace("[][]",unsupported,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var reason) &&
+            reason?.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",StringComparison.Ordinal)==true,"lost "+unsupported);
+    }
+});
+
+RunTest("scope_each_requires_matching_array_and_binder", () =>
+{
+    const string source="""
+        module t;
+          bit [7:0] q[$], other[$];
+          initial begin
+            if (!std::randomize(q)) $stop;
+            if (!std::randomize(q) with { foreach(q[i]) q[i]>8'hA0 && q[i]<8'hF0; }) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "whole draw");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var draws=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(x=>x.Name=="vfe.std.randomize.1").ToArray();
+    AssertEq(draws.Length,2);
+    var call=draws.Single(x=>x.GetFieldRef("With")!=null);
+    var target=call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group");
+    AssertTrue(target?.Name=="q","destination not bound");
+    var terms=call.GetFieldRef("With")!.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    foreach (var term in terms)
+    {
+        var each=term.GetFieldList("Operands")[0];
+        AssertEq(each.Name,"vfe.array.each");
+        AssertTrue(ReferenceEquals(target,each.GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")),
+            "lost queue identity");
+    }
+    foreach (string wrong in new[]{"q[j]","other[i]","q[0]","q[i+1]"})
+    {
+        var invalid=SyntaxTree.FromText(source.Replace("q[i]<",wrong+"<",StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var reason) &&
+            reason?.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",StringComparison.Ordinal)==true,"accepted "+wrong);
+    }
+});
+
 RunTest("cyclic_enum_relations_preserve_declaration_and_order", () =>
 {
     const string source="""
