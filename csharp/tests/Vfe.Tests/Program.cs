@@ -3422,6 +3422,29 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("hierarchical_array_keeps_child_storage_identity", () =>
+{
+    const string source="""
+        module store; int data[2][3]; endmodule
+        module relay; store s(); endmodule
+        module t;
+          store a(); relay b();
+          int i,j,x;
+          initial x=a.data[i][j] + b.s.data[j][i];
+        endmodule
+        """;
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"hier.sv")],new ElaborationOptions {TopModule="t",FlattenMultidimArrays=true});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "hierarchy");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var selects=graph.GetFactory(UhdmObjectType.BitSelect)
+        .Where(n=>n.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.ArrayVar).ToArray();
+    AssertEq(selects.Length,2);
+    AssertEq(selects[0].GetFieldRef("Actual_group")!.Parent!.Name,"a");
+    AssertEq(selects[1].GetFieldRef("Actual_group")!.Parent!.Name,"s");
+    foreach (var id in graph.GetFactory(UhdmObjectType.RefObj).Where(n=>n.Name is "i" or "j"))
+        AssertEq(id.GetFieldRef("Actual_group")!.Parent!.Name,"t");
+});
+
 RunTest("interface_shape_preserves_all_axes", () =>
 {
     const string source="""

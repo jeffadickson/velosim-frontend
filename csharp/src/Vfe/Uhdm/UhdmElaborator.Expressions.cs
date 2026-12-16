@@ -1126,6 +1126,8 @@ public sealed partial class UhdmElaborator
                         cur = e.Left;
                     }
                     sels.Reverse();
+                    if (cur!=null && HierarchicalArraySelect(cur,sels,ese,scope,parent,sm) is { } selectedArray)
+                        return selectedArray;
                     string baseName = string.Empty;
                     UhdmNode? baseActual = null;
                     if (cur is IdentifierNameSyntax id)
@@ -2137,9 +2139,30 @@ public sealed partial class UhdmElaborator
             return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm);
         }
 
+        // Resolve only the array declaration in the child. Select expressions
+        // (including dynamic loop indices) are evaluated in the caller.
+        private UhdmNode? HierarchicalArraySelect(ExpressionSyntax receiver,
+            IReadOnlyList<ElementSelectSyntax> sels,SyntaxNode location,ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
+            var path=new List<string>();
+            if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2) return null;
+            var child=scope.LookupChildScope(path[0]);
+            for (int i=1;child!=null && i<path.Count-1;i++)
+                child=child.ChildScopes.GetValueOrDefault(path[i]);
+            if (child==null || !child.Decls.TryGetValue(path[^1],out var array) ||
+                array.ObjectType!=UhdmObjectType.ArrayVar ||
+                !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Count!=shape.Dims.Length ||
+                sels.Any(s=>s.Selector is not BitSelectSyntax)) return null;
+            return LowerSelectorsOnDecl(string.Join('.',path),array,sels,location,scope,parent,sm,
+                resolvedShape:shape);
+        }
+
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
-            UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null)
+            UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
+            ArrayDimInfo? resolvedShape = null)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -2180,7 +2203,7 @@ public sealed partial class UhdmElaborator
             int unpackedNd = 0;
             if (baseName.Length > 0)
             {
-                var adiOpt = scope.LookupArrayDims(baseName);
+                var adiOpt = resolvedShape ?? scope.LookupArrayDims(baseName);
                 if (adiOpt is ArrayDimInfo adiVal) unpackedNd = adiVal.Dims.Length;
                 if (options.FlattenMultidimArrays && adiOpt is ArrayDimInfo adi && unpackedNd >= 2 && sels.Count >= unpackedNd)
                 {

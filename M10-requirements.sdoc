@@ -1758,3 +1758,11 @@ TITLE: Preserve complete interface shapes and intersect explicit import views
 STATEMENT: >>>
 C# elaboration shall preserve every axis of supported interface instance arrays, connect compatible ports by declaration position, and reject incompatible ranks or lengths and expansions beyond 4096 instances. A named interface port shall bind methods from its concrete actual and retain both actual and formal import restrictions. Resolve the width of a direct fixed integral class member without dereferencing its handle. Trace UhdmElaborator, Types, Modules and ConstEval to interface_shape_preserves_all_axes, interface_view_binds_imports_and_member_width, InterfaceShape_MapsDeclarationOrder and VSIM-M10-QUAL-249.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-091
+STATUS: Draft
+TITLE: Resolve fixed array selections across child instance boundaries
+STATEMENT: >>>
+For already elaborated module paths, the C# frontend shall attach full-rank fixed element selects to the exact child declaration and use its unpacked shape. Evaluate subscripts in the caller. Trace UhdmElaborator, Modules and Expressions to hierarchical_array_keeps_child_storage_identity, HierarchicalArray_BindsSelectedInstance and VSIM-M10-QUAL-250.
+<<<

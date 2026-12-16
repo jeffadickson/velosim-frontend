@@ -622,6 +622,7 @@ public sealed partial class UhdmElaborator
                 }
                 ifaceInstParamsByHier[hierPath] = iparams;
             }
+            if (callerScope!=null) callerScope.ChildScopes[instName]=scope;
 
             return inst;
         }

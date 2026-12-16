@@ -182,6 +182,12 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, SequenceDeclarationSyntax> SeqDecls = [];
         public Dictionary<string, LetDeclarationSyntax> LetDecls = [];
         public Dictionary<string, ArrayDimInfo> ArrayDims = [];
+        // The first component obeys lexical lookup. After entering an
+        // instance, only direct children of that instance are visible.
+        public Dictionary<string,ScopeContext> ChildScopes = [];
+        public ScopeContext? LookupChildScope(string name) =>
+            ChildScopes.TryGetValue(name,out var child) ? child :
+                Decls.ContainsKey(name) ? null : Parent?.LookupChildScope(name);
         public HashSet<string> Checkers = [];
         public Dictionary<string, (string IfaceName, InterfaceShape Shape)> IfaceArrays = [];
         public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];

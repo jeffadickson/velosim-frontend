@@ -213,6 +213,37 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Nested lookups must never substitute a same-named local or sibling array.</summary>
+    [Fact]
+    public void HierarchicalArray_BindsSelectedInstance()
+    {
+        var gen=Gen.Select(Gen.Int[2,7],Gen.Bool,Gen.Bool,
+            static (n,other,relay)=>(n,other,relay));
+        Check.Sample(gen,sample=>
+        {
+            var (n,other,relay)=sample;
+            string name=other ? "second" : "first";
+            string prefix=relay ? "u." : "";
+            string source=$$"""
+                module bank; int mem[{{n}}][2]; endmodule
+                module mid; bank first(); bank second(); endmodule
+                module t;
+                  mid u(); bank first(); bank second();
+                  int mem[2][2], i,j,x;
+                  initial x={{prefix}}{{name}}.mem[i][j];
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],
+                new ElaborationOptions {TopModule="t",FlattenMultidimArrays=true});
+            Assert.True(result.TryGetValue(out var db,out var reason),reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var node=Assert.Single(graph.GetFactory(UhdmObjectType.BitSelect));
+            var child=node.GetFieldRef("Actual_group")!.Parent!;
+            Assert.Equal(name,child.Name);
+            Assert.Equal(relay ? "u" : "t",child.Parent!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,416001).ToString(),threads:1);
+    }
+
     /// <summary>Every formal position must select the corresponding concrete tuple.</summary>
     [Fact]
     public void InterfaceShape_MapsDeclarationOrder()
