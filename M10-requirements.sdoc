@@ -1902,3 +1902,11 @@ TITLE: Dynamic outer axes and declared row direction
 STATEMENT: >>>
 Bind supported ordinary module and procedural sequences as nested ArrayVar nodes. Preserve fixed row origins and directions and use live row bounds for variable length axes. Trace Modules and Statements to runtime_outer_retains_row_direction and FixedRow_RetainsDeclaredAxis. See VSIM-M10-QUAL-268.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-109
+STATUS: Draft
+TITLE: Live bounds on named runtime sequences
+STATEMENT: >>>
+A direct queue or dynamic array query shall use the current size and signed last index on its runtime axis. Count the unpacked axes before packed element dimensions. Reject an unsupported variable dimension. Trace ConstEval and Expressions to runtime_queries_do_not_fold_to_element_bounds and SequenceQuery_RetainsLiveReceiver. See VSIM-M10-QUAL-269.
+<<<

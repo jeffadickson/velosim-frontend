@@ -3816,6 +3816,34 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("runtime_queries_do_not_fold_to_element_bounds", () =>
+{
+    const string source="""
+        module t;
+          int q[$:7];
+          int v;
+          initial begin
+            v=$size(q);
+            v=$right(q);
+            v=$high(q,1);
+            v=$left(q);
+            v=$increment(q);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"query.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "query");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var sizes=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="size").ToArray();
+    AssertEq(sizes.Length,3);
+    foreach (var size in sizes)
+        AssertEq(size.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name,"q");
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("$high(q,1)","$high(q,v)"),"query.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_SEQUENCE_QUERY query.sv:7"),
+        "a variable dimension cannot default to the first axis");
+});
+
 RunTest("runtime_outer_retains_row_direction", () =>
 {
     const string source="""

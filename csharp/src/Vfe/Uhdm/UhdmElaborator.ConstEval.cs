@@ -180,6 +180,45 @@ public sealed partial class UhdmElaborator
                         var arg1 = inv.Arguments?.Parameters.Nodes.Skip(1).FirstOrDefault();
                         if (arg1 is OrderedArgumentSyntax oaDim && EvalConst(UnwrapPropExpr(oaDim.Expr), scope) is long dVal && dVal >= 1)
                             dimIdx = dVal;
+                        // A runtime unpacked dimension precedes the packed
+                        // element. A bounded queue's range is a maximum and
+                        // never provides its live size or final index.
+                        if (scope.LookupDecl(nm) is { ObjectType:UhdmObjectType.ArrayVar } container &&
+                            container.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
+                            scope.LookupDeclType(nm) is TypeInfo element)
+                        {
+                            bool nested=sequenceAxes.TryGetValue(container,out var axes);
+                            int unpacked=nested ? 2 : 1;
+                            int packed=element.PackedDims?.Length ?? (element.HasExplicitRange || element.Width>1 ? 1 : 0);
+                            if (fn=="$dimensions") return unpacked+packed;
+                            if (fn=="$unpacked_dimensions") return unpacked;
+                            if (arg1!=null && (arg1 is not OrderedArgumentSyntax index ||
+                                EvalConst(UnwrapPropExpr(index.Expr),scope) is not >=1)) return null;
+                            if (dimIdx==1) return fn switch
+                            {
+                                "$left" or "$low" => 0,
+                                "$increment" => -1,
+                                _ => null,
+                            };
+                            if (dimIdx>unpacked+packed) return null;
+                            (long l,long r) axis;
+                            if (nested && dimIdx==2)
+                            {
+                                if (axes.Inner is not { } fixedRow) return null;
+                                axis=fixedRow;
+                            }
+                            else if (element.PackedDims is { Length:>0 } ranges)
+                                axis=ranges[(int)dimIdx-unpacked-1];
+                            else axis=element.HasExplicitRange ? (element.Left,element.Right) : (element.Width-1,0);
+                            return fn switch
+                            {
+                                "$left" => axis.l, "$right" => axis.r,
+                                "$low" => Math.Min(axis.l,axis.r), "$high" => Math.Max(axis.l,axis.r),
+                                "$increment" => axis.l>=axis.r ? 1 : -1,
+                                "$size" => Math.Abs(axis.l-axis.r)+1,
+                                _ => null,
+                            };
+                        }
                         if (scope.LookupConstArray(nm) is { } carr && carr.Dims.Length > 0)
                         {
                             if (fn == "$unpacked_dimensions") return carr.Dims.Length;

@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Live extent queries cannot depend on a queue's declared capacity or element width.</summary>
+    [Fact]
+    public void SequenceQuery_RetainsLiveReceiver()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,31],Gen.Int[0,127],Gen.Bool,static (width,cap,dyn)=>(width,cap,dyn)),sample=>
+        {
+            var (width,cap,dyn)=sample;
+            var dim=dyn ? "" : "$:"+cap;
+            string source=$"module t; bit [{width-1}:0] q[{dim}]; int v; initial v=$right(q); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var size=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            Assert.Equal("q",size.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
+            Assert.Equal((long)UhdmVpi.VpiSubOp,size.Parent!.GetFieldInt("VpiOpType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,439001).ToString(),threads:1);
+    }
+
     /// <summary>Row bounds must survive packing in declaration order, regardless of their origin.</summary>
     [Fact]
     public void FixedRow_RetainsDeclaredAxis()

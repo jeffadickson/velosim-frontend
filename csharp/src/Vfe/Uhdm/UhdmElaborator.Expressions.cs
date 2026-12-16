@@ -856,6 +856,65 @@ public sealed partial class UhdmElaborator
             return update;
         }
 
+        // Use the same live size method as an explicit q.size(). The
+        // signed result matters when an empty sequence has right index -1.
+        private UhdmNode? SequenceQuery(InvocationExpressionSyntax inv, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (inv.Left is not SystemNameSyntax system ||
+                system.SystemIdentifier.ValueText is not ("$left" or "$low" or "$right" or "$high" or "$size" or
+                    "$increment" or "$dimensions" or "$unpacked_dimensions") ||
+                inv.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
+                UnwrapPropExpr(arg.Expr) is not IdentifierNameSyntax id ||
+                scope.LookupDecl(id.Identifier.ValueText) is not { ObjectType:UhdmObjectType.ArrayVar } container ||
+                container.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray)) return null;
+
+            var name=system.SystemIdentifier.ValueText;
+            var args=inv.Arguments.Parameters.Nodes.ToArray();
+            bool count=name is "$dimensions" or "$unpacked_dimensions";
+            if (args.Length==1 || args.Length==2 && !count)
+            {
+                if (EvalConst(inv,scope) is long value)
+                {
+                    var constant=MakeUIntConst(value,32,true);
+                    constant.Parent=parent;
+                    SetLoc(constant,inv,sm);
+                    return constant;
+                }
+                if (name is "$size" or "$high" or "$right" &&
+                    (args.Length==1 || args[1] is OrderedArgumentSyntax dim && EvalConst(UnwrapPropExpr(dim.Expr),scope)==1))
+                {
+                    var cast=db.Create(UhdmObjectType.SysFuncCall);
+                    cast.Parent=parent;
+                    SetLoc(cast,inv,sm);
+                    cast.SetString("VpiName","$signed");
+                    var size=db.Create(UhdmObjectType.MethodFuncCall);
+                    SetLoc(size,inv,sm);
+                    size.SetString("VpiName","size");
+                    size.SetRef("Prefix",MakeRefObj(container.Name,container,size));
+                    var result=size;
+                    if (name!="$size")
+                    {
+                        result=db.Create(UhdmObjectType.Operation);
+                        SetLoc(result,inv,sm);
+                        result.SetInt("VpiOpType",UhdmVpi.VpiSubOp);
+                        size.Parent=result;
+                        result.AddListRef("Operands",size);
+                        var one=MakeUIntConst(1,32,true);
+                        one.Parent=result;
+                        result.AddListRef("Operands",one);
+                    }
+                    result.Parent=cast;
+                    cast.AddListRef("Tf_call_args",result);
+                    return cast;
+                }
+            }
+            var invalid=db.Create(UhdmObjectType.UnsupportedExpr);
+            invalid.Parent=parent;
+            SetLoc(invalid,inv,sm);
+            AddError($"VFE_SEQUENCE_QUERY {invalid.File}:{invalid.LineNo} expected a supported constant dimension for {name}");
+            return invalid;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
@@ -1377,6 +1436,7 @@ public sealed partial class UhdmElaborator
                             return outN;
                         }
                     }
+                    if (SequenceQuery(inv,scope,parent,sm) is { } query) return query;
                     if (TryFoldConstCall(inv, scope, null, 0) is ConstBits bv)
                     {
                         var c = MakeBitsConst(bv);
