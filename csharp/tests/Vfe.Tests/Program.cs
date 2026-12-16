@@ -3364,6 +3364,41 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("type_parameterized_base_preserves_specialization", () =>
+{
+    const string source="""
+        package p;
+          class Item; int value; endclass
+          class Base #(type T=int); T data; endclass
+          class A extends Base #(Item); endclass
+          class B extends Base #(.T(Item)); endclass
+          class D extends Base #(int); endclass
+        endpackage
+        module t; import p::*; A a; B b; D d; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "type base");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var types=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    UhdmNode ParentOf(string name)=>types["p::"+name].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!
+        .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    var parent=ParentOf("A");
+    AssertTrue(ReferenceEquals(parent,ParentOf("B")),"duplicate specializations");
+    AssertTrue(ReferenceEquals(types["p::Base"],ParentOf("D")),"default specialization");
+    AssertTrue(!ReferenceEquals(parent,ParentOf("D")),"merged different actual types");
+    var field=parent.GetFieldList("Variables").Single();
+    AssertTrue(ReferenceEquals(types["p::Item"],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
+        .GetFieldRef("Class_defn")),"wrong actual handle");
+    AssertEq(parent.GetFieldList("Parameters").Single().Name,"T");
+    foreach (var invalid in new[]{"Missing","4","int unsigned",".BAD(Item)","Item,int"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("Base #(Item)","Base #("+invalid+")",StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) &&
+            why?.Message.Contains("VFE_UNSUPPORTED_CLASS_BASE",StringComparison.Ordinal)==true,"accepted "+invalid);
+    }
+});
+
 RunTest("constraint_call_binds_method_and_all_inputs", () =>
 {
     const string source="""

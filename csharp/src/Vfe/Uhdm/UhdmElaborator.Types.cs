@@ -208,6 +208,13 @@ public sealed partial class UhdmElaborator
                 {
                     if (nt.Name is IdentifierNameSyntax builtin && builtin.Identifier.ValueText=="process" &&
                         scope.LookupTypedef("process")==null) return ProcessType();
+                    if (nt.Name is ClassNameSyntax applied && scope.LookupTypedef(applied.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is { } decl &&
+                        typeTemplates.ContainsKey(decl))
+                    {
+                        if (ResolveClassUse(applied,scope) is { } result) return result;
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} expected int or class type");
+                        return TypeInfo.Default;
+                    }
                     if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
                         return SpecializeClass(use,template,sm);
                     IdentifierSelectNameSyntax? selName = null;

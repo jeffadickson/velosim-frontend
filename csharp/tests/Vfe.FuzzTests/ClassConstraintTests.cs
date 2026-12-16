@@ -172,6 +172,35 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Base handle identity follows the actual type across packages and sibling specializations.</summary>
+    [Fact]
+    public void TypedBases_CanonicalizeHandles()
+    {
+        var gen=Gen.Select(Gen.Int[1,6],Gen.Int[0,80],static (count,start)=>(count,start));
+        Check.Sample(gen,sample=>
+        {
+            var (count,start)=sample;
+            var items=Enumerable.Range(start,count).Select(n=>"Item"+n).ToArray();
+            string source="package p; class Base #(type T=int); T data; endclass "+
+                string.Join(" ",items.Select(n=>"class "+n+"; int i; endclass class A"+n+
+                    " extends Base #("+n+"); endclass class B"+n+" extends Base #(.T("+n+")); endclass"))+
+                " endpackage module t; import p::*; A"+items[0]+" c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var classes=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(x=>x.Name);
+            UhdmNode BaseOf(string key)=>classes["p::"+key].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!
+                .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            foreach(var item in items)
+            {
+                var parent=BaseOf("A"+item);
+                Assert.Same(parent,BaseOf("B"+item));
+                var field=Assert.Single(parent.GetFieldList("Variables"));
+                Assert.Same(classes["p::"+item],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,303001).ToString(),threads:1);
+    }
+
     /// <summary>Bound projection calls preserve the positional order of every input.</summary>
     [Fact]
     public void ConstraintMethods_PreserveArgumentOrder()

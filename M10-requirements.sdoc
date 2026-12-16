@@ -1390,3 +1390,11 @@ TITLE: Pure method dependencies in scalar constraints
 STATEMENT: >>>
 Preserve declaration identity and all positional inputs of a supported pure class method call in an equality or inclusive comparison. Reject hidden state, procedural side effects, non-input arguments and self-dependencies. Trace UhdmElaborator.Classes to constraint_call_binds_method_and_all_inputs, ConstraintMethods_PreserveArgumentOrder and VSIM-M10-QUAL-201.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-045
+STATUS: Draft
+TITLE: Type identity in parameterized class bases
+STATEMENT: >>>
+For a single type parameter defaulting to signed int, bind the default and equivalent explicit int to the same declaration. Preserve distinct class handle type arguments and reuse the same specialization for named and positional uses. Preserve the derived lexical namespace for imported bases. Reject unresolved actuals. Trace UhdmElaborator.Classes and Types to type_parameterized_base_preserves_specialization, TypedBases_CanonicalizeHandles and VSIM-M10-QUAL-202.
+<<<
