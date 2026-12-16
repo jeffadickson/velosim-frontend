@@ -123,6 +123,16 @@ public sealed partial class UhdmElaborator
             var left=SequenceTarget(b.Left,array,iterator);
             if (left==null) return null;
             var code=BinaryVpiOp(b.Kind);
+            if (code==UhdmVpi.VpiEqOp && b.Right is BinaryExpressionSyntax arithmetic &&
+                arithmetic.Attributes.Count==0 && arithmetic.Left is IdentifierNameSyntax factor &&
+                DecimalArgument(arithmetic.Right) is int scale)
+            {
+                if (left.Kind=="size" && arithmetic.Kind==SyntaxKind.DivideExpression && scale>0)
+                    return new(b,code,new(left.Field,"size_div",scale),new(factor.Identifier.ValueText));
+                if (left.Kind=="each" && arithmetic.Kind==SyntaxKind.MultiplyExpression &&
+                    factor.Identifier.ValueText==iterator)
+                    return new(b,code,new(left.Field,"index_product"),Number:scale);
+            }
             if (DecimalArgument(b.Right) is int literal)
                 return left.Kind=="select" || left.Kind=="" && !scalarLiteral ? null : new(b,code,left,Number:literal);
             if (array!=null || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression)) return null;
@@ -220,6 +230,21 @@ public sealed partial class UhdmElaborator
                     if (array==iterator) return null;
                     current=loop.Constraints;
                     if (current is ConstraintBlockSyntax arm && arm.Items.Count==1) current=arm.Items[0];
+                }
+                // A conditional foreach applies only to existing elements.
+                // It never creates an implicit minimum size like a direct pin.
+                if (array!=null && current is ConditionalConstraintSyntax {ElseClause:null} conditional &&
+                    conditional.Condition is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} guard &&
+                    guard.Attributes.Count==0 && guard.Left is IdentifierNameSyntax tested &&
+                    tested.Identifier.ValueText==iterator && DecimalArgument(guard.Right) is int slot &&
+                    conditional.Constraints is ExpressionConstraintSyntax armExpr && armExpr.Soft.IsEmpty &&
+                    armExpr.Expr is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} eq &&
+                    eq.Attributes.Count==0 && SequenceTarget(eq.Left,array,iterator) is {Kind:"each"} &&
+                    eq.Right is LiteralExpressionSyntax {Kind:SyntaxKind.UnbasedUnsizedLiteralExpression} literal &&
+                    literal.Literal.RawText=="'0")
+                {
+                    clauses.Add(new(eq,UhdmVpi.VpiEqOp,new(array,"when_index",slot),Number:0));
+                    continue;
                 }
                 if (current is ImplicationConstraintSyntax rule && array!=null && iterator!=null &&
                     UniqueExcept(rule,array,iterator) is { } unique)

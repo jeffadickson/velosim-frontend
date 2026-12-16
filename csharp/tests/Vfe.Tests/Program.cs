@@ -3364,6 +3364,34 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("sequence_quotient_and_guarded_elements", () =>
+{
+    const string source="""
+        class C;
+          rand int n;
+          rand logic [63:0] a[];
+          rand int q[$];
+          constraint len {a.size()==n/7; n inside {[0:39]};}
+          constraint guarded {foreach(a[i]) if(i==2) a[i]=='0;}
+          constraint progression {foreach(q[k]) q[k]==k*5;}
+        endclass
+        module t; C c; initial begin c=new; if(!c.randomize()) $stop; end endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "array clauses");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var blocks=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Constraints");
+    var terms=blocks.Select(block=>block.GetFieldList("Constraint_items").First().GetFieldList("Operands")).ToArray();
+    AssertEq(terms.Length,3);
+    AssertEq(terms[0][0].Name,"vfe.array.size_div");
+    AssertEq(terms[0][0].GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"),"INT:7");
+    AssertEq(terms[0][1].Name,"n");
+    AssertEq(terms[1][0].Name,"vfe.array.when_index");
+    AssertEq(terms[1][0].GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"),"INT:2");
+    AssertEq(terms[2][0].Name,"vfe.array.index_product");
+    AssertEq(terms[2][1].GetFieldString("VpiValue"),"INT:5");
+});
+
 RunTest("selected_unique_groups_preserve_membership", () =>
 {
     const string source="""

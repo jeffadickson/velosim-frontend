@@ -1787,3 +1787,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 148/148 units and 27 Class
 The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (148 passed, one failed). Reuse the ordered factor emitter for a standalone explicit unique list. The separate vfe.unique_elements.1 tag avoids implying a weighted solve. Retain every selected operand even for an alias. Native validation handles array shape, bounds and feasibility. C++ and Rust producers deferred under issue #58.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 149/149 units and 28 ClassConstraintTests with 256 examples each passed (7,168 examples, new PCG stream 1 state 307001). Substituting zero for every subscript failed seed 9uiiDS4zdHV1, reduced to (0,1) after three shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.07/38.81 for Vfe, 95.53/75.89 for Classes and 95.58/73.23 for Ordered primary implementations.
+
+## INTERVAL-050 | Inherited sequence shape and element projections
+
+The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT for all three clauses (149 passed, one failed). Use vfe.array.size_div, when_index and index_product selectors under the sequence contract. Conditional iteration does not create an element or imply a minimum size. C++ and Rust writers remain deferred under issue #58.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 150/150 units and 29 ClassConstraintTests with 256 examples each passed (7,424 examples, new PCG stream 1 state 308001). Replacing the divisor with one failed seed 3_kUa5ugnnb1 reduced to (2, False) after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.11/38.93 for Vfe and 89.47/77.55 for the primary Sequence implementation.

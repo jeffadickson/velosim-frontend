@@ -191,6 +191,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Zero divisors and mismatched binders must never become solved queue dimensions.</summary>
+    [Fact]
+    public void InheritedShapes_PreserveDivisors()
+    {
+        var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (d,wrong)=>(d,wrong));
+        Check.Sample(gen,pair=>
+        {
+            var (d,wrong)=pair;
+            string source="class C; rand int n; rand int q[$]; constraint dims {q.size()==n/"+d+
+                "; n inside {[0:63]};} constraint values {foreach(q[i]) q[i]=="+(wrong?"k":"i")+
+                "*3;} endclass module t; C c; initial begin c=new; if(!c.randomize()) $stop; end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (d==0 || wrong)
+            {
+                Assert.False(result.TryGetValue(out _,out var diag));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diag!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var selector=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(n=>n.Name=="vfe.array.size_div");
+            Assert.Equal("INT:"+d,selector.GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,308001).ToString(),threads:1);
+    }
+
     /// <summary>Explicit unique lists retain both order and aliases across serialization.</summary>
     [Fact]
     public void UniqueGroups_PreserveIndices()
