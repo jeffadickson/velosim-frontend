@@ -554,6 +554,7 @@ public sealed partial class UhdmElaborator
                         ShiftLimit(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) ??
+                        ObjectPins(rule.Block,cls,ruleSource) ??
                         // Queue lowering allocates loop-local nodes. Try it only after
                         // scalar forms are excluded so they never inherit orphan rules.
                         QueueBounds(rule.Block,scope,cls,ruleSource) : null;

@@ -191,6 +191,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>A soft qualifier must not silently propagate to a hard sibling.</summary>
+    [Fact]
+    public void Pins_RejectMixedPriorities()
+    {
+        var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="class F; rand int unsigned v; endclass class R; rand F f; constraint d { soft f.v=="+
+                n+"; "+(bad?"":"soft ")+"f.v==42; } endclass module t; R h; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rows=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            Assert.Equal("INT:"+n,rows[0].GetFieldList("Operands")[1].GetFieldString("VpiValue"));
+            Assert.Equal("INT:42",rows[1].GetFieldList("Operands")[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,322001).ToString(),threads:1);
+    }
+
     /// <summary>Reject unrelated live counts even when both fields have the same type.</summary>
     [Fact]
     public void Shift_RequiresGuardedCount()

@@ -1863,3 +1863,9 @@ SDK 11.0.101 Release via INTERVAL-017/027. 162/162 units and 41 ClassConstraintT
 The new positive unit initially failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (162 passed). Resolve the live count by declaration and retain both original expressions in vfe.shift_limit.1. The two-element concatenation uses Nodes.Count() because the separated syntax list also counts its comma. Parity tracked by issue #58.
 
 SDK 11.0.101 Release via INTERVAL-017/027. 163/163 units passed. ClassConstraintTests passed 42 properties times 256 (10,752 examples, new PCG stream 1 state 321001). Removing the common declaration check failed seed f-Vl-8I4NZN1, four shrinks to (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.91/39.92 for Vfe and 96.25/75.63 for Classes (main entry).
+
+## INTERVAL-063 | Nested hard and soft pins
+
+The new positive unit first failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT for both declarations (163 passed). The vfe.object_pins.1 and vfe.soft_pins.1 markers distinguish nested hard and soft predicates, preserving left-hand paths and source order. The packed reader resolves fields in their declaring scope and checks supported types. See issue #58 for deferred parity.
+
+SDK 11.0.101 Release via INTERVAL-017/027. 164/164 units and 43 ClassConstraintTests passed (11,008 generated examples, 256 per property, new PCG stream 1 state 322001). Allowing mixed priority in one block failed seed 3hEVgY3MqbE1 after seven shrinks to (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.97/40.04 for Vfe and 96.26/75.87 for Classes, 91.31/73.75 for ObjectGraph (main entries).

@@ -3364,6 +3364,35 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("object_pin_order_and_guard_survive_roundtrip", () =>
+{
+    const string source="""
+        class Node; rand bit flag; rand int unsigned n; endclass
+        class Root;
+          rand Node leaf;
+          rand bit go;
+          constraint d { soft leaf.n==93; soft leaf.n==12; }
+          constraint h { if(go) leaf.flag==1; }
+        endclass
+        module t; Root item; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "object pins");
+    var rules=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint);
+    var defaults=rules.Single(r=>r.Name=="d");
+    AssertEq(defaults.GetFieldList("Attributes").Single().Name,"vfe.soft_pins.1");
+    var pins=defaults.GetFieldList("Constraint_items");
+    AssertEq(pins.Count,2);
+    AssertEq(pins[0].GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:93");
+    AssertEq(pins[1].GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:12");
+    var hard=rules.Single(r=>r.Name=="h");
+    AssertEq(hard.GetFieldList("Attributes").Single().Name,"vfe.object_pins.1");
+    var guard=hard.GetFieldList("Constraint_items").Single();
+    AssertEq(guard.GetFieldRef("Condition")!.Name,"go");
+    var path=guard.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[0].GetFieldList("Path_elems");
+    AssertEq(string.Join(".",path.Select(x=>x.Name)),"leaf.flag");
+});
+
 RunTest("shift_limit_preserves_unsigned_width_and_count", () =>
 {
     const string source="""

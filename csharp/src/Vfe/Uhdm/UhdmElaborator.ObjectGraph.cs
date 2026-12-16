@@ -272,6 +272,99 @@ public sealed partial class UhdmElaborator
 
         // Validate a complete conjunction before allocating its graph. Bare
         // paths are relative to the randomized object, never the caller.
+        // Accept homogeneous groups only. The native graph solver orders
+        // soft pins by declaration depth, then by source order. A nested
+        // hard condition must remain a predicate, never a default.
+        private UhdmNode? ObjectPins(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
+        {
+            static (uint Value,int Width)? Literal(ExpressionSyntax expr)=>
+                DecimalArgument(expr) is int v ? ((uint)v,32):SizedBound(expr);
+            static List<string>? Path(ExpressionSyntax expr)
+            {
+                List<string> names=[];
+                return CollectDottedParts(expr,names) && names.Count is >=1 and <=16 &&
+                    !names.Contains("$root") ? names:null;
+            }
+            List<(List<string> Name,ExpressionSyntax Site,ExpressionSyntax Min,ExpressionSyntax? Max,
+                IdentifierNameSyntax? Guard)> terms=[];
+            bool? soft=null;
+            foreach (var item in body.Items.Items)
+            {
+                var row=item;
+                IdentifierNameSyntax? guard=null;
+                if (row is ConditionalConstraintSyntax {ElseClause:null,Condition:IdentifierNameSyntax condition} branch)
+                {
+                    guard=condition;
+                    row=branch.Constraints;
+                    while (row is ConstraintBlockSyntax group && group.Items.Count==1) row=group.Items[0];
+                }
+                if (row is not ExpressionConstraintSyntax term) return null;
+                soft ??= !term.Soft.IsEmpty;
+                if (soft!=!term.Soft.IsEmpty || (guard!=null && soft==true)) return null;
+                if (term.Expr is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} eq &&
+                    eq.Attributes.Count==0 && Path(eq.Left) is { } path && Literal(eq.Right)!=null &&
+                    (path.Count>1 || soft==true))
+                    terms.Add((path,eq.Left,eq.Right,null,guard));
+                else if (guard==null && soft==false && term.Expr is InsideExpressionSyntax inside &&
+                    Path(inside.Expr) is { } key && inside.Ranges.ValueRanges.Count==1 &&
+                    inside.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax range &&
+                    range.Op.Kind==TokenKind.Colon && SizedBound(range.Left) is {Width:32} lo &&
+                    SizedBound(range.Right) is {Width:32} hi && lo.Value<=hi.Value)
+                    terms.Add((key,inside.Expr,range.Left,range.Right,null));
+                else return null;
+            }
+            if (terms.Count==0) return null;
+            UhdmNode New(UhdmObjectType kind,UhdmNode parent,SyntaxNode site)
+            {
+                var node=db.Create(kind);
+                node.Parent=parent;
+                SetLoc(node,site,sm);
+                return node;
+            }
+            UhdmNode Constant(ExpressionSyntax expr,UhdmNode parent)
+            {
+                var (value,width)=Literal(expr)!.Value;
+                var node=MakeUIntConst(value,width,expr is LiteralExpressionSyntax);
+                node.Parent=parent;
+                SetLoc(node,expr,sm);
+                return node;
+            }
+            var block=New(UhdmObjectType.Constraint,cls,body);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=New(UhdmObjectType.Attribute,block,body);
+            tag.SetString("VpiName",soft==true ? "vfe.soft_pins.1":"vfe.object_pins.1");
+            block.AddListRef("Attributes",tag);
+            foreach (var (path,site,low,high,guard) in terms)
+            {
+                var parent=block;
+                if (guard!=null)
+                {
+                    parent=New(UhdmObjectType.ConstrIf,block,guard);
+                    parent.SetRef("Condition",MakeRefObj(guard.Identifier.ValueText,null,parent));
+                    block.AddListRef("Constraint_items",parent);
+                }
+                var op=New(UhdmObjectType.Operation,parent,site);
+                parent.AddListRef(guard==null ? "Constraint_items":"Constraint_exprs",op);
+                op.SetInt("VpiOpType",high==null ? UhdmVpi.VpiEqOp:UhdmVpi.VpiInsideOp);
+                if (path.Count==1) op.AddListRef("Operands",MakeRefObj(path[0],null,op));
+                else
+                {
+                    var target=New(UhdmObjectType.HierPath,op,site);
+                    foreach (var name in path) target.AddListRef("Path_elems",MakeRefObj(name,null,target));
+                    op.AddListRef("Operands",target);
+                }
+                if (high==null) op.AddListRef("Operands",Constant(low,op));
+                else
+                {
+                    var range=New(UhdmObjectType.Range,op,site);
+                    range.SetRef("Left_expr",Constant(low,range));
+                    range.SetRef("Right_expr",Constant(high,range));
+                    op.AddListRef("Operands",range);
+                }
+            }
+            return block;
+        }
+
         private UhdmNode? ObjectGraph(ConstraintBlockSyntax body, ScopeContext scope,
             UhdmNode owner, SourceManager sm, ExpressionSyntax? receiver=null, bool task=false)
         {

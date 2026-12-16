@@ -1534,3 +1534,11 @@ TITLE: Preserve guarded dynamic unsigned shift bounds
 STATEMENT: >>>
 Bind the guard and the shift count to the same unsigned instance state declaration. Keep the original width, zero extension, strict comparison and source location. Do not infer a width bound from unrelated state. Trace UhdmElaborator.Classes ShiftLimit to shift_limit_preserves_unsigned_width_and_count, Shift_RequiresGuardedCount and VSIM-M10-QUAL-219.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-063
+STATUS: Draft
+TITLE: Retain object pin priority and guard paths
+STATEMENT: >>>
+Keep hierarchical hard and soft equality pins distinct and in source order. Preserve the full path, literal width and any controlling bit condition. Reject mixed priority blocks when the representation cannot encode every term. Trace UhdmElaborator.Classes and ObjectGraph to object_pin_order_and_guard_survive_roundtrip, Pins_RejectMixedPriorities and VSIM-M10-QUAL-220.
+<<<
