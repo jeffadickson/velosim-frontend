@@ -1921,9 +1921,22 @@ public sealed partial class UhdmElaborator
                         break;
                     }
                     if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
-                    if (decl.Dimensions.Items.Length!=1 ||
-                        axis.Specifier is QueueDimensionSpecifierSyntax { MaxSizeClause: not null })
-                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} bounded or nested dynamic dimension {name}");
+                    if (decl.Dimensions.Items.Length!=1)
+                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} nested dynamic dimension {name}");
+                    else if (axis.Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:{ } maximum})
+                    {
+                        // Keep the inclusive maximum, including zero, distinct
+                        // from both the live length and an unbounded queue.
+                        // An unknown literal must not fold into a zero bound.
+                        if (isPort || isNet || owner.ObjectType is not (UhdmObjectType.ModuleInst or
+                                UhdmObjectType.Begin or UhdmObjectType.NamedBegin))
+                            AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unsupported bounded queue owner for {name}");
+                        else if (EvalConst(maximum.Expr,scope)==null ||
+                            EvalConstBits(maximum.Expr,scope,null,0) is not ConstBits bits ||
+                            bits.Width is 0 or >64 || bits.ToI64() is not (>=0 and <int.MaxValue))
+                            AddError($"VFE_UNSUPPORTED_QUEUE_BOUND {arr.File}:{arr.LineNo} expected a constant maximum index in 0..2147483646 for local queue {name}");
+                        else arr.AddListRef("Ranges",MakeRange(0,bits.ToI64(),arr));
+                    }
                     shape=mapRow ? UhdmVpi.VpiAssocArray : axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
                 }
                 if (!rows && shape==UhdmVpi.VpiStaticArray &&

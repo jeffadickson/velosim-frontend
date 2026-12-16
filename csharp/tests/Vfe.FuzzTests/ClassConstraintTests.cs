@@ -649,6 +649,31 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Queue bounds are evaluated in declaration scope without converting the maximum into a length.</summary>
+    [Fact]
+    public void QueueBound_UsesConstantMaximum()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,65535],Gen.Bool,static (limit,bad)=>(limit,bad)),sample=>
+        {
+            var (limit,bad)=sample;
+            string expr=bad ? "-N-1" : "N+0";
+            string source=$"module t; localparam int N={limit}; int q[$:{expr}]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var why);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_QUEUE_BOUND",why!.Message);
+                return;
+            }
+            Assert.True(ok,why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var queue=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),q=>q.Name=="q");
+            var range=Assert.Single(queue.GetFieldList("Ranges"));
+            Assert.Equal("UINT:"+limit,range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,433001).ToString(),threads:1);
+    }
+
     /// <summary>The system function and task differ even if the source expression has the same payload.</summary>
     [Fact]
     public void Cast_SeparatesNullFromZeroAndTaskFromDiscard()
@@ -1177,7 +1202,7 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,350001).ToString(),threads:1);
     }
 
-    /// <summary>Mix unbounded queue and dynamic axes. Bounded queues remain unsupported.</summary>
+    /// <summary>Mix unbounded queue and dynamic axes. Nested bounded queues remain unsupported.</summary>
     [Fact]
     public void Sequence_RetainsEachAxis()
     {

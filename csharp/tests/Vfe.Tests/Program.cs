@@ -3789,6 +3789,55 @@ RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
     }
 });
 
+RunTest("constant_frame_cannot_swallow_effects", () =>
+{
+    foreach (string action in new[]{"hits++","--hits","hits=3","hits+=3","$display(1)","record()","local_count++"})
+    {
+        string source="module t; int hits; int result; function void record(); hits=1; endfunction "+
+            "function automatic int read_value(); int local_count=0; "+action+"; return 73; endfunction "+
+            "initial result=read_value(); endmodule";
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? action);
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var runtime=graph.GetFactory(UhdmObjectType.FuncCall).Any(call=>call.Name=="read_value");
+        AssertTrue(runtime==(action!="local_count++"),"incorrect fold decision for "+action);
+    }
+});
+
+RunTest("bounded_queue_preserves_inclusive_maximum", () =>
+{
+    const string source="""
+        module t;
+          localparam int N=2;
+          int variable;
+          int a[$:N-1];
+          int b[$:0];
+          int c[$];
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"bounds.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "queue");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var (name,maximum) in new[]{("a",1),("b",0),("c",-1)})
+    {
+        var queue=graph.GetFactory(UhdmObjectType.ArrayVar).Single(q=>q.Name==name);
+        AssertEq(queue.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+        var ranges=queue.GetFieldList("Ranges");
+        AssertEq(ranges.Count,maximum<0 ? 0 : 1);
+        if (maximum<0) continue;
+        AssertEq(ranges.Single().GetFieldRef("Left_expr")!.GetFieldString("VpiValue"),"UINT:0");
+        AssertEq(ranges.Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:"+maximum);
+    }
+    foreach (string invalid in new[]{"-1","variable","32'hxxxxxxxx","64'h80000000","'z","5'sh1f"})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("N-1",invalid),"bounds.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out var issue) &&
+            issue!.Message.Contains("VFE_UNSUPPORTED_QUEUE_BOUND") && issue.Message.Contains("bounds.sv:4"),
+            "accepted or mislocated bound "+invalid);
+    }
+});
+
 RunTest("null_and_discarded_cast_preserve_function_context", () =>
 {
     const string source="""

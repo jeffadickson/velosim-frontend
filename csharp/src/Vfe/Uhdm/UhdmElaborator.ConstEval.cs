@@ -2072,11 +2072,9 @@ public sealed partial class UhdmElaborator
                     post.Operand is IdentifierNameSyntax id1)
                 {
                     ref var cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id1.Identifier.ValueText);
-                    if (!Unsafe.IsNullRef(ref cur))
-                    {
-                        var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
-                        cur = post.Kind == SyntaxKind.PostincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
-                    }
+                    if (Unsafe.IsNullRef(ref cur)) return false;
+                    var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
+                    cur = post.Kind == SyntaxKind.PostincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
                     return true;
                 }
                 if (e is PrefixUnaryExpressionSyntax pre &&
@@ -2084,19 +2082,14 @@ public sealed partial class UhdmElaborator
                     pre.Operand is IdentifierNameSyntax id2)
                 {
                     ref var cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id2.Identifier.ValueText);
-                    if (!Unsafe.IsNullRef(ref cur))
-                    {
-                        var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
-                        cur = pre.Kind == SyntaxKind.UnaryPreincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
-                    }
+                    if (Unsafe.IsNullRef(ref cur)) return false;
+                    var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
+                    cur = pre.Kind == SyntaxKind.UnaryPreincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
                     return true;
                 }
-                if (e is InvocationExpressionSyntax { Left: SystemNameSyntax sn })
-                {
-                    string sys = sn.SystemIdentifier.ValueText;
-                    if (sys is "$error" or "$fatal" or "$finish" or "$stop") { aborted = true; return false; }
-                }
-                return true;
+                // Unknown expression statements can have observable effects.
+                // Keep the original call when the interpreter cannot execute one.
+                return false;
             }
 
             bool ExecAssignExpr(ExpressionSyntax? e)
@@ -2111,15 +2104,14 @@ public sealed partial class UhdmElaborator
                     if (lk == SyntaxKind.IdentifierName)
                     {
                         var id3 = Unsafe.As<IdentifierNameSyntax>(bin.Left);
-                        ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(frame.Vars, id3.Identifier.ValueText, out bool exists);
-                        if (exists)
-                        {
-                            if (ek == SyntaxKind.AssignmentExpression)
-                                slot = rv.Resize(slot.Width, slot.IsSigned);
-                            else
-                                slot = ApplyCompound(ek, in slot, in rv).Resize(slot.Width, slot.IsSigned);
-                        }
-                        else slot = rv;
+                        // Never create a shadow local for a nonlocal write.
+                        // The return slot, arguments and locals already exist.
+                        ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
+                        if (Unsafe.IsNullRef(ref slot)) return false;
+                        if (ek == SyntaxKind.AssignmentExpression)
+                            slot = rv.Resize(slot.Width, slot.IsSigned);
+                        else
+                            slot = ApplyCompound(ek, in slot, in rv).Resize(slot.Width, slot.IsSigned);
                         return true;
                     }
                     if (lk == SyntaxKind.ElementSelectExpression)

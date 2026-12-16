@@ -1862,3 +1862,11 @@ TITLE: Null handles and discarded dynamic casts
 STATEMENT: >>>
 A literal null shall remain distinct from integer zero after packing. A discarded $cast function shall retain function semantics and side effects. A bare cast statement shall retain task semantics. Trace Expressions and Statements to null_and_discarded_cast_preserve_function_context and Cast_SeparatesNullFromZeroAndTaskFromDiscard. See VSIM-M10-QUAL-263.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-104
+STATUS: Draft
+TITLE: Inclusive queue bounds and observable arguments
+STATEMENT: >>>
+For a flat module or procedural queue [$:N], preserve the nonnegative constant maximum as a range [0:N] independent of initial size. Reject invalid bounds. Retain runtime calls with effects outside the constant frame. Trace Modules and ConstEval to bounded_queue_preserves_inclusive_maximum, QueueBound_UsesConstantMaximum and constant_frame_cannot_swallow_effects. See VSIM-M10-QUAL-264.
+<<<
