@@ -649,6 +649,28 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>A locator result always has one queue dimension, independent of key and call spelling.</summary>
+    [Fact]
+    public void Locator_UsesValueTypeAndQueueShape()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,63],Gen.Bool,Gen.Bool,static (width,map,parens)=>(width,map,parens)),sample=>
+        {
+            var (width,map,parens)=sample;
+            string source=$"module t; bit [{width-1}:0] a[{(map ? "string" : "$")}]; string s; initial s=$typename(a.max{(parens ? "()" : "")}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),o=>o.Name=="max");
+            var queue=call.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal((long)UhdmVpi.VpiQueueArray,queue.GetFieldInt("VpiArrayType"));
+            var receiver=call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!;
+            var value=Assert.Single(receiver.GetFieldList("Variables"));
+            Assert.Equal((long)width,value.GetFieldInt("VpiSize"));
+            Assert.Same(value.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),
+                queue.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,430001).ToString(),threads:1);
+    }
+
     /// <summary>Type-reference casts depend on the declaration even when the operand has a different width.</summary>
     [Fact]
     public void TypeReference_UsesTargetWidthAndSign()

@@ -1846,3 +1846,11 @@ TITLE: Typed casts and associative index conversions
 STATEMENT: >>>
 C# shall retain the declared scalar target type of type(variable) casts, including signedness, and distinguish a chandle from an integral variable. Reject unresolved type expressions outside the supported subset. Trace Types and ConstEval to cast_target_from_declared_variable and TypeReference_UsesTargetWidthAndSign. See VSIM-M10-QUAL-261.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-102
+STATUS: Draft
+TITLE: Queue results of integral array locators
+STATEMENT: >>>
+For direct array min and max with or without parentheses C# shall retain a queue result of the declared element type across packing. Module-level integral queue and dynamic-array positional initializers shall retain their items in order including singletons. Trace Classes, Expressions and Modules to locator_retains_queue_type_and_initial_elements and Locator_UsesValueTypeAndQueueShape. See VSIM-M10-QUAL-262.
+<<<

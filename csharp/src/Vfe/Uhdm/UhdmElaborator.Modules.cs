@@ -2031,6 +2031,29 @@ public sealed partial class UhdmElaborator
                         arr.SetRef("Expr",EmptyMap(mapInit,arr,sm));
                     else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
                 }
+                // Preserve the unpacked shape even for one item. A scalar
+                // concatenation would collapse it, losing its cardinality.
+                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst && decl.Dimensions.Count==1 &&
+                    shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
+                    ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
+                        UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
+                    decl.Initializer?.Expr is { } init)
+                {
+                    if (init is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax entries})
+                    {
+                        var pattern=db.Create(UhdmObjectType.Operation);
+                        pattern.Parent=arr;
+                        SetLoc(pattern,init,sm);
+                        pattern.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+                        foreach (var item in entries.Items.Nodes)
+                            pattern.AddListRef("Operands",LowerExpr(item,scope,pattern,sm));
+                        arr.SetRef("Expr",pattern);
+                    }
+                    else if (init is ConcatenationExpressionSyntax items)
+                        arr.SetRef("Expr",QueueValues(items,scope,arr,sm));
+                    else if (init is AssignmentPatternExpressionSyntax)
+                        AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {arr.File}:{arr.LineNo} expected positional elements for {name}");
+                }
                 // Preserve each string as a sequence element, including a singleton.
                 if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&

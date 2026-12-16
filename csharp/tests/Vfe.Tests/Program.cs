@@ -3789,6 +3789,43 @@ RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
     }
 });
 
+RunTest("locator_retains_queue_type_and_initial_elements", () =>
+{
+    const string source="""
+        module t;
+          int unsigned a[string]='{"a":5};
+          int unsigned q[$]='{11,2};
+          byte values[]='{7};
+          string s;
+          initial begin
+            s=$typename(a.min);
+            s=$typename(q.max());
+            s=$typename(values.min);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"locator.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "locator");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name is "min" or "max").ToArray();
+    AssertEq(calls.Length,3);
+    foreach (var call in calls)
+    {
+        var receiver=call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!;
+        var queue=call.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(queue.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+        var element=receiver.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec");
+        AssertTrue(element!=null && element==queue.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec"),
+            "locator returned a different type");
+        if (receiver.Name!="a")
+            AssertEq(receiver.GetFieldRef("Expr")!.GetFieldList("Operands").Count,receiver.Name=="q" ? 2 : 1);
+    }
+    var invalid=source.Replace("'{11,2}","'{default:0}");
+    var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!rejected.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),
+        "accepted a default without an inferable sequence length");
+});
+
 RunTest("cast_target_from_declared_variable", () =>
 {
     const string source="""

@@ -1194,6 +1194,11 @@ public sealed partial class UhdmElaborator
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
+                    // Array locators are functions even without parentheses.
+                    // Keep a field of the same name on a class or record as a field.
+                    if (mae.Name.ValueText is "min" or "max" && mae.Left is IdentifierNameSyntax receiverId &&
+                        scope.LookupDecl(receiverId.Identifier.ValueText)?.ObjectType==UhdmObjectType.ArrayVar)
+                        return MethodCall(mae,null,scope,parent,sm,false)!;
                     if (mae.Name.ValueText=="randomize" && mae.Left is IdentifierNameSyntax handle &&
                         scope.LookupDecl(handle.Identifier.ValueText)?.GetFieldRef("Typespec")?
                             .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } receiverType &&

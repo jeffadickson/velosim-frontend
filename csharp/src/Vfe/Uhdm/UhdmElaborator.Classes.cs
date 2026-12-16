@@ -1471,6 +1471,22 @@ public sealed partial class UhdmElaborator
             SetLoc(call,expression,sm);
             call.SetString("VpiName",method?.Name.ValueText ?? "randomize");
             call.SetRef("Prefix",method==null ? MakeRefObj("this",null,call) : LowerExpr(method.Left,scope,call,sm));
+            // The result is a queue of receiver values, never keys. Share
+            // the element declaration's actual type through a new reference.
+            if (!task && call.Name is "min" or "max" &&
+                call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} collection &&
+                collection.GetFieldList("Variables").FirstOrDefault()?.GetFieldRef("Typespec")?
+                    .GetFieldRef("Actual_typespec") is { } element)
+            {
+                if (arguments?.Parameters.Count>0)
+                    AddError($"VFE_UNSUPPORTED_ARRAY_METHOD {call.File}:{call.LineNo} {call.Name} arguments require a projection");
+                var result=db.Create(UhdmObjectType.ArrayTypespec);
+                result.Parent=call;
+                SetLoc(result,expression,sm);
+                result.SetInt("VpiArrayType",UhdmVpi.VpiQueueArray);
+                result.SetRef("Elem_typespec",WrapRefTypespec(element,result));
+                call.SetRef("Typespec",WrapRefTypespec(result,call));
+            }
             if (arguments!=null)
                 foreach (var a in arguments.Parameters.Nodes)
                     if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
