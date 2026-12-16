@@ -284,6 +284,43 @@ public sealed partial class UhdmElaborator
                     info.IsSigned = baseTi.IsSigned;
                     info.IsTwoState = baseTi.IsTwoState;
                     info.VarKind = UhdmObjectType.EnumVar;
+                    if (en.Dimensions.Count != 0)
+                    {
+                        // After the closing brace each axis indexes whole
+                        // enum elements. Keep their type and label width on
+                        // the element, and flatten only for storage offsets.
+                        var packed = db.Create(UhdmObjectType.PackedArrayTypespec);
+                        packed.Parent = owner;
+                        SetLoc(packed, dt, sm);
+                        ts.Parent = packed;
+                        packed.SetRef("Elem_typespec", WrapRefTypespec(ts, packed));
+                        packed.SetBool("VpiVector", true);
+                        var axes = new List<(long Left, long Right)>();
+                        long width = baseTi.Width;
+                        foreach (var dimension in en.Dimensions.Items)
+                        {
+                            if (EvalDimRange(dimension, scope, false) is not (long left, long right) ||
+                                left is < int.MinValue or > int.MaxValue || right is < int.MinValue or > int.MaxValue ||
+                                width <= 0 || width > 65536 / (Math.Abs(left - right) + 1))
+                            {
+                                AddError($"VFE_UNSUPPORTED_PACKED_ENUM {ts.File}:{ts.LineNo} expected constant axes and total width in 1..65536");
+                                return TypeInfo.Default;
+                            }
+                            width *= Math.Abs(left - right) + 1;
+                            axes.Add((left, right));
+                            packed.AddListRef("Ranges", MakeRange(left, right, packed));
+                        }
+                        if (baseTi.PackedDims is { Length: > 0 }) axes.AddRange(baseTi.PackedDims);
+                        else axes.Add(baseTi.HasExplicitRange ? (baseTi.Left, baseTi.Right) : (baseTi.Width - 1, 0L));
+                        info.Typespec = packed;
+                        info.Width = width;
+                        info.HasExplicitRange = true;
+                        info.Left = width - 1;
+                        info.Right = 0;
+                        info.VarKind = info.IsTwoState ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar;
+                        info.PackedDims = [.. axes];
+                        packedDimsByTs[packed] = info.PackedDims;
+                    }
                     return info;
                 }
                 case NamedTypeSyntax nt:

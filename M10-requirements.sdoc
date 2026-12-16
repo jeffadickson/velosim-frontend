@@ -1878,3 +1878,11 @@ TITLE: Declaration order for dependent enum constants
 STATEMENT: >>>
 Bind module typedefs with earlier value declarations and parameter overrides in scope. Preserve the enum base width for valid concatenations and unbased fills up to 64 bits and reject unresolved labels. Trace Modules and Types to module_enum_depends_on_prior_parameters and EnumValues_FollowEarlierModuleParameters. See VSIM-M10-QUAL-265.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-106
+STATUS: Draft
+TITLE: Packed arrays of enum elements
+STATEMENT: >>>
+Preserve packed axes following an enum body separately from the enum base, labels and their widths. Reject unknown dimensions and shapes over 65536 bits. Trace Types to packed_enum_preserves_outer_and_element_widths and PackedEnum_LaneWidthAndOffset. See VSIM-M10-QUAL-266.
+<<<

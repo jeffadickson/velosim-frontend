@@ -3804,6 +3804,35 @@ RunTest("constant_frame_cannot_swallow_effects", () =>
     }
 });
 
+RunTest("packed_enum_preserves_outer_and_element_widths", () =>
+{
+    const string source="""
+        module t;
+          enum logic [7:0] {Key=6} [3:2] codes;
+          initial codes[2]=Key;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"packed_enum.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "packed enum");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var variable=graph.GetFactory(UhdmObjectType.LogicVar).Single(v=>v.Name=="codes");
+    AssertEq(variable.GetFieldInt("VpiSize"),16L);
+    var packed=variable.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertTrue(packed.ObjectType==UhdmObjectType.PackedArrayTypespec,"packed wrapper");
+    AssertEq(packed.GetFieldList("Ranges").Count,1);
+    var element=packed.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertTrue(element.ObjectType==UhdmObjectType.EnumTypespec,"lost enum type");
+    AssertEq(element.GetFieldList("Enum_consts").Single().GetFieldInt("VpiSize"),8L);
+    AssertEq(graph.GetFactory(UhdmObjectType.PartSelect).Single().GetFieldRef("Left_range")!.GetFieldString("VpiValue"),"UINT:7");
+    foreach (string axis in new[]{"[missing:0]","[8192:0]"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[3:2]",axis),"packed_enum.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_PACKED_ENUM packed_enum.sv:2"),
+            "accepted or mislocated packed axis "+axis);
+    }
+});
+
 RunTest("module_enum_depends_on_prior_parameters", () =>
 {
     const string source="""

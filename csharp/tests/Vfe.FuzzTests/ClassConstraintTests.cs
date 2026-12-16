@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Translate the rightmost lane to bit zero for both directions of a packed enum array.</summary>
+    [Fact]
+    public void PackedEnum_LaneWidthAndOffset()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,16],Gen.Int[2,6],Gen.Bool,static (w,n,asc)=>(w,n,asc)),sample=>
+        {
+            var (w,n,asc)=sample;
+            int left=asc ? 2 : n+1;
+            int right=asc ? n+1 : 2;
+            string source=$"module t; enum logic [{w-1}:0] {{Key=1}} [{left}:{right}] c; initial c[{left}]=Key; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Equal(w*n,Assert.Single(graph.GetFactory(UhdmObjectType.LogicVar),v=>v.Name=="c").GetFieldInt("VpiSize"));
+            var part=Assert.Single(graph.GetFactory(UhdmObjectType.PartSelect));
+            Assert.Equal("UINT:"+(w*n-1),part.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
+            Assert.Equal("UINT:"+(w*(n-1)),part.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,436001).ToString(),threads:1);
+    }
+
     /// <summary>Check dependent module enum labels against integers chosen to fit the declared base type.</summary>
     [Fact]
     public void EnumValues_FollowEarlierModuleParameters()
