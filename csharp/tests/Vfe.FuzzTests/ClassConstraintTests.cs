@@ -173,6 +173,40 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void WeightedFunction_IsNotFoldedPastRuntimeChoice()
+    {
+        var gen=Gen.Select(Gen.Int[1,999],Gen.Bool,Gen.Int[1,16],static (value,swap,weight)=>(value,swap,weight));
+        Check.Sample(gen,sample=>
+        {
+            var (value,swap,weight)=sample;
+            string chosen=FormattableString.Invariant($"{weight}: result={value};");
+            string arms=swap ? chosen+" 0: ;" : "0: ; "+chosen;
+            string source=$$"""
+                module t;
+                  function automatic int choose();
+                    int result;
+                    result=0;
+                    randcase {{arms}} endcase
+                    return result;
+                  endfunction
+                  initial if (choose()!={{value}}) $stop;
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall),n=>n.Name=="choose");
+            var statement=Assert.Single(graph.GetFactory(UhdmObjectType.CaseStmt));
+            var branches=statement.GetFieldList("Case_items");
+            Assert.Equal(2,branches.Count);
+            Assert.Equal(UhdmObjectType.NullStmt,branches[swap ? 1 : 0].GetFieldRef("Stmt")!.ObjectType);
+            var branch=branches[swap ? 0 : 1];
+            Assert.Equal(UhdmObjectType.Assignment,branch.GetFieldRef("Stmt")!.ObjectType);
+            Assert.EndsWith(":"+weight,Assert.Single(branch.GetFieldList("VpiExprs")).GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,287001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void PackageSet_ResolvesAliasAndElementMembership()
     {
         var gen=Gen.Select(Gen.Int[0,2],Gen.Bool,Gen.Int[1,255],static (kind,chain,size)=>(kind,chain,size));

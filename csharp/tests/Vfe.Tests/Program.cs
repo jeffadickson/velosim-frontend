@@ -3364,6 +3364,48 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("weighted_statement_and_production_bindings", () =>
+{
+    const string source="""
+        module t;
+          int hits;
+          function automatic int choose();
+            int value;
+            value=0;
+            randcase
+              0: ;
+              1: value=42;
+            endcase
+            return value;
+          endfunction
+          initial begin
+            if (choose()!=42) $stop;
+            randsequence(main)
+              main: bump bump(4);
+              void bump(int n=1): { hits+=n; };
+            endsequence
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "weighted case");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(graph.GetFactory(UhdmObjectType.FuncCall).Any(c=>c.Name=="choose"),"constant folder discarded choice");
+    var weighted=graph.GetFactory(UhdmObjectType.CaseStmt).Single();
+    AssertEq(weighted.GetFieldInt("VpiRandType"),2L);
+    var items=weighted.GetFieldList("Case_items");
+    AssertEq(items.Count,2);
+    AssertEq(items[0].GetFieldRef("Stmt")!.ObjectType,UhdmObjectType.NullStmt);
+    AssertEq(items[1].GetFieldRef("Stmt")!.ObjectType,UhdmObjectType.Assignment);
+    foreach (var bad in new[]{source.Replace("int n=1","int n"),source.Replace("bump(4)","bump(4,5)"),
+        source.Replace("int n=1","output int n=1"),source.Replace("main: bump","main: main")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_RANDSEQUENCE"),
+            "invalid production ports or recursive expansion accepted");
+    }
+});
+
 RunTest("package_sequence_shapes_and_membership", () =>
 {
     const string source="""

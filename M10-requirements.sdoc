@@ -1302,3 +1302,11 @@ TITLE: Package collection aliases and membership
 STATEMENT: >>>
 C# shall retain a package class in its enclosing namespace and preserve single-dimensional fixed, unbounded queue and dynamic array typedefs through imports and alias chains. Lower supported whole-sequence inside operands to VpiInsideOp and scalar elements to VpiWildEqOp. Trace UhdmElaborator, Types, Classes, Statements, Modules and Expressions to package_sequence_shapes_and_membership, PackageSet_ResolvesAliasAndElementMembership and VSIM-M10-QUAL-185.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-034
+STATUS: Draft
+TITLE: Runtime weighted statements and production arguments
+STATEMENT: >>>
+C# shall retain each randcase branch, integral weight and action in source order, including null actions. Constant evaluation shall decline calls containing executed unmodeled statements. Finite void randsequence productions shall bind supported positional int inputs once per invocation in distinct automatic storage, use declared defaults for omitted trailing arguments and reject invalid arity or recursive expansion. Trace UhdmElaborator.Statements and ConstEval to weighted_statement_and_production_bindings, WeightedFunction_IsNotFoldedPastRuntimeChoice and VSIM-M10-QUAL-186.
+<<<

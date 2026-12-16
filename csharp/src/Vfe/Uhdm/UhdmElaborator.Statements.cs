@@ -125,16 +125,38 @@ public sealed partial class UhdmElaborator
                     if (LowerStmt(tcs.Statement, scope, ec, sm) is { } body2) ec.SetRef("Stmt", body2);
                     return ec;
                 }
+                case RandCaseStatementSyntax weighted:
+                {
+                    // Match the weighted CaseStmt representation used by
+                    // randsequence. Keep explicit empty arms in the draw.
+                    var node=db.Create(UhdmObjectType.CaseStmt);
+                    node.Parent=parent;
+                    SetLoc(node,weighted,sm);
+                    node.SetInt("VpiRandType",2);
+                    foreach (var item in weighted.Items.Items)
+                    {
+                        var arm=db.Create(UhdmObjectType.CaseItem);
+                        arm.Parent=node;
+                        SetLoc(arm,item,sm);
+                        arm.AddListRef("VpiExprs",LowerExpr(item.Expr,scope,arm,sm));
+                        if (LowerStmt(item.Statement,scope,arm,sm) is { } action) arm.SetRef("Stmt",action);
+                        else AddError($"VFE_UNSUPPORTED_RANDCASE {arm.File}:{arm.LineNo} missing action");
+                        node.AddListRef("Case_items",arm);
+                    }
+                    if (node.GetFieldList("Case_items").Count==0)
+                        AddError($"VFE_UNSUPPORTED_RANDCASE {node.File}:{node.LineNo} no weighted arms");
+                    return node;
+                }
                 case RandSequenceStatementSyntax seq:
                 {
                     // Expand finite productions into ordinary UHDM statements.
                     // Keep runtime choices and fresh actions for repeated calls.
                     var defs = new Dictionary<string, ProductionSyntax>(StringComparer.Ordinal);
                     var active = new HashSet<string>(StringComparer.Ordinal);
-                    bool Bound(ExpressionSyntax expr)
+                    bool Bound(ExpressionSyntax expr,ScopeContext context)
                     {
                         if (expr is not IdentifierNameSyntax id ||
-                            scope.LookupDecl(id.Identifier.ValueText) is not null || EvalConst(expr, scope) is not null) return true;
+                            context.LookupDecl(id.Identifier.ValueText) is not null || EvalConst(expr, context) is not null) return true;
                         var loc = db.Create(UhdmObjectType.UnsupportedExpr);
                         SetLoc(loc, expr, sm);
                         AddError($"VFE_RS_GUARD {loc.File}:{loc.LineNo} unresolved production guard {id.Identifier.ValueText}");
@@ -148,14 +170,58 @@ public sealed partial class UhdmElaborator
                         if (string.IsNullOrEmpty(first)) first = def.Name.ValueText;
                         valid &= defs.TryAdd(def.Name.ValueText, def);
                     }
-                    UhdmNode? Invoke(RsProdItemSyntax call, UhdmNode owner) =>
-                        call.ArgList is null ? Expand(call.Name.ValueText, owner) : null;
+                    UhdmNode? Invoke(RsProdItemSyntax call,UhdmNode owner,ScopeContext caller) =>
+                        Expand(call.Name.ValueText,owner,caller,call.ArgList);
 
-                    UhdmNode? Expand(string name, UhdmNode owner)
+                    UhdmNode? Expand(string name,UhdmNode owner,ScopeContext caller,ArgumentListSyntax? args)
                     {
                         if (active.Count >= 32 || --budget < 0 || !active.Add(name) ||
-                            !defs.TryGetValue(name, out var def) || def.DataType is not null ||
-                            def.PortList is not null || def.Rules.FirstNode is null) return null;
+                            !defs.TryGetValue(name,out var def) || def.DataType is not (null or {Kind:SyntaxKind.VoidType}) ||
+                            def.Rules.FirstNode is null) return null;
+                        var actuals=args?.Parameters.Nodes.ToArray() ?? [];
+                        var ports=def.PortList?.Ports.Nodes.ToArray() ?? [];
+                        if (actuals.Length>ports.Length) return null;
+
+                        // Each expansion gets distinct automatic storage. Evaluate
+                        // arguments once in caller scope before any production rule.
+                        // Bodies use lexical scope, not the caller's parameters.
+                        var local=scope;
+                        UhdmNode? activation=null;
+                        if (ports.Length!=0)
+                        {
+                            activation=db.Create(UhdmObjectType.Begin);
+                            activation.Parent=owner;
+                            SetLoc(activation,def,sm);
+                            local=new ScopeContext {ScopeNode=activation,Parent=scope,HierPath=scope.HierPath};
+                            for (int i=0;i<ports.Length;++i)
+                            {
+                                if (--budget<0 || ports[i] is not FunctionPortSyntax port ||
+                                    !port.StaticKeyword.IsEmpty || !port.ConstKeyword.IsEmpty ||
+                                    (!port.Direction.IsEmpty && port.Direction.Kind!=TokenKind.InputKeyword) ||
+                                    port.DataType is not IntegerTypeSyntax {Kind:SyntaxKind.IntType} type ||
+                                    type.Dimensions.Count!=0 || port.Declarator.Dimensions.Count!=0) return null;
+                                var key=port.Declarator.Name.ValueText;
+                                if (key.Length==0 || local.Decls.ContainsKey(key)) return null;
+                                var value=i>=actuals.Length ? port.Declarator.Initializer?.Expr :
+                                    actuals[i] is OrderedArgumentSyntax arg ? UnwrapPropExpr(arg.Expr) : null;
+                                if (value==null) return null;
+                                var assign=db.Create(UhdmObjectType.Assignment);
+                                assign.Parent=activation;
+                                SetLoc(assign,value,sm);
+                                assign.SetBool("VpiBlocking",true);
+                                assign.SetRef("Rhs",LowerExpr(value,i<actuals.Length ? caller : local,assign,sm));
+                                var info=ResolveDataType(type,local,activation,sm);
+                                var variable=CreateVarNode(info,key,activation);
+                                SetLoc(variable,port,sm);
+                                variable.SetBool("VpiAutomatic",true);
+                                activation.AddListRef("Variables",variable);
+                                local.Decls[key]=variable;
+                                local.DeclTypes[key]=info;
+                                assign.SetRef("Lhs",MakeRefObj(key,variable,assign));
+                                activation.AddListRef("Stmts",assign);
+                            }
+                            owner=activation;
+                        }
                         bool choice = def.Rules.Count > 1;
                         var root = db.Create(choice ? UhdmObjectType.CaseStmt : UhdmObjectType.Begin);
                         root.Parent = owner;
@@ -171,7 +237,7 @@ public sealed partial class UhdmElaborator
                                 var arm = db.Create(UhdmObjectType.CaseItem);
                                 arm.Parent = root;
                                 SetLoc(arm, rule, sm);
-                                var weight = wc is null ? MakeUIntConst(1) : LowerExpr(wc.Weight, scope, arm, sm);
+                                var weight = wc is null ? MakeUIntConst(1) : LowerExpr(wc.Weight, local, arm, sm);
                                 weight.Parent = arm;
                                 arm.AddListRef("VpiExprs", weight);
                                 body = db.Create(UhdmObjectType.Begin);
@@ -190,17 +256,17 @@ public sealed partial class UhdmElaborator
                                     {
                                         if (action is ConditionalStatementSyntax branch)
                                         {
-                                            if (branch.Predicate.Conditions.FirstNode is not { } pred || !Bound(pred.Expr) ||
+                                            if (branch.Predicate.Conditions.FirstNode is not { } pred || !Bound(pred.Expr,local) ||
                                                 branch.Statement is not ExpressionStatementSyntax ||
                                                 branch.ElseClause?.Clause is not (null or ExpressionStatementSyntax)) return null;
                                         }
                                         else if (action is not ExpressionStatementSyntax) return null;
-                                        if (--budget < 0 || LowerStmt((StatementSyntax)action, scope, body, sm) is not { } a) return null;
+                                        if (--budget < 0 || LowerStmt((StatementSyntax)action, local, body, sm) is not { } a) return null;
                                         body.AddListRef("Stmts", a);
                                     }
                                     continue;
                                 }
-                                if (part is RsProdItemSyntax call) n = Invoke(call, body);
+                                if (part is RsProdItemSyntax call) n = Invoke(call, body,local);
                                 else if (part is RsRepeatSyntax or RsIfElseSyntax)
                                 {
                                     var rep = part as RsRepeatSyntax;
@@ -211,13 +277,13 @@ public sealed partial class UhdmElaborator
                                     n.Parent = body;
                                     SetLoc(n, part, sm);
                                     var guard = rep?.Expr ?? cond!.Condition;
-                                    if (!Bound(guard)) return null;
-                                    n.SetRef("VpiCondition", LowerExpr(guard, scope, n, sm));
-                                    if (Invoke(rep?.Item ?? cond!.IfItem, n) is not { } yes) return null;
+                                    if (!Bound(guard,local)) return null;
+                                    n.SetRef("VpiCondition", LowerExpr(guard, local, n, sm));
+                                    if (Invoke(rep?.Item ?? cond!.IfItem, n,local) is not { } yes) return null;
                                     n.SetRef("VpiStmt", yes);
                                     if (alt is not null)
                                     {
-                                        if (Invoke(alt.Item, n) is not { } no) return null;
+                                        if (Invoke(alt.Item, n,local) is not { } no) return null;
                                         n.SetRef("VpiElseStmt", no);
                                     }
                                 }
@@ -227,13 +293,15 @@ public sealed partial class UhdmElaborator
                             }
                         }
                         active.Remove(name);
-                        return root;
+                        if (activation==null) return root;
+                        activation.AddListRef("Stmts",root);
+                        return activation;
                     }
-                    if (valid && Expand(first, parent) is { } result) return result;
+                    if (valid && Expand(first,parent,scope,null) is { } result) return result;
                     var bad = db.Create(UhdmObjectType.UnsupportedStmt);
                     bad.Parent = parent;
                     SetLoc(bad, stmt, sm);
-                    AddError($"VFE_UNSUPPORTED_RANDSEQUENCE {bad.File}:{bad.LineNo} expected finite parameterless productions with expression actions (depth 32, budget 4096)");
+                    AddError($"VFE_UNSUPPORTED_RANDSEQUENCE {bad.File}:{bad.LineNo} expected finite void productions with positional int inputs and expression actions (depth 32, budget 4096)");
                     return bad;
                 }
                 case ConditionalStatementSyntax cs:

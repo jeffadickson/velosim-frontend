@@ -2317,7 +2317,11 @@ public sealed partial class UhdmElaborator
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
                     }
                     default:
-                        return ConstFlow.Normal;
+                        // An unmodeled statement can write a local, draw a
+                        // random choice or exit the function. Decline folding
+                        // instead of returning the unchanged constant frame.
+                        aborted=true;
+                        return ConstFlow.Abort;
                 }
             }
 
@@ -2394,7 +2398,8 @@ public sealed partial class UhdmElaborator
             foreach (var item in fd.Items.Items)
             {
                 var fl = Exec(item);
-                if (fl is ConstFlow.Abort or ConstFlow.Return) break;
+                if (fl==ConstFlow.Abort) return null;
+                if (fl==ConstFlow.Return) break;
             }
             if (aborted) return null;
             return retVal ?? frame.Vars[fname].Resize(retW, retS);
