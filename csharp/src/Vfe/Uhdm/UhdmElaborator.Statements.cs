@@ -295,96 +295,121 @@ public sealed partial class UhdmElaborator
                     if (fe.LoopList is null || firstVar is null)
                         return LowerStmt(fe.Statement, scope, parent, sm);
                     string arrName = fe.LoopList.ArrayName is IdentifierNameSyntax aid ? aid.Identifier.ValueText : string.Empty;
-                    long leftB = 0, rightB = 0;
-                    // A member path needs an evaluated receiver. Never turn
-                    // an empty dynamic array into one unconditional iteration.
-                    bool runtimeBound=arrName.Length==0 ||
-                        scope.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
-                            UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
-                    if (!runtimeBound && scope.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
+                    // A fixed unpacked foreach binds one private index per
+                    // dimension in declaration order. Each inner loop sees
+                    // the enclosing indices through its lexical parent.
+                    var axes=fe.LoopList.LoopVariables.Nodes.ToArray();
+                    bool fixedAxes=axes.Length>1 && arrName.Length>0 &&
+                        scope.LookupArrayDims(arrName) is ArrayDimInfo shape &&
+                        axes.Length==shape.Dims.Length && axes.All(v=>v is IdentifierNameSyntax) &&
+                        axes.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()==axes.Length;
+                    if (axes.Length>1 && !fixedAxes)
                     {
-                        leftB = ad.Dims[0].Left; rightB = ad.Dims[0].Right;
+                        var invalid=db.Create(UhdmObjectType.UnsupportedStmt);
+                        invalid.Parent=parent;
+                        SetLoc(invalid,fe,sm);
+                        AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} expected complete fixed axes");
+                        return invalid;
                     }
-                    else if (!runtimeBound && scope.LookupDeclType(arrName) is TypeInfo dti)
+                    return Axis(0,scope,parent);
+
+                    UhdmNode Axis(int level,ScopeContext context,UhdmNode outer)
                     {
-                        leftB = dti.HasExplicitRange ? dti.Left : dti.Width - 1;
-                        rightB = dti.HasExplicitRange ? dti.Right : 0;
-                    }
-                    string vname = ExtractNameText(firstVar);
-                    if (vname.Length == 0) vname = "_fe_i";
-                    var node = db.Create(UhdmObjectType.ForStmt);
-                    node.Parent = parent;
-                    SetLoc(node, fe, sm);
-                    var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath };
-                    UhdmNode modOwner = node;
-                    for (var sc = scope; sc is not null; sc = sc.Parent)
-                    {
-                        if (sc.ScopeNode is not null && sc.ScopeNode.ObjectType == UhdmObjectType.ModuleInst)
+                        var indexVar=fixedAxes ? axes[level] : firstVar;
+                        long leftB = 0, rightB = 0;
+                        // A member path needs an evaluated receiver. Never turn
+                        // an empty dynamic array into one unconditional iteration.
+                        bool runtimeBound=arrName.Length==0 ||
+                            context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
+                                UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
+                        if (!runtimeBound && context.LookupArrayDims(arrName) is ArrayDimInfo ad && ad.Dims.Length > 0)
                         {
-                            modOwner = sc.ScopeNode;
-                            break;
+                            leftB = ad.Dims[level].Left; rightB = ad.Dims[level].Right;
                         }
+                        else if (!runtimeBound && context.LookupDeclType(arrName) is TypeInfo dti)
+                        {
+                            leftB = dti.HasExplicitRange ? dti.Left : dti.Width - 1;
+                            rightB = dti.HasExplicitRange ? dti.Right : 0;
+                        }
+                        string vname = ExtractNameText(indexVar);
+                        if (vname.Length == 0) vname = "_fe_i";
+                        var node = db.Create(UhdmObjectType.ForStmt);
+                        node.Parent = outer;
+                        SetLoc(node, fe, sm);
+                        var loopScope = new ScopeContext { ScopeNode = node, Parent = context, HierPath = context.HierPath };
+                        UhdmNode modOwner = node;
+                        for (var sc = context; sc is not null; sc = sc.Parent)
+                        {
+                            if (sc.ScopeNode is not null && sc.ScopeNode.ObjectType == UhdmObjectType.ModuleInst)
+                            {
+                                modOwner = sc.ScopeNode;
+                                break;
+                            }
+                        }
+                        var intTs = db.Create(UhdmObjectType.IntTypespec);
+                        intTs.Parent = modOwner;
+                        intTs.SetBool("VpiSigned", true);
+                        var intTi = new TypeInfo { Typespec = intTs, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+                        if (AssociativeLoop(fe,context,loopScope,node,intTi,vname,sm)) return node;
+                        // The native reader coalesces same-name module declarations
+                        // for non-ANSI ports. Give each lowered loop private storage,
+                        // while lookup inside its lexical body still uses the source name.
+                        var v = EmitSignalDecl(loopScope, modOwner, vname, intTi, false, null, true, sm);
+                        foreachStorage.Add(v);
+                        v.SetString("VpiName","$vfe$foreach$"+foreachStorage.Count+"$"+vname);
+                        SetLoc(v,indexVar,sm);
+
+                        var initA = db.Create(UhdmObjectType.Assignment);
+                        initA.Parent = node;
+                        initA.SetBool("VpiBlocking", true);
+                        initA.SetRef("Lhs", MakeRefObj(vname, v, initA));
+                        var initC = MakeUIntConst(leftB, 32, true);
+                        initC.Parent = initA;
+                        initA.SetRef("Rhs", initC);
+                        node.AddListRef("VpiForInitStmts", initA);
+                        node.SetRef("VpiForInitStmt", initA);
+
+                        bool asc = leftB <= rightB;
+                        var cond = db.Create(UhdmObjectType.Operation);
+                        cond.Parent = node;
+                        // A static foreach index is an int. Test the exclusive
+                        // sentinel by bit pattern so a descending loop through
+                        // zero terminates, including at signed range extrema.
+                        int stop=unchecked((int)(rightB+(asc ? 1 : -1)));
+                        cond.SetInt("VpiOpType", runtimeBound ? UhdmVpi.VpiLtOp : UhdmVpi.VpiNeqOp);
+                        cond.AddListRef("Operands", MakeRefObj(vname, v, cond));
+                        var boundC = runtimeBound ? db.Create(UhdmObjectType.MethodFuncCall) : MakeUIntConst(stop, 32, true);
+                        if (runtimeBound)
+                        {
+                            SetLoc(boundC,fe,sm);
+                            boundC.SetString("VpiName","size");
+                            boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,context,boundC,sm));
+                        }
+                        boundC.Parent = cond;
+                        cond.AddListRef("Operands", boundC);
+                        node.SetRef("VpiCondition", cond);
+
+                        var incA = db.Create(UhdmObjectType.Assignment);
+                        incA.Parent = node;
+                        incA.SetBool("VpiBlocking", true);
+                        incA.SetRef("Lhs", MakeRefObj(vname, v, incA));
+                        var stepOp = db.Create(UhdmObjectType.Operation);
+                        stepOp.Parent = incA;
+                        stepOp.SetInt("VpiOpType", asc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
+                        stepOp.AddListRef("Operands", MakeRefObj(vname, v, stepOp));
+                        var oneC = MakeUIntConst(1, 32, false);
+                        oneC.Parent = stepOp;
+                        stepOp.AddListRef("Operands", oneC);
+                        incA.SetRef("Rhs", stepOp);
+                        node.AddListRef("VpiForIncStmts", incA);
+                        node.SetRef("VpiForIncStmt", incA);
+
+                        if (fixedAxes && level+1<axes.Length)
+                            node.SetRef("VpiStmt",Axis(level+1,loopScope,node));
+                        else if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body)
+                            node.SetRef("VpiStmt",body);
+                        return node;
                     }
-                    var intTs = db.Create(UhdmObjectType.IntTypespec);
-                    intTs.Parent = modOwner;
-                    intTs.SetBool("VpiSigned", true);
-                    var intTi = new TypeInfo { Typespec = intTs, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
-                    if (AssociativeLoop(fe,scope,loopScope,node,intTi,vname,sm)) return node;
-                    // The native reader coalesces same-name module declarations
-                    // for non-ANSI ports. Give each lowered loop private storage,
-                    // while lookup inside its lexical body still uses the source name.
-                    var v = EmitSignalDecl(loopScope, modOwner, vname, intTi, false, null, true, sm);
-                    foreachStorage.Add(v);
-                    v.SetString("VpiName","$vfe$foreach$"+foreachStorage.Count+"$"+vname);
-                    SetLoc(v,firstVar,sm);
-
-                    var initA = db.Create(UhdmObjectType.Assignment);
-                    initA.Parent = node;
-                    initA.SetBool("VpiBlocking", true);
-                    initA.SetRef("Lhs", MakeRefObj(vname, v, initA));
-                    var initC = MakeUIntConst(leftB, 32, true);
-                    initC.Parent = initA;
-                    initA.SetRef("Rhs", initC);
-                    node.AddListRef("VpiForInitStmts", initA);
-                    node.SetRef("VpiForInitStmt", initA);
-
-                    bool asc = leftB <= rightB;
-                    var cond = db.Create(UhdmObjectType.Operation);
-                    cond.Parent = node;
-                    // A static foreach index is an int. Test the exclusive
-                    // sentinel by bit pattern so a descending loop through
-                    // zero terminates, including at signed range extrema.
-                    int stop=unchecked((int)(rightB+(asc ? 1 : -1)));
-                    cond.SetInt("VpiOpType", runtimeBound ? UhdmVpi.VpiLtOp : UhdmVpi.VpiNeqOp);
-                    cond.AddListRef("Operands", MakeRefObj(vname, v, cond));
-                    var boundC = runtimeBound ? db.Create(UhdmObjectType.MethodFuncCall) : MakeUIntConst(stop, 32, true);
-                    if (runtimeBound)
-                    {
-                        SetLoc(boundC,fe,sm);
-                        boundC.SetString("VpiName","size");
-                        boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,scope,boundC,sm));
-                    }
-                    boundC.Parent = cond;
-                    cond.AddListRef("Operands", boundC);
-                    node.SetRef("VpiCondition", cond);
-
-                    var incA = db.Create(UhdmObjectType.Assignment);
-                    incA.Parent = node;
-                    incA.SetBool("VpiBlocking", true);
-                    incA.SetRef("Lhs", MakeRefObj(vname, v, incA));
-                    var stepOp = db.Create(UhdmObjectType.Operation);
-                    stepOp.Parent = incA;
-                    stepOp.SetInt("VpiOpType", asc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
-                    stepOp.AddListRef("Operands", MakeRefObj(vname, v, stepOp));
-                    var oneC = MakeUIntConst(1, 32, false);
-                    oneC.Parent = stepOp;
-                    stepOp.AddListRef("Operands", oneC);
-                    incA.SetRef("Rhs", stepOp);
-                    node.AddListRef("VpiForIncStmts", incA);
-                    node.SetRef("VpiForIncStmt", incA);
-
-                    if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body) node.SetRef("VpiStmt", body);
-                    return node;
                 }
                 case LoopStatementSyntax lp:
                 {

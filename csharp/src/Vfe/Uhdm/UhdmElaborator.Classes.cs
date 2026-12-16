@@ -646,6 +646,7 @@ public sealed partial class UhdmElaborator
                         Alignment(rule.Block,scope,cls,ruleSource) ??
                         MapPins(rule.Block,scope,cls,ruleSource) ??
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
+                        GridBlock(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource,scope) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         ShiftLimit(rule.Block,scope,cls,ruleSource) ??
@@ -712,7 +713,9 @@ public sealed partial class UhdmElaborator
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }
                     if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
-                        field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 &&
+                        field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && (decl.Dimensions.Count==1 ||
+                        options.FlattenMultidimArrays && decl.Dimensions.Count>1 &&
+                        field.GetFieldList("Attributes").Count(x=>x.Name=="vfe.fixed_axis.1")==decl.Dimensions.Count) &&
                         field.GetFieldList("Ranges").Count==1)
                     {
                         var axis=db.Create(UhdmObjectType.Attribute);

@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("grid_retains_guarded_axis_and_procedural_iteration", () =>
+{
+    const string source="""
+        class Matrix;
+          rand bit [3:0] data[2][2];
+          constraint shape {
+            foreach(data[i,j]) {
+              data[i][j]<=4'd8;
+              if (j>0) data[i][j]>data[i][j-1];
+            }
+          }
+          function void check();
+            foreach(data[i,j]) $display("%d",data[i][j]);
+          endfunction
+        endclass
+        module t; Matrix m; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "grid");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var loop=graph.GetFactory(UhdmObjectType.ConstrForeach).Single();
+    AssertEq(loop.GetFieldRef("Variable")!.GetFieldRef("Actual_group")!.Name,"data");
+    var axes=loop.GetFieldList("VpiLoopVars");
+    AssertEq(axes.Count,2);
+    AssertEq(axes[1].Name,"j");
+    var edge=loop.GetFieldList("Constraint_exprs")[1];
+    AssertEq(edge.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGtOp);
+    AssertTrue(ReferenceEquals(axes[1],edge.GetFieldList("Operands")[1].GetFieldRef("Actual_group")),"axis identity");
+    AssertEq(graph.GetFactory(UhdmObjectType.ForStmt).Count(),2);
+});
+
 RunTest("nested_queue_keeps_axes_and_singleton_rows", () =>
 {
     const string source="""

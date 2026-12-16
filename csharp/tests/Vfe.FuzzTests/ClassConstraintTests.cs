@@ -191,6 +191,35 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>A guarded predecessor must move along the bound axis only.</summary>
+    [Fact]
+    public void Grid_BindsPreviousAxis()
+    {
+        var gen=Gen.Select(Gen.Int[2,4],Gen.Bool,Gen.Bool,static (size,column,crossed)=>(size,column,crossed));
+        Check.Sample(gen,pair=>
+        {
+            var (size,column,crossed)=pair;
+            var axis=column?"j":"i";
+            var previous=column!=crossed?"[i][j-1]":"[i-1][j]";
+            string source="class D; rand bit [5:0] data[2]["+size+"]; constraint shape { "+
+                "foreach(data[i,j]) { if ("+axis+">0) data[i][j]>data"+previous+"; } } "+
+                "endclass module t; D d; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (crossed)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var loop=graph.GetFactory(UhdmObjectType.ConstrForeach).Single();
+            var edge=loop.GetFieldList("Constraint_exprs").Single();
+            Assert.Same(loop.GetFieldList("VpiLoopVars")[column?1:0],
+                edge.GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,350001).ToString(),threads:1);
+    }
+
     /// <summary>Mix unbounded queue and dynamic axes. Bounded queues remain unsupported.</summary>
     [Fact]
     public void Sequence_RetainsEachAxis()

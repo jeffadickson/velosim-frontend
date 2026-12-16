@@ -216,6 +216,111 @@ public sealed partial class UhdmElaborator
         // A foreach over a state queue constrains other fields. Its
         // iterator belongs to this loop only, even if a sibling reuses
         // the spelling. Never promote the queue to randomized storage.
+        // Guarded monotone edges on zero-based fixed axes. A predecessor
+        // must select exactly the dimension named by the guard, retaining
+        // every other index unchanged. Keep the induction variables bound
+        // by identity so the consumer can validate the stride it derives.
+        private UhdmNode? GridBlock(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1 || body.Items[0] is not LoopConstraintSyntax loop ||
+                loop.LoopList.ArrayName is not IdentifierNameSyntax id ||
+                loop.Constraints is not ConstraintBlockSyntax rows || rows.Items.Count==0 ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} arr ||
+                arr.Parent!=cls || arr.GetFieldInt("VpiRandType")!=2 ||
+                scope.LookupArrayDims(arr.Name) is not ArrayDimInfo shape ||
+                shape.Dims.Length is <2 or >8 || shape.Dims.Any(d=>d.Low!=0) ||
+                loop.LoopList.LoopVariables.Nodes.Count()!=shape.Dims.Length ||
+                !loop.LoopList.LoopVariables.Nodes.All(index=>index is IdentifierNameSyntax)) return null;
+            var names=loop.LoopList.LoopVariables.Nodes.Select(v=>ExtractNameText(v)).ToArray();
+            if (names.Contains(arr.Name) || names.Distinct(StringComparer.Ordinal).Count()!=names.Length) return null;
+            bool Matches(ExpressionSyntax expression,int previous=-1)
+            {
+                if (expression is not IdentifierSelectNameSyntax field || field.Identifier.ValueText!=arr.Name ||
+                    field.Selectors.Count!=names.Length) return false;
+                for (int i=0;i<names.Length;++i)
+                {
+                    if (field.Selectors[i].Selector is not BitSelectSyntax cell) return false;
+                    var expr=cell.Expr;
+                    if (previous==i)
+                    {
+                        if (expr is not BinaryExpressionSyntax {Kind:SyntaxKind.SubtractExpression} sub ||
+                            sub.Attributes.Count!=0 || DecimalArgument(sub.Right)!=1) return false;
+                        expr=sub.Left;
+                    }
+                    if (expr is not IdentifierNameSyntax name || name.Identifier.ValueText!=names[i]) return false;
+                }
+                return true;
+            }
+            List<(BinaryExpressionSyntax Term,int Axis,uint Value,int Width)> terms=[];
+            foreach (var row in rows.Items.Items)
+            {
+                var item=row;
+                int axis=-1;
+                if (item is ConditionalConstraintSyntax branch && branch.ElseClause==null &&
+                    branch.Condition is BinaryExpressionSyntax {Kind:SyntaxKind.GreaterThanExpression,
+                        Left:IdentifierNameSyntax index} guard && guard.Attributes.Count==0 &&
+                    DecimalArgument(guard.Right)==0)
+                {
+                    axis=Array.IndexOf(names,index.Identifier.ValueText);
+                    if (axis<0) return null;
+                    item=branch.Constraints;
+                    if (item is ConstraintBlockSyntax group && group.Items.Count==1) item=group.Items[0];
+                }
+                if (item is not ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax term} restriction ||
+                    !restriction.Soft.IsEmpty || term.Attributes.Count!=0 || !Matches(term.Left)) return null;
+                if (axis<0)
+                {
+                    if (term.Kind is not (SyntaxKind.GreaterThanEqualExpression or SyntaxKind.LessThanEqualExpression)
+                        || SizedBound(term.Right) is not { } limit) return null;
+                    terms.Add((term,axis,limit.Value,limit.Width));
+                    continue;
+                }
+                if (term.Kind!=SyntaxKind.GreaterThanExpression) return null;
+                if (Matches(term.Right,axis)) terms.Add((term,axis,0,0));
+                else if (term.Right is BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression} add &&
+                    add.Attributes.Count==0 && Matches(add.Left,axis) && SizedBound(add.Right) is { } delta)
+                    terms.Add((term,axis,delta.Value,delta.Width));
+                else return null;
+            }
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.grid.1");
+            block.AddListRef("Attributes",tag);
+            var node=db.Create(UhdmObjectType.ConstrForeach);
+            node.Parent=block;
+            SetLoc(node,loop,sm);
+            node.SetRef("Variable",MakeRefObj(arr.Name,arr,node));
+            block.AddListRef("Constraint_items",node);
+            foreach (var name in names)
+            {
+                var variable=db.Create(UhdmObjectType.IntVar);
+                variable.Parent=node;
+                variable.SetString("VpiName",name);
+                node.AddListRef("VpiLoopVars",variable);
+            }
+            foreach (var (term,axis,value,width) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=node;
+                SetLoc(op,term,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(term.Kind));
+                op.AddListRef("Operands",MakeRefObj(arr.Name,arr,op));
+                if (axis>=0)
+                    op.AddListRef("Operands",MakeRefObj(names[axis],node.GetFieldList("VpiLoopVars")[axis],op));
+                if (width!=0)
+                {
+                    var literal=MakeUIntConst(value,width,false);
+                    literal.Parent=op;
+                    op.AddListRef("Operands",literal);
+                }
+                node.AddListRef("Constraint_exprs",op);
+            }
+            return block;
+        }
+
         private UhdmNode? QueueBounds(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
         {
             if (!body.Items.Items.Any(row=>row is LoopConstraintSyntax or ConditionalConstraintSyntax)) return null;

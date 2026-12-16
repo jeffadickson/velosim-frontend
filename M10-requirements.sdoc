@@ -1598,3 +1598,11 @@ TITLE: Retain unbounded queue axes and size relations
 STATEMENT: >>>
 Preserve both unbounded axes and nested positional singleton rows. Treat bare array.size as a size operation. Retain the live scalar and comparison direction for size lower bounds. Keep unsupported bounded nested queues diagnostic. Trace UhdmElaborator.Modules, Statements, Sequence and ObjectGraph to nested_queue_keeps_axes_and_singleton_rows, Sequence_RetainsEachAxis and VSIM-M10-QUAL-227.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-071
+STATUS: Draft
+TITLE: Preserve guarded fixed-array predecessor identity
+STATEMENT: >>>
+Keep a separate induction variable for every fixed-array foreach dimension. Bind each predecessor edge to the guarded variable, rejecting different axes, non-unit subscripts and incomplete edge patterns. Preserve identity in packed transport. Trace UhdmElaborator.Classes, Sequence and Statements to grid_retains_guarded_axis_and_procedural_iteration, Grid_BindsPreviousAxis and VSIM-M10-QUAL-228.
+<<<
