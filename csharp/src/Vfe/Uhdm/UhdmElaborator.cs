@@ -302,6 +302,10 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
+        // Class identities are needed for compilation-unit typedefs, but
+        // method bodies also need the enclosing constants and functions.
+        private readonly List<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=[];
+        private bool unitBound;
         private ulong genCounter;
         private UhdmNode? signedConstTs;
         private UhdmNode? unsignedConstTs;
@@ -476,6 +480,10 @@ public sealed partial class UhdmElaborator
                     }
                 }
             }
+            unitBound=true;
+            foreach (var (method,environment,source) in classBodies)
+                ElaborateFunctionBody(method,environment,source);
+            classBodies.Clear();
             foreach (var (cuFd, cuSm) in cuFuncs)
                 ElaborateFunctionBody(cuFd, rootScope, cuSm);
 

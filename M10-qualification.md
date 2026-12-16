@@ -1631,3 +1631,7 @@ Class-local packed aliases and enum tags now survive serialization. Vfe.Tests Re
 ## INTERVAL-021 | Fixed array and member scope draws
 
 Run the INTERVAL-017 commands with SDK 11.0.101. Release passed 117/117, plus all three ClassConstraintTests at 256 samples each. New iterator property used PCG stream 1 state 273001 across widths 3..128 and valid or alternate index references. This tests packed identity and rejection, not simulation of every width. Coverlet 10.1.0 measured 50.93% line and 34.65% branch overall for Vfe, 95.04% and 73.93% for ScopeTuple. Fifteen source entries elaborate, three still reject. C++/Rust parity deferred under issue 58.
+
+## INTERVAL-022 | Scoped predicates and queue initialization
+
+Use the INTERVAL-017 Release commands with SDK 11.0.101. Vfe.Tests passed 118/118, including three negative edits. Coverlet measured 51.13% lines and 34.95% branches across Vfe. The two entries for ScopedPredicate had line/branch rates of 100/74.41 and 83.6/72.22 percent. Sixteen entries elaborate. The two remaining rejected sources are t_randomize and t_randomize_method_with. Parity tracked under issue 58.

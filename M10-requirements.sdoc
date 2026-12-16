@@ -1206,3 +1206,11 @@ TITLE: Fixed array and member scope draws
 STATEMENT: >>>
 For selected C# scope randomization preserve the complete target tuple, cast widths, fixed-array element indices and foreach iterator identity through packed serialization. Reject alternate-index predicates. Loop storage shall not alias same-named module or sibling iterators. See ScopeTuple, Statements, Expressions and Modules in UhdmElaborator, fixed_and_tuple_scope_draws and FixedScope_BindsOnlyTheDeclaredIterator.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-022
+STATUS: Draft
+TITLE: Scoped predicates and queue initialization
+STATEMENT: >>>
+Class method body elaboration shall see compilation-unit constants, preserve separate receiver and caller roots, and retain inherited method, enum, loop and queue initializers through packing. Unsupported class array initializers shall fail explicitly. See UhdmElaborator.ScopedPredicate.cs, Classes, Expressions, UhdmElaborator.cs and scoped_predicate_instances.
+<<<

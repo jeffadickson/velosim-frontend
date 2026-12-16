@@ -278,6 +278,14 @@ public sealed partial class UhdmElaborator
                 foreach (var decl in data.Declarators.Nodes)
                 {
                     var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,decl,false,sm);
+                    if (field.ObjectType==UhdmObjectType.ArrayVar && decl.Initializer?.Expr is { } initializer)
+                    {
+                        if (field.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiQueueArray || shared ||
+                            initializer is not ConcatenationExpressionSyntax concat ||
+                            concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null))
+                            AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                        else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
+                    }
                     field.SetBool("VpiAutomatic",!shared);
                     field.SetInt("VpiRandType",kind);
                     field.SetBool("VpiIsRandomized",kind!=1);
@@ -285,8 +293,12 @@ public sealed partial class UhdmElaborator
                     if (immutable) field.SetBool("VpiConstantVariable",true);
                 }
             }
+            // Retain inherited lookup for scoped inline constraints.
+            classEnvironments[cls]=scope;
             // Register all members before binding method bodies.
-            foreach (var fd in methods) ElaborateFunctionBody(fd,scope,sm);
+            foreach (var fd in methods)
+                if (unitBound) ElaborateFunctionBody(fd,scope,sm);
+                else classBodies.Add((fd,scope,sm));
             if (!complete)
                 AddError($"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
             // Never certify a partial class as unconstrained.

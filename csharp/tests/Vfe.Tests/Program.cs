@@ -3364,6 +3364,58 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("scoped_predicate_instances", () =>
+{
+    const string source="""
+        localparam int KEY=43;
+        class Root;
+          int q[$]={1,2};
+          rand int x;
+          function int read(); return x; endfunction
+        endclass
+        class A extends Root;
+          rand enum { FIRST, SECOND } tag;
+        endclass
+        class B extends Root;
+          A a=new;
+          rand enum { SECOND, FIRST } tag;
+          function void check();
+            int ok;
+            ok=a.randomize() with { read()==local::read(); };
+            ok=a.randomize() with { tag==SECOND; };
+            ok=a.randomize() with { x==KEY; };
+            ok=a.randomize() with { foreach(q[i]) x==i; };
+          endfunction
+        endclass
+        module t; B b; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "scoped");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rules=g.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="randomize")
+        .Select(c=>c.GetFieldRef("With")!.GetFieldList("Constraint_items").Single()).ToArray();
+    AssertEq(rules.Length,4);
+    var sides=rules[0].GetFieldList("Operands");
+    var left=sides[0].GetFieldList("Path_elems");
+    var right=sides[1].GetFieldList("Path_elems");
+    AssertEq(left[0].GetFieldRef("Actual_group")!.Name,"A");
+    AssertEq(right[0].GetFieldRef("Actual_group")!.Name,"B");
+    AssertTrue(left[1].GetFieldRef("Function")!=null &&
+        left[1].GetFieldRef("Function")==right[1].GetFieldRef("Function"),"same inherited getter");
+    var label=rules[1].GetFieldList("Operands")[1].GetFieldList("Path_elems")[1].GetFieldRef("Actual_group");
+    AssertTrue(label?.Name=="SECOND" && label.GetFieldString("VpiValue").EndsWith(":1"),"receiver enum lookup");
+    AssertEq(rules[2].GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:43");
+    AssertEq(rules[3].ObjectType,UhdmObjectType.ConstrForeach);
+    var queue=g.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="q");
+    AssertEq(queue.GetFieldRef("Expr")!.GetFieldList("Operands").Count,2);
+    foreach (var mutant in new[] {source.Replace("local::read","local::missing"),
+             source.Replace("x==i;","x==j;"),source.Replace("{1,2}","{1,unknown}")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mutant)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED"),mutant);
+    }
+});
+
 RunTest("caller_scope_inherited_identity", () =>
 {
     var tree=SyntaxTree.FromText("""

@@ -553,6 +553,7 @@ public sealed partial class UhdmElaborator
                 if (aw.Args==null && inv.Attributes.Count==0 &&
                     (ReceiverBounds(method.Left,body,scope,owner,sm,task) ??
                      HandleSlot(method.Left,body,scope,owner,sm,task) ??
+                     ScopedPredicate(method.Left,body,scope,owner,sm,task) ??
                      ObjectRelation(method.Left,body,scope,owner,sm,task) ??
                      ObjectGraph(body,scope,owner,sm,method.Left,task) ??
                      EnumPins(method.Left,body,scope,owner,sm,task)) is { } relation) return relation;
@@ -867,6 +868,15 @@ public sealed partial class UhdmElaborator
                                 return MakeWideOrIntConst(in wbDot, sc, parent, sm);
                             return BuildHierPath(parts, sc, scope, parent, sm);
                         }
+                    }
+                    if (sc.Separator.Kind==TokenKind.DoubleColon && sc.Left is IdentifierNameSyntax typeName &&
+                        sc.Right is IdentifierNameSyntax labelName && scope.LookupTypedef(typeName.Identifier.ValueText)?
+                            .Typespec?.GetFieldRef("Class_defn") is { } decl &&
+                        classEnvironments.TryGetValue(decl,out var env) &&
+                        env.LookupEnum(labelName.Identifier.ValueText) is EnumConstInfo label)
+                    {
+                        var bits=ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
+                        return MakeWideOrIntConst(in bits,sc,parent,sm);
                     }
                     if (EvalConstBits(sc, scope, null, 0) is ConstBits wbSc)
                         return MakeWideOrIntConst(in wbSc, sc, parent, sm);
