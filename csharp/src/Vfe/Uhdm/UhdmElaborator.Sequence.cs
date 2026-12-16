@@ -1,0 +1,235 @@
+using System.Globalization;
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        // Selector identity survives serialization through the versioned
+        // array operations. Never substitute the current value of a rand index.
+        private sealed record SequenceOperand(string Field,string Kind="",int? Index=null,string? Symbol=null);
+        private sealed record SequenceClause(SyntaxNode Source,long Code,SequenceOperand Left,
+            SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null);
+
+        private static string? SequenceMethod(ExpressionSyntax expr,out string field)
+        {
+            field="";
+            bool call=expr is InvocationExpressionSyntax;
+            if (expr is InvocationExpressionSyntax inv)
+            {
+                if (inv.Attributes.Count!=0 || inv.Arguments?.Parameters.Count!=0) return null;
+                expr=inv.Left;
+            }
+            string method;
+            if (expr is MemberAccessExpressionSyntax {Left:IdentifierNameSyntax root} member)
+            {
+                field=root.Identifier.ValueText;
+                method=member.Name.ValueText;
+            }
+            else if (expr is ScopedNameSyntax {Left:IdentifierNameSyntax name,Right:IdentifierNameSyntax sub} path &&
+                path.Separator.Kind==TokenKind.Dot)
+            {
+                field=name.Identifier.ValueText;
+                method=sub.Identifier.ValueText;
+            }
+            else return null;
+            return method=="size" || call && method is "sum" or "product" or "and" or "or" or "xor" ? method : null;
+        }
+
+        private static SequenceOperand? SequenceTarget(ExpressionSyntax e,string? array=null,string? iterator=null)
+        {
+            if (array==null)
+            {
+                if (e is IdentifierNameSyntax id) return new(id.Identifier.ValueText);
+                if (SequenceMethod(e,out var field) is { } method) return new(field,method);
+            }
+            ExpressionSyntax index;
+            string name;
+            if (e is IdentifierSelectNameSyntax sel && sel.Selectors.Count==1 &&
+                sel.Selectors[0].Selector is BitSelectSyntax bit)
+            {
+                name=sel.Identifier.ValueText;
+                index=bit.Expr;
+            }
+            else if (e is ElementSelectExpressionSyntax { Left:IdentifierNameSyntax item } elem &&
+                elem.Select.Selector is BitSelectSyntax sub)
+            {
+                name=item.Identifier.ValueText;
+                index=sub.Expr;
+            }
+            else return null;
+            if (array!=null)
+                return name==array && index is IdentifierNameSyntax ix && ix.Identifier.ValueText==iterator ?
+                    new(name,"each") : null;
+            if (DecimalArgument(index) is int n) return new(name,"at",n);
+            if (index is IdentifierNameSyntax key) return new(name,"select",Symbol:key.Identifier.ValueText);
+            if (index is BinaryExpressionSyntax {Kind:SyntaxKind.SubtractExpression} last && last.Attributes.Count==0 &&
+                SequenceMethod(last.Left,out var source)=="size" && source==name && DecimalArgument(last.Right)==1)
+                return new(name,"last");
+            return null;
+        }
+
+        // Restrict sized member sets to an exact element width. The consumer
+        // checks that width and interprets the signed element bit patterns.
+        private static SequenceClause? SequenceInside(InsideExpressionSyntax set,string? array,string? iterator)
+        {
+            if (SequenceTarget(set.Expr,array,iterator) is not { } target ||
+                target.Kind is not ("" or "size" or "each")) return null;
+            int? width=null;
+            int? Bound(ExpressionSyntax e)
+            {
+                if (DecimalArgument(e) is int literal)
+                {
+                    width??=0;
+                    return width==0 ? literal : null;
+                }
+                if (target.Kind!="each" || e is not IntegerVectorExpressionSyntax v ||
+                    !int.TryParse(v.Size.RawText,NumberStyles.None,CultureInfo.InvariantCulture,out int bits) ||
+                    bits is <1 or >31) return null;
+                var format=v.Base.RawText.ToLowerInvariant();
+                if (format is not ("'h" or "'d") ||
+                    !uint.TryParse(v.Value.RawText,format=="'h" ? NumberStyles.AllowHexSpecifier : NumberStyles.None,
+                        CultureInfo.InvariantCulture,out var value) || value>=(1U<<bits)) return null;
+                width??=bits;
+                return width==bits ? (int)value : null;
+            }
+            List<(int,int)> values=[];
+            foreach (var part in set.Ranges.ValueRanges.Nodes)
+            {
+                var range=part as ValueRangeExpressionSyntax;
+                if (range!=null && range.Op.Kind!=TokenKind.Colon ||
+                    Bound(range?.Left ?? part) is not int lo || Bound(range?.Right ?? part) is not int hi || hi<lo)
+                    return null;
+                values.Add((lo,hi));
+            }
+            if (values.Count==0) return null;
+            if (width>0) target=target with {Index=width};
+            return new(set,UhdmVpi.VpiInsideOp,target,Values:values);
+        }
+
+        private static SequenceClause? SequenceRelation(BinaryExpressionSyntax b,string? array,string? iterator)
+        {
+            if (b.Attributes.Count!=0 || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanExpression or
+                SyntaxKind.GreaterThanEqualExpression)) return null;
+            var left=SequenceTarget(b.Left,array,iterator);
+            if (left==null) return null;
+            var code=BinaryVpiOp(b.Kind);
+            if (DecimalArgument(b.Right) is int literal)
+                return left.Kind is "" or "select" ? null : new(b,code,left,Number:literal);
+            if (array!=null || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression)) return null;
+            var rhs=b.Right;
+            int? step=null;
+            if (rhs is BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression} plus &&
+                plus.Attributes.Count==0 && DecimalArgument(plus.Right) is int delta)
+            {
+                if (code!=UhdmVpi.VpiEqOp || left.Kind is not ("at" or "select")) return null;
+                rhs=plus.Left;
+                step=delta;
+            }
+            if (SequenceTarget(rhs) is not { } right) return null;
+            if (left.Kind=="" && right.Kind!="") (left,right)=(right,left);
+            if (left.Kind=="" || right.Kind!="" && right.Field!=left.Field) return null;
+            if (left.Kind=="select" && step!=null && left.Symbol!=right.Field) return null;
+            return new(b,code,left,right,step);
+        }
+
+        private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm)
+        {
+            List<SequenceClause> clauses=[];
+            foreach (var row in body.Items.Items)
+            {
+                var current=row;
+                string? array=null,iterator=null;
+                if (current is SolveBeforeConstraintSyntax order && order.BeforeExpr.Count==1 && order.AfterExpr.Count==1 &&
+                    order.BeforeExpr.FirstNode is IdentifierNameSyntax first && order.AfterExpr.FirstNode is IdentifierNameSyntax last)
+                {
+                    clauses.Add(new(order,0,new(first.Identifier.ValueText,"before"),new(last.Identifier.ValueText)));
+                    continue;
+                }
+                if (current is LoopConstraintSyntax loop)
+                {
+                    if (loop.LoopList.ArrayName is not IdentifierNameSyntax arr || loop.LoopList.LoopVariables.Count!=1 ||
+                        loop.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax ix) return null;
+                    array=arr.Identifier.ValueText;
+                    iterator=ix.Identifier.ValueText;
+                    if (array==iterator) return null;
+                    current=loop.Constraints;
+                    if (current is ConstraintBlockSyntax arm && arm.Items.Count==1) current=arm.Items[0];
+                }
+                if (current is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+                var clause=term.Expr switch
+                {
+                    InsideExpressionSyntax inside=>SequenceInside(inside,array,iterator),
+                    BinaryExpressionSyntax b=>SequenceRelation(b,array,iterator),
+                    _=>null
+                };
+                if (clause==null) return null;
+                clauses.Add(clause);
+            }
+            if (!clauses.Any(c=>c.Left.Kind!="")) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=owner;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.hard_intervals.3");
+            block.AddListRef("Attributes",tag);
+
+            UhdmNode Number(int number,UhdmNode parent)
+            {
+                var c=MakeUIntConst(number,32,true);
+                c.Parent=parent;
+                return c;
+            }
+            UhdmNode Operand(SequenceOperand target,UhdmNode parent)
+            {
+                if (target.Kind=="") return MakeRefObj(target.Field,null,parent);
+                var selector=db.Create(UhdmObjectType.SysFuncCall);
+                selector.Parent=parent;
+                selector.SetString("VpiName","vfe.array."+target.Kind);
+                selector.AddListRef("Tf_call_args",MakeRefObj(target.Field,null,selector));
+                if (target.Index is int index) selector.AddListRef("Tf_call_args",Number(index,selector));
+                if (target.Symbol!=null) selector.AddListRef("Tf_call_args",MakeRefObj(target.Symbol,null,selector));
+                return selector;
+            }
+            foreach (var clause in clauses)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,clause.Source,sm);
+                op.SetInt("VpiOpType",clause.Code);
+                op.AddListRef("Operands",Operand(clause.Left,op));
+                if (clause.Values!=null)
+                {
+                    foreach (var (lo,hi) in clause.Values)
+                    {
+                        var range=db.Create(UhdmObjectType.Range);
+                        range.Parent=op;
+                        range.SetRef("Left_expr",Number(lo,range));
+                        range.SetRef("Right_expr",Number(hi,range));
+                        op.AddListRef("Operands",range);
+                    }
+                }
+                else if (clause.Right==null) op.AddListRef("Operands",Number(clause.Number!.Value,op));
+                else if (clause.Number is int step)
+                {
+                    var sum=db.Create(UhdmObjectType.Operation);
+                    sum.Parent=op;
+                    sum.SetInt("VpiOpType",UhdmVpi.VpiAddOp);
+                    sum.AddListRef("Operands",Operand(clause.Right,sum));
+                    sum.AddListRef("Operands",Number(step,sum));
+                    op.AddListRef("Operands",sum);
+                }
+                else op.AddListRef("Operands",Operand(clause.Right,op));
+                block.AddListRef("Constraint_items",op);
+            }
+            return block;
+        }
+    }
+}

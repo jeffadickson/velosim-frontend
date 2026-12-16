@@ -296,7 +296,8 @@ public sealed partial class UhdmElaborator
             bool declaration=false)
         {
             if (body.Items.Count==0) return null;
-            if (!declaration && selected==null && DeclaredRange(body,owner,sm) is { } range)
+            if (!declaration && selected==null &&
+                (DeclaredRange(body,owner,sm) ?? SequenceBlock(body,owner,sm)) is { } range)
             {
                 var draw=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
                 draw.Parent=owner;
@@ -1288,6 +1289,16 @@ public sealed partial class UhdmElaborator
                         var cnt = cntV is long rc ? MakeUIntConst(rc) : LowerExpr(rp.CountExpr, scope, op, sm);
                         cnt.Parent = op;
                         op.AddListRef("Operands", cnt);
+                        // Preserve assignment-pattern syntax until the consumer
+                        // knows whether the target is an unpacked sequence.
+                        // A packed replication must never resize a queue.
+                        if (cntV is > 1 and <= int.MaxValue && rp.Items.Count==1)
+                        {
+                            var tag=db.Create(UhdmObjectType.Attribute);
+                            tag.Parent=op;
+                            tag.SetString("VpiName","vfe.pattern.repeat_one");
+                            op.AddListRef("Attributes",tag);
+                        }
                         op.AddListRef("Operands", LowerConcatList(rp.Items, ape, scope, op, sm));
                         return op;
                     }

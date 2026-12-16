@@ -1795,13 +1795,19 @@ public sealed partial class UhdmElaborator
                 arr.SetInt("VpiArrayType",shape);
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
-                bool resolved = true;
                 foreach (var dim in decl.Dimensions.Items)
                 {
                     if (shape!=UhdmVpi.VpiStaticArray) break;
-                    var range = EvalDimRange(dim, scope);
-                    resolved &= range.HasValue;
-                    evalRanges.Add(range ?? (0L, 0L));
+                    // A type key or an unresolved bound cannot be safely
+                    // represented by singleton storage. Keep the diagnostic
+                    // and never publish a partial stride table.
+                    if (EvalDimRange(dim,scope,allowZeroCount:owner.ObjectType!=UhdmObjectType.ClassDefn) is not { } range)
+                    {
+                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unresolved dimension or associative key on {name}");
+                        evalRanges.Clear();
+                        break;
+                    }
+                    evalRanges.Add(range);
                 }
 
                 if (evalRanges.Count > 0)
@@ -1818,7 +1824,7 @@ public sealed partial class UhdmElaborator
                     if (options.FlattenMultidimArrays && evalRanges.Count > 1)
                     {
                         // Preserve each original subscript domain alongside flat storage.
-                        if (resolved) foreach (var (left,right) in evalRanges)
+                        foreach (var (left,right) in evalRanges)
                         {
                             var axis = db.Create(UhdmObjectType.Attribute);
                             axis.Parent = arr;

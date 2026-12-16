@@ -1238,3 +1238,11 @@ TITLE: Module-local classes and weighted distributions
 STATEMENT: >>>
 The C# elaborator shall retain distinct module-instance class definitions, local inheritance and handle types through packing. It shall preserve every term in supported conjunctive interval blocks and distinguish per-value and shared weights, receiver fields, conditional alternatives and current-element foreach gates. Unrepresentable distributions shall fail explicitly.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-026
+STATUS: Draft
+TITLE: Constraint projections on one-dimensional sequences
+STATEMENT: >>>
+The C# elaborator shall distinguish fixed arrays, dynamic arrays and unbounded queues, retain solver-visible length, fold, symbolic selection, ordering and element constraints, and preserve single-item assignment replication separately from packed replication. Unsupported associative keys and unresolved unpacked storage dimensions shall produce source diagnostics instead of fabricated singleton storage.
+<<<

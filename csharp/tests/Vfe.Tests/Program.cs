@@ -3364,6 +3364,81 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("reject_unresolved_array_dimensions", () =>
+{
+    // A typedef in the subscript denotes an associative key, not [0:0].
+    // Distinguish a real singleton from unknowns.
+    const string source="""
+        typedef enum {RED, GREEN, BLUE} color_t;
+        class Colors;
+          rand bit [7:0] colors[color_t];
+          constraint green_c { foreach(colors[i]) colors[i] == 4; }
+        endclass
+        module t; Colors v; endmodule
+        """;
+    foreach (var key in new[]{"color_t","missing","0","int","string"})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[color_t]","["+key+"]"))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE")
+            && error.Message.Contains("colors"),"accepted array key "+key);
+    }
+    foreach (var key in new[]{"1","0:0"})
+    {
+        var valid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[color_t]","["+key+"]"))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(valid.TryGetValue(out _,out var error),error?.Message ?? "real singleton");
+    }
+});
+
+RunTest("sequence_projection_and_shape", () =>
+{
+    const string source="""
+        class Pool;
+          rand int values[];
+          rand int fifo[$];
+          rand int sum;
+          rand int index;
+          rand int selected;
+          constraint total { sum == values.sum(); }
+          constraint length { values.size() == 4; }
+          constraint bounds { foreach(values[i]) values[i] inside {[1:17]}; }
+          constraint pick { selected == fifo[index]; }
+          constraint order_c { solve index before selected; }
+          function new(); fifo = '{4{0}}; endfunction
+        endclass
+        module t;
+          bit [3:0] packed_value;
+          initial packed_value = {4{1'b1}};
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "sequence graph");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var pool=g.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var fields=pool.GetFieldList("Variables").Where(f=>f.ObjectType==UhdmObjectType.ArrayVar).ToArray();
+    AssertEq(fields.Length,2);
+    foreach (var f in fields) AssertEq(f.GetFieldList("Attributes").Single().Name,"vfe.unbounded_sequence.1");
+    var selectors=pool.GetFieldList("Constraints").Select(c=>
+        c.GetFieldList("Constraint_items").Single().GetFieldList("Operands")).ToArray();
+    AssertEq(string.Join(",",selectors.Select(pair=>pair[0].Name)),
+        "vfe.array.sum,vfe.array.size,vfe.array.each,vfe.array.select,vfe.array.before");
+    AssertEq(selectors[0][1].Name,"sum");
+    AssertEq(selectors[3][0].GetFieldList("Tf_call_args")[1].Name,"index");
+    AssertEq(selectors[3][1].Name,"selected");
+    AssertEq(selectors[4][1].Name,"selected");
+    var reps=g.GetFactory(UhdmObjectType.Operation).Where(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiMultiConcatOp).ToArray();
+    AssertEq(reps.Length,2);
+    AssertEq(reps.SelectMany(o=>o.GetFieldList("Attributes")).Single().Name,"vfe.pattern.repeat_one");
+    foreach (var (before,after) in new[]{("fifo[$]","fifo[$:2]"),("values[i] inside","values[index] inside"),
+        ("values.sum()","values.sum(2)"),("values.size()","values.size(1)"),("fifo[index]","fifo[index+1]")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace(before,after))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),after);
+    }
+});
+
 RunTest("packed_weighted_distributions", () =>
 {
     const string source="""

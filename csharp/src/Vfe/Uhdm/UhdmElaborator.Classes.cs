@@ -282,7 +282,8 @@ public sealed partial class UhdmElaborator
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
-                        Alignment(rule.Block,scope,cls,sm) : null;
+                        Alignment(rule.Block,scope,cls,sm) ??
+                        SequenceBlock(rule.Block,cls,sm) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");
@@ -331,6 +332,18 @@ public sealed partial class UhdmElaborator
                         axis.Parent=field;
                         axis.SetString("VpiName","vfe.fixed_sequence.1");
                         field.AddListRef("Attributes",axis);
+                    }
+                    // Do not authorize resizing bounded queues, handle
+                    // arrays or nested dimensions as flat scalar sequences.
+                    if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
+                        field.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray &&
+                        decl.Dimensions.Count==1 && decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
+                        type.VarKind!=UhdmObjectType.ClassVar)
+                    {
+                        var shape=db.Create(UhdmObjectType.Attribute);
+                        shape.Parent=field;
+                        shape.SetString("VpiName","vfe.unbounded_sequence.1");
+                        field.AddListRef("Attributes",shape);
                     }
                     field.SetBool("VpiAutomatic",!shared);
                     field.SetInt("VpiRandType",kind);

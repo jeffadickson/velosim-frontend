@@ -27,7 +27,7 @@ public sealed partial class UhdmElaborator
             return rt;
         }
 
-        private (long Left, long Right)? EvalDimRange(VariableDimensionSyntax dim, ScopeContext scope)
+        private (long Left, long Right)? EvalDimRange(VariableDimensionSyntax dim, ScopeContext scope, bool allowZeroCount=true)
         {
             if (dim.Specifier is not RangeDimensionSpecifierSyntax rds) return null;
             if (rds.Selector is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)
@@ -37,7 +37,10 @@ public sealed partial class UhdmElaborator
             }
             else if (rds.Selector is BitSelectSyntax bs)
             {
-                if (EvalConst(bs.Expr, scope) is long sz && sz >= 0) return (0, Math.Max(0, sz - 1));
+                // Preserve the existing zero-count module graph compatibility
+                // convention. Class storage requires a positive fixed count.
+                if (EvalConst(bs.Expr,scope) is long sz && (sz>0 || allowZeroCount && sz==0))
+                    return (0,Math.Max(0,sz-1));
             }
             return null;
         }

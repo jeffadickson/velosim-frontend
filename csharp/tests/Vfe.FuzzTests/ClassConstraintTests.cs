@@ -7,6 +7,50 @@ namespace Vfe.FuzzTests;
 /// <summary>Exercise the serialized constraint contract through real source input.</summary>
 public sealed class ClassConstraintTests
 {
+    /// <summary>Keep randomized subscripts symbolic and reject mutations to the foreach binder.</summary>
+    [Fact]
+    public void SequenceSelections_KeepSeparateRoles()
+    {
+        var gen=Gen.Select(Gen.Int[1,31],Gen.Int[0,999],Gen.Bool,Gen.Bool,
+            static (width,key,queue,wrong)=>(width,key,queue,wrong));
+        Check.Sample(gen,sample=>
+        {
+            var (width,key,queue,wrong)=sample;
+            var idx=$"index{key}";
+            var it=$"cursor{key}";
+            var use=wrong ? idx : it;
+            string source=$$"""
+                class Block;
+                  rand bit [{{width-1}}:0] data[{{(queue ? "$" : "")}}];
+                  rand int {{idx}};
+                  rand bit [{{width-1}}:0] selected;
+                  constraint select_c { selected == data[{{idx}}]; }
+                  constraint legal { foreach(data[{{it}}]) data[{{use}}] inside {0,1}; }
+                endclass
+                module t; Block b; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (wrong)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var g=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(g.GetFactory(UhdmObjectType.ClassDefn));
+            Assert.Equal(queue ? UhdmVpi.VpiQueueArray : UhdmVpi.VpiDynamicArray,
+                cls.GetFieldList("Variables").Single(v=>v.Name=="data").GetFieldInt("VpiArrayType"));
+            var selectors=cls.GetFieldList("Constraints").Select(c=>
+                Assert.Single(c.GetFieldList("Constraint_items")).GetFieldList("Operands")[0]).ToArray();
+            Assert.Equal("vfe.array.select",selectors[0].Name);
+            Assert.Equal(idx,selectors[0].GetFieldList("Tf_call_args")[1].Name);
+            Assert.Equal("vfe.array.each",selectors[1].Name);
+            Assert.Equal("data",Assert.Single(selectors[1].GetFieldList("Tf_call_args")).Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,279001).ToString(),threads:1);
+    }
+
     /// <summary>Vary per-value versus shared mass and reject a non-iterator select.</summary>
     [Fact]
     public void ForeachDistribution_PreservesWeights()
