@@ -483,13 +483,15 @@ public sealed partial class UhdmElaborator
                     return ((uint)decimalValue,32);
                 return SizedBound(expr) is {Width:<=31} bound ? bound : null;
             }
+            bool preference=body.Items.Count==1 && body.Items[0] is ExpressionConstraintSyntax single &&
+                !single.Soft.IsEmpty && cls.ObjectType==UhdmObjectType.ClassDefn;
             // Preserve each conjunction as a separate membership. Validate
             // the entire block before publishing any of its constraints.
             List<(InsideExpressionSyntax Inside,string Field,uint Lo,uint Hi,int Width)> terms=[];
             foreach (var row in body.Items.Items)
             {
                 if (row is not ExpressionConstraintSyntax { Expr: InsideExpressionSyntax inside } term ||
-                    !term.Soft.IsEmpty || inside.Expr is not IdentifierNameSyntax field ||
+                    (!term.Soft.IsEmpty && !preference) || inside.Expr is not IdentifierNameSyntax field ||
                     inside.Ranges.ValueRanges.Count!=1 ||
                     inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
                     range.Op.Kind!=TokenKind.Colon ||
@@ -502,7 +504,7 @@ public sealed partial class UhdmElaborator
             block.SetBool("VpiIsConstraintEnabled",true);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName","vfe.hard_intervals.4");
+            attr.SetString("VpiName",preference ? "vfe.soft_intervals.4" : "vfe.hard_intervals.4");
             block.AddListRef("Attributes",attr);
             foreach (var (inside,field,lo,hi,width) in terms)
             {

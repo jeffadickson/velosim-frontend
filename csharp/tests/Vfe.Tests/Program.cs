@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("soft_scalar_constraints_preserve_priority_and_hardness", () =>
+{
+    const string source="""
+        class C;
+          rand bit [7:0] a;
+          constraint first { soft a==8'd10; }
+          constraint second { a>3; }
+          constraint third { soft a inside {[5:8]}; }
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "soft preference");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rules=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Constraints");
+    AssertEq(rules.Count,3);
+    string[] names=["first","second","third"];
+    for(int i=0;i<3;i++)
+    {
+        AssertEq(rules[i].Name,names[i]);
+        var tag=rules[i].GetFieldList("Attributes").Single();
+        AssertEq(tag.Name,i==1 ? "vfe.hard_intervals.1" : "vfe.soft_intervals.4");
+        AssertEq(rules[i].GetFieldList("Constraint_items").Count,1);
+    }
+    foreach (string coupled in new[]{"a==3 && a>1","a==3; a>1","a<other"})
+    {
+        var invalid=SyntaxTree.FromText(source.Replace("a==8'd10",coupled,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var reason) &&
+            reason?.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",StringComparison.Ordinal)==true,
+            "unsupported preference accepted "+coupled);
+    }
+});
+
 RunTest("dynamic_class_rows_preserve_both_dimensions", () =>
 {
     const string source="class Grid; logic [7:0] grid[][]; endclass module t; Grid g; endmodule";

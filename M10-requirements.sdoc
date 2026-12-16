@@ -1342,3 +1342,11 @@ TITLE: Scope foreach draws and dynamic rows
 STATEMENT: >>>
 For a single dynamic array or queue target, bind all foreach predicates to its declaration and preserve literal width, signedness and conjuncts. Reject a different subscript or array. Preserve both dimensions of supported uninitialized rank-two dynamic class members. Trace UhdmElaborator.Sequence, ScopeTuple, Modules and Expressions through scope_each_requires_matching_array_and_binder, dynamic_class_rows_preserve_both_dimensions, ScopeEach_BindsEveryOperandToTheSelectedSequence and VSIM-M10-QUAL-193.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-039
+STATUS: Draft
+TITLE: Independent soft scalar preferences
+STATEMENT: >>>
+C# shall distinguish a single declared soft scalar comparison or range from a hard requirement and retain priority order, typed endpoints and source provenance in the packed graph. Reject unsupported compound preferences without splitting them. Trace UhdmElaborator.Expressions and Classes to soft_scalar_constraints_preserve_priority_and_hardness, SoftPins_PreserveSourcePriority and VSIM-M10-QUAL-194.
+<<<

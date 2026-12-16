@@ -397,9 +397,14 @@ public sealed partial class UhdmElaborator
                 terms.Add((b,name,width,value,null));
                 return true;
             }
+            // A single soft expression is one priority unit. Never
+            // decompose a conjunction into independently removable terms.
+            bool preference=declaration && body.Items.Count==1 && body.Items[0] is ExpressionConstraintSyntax single &&
+                !single.Soft.IsEmpty;
             foreach (var item in body.Items.Items)
-                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty || !Collect(term.Expr))
+                if (item is not ExpressionConstraintSyntax term || (!term.Soft.IsEmpty && !preference) || !Collect(term.Expr))
                     return null;
+            if (preference && (terms.Count!=1 || terms[0].Peer!=null)) return null;
             bool order=terms[0].Peer!=null;
             if (terms.Any(t => (t.Peer!=null)!=order)) return null;
             // Both declarations and inline calls own the same comparison
@@ -423,7 +428,7 @@ public sealed partial class UhdmElaborator
             attr.Parent=block;
             bool typed=terms.Any(t => t.Expr.Kind==SyntaxKind.InequalityExpression ||
                 t.Expr.Right.Kind==SyntaxKind.IntegerVectorExpression);
-            attr.SetString("VpiName",order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
+            attr.SetString("VpiName",preference ? "vfe.soft_intervals.4" : order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
                 typed ? "vfe.hard_intervals.4" : "vfe.hard_intervals.1");
             block.AddListRef("Attributes",attr);
             foreach (var (expr,field,width,value,peer) in terms)

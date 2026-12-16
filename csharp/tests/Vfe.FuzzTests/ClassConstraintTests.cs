@@ -172,6 +172,32 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Keep preference order, hard flags and scalar endpoints across packed round trips.</summary>
+    [Fact]
+    public void SoftPins_PreserveSourcePriority()
+    {
+        var gen=Gen.Select(Gen.Int[0,250],Gen.Int[0,15],static (value,mask)=>(value,mask));
+        Check.Sample(gen,sample=>
+        {
+            var (value,mask)=sample;
+            var rules=Enumerable.Range(0,4).Select(i=>
+                $"constraint rule{i} {{ {((mask & (1<<i))!=0 ? "soft " : "")}x==8'd{value+i}; }}");
+            string source="class C; rand bit [7:0] x; "+string.Join(" ",rules)+" endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var blocks=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn)).GetFieldList("Constraints");
+            Assert.Equal(4,blocks.Count);
+            for (int i=0;i<4;i++)
+            {
+                var tag=Assert.Single(blocks[i].GetFieldList("Attributes"));
+                Assert.Equal((mask & (1<<i))!=0 ? "vfe.soft_intervals.4" : "vfe.hard_intervals.4",tag.Name);
+                var rhs=Assert.Single(blocks[i].GetFieldList("Constraint_items")).GetFieldList("Operands")[1];
+                Assert.Equal("UINT:"+(value+i),rhs.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,295001).ToString(),threads:1);
+    }
+
     /// <summary>Check declaration identity and exact literal width for a whole-sequence draw.</summary>
     [Fact]
     public void ScopeEach_BindsEveryOperandToTheSelectedSequence()
