@@ -21,7 +21,8 @@ public sealed partial class UhdmElaborator
             IReadOnlyDictionary<string, string>? namedStrOverrides = null, List<string?>? orderedStrOverrides = null,
             IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null,
             IReadOnlyDictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifaceParamOverrides = null,
-            ScopeContext? callerScope = null)
+            ScopeContext? callerScope = null,
+            IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null)
         {
             if (depth > options.MaxDepth)
             {
@@ -221,6 +222,18 @@ public sealed partial class UhdmElaborator
                         string ifaceName = iph.NameOrKeyword.ValueText;
                         string? modportName = iph.Modport?.Member.ValueText;
                         string ipname = iap.Declarator.Name.ValueText;
+                        if (ifaceName=="interface")
+                        {
+                            if (genericBindings==null || !genericBindings.TryGetValue(ipname,out var bound) ||
+                                !interfaces.TryGetValue(bound.Type,out var actual) ||
+                                modportName!=null && !InterfaceHasModport(actual,modportName))
+                            {
+                                AddError($"VFE_GENERIC_INTERFACE {inst.File}:{inst.LineNo} unresolved actual or modport for {ipname}");
+                                continue;
+                            }
+                            ifaceName=bound.Type;
+                            scope.IfaceBindings[ipname]=bound.Restrict(actual,modportName);
+                        }
                         if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
                         {
                             Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
@@ -596,7 +609,15 @@ public sealed partial class UhdmElaborator
                     scope.WideParams.TryGetValue(k, out var wb);
                     iparams[k] = (v, scope.WideParams.ContainsKey(k) ? wb : null);
                 }
-                if (callerScope is not null) callerScope.IfaceInstParams[instName] = iparams;
+                if (callerScope is not null)
+                {
+                    callerScope.IfaceInstParams[instName] = iparams;
+                    var methods=new Dictionary<string,UhdmNode>(StringComparer.Ordinal);
+                    foreach (var routine in inst.GetFieldList("Task_funcs"))
+                        if (routine.ObjectType is UhdmObjectType.Task or UhdmObjectType.Function)
+                            methods[routine.Name]=routine;
+                    callerScope.IfaceBindings[instName]=new InterfaceBinding(defName,methods);
+                }
                 ifaceInstParamsByHier[hierPath] = iparams;
             }
 
@@ -807,7 +828,9 @@ public sealed partial class UhdmElaborator
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);
                                 AttachDriverDelay(ca, caSyn.Delay, scope, sm, false);
-                                ca.SetRef("Lhs", LowerExpr(bin.Left, scope, ca, sm));
+                                var target=LowerExpr(bin.Left, scope, ca, sm);
+                                CheckModportWrite(target);
+                                ca.SetRef("Lhs",target);
                                 ca.SetRef("Rhs", LowerExpr(bin.Right, scope, ca, sm));
                                 scopeNode.AddListRef("Cont_assigns", ca);
                             }
@@ -1328,17 +1351,21 @@ public sealed partial class UhdmElaborator
             {
                 foreach (var pm in apl.Ports.Nodes)
                 {
-                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
-                    if (iap.Header is InterfacePortHeaderSyntax iph)
+                    // Preserve every logical ordinal, including ordinary ports
+                    // between interfaces. Expansion happens later in the child.
+                    if (pm is not ImplicitAnsiPortSyntax iap)
                     {
-                        string iname = iph.NameOrKeyword.ValueText;
-                        if (interfaces.ContainsKey(iname)) res.Add((iap.Declarator.Name.ValueText, iname));
+                        res.Add((string.Empty,string.Empty));
+                        continue;
                     }
-                    else if (iap.Header is VariablePortHeaderSyntax vph && vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty)
+                    var type=iap.Header switch
                     {
-                        if (ExtractIfaceFromDataType(vph.DataType) is { } iname)
-                            res.Add((iap.Declarator.Name.ValueText, iname));
-                    }
+                        InterfacePortHeaderSyntax iph => iph.NameOrKeyword.ValueText,
+                        VariablePortHeaderSyntax vph when vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty =>
+                            ExtractIfaceFromDataType(vph.DataType),
+                        _ => null
+                    };
+                    res.Add((iap.Declarator.Name.ValueText,type ?? string.Empty));
                 }
             }
             else if (targetDef.Syntax.Header.Ports is NonAnsiPortListSyntax napl)
@@ -1365,10 +1392,10 @@ public sealed partial class UhdmElaborator
                         ExplicitNonAnsiPortSyntax enap => enap.Name.ValueText,
                         _ => string.Empty,
                     };
-                    if (portIfaces.TryGetValue(pname, out var iname)) res.Add((pname, iname));
+                    res.Add((pname,portIfaces.GetValueOrDefault(pname,string.Empty)));
                 }
             }
-            return res;
+            return res.Any(entry=>entry.Item2.Length!=0) ? res : [];
         }
 
         private Dictionary<string, (long Val, ConstBits? Bits)> ResolveHiParamMap(
@@ -1568,44 +1595,57 @@ public sealed partial class UhdmElaborator
                 }
 
                 Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
+                Dictionary<string,InterfaceBinding>? bindings = null;
                 if (targetIfacePorts.Count > 0)
                 {
+                    // Specialize before the child expands its ports. The same definition
+                    // may be instantiated with unrelated interfaces in adjacent siblings.
+                    void BindPort(string port, string type, PropertyExprSyntax? expression)
+                    {
+                        if (type.Length==0) return;
+                        var inner=expression==null ? null : UnwrapPropExpr(expression);
+                        if (type=="interface")
+                        {
+                            var parts=new List<string>();
+                            if (inner==null) parts.Add(port);
+                            else if (!CollectDottedPartsEval(inner,parent,parts)) return;
+                            string actual=string.Join('.',parts);
+                            if (parent.LookupBinding(actual) is not { } concrete) return;
+                            type=concrete.Type;
+                            bindings ??= new(StringComparer.Ordinal);
+                            bindings[port]=concrete;
+                        }
+                        var values=inner==null ? parent.LookupIfaceInstParams(port) :
+                            ResolveActualIfaceParams(inner,type,parentNode,parent.HierPath,parent);
+                        if (values==null) return;
+                        ifacePortParamOv ??= new(StringComparer.Ordinal);
+                        ifacePortParamOv[port]=values;
+                    }
+
                     var byPort = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var (pn, itype) in targetIfacePorts) byPort[pn] = itype;
-                    int ordIfIdx = 0;
+                    foreach (var (pn, itype) in targetIfacePorts)
+                        if (itype.Length!=0) byPort[pn] = itype;
+                    int ordinal=0;
                     foreach (var conn in instSyn.Connections.Nodes)
                     {
-                        if (conn is NamedPortConnectionSyntax npc && byPort.TryGetValue(npc.Name.ValueText, out var itype))
+                        if (conn is NamedPortConnectionSyntax npc && byPort.Remove(npc.Name.ValueText,out var itype))
+                            BindPort(npc.Name.ValueText,itype,npc.Expr);
+                        else if (conn is OrderedPortConnectionSyntax opc && ordinal<targetIfacePorts.Count)
                         {
-                            if (UnwrapPropExpr(npc.Expr) is { } inner &&
-                                ResolveActualIfaceParams(inner, itype, parentNode, parent.HierPath, parent) is { } p)
-                            {
-                                ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
-                                ifacePortParamOv[npc.Name.ValueText] = p;
-                            }
+                            var (port,type)=targetIfacePorts[ordinal];
+                            BindPort(port,type,opc.Expr);
                         }
-                        else if (conn is OrderedPortConnectionSyntax opc)
-                        {
-                            if (ordIfIdx < targetIfacePorts.Count)
-                            {
-                                var (pn, it2) = targetIfacePorts[ordIfIdx];
-                                if (UnwrapPropExpr(opc.Expr) is { } inner &&
-                                    ResolveActualIfaceParams(inner, it2, parentNode, parent.HierPath, parent) is { } p)
-                                {
-                                    ifacePortParamOv ??= new Dictionary<string, Dictionary<string, (long, ConstBits?)>>(StringComparer.Ordinal);
-                                    ifacePortParamOv[pn] = p;
-                                }
-                            }
-                            ordIfIdx++;
-                        }
+                        ordinal++;
                     }
+                    if (instSyn.Connections.Nodes.Any(c=>c is WildcardPortConnectionSyntax))
+                        foreach (var (name,type) in byPort) BindPort(name,type,null);
                 }
 
                 string childPath = parent.HierPath + "." + instName;
                 var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
                     namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                     namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
-                    ifacePortParamOv, parent);
+                    ifacePortParamOv, parent, bindings);
                 if (child is null) continue;
                 parentNode.AddListRef("Modules", child);
 

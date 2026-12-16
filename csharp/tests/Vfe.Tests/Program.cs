@@ -3395,6 +3395,49 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("generic_interface_specializes_each_instance", () =>
+{
+    const string source="""
+        interface First #(parameter W=1); logic [W-1:0] v; endinterface
+        interface Second #(parameter W=2); logic [W-1:0] z; endinterface
+        module Leaf(input logic en, interface io);
+          localparam int actual=io.W;
+        endmodule
+        module Relay(interface data); Leaf leaf(1'b1,data); endmodule
+        module t;
+          First #(7) x(); Second #(13) y();
+          Relay a(.data(x)); Relay b(y);
+        endmodule
+        """;
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"generic.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "generic");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var values=graph.GetFactory(UhdmObjectType.Parameter).Where(v=>v.Name=="actual").Select(v=>v.GetFieldString("VpiValue"));
+    AssertEq(string.Join(",",values),"INT:7,INT:13");
+    foreach (var (name,bits) in new[]{("io.v",7),("io.z",13)})
+    {
+        var port=graph.GetFactory(UhdmObjectType.Port).Single(p=>p.Name==name);
+        AssertEq(port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"),(long)bits);
+        AssertEq(port.GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),"data."+name[3..]);
+    }
+    foreach (var stmt in new[]{"p.drive();","p.sample(1);","p.hidden();","n=p.drive(1);"})
+    {
+        string bad=$"interface Bus; int v; task drive(input int n); v=n; endtask function int sample(); return v; endfunction task hidden(); endtask modport mp(import drive, import sample); endinterface module sink(interface p); int n; initial {stmt} endmodule module hop(interface.mp p); sink s(p); endmodule module t; Bus b(); hop h(b); endmodule";
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"call.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"accepted "+stmt);
+    }
+    foreach (var (view,stmt,actual,code) in new[]{
+        ("mp","initial p.v=1;","b","VFE_MODPORT_INPUT_WRITE"),
+        ("mp","assign p.v=1;","b","VFE_MODPORT_INPUT_WRITE"),
+        ("absent","","b","VFE_GENERIC_INTERFACE"),
+        ("mp","","n","VFE_GENERIC_INTERFACE")})
+    {
+        string bad=$"interface Bus; int v; modport mp(input v); endinterface module use_it(interface.{view} p); {stmt} endmodule module t; int n; Bus b(); use_it u({actual}); endmodule";
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains(code),"accepted "+bad);
+    }
+});
+
 RunTest("method_projection_binds_values_and_indices_to_each_call", () =>
 {
     const string source="""

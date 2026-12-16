@@ -1742,3 +1742,11 @@ TITLE: Own array projections at the method call
 STATEMENT: >>>
 For supported one-dimensional array methods the C# writer shall serialize the with expression separately from the arguments, bind each iterator and its index to the owning call by identity, and retain outer scalar captures. Preserve string literal sequence initialization used by index searches. Reject unsupported iterator syntax and side effects with a located diagnostic. Trace UhdmElaborator.ArrayMethods, Expressions, Statements and Modules to method_projection_binds_values_and_indices_to_each_call, ArrayMethod_IteratorOwnership and VSIM-M10-QUAL-247.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-089
+STATUS: Draft
+TITLE: Bind generic interface formals from the concrete caller
+STATEMENT: >>>
+The C# elaborator shall specialize supported ANSI generic interface ports before expanding their members. Preserve logical argument ordinals, forwarded parameter values and the identity of imported routines. Reject missing bindings, direct drives of modport inputs, calls hidden by a modport and invalid positional arity. Trace UhdmElaborator.Modules, Types, Classes, Expressions, Statements and InterfaceCalls to generic_interface_specializes_each_instance, GenericInterface_ForwardsParameterWidths and VSIM-M10-QUAL-248.
+<<<

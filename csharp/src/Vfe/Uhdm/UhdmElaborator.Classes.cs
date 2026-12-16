@@ -1415,6 +1415,9 @@ public sealed partial class UhdmElaborator
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
         {
             var method=expression as MemberAccessExpressionSyntax;
+            if (method?.Left is IdentifierNameSyntax receiver &&
+                scope.LookupBinding(receiver.Identifier.ValueText) is { } binding)
+                return InterfaceCall(binding,method,arguments,scope,owner,sm,task);
             if (method==null && !(expression is IdentifierNameSyntax bare && bare.Identifier.ValueText=="randomize" &&
                 InClass(scope) && HasCallerInstance(scope) && scope.LookupFunction("randomize")==null &&
                 arguments?.Parameters.Count==1 && arguments.Parameters.FirstNode is OrderedArgumentSyntax single &&

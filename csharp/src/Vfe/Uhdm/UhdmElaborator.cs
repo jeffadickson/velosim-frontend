@@ -185,6 +185,11 @@ public sealed partial class UhdmElaborator
         public HashSet<string> Checkers = [];
         public Dictionary<string, (string IfaceName, List<long> Indices)> IfaceArrays = [];
         public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];
+        // Concrete definitions belong to instances, including forwarded formals.
+        public Dictionary<string,InterfaceBinding> IfaceBindings = [];
+        public InterfaceBinding? LookupBinding(string name) =>
+            IfaceBindings.TryGetValue(name,out var binding) ? binding :
+                Decls.ContainsKey(name) ? null : Parent?.LookupBinding(name);
         public Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams = [];
         public SyntaxNode? DefaultClockingEvent;
         public ExpressionSyntax? DefaultDisableExpr;

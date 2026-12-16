@@ -827,6 +827,7 @@ public sealed partial class UhdmElaborator
             update.Parent = parent;
             SetLoc(update, expr, sm);
             var lhs = LowerExpr(operand, scope, update, sm);
+            CheckModportWrite(lhs);
             var rhs = db.Create(UhdmObjectType.Operation);
             rhs.Parent = update;
             SetLoc(rhs, expr, sm);

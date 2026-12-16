@@ -748,6 +748,7 @@ public sealed partial class UhdmElaborator
                     return asgn;
                 }
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
+                CheckModportWrite(lhs);
                 var rhs = FixedDefaults(bin,scope,asgn,sm) ??
                     (bin.Right is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&

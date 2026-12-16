@@ -801,6 +801,8 @@ public sealed partial class UhdmElaborator
             foreach (var (k, v) in ifaceScope.Params) scope.Params[$"{pname}.{k}"] = v;
             foreach (var (k, wb) in ifaceScope.WideParams) scope.WideParams[$"{pname}.{k}"] = wb;
 
+            scope.IfaceBindings.TryAdd(pname,new InterfaceBinding(ifaceName,new Dictionary<string,UhdmNode>()));
+            if (portParamOv!=null) scope.IfaceInstParams[pname]=new(portParamOv,StringComparer.Ordinal);
             var mpDirs = ExtractModportDirs(ifaceDef, modportName);
             bool filterByMp = modportName is not null && mpDirs.Count > 0;
             if (filterByMp)
@@ -830,6 +832,7 @@ public sealed partial class UhdmElaborator
                             string flatName = $"{pfx}.{mname}";
                             var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
                             var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
+                            if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
                             expanded.Add((optIdx, mname, port));
                         }
                     }
@@ -844,12 +847,22 @@ public sealed partial class UhdmElaborator
                             string flatName = $"{pfx}.{mname}";
                             var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
                             var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
+                            if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
                             expanded.Add((optIdx, mname, port));
                         }
                     }
                 }
             }
             return new IfacePortInfo(ifaceName, indices, expanded);
+        }
+
+        // Check declaration identity after lowering so a local with the same
+        // spelling as an interface member remains writable.
+        private readonly HashSet<UhdmNode> modportInputs=new(ReferenceEqualityComparer.Instance);
+        private void CheckModportWrite(UhdmNode lhs)
+        {
+            if (lhs.GetFieldRef("Actual_group") is { } signal && modportInputs.Contains(signal))
+                AddError($"VFE_MODPORT_INPUT_WRITE {lhs.File}:{lhs.LineNo} cannot drive {signal.Name}");
         }
 
         private void WireInterfacePortConn(

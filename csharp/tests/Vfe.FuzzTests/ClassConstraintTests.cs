@@ -213,6 +213,46 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Interleaved scalar connections cannot shift or replace interface bindings.</summary>
+    [Fact]
+    public void GenericInterface_ForwardsParameterWidths()
+    {
+        var gen=Gen.Select(Gen.Int[2,29],Gen.Bool,Gen.Bool,Gen.Bool,
+            static (width,named,swap,bad)=>(width,named,swap,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (width,named,swap,bad)=sample;
+            string left=swap ? "b" : "a", right=swap ? "a" : "b";
+            if (bad) right="bogus";
+            string args=named ? $".right({right}),.en(1'b1),.left({left})" : $"{left},1'b1,{right}";
+            string source=$$"""
+                interface payload #(parameter W=1); logic [W-1:0] data; endinterface
+                module sink(interface x); localparam int n=x.W; endmodule
+                module hop(interface left, input logic en, interface right);
+                  sink l(left); sink r(.x(right));
+                endmodule
+                module t;
+                  int bogus;
+                  payload #({{width}}) a(); payload #({{width+1}}) b();
+                  hop u({{args}});
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_GENERIC_INTERFACE",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var sizes=graph.GetFactory(UhdmObjectType.Port).Where(p=>p.Name=="x.data")
+                .Select(p=>p.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize")).ToArray();
+            Assert.Equal(new long[]{swap ? width+1 : width,swap ? width : width+1},sizes);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,413001).ToString(),threads:1);
+    }
+
     /// <summary>Projection binders shadow scalars but cannot capture an unrelated index.</summary>
     [Fact]
     public void ArrayMethod_IteratorOwnership()
