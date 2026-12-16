@@ -1501,6 +1501,10 @@ public sealed partial class UhdmElaborator
                             SetLoc(marker,value,sm);
                             call.AddListRef("Tf_call_args",marker);
                         }
+                        else if (call.Name is "push_back" or "push_front" &&
+                            call.GetFieldRef("Prefix") is {ObjectType:UhdmObjectType.RefObj} prefix &&
+                            prefix.GetFieldRef("Actual_group") is { } queue && sequenceAxes.ContainsKey(queue))
+                            call.AddListRef("Tf_call_args",SequenceRow(value,queue,scope,call,sm));
                         else if (call.Name is "exists" or "delete")
                             call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
                         else call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));

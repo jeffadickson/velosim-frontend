@@ -1926,3 +1926,11 @@ TITLE: Module string tuples and selected-row iteration
 STATEMENT: >>>
 Module variables with int values and two through eight string axes shall retain complete key order and loop-owned string cursors after packed reload. Reject incomplete keys. A selected fixed row shall use its declared bounds. Trace Associative, Modules and Statements to module_string_maps_bind_private_tuple_cursors and ModuleTuples_RejectPartialKeys. See VSIM-M10-QUAL-271.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-112
+STATUS: Draft
+TITLE: Runtime row typedefs and per-call initializers
+STATEMENT: >>>
+A runtime dimension added to a queue or dynamic array typedef precedes the inherited dimension. Preserve singleton row concatenations, typed positional patterns and push arguments. An automatic task shall initialize its local runtime rows per invocation. Trace Modules, Classes and Statements to runtime_alias_rows_and_activation_lifetime and AliasRows_PreserveRowArity. See VSIM-M10-QUAL-272.
+<<<

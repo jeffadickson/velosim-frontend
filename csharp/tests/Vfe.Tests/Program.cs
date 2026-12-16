@@ -3816,6 +3816,39 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("runtime_alias_rows_and_activation_lifetime", () =>
+{
+    const string source="""
+        module t;
+          typedef int numbers[$];
+          typedef byte bytes[$];
+          numbers q[$];
+          task automatic check();
+            int a[][]='{'{1},'{2,3}};
+            q='{{1},numbers'{2,3}};
+            q.push_back('{4});
+          endtask
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"alias.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "alias");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var q=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="q");
+    AssertEq(q.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    var a=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
+    AssertTrue(a.GetFieldBool("VpiAutomatic"),"activation");
+    AssertEq(a.GetFieldRef("Expr")!.GetFieldList("Operands").Count,2);
+    var push=graph.GetFactory(UhdmObjectType.MethodTaskCall).Single(v=>v.Name=="push_back");
+    AssertEq(push.GetFieldList("Tf_call_args").Single().GetFieldList("Operands").Count,1);
+    foreach (var bad in new[]{source.Replace("numbers'{","bytes'{"),source.Replace("numbers q[$]","numbers q[$:2]"),
+                              source.Replace("int a[][]","static int a[][]")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"alias.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED"),
+            "unsupported alias or lifetime");
+    }
+});
+
 RunTest("module_string_maps_bind_private_tuple_cursors", () =>
 {
     const string source="""

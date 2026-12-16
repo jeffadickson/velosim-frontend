@@ -732,17 +732,41 @@ public sealed partial class UhdmElaborator
         // A positional unpacked pattern owns one node per dimension.
         // Even a row with one element is a row, not a scalar concat.
         private UhdmNode RowPattern(AssignmentPatternExpressionSyntax pattern,ScopeContext scope,
-            UhdmNode owner,SourceManager sm)
+            UhdmNode owner,SourceManager sm,UhdmNode? target=null,TypeInfo? element=null)
         {
             var op=db.Create(UhdmObjectType.Operation);
             op.Parent=owner;
             SetLoc(op,pattern,sm);
             op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
             foreach (var value in ((SimpleAssignmentPatternSyntax)pattern.Pattern).Items.Nodes)
-                op.AddListRef("Operands",value is AssignmentPatternExpressionSyntax
-                    {Type:null,Pattern:SimpleAssignmentPatternSyntax} row ?
-                    RowPattern(row,scope,op,sm) : LowerExpr(value,scope,op,sm));
+                op.AddListRef("Operands",target!=null && sequenceAxes.ContainsKey(target) ?
+                    SequenceRow(value,target,scope,op,sm,element) :
+                    value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} row ?
+                        RowPattern(row,scope,op,sm) : LowerExpr(value,scope,op,sm));
             return op;
+        }
+
+        // Preserve one unpacked level in both a constructor and a push.
+        // Explicit row casts with different element semantics need their
+        // own conversion before assignment. Reject them until supported.
+        private UhdmNode SequenceRow(ExpressionSyntax value,UhdmNode target,ScopeContext scope,
+            UhdmNode owner,SourceManager sm,TypeInfo? element=null)
+        {
+            if (value is ConcatenationExpressionSyntax concat) return QueueValues(concat,scope,owner,sm);
+            if (value is not AssignmentPatternExpressionSyntax pattern)
+                return LowerExpr(value,scope,owner,sm);
+            if (pattern.Type is { } type)
+            {
+                var row=ResolveDataType(type,scope,owner,sm);
+                var kind=target.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType");
+                if (row.AliasKind is not (UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray) ||
+                    row.AliasKind!=kind || (element ?? scope.LookupDeclType(target.Name)) is not TypeInfo leaf ||
+                    row.VarKind!=leaf.VarKind || row.Width!=leaf.Width || row.IsSigned!=leaf.IsSigned)
+                    AddError($"VFE_UNSUPPORTED_ROW_TYPE {owner.File}:{owner.LineNo} incompatible typed pattern for {target.Name}");
+            }
+            if (pattern.Pattern is SimpleAssignmentPatternSyntax) return RowPattern(pattern,scope,owner,sm);
+            AddError($"VFE_UNSUPPORTED_ROW_TYPE {owner.File}:{owner.LineNo} expected positional pattern for {target.Name}");
+            return LowerExpr(value,scope,owner,sm);
         }
 
         // Unpacked singleton concatenation constructs one queue entry.
@@ -826,11 +850,11 @@ public sealed partial class UhdmElaborator
                     // sequence. Do not collapse it into a scalar concat.
                     ((lhs.ObjectType is UhdmObjectType.RefObj or UhdmObjectType.PartSelect &&
                       lhs.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } queueTarget &&
-                      queueTarget.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ||
+                      (queueTarget.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray || sequenceAxes.ContainsKey(queueTarget))) ||
                      (lhs.ObjectType==UhdmObjectType.BitSelect && lhs.GetFieldRef("Actual_group") is { } rowTarget &&
                       sequenceAxes.ContainsKey(rowTarget)) ||
                      LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
-                    RowPattern(rows,scope,asgn,sm) :
+                    RowPattern(rows,scope,asgn,sm,lhs.ObjectType==UhdmObjectType.RefObj ? lhs.GetFieldRef("Actual_group") : null) :
                     bin.Right is ConcatenationExpressionSyntax values &&
                     (LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
                      ColumnPath(bin.Left,scope) is {Outer.Length:1,Inner.Length:0} member &&

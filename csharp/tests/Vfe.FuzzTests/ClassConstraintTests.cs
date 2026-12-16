@@ -649,6 +649,31 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Adding an outer dimension to a runtime typedef preserves both axes and row arity.</summary>
+    [Fact]
+    public void AliasRows_PreserveRowArity()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,6],Gen.Bool,Gen.Bool,static (len,q,r)=>(len,q,r)),sample=>
+        {
+            var (len,q,r)=sample;
+            var values=string.Join(",",Enumerable.Range(1,len));
+            string source="module t; typedef int T["+(r ? "$" : "")+"]; T a["+(q ? "$" : "")+
+                "]; initial a='{T'{"+values+"},{9}}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var outer=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name=="a");
+            Assert.Equal(q ? UhdmVpi.VpiQueueArray : UhdmVpi.VpiDynamicArray,outer.GetFieldInt("VpiArrayType"));
+            var inner=Assert.Single(outer.GetFieldList("Variables"));
+            Assert.Equal(r ? UhdmVpi.VpiQueueArray : UhdmVpi.VpiDynamicArray,inner.GetFieldInt("VpiArrayType"));
+            var pattern=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!;
+            var rows=pattern.GetFieldList("Operands");
+            Assert.Equal(2,rows.Count);
+            Assert.Equal(len,rows[0].GetFieldList("Operands").Count);
+            Assert.Single(rows[1].GetFieldList("Operands"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,442001).ToString(),threads:1);
+    }
+
     /// <summary>All module string axes survive packed reload in traversal order.</summary>
     [Fact]
     public void ModuleTuples_RejectPartialKeys()

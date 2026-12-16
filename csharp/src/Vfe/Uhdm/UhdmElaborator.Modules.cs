@@ -983,13 +983,20 @@ public sealed partial class UhdmElaborator
                     var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
                     foreach (var decl in dd.Declarators.Nodes)
                     {
-                        var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm);
+                        // An explicitly automatic subroutine supplies the default
+                        // lifetime, while a static local overrides that default.
+                        bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
+                            (fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
+                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn) &&
+                            !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
+                        var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm,
+                            activationRows:activation);
                         MarkConstant(local,dd);
                         // Static on the method controls the receiver. A local
                         // has activation lifetime unless declared static.
-                        if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
-                            tf.Parent?.ObjectType==UhdmObjectType.ClassDefn &&
-                            !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword))
+                        if (activation && (sequenceAxes.ContainsKey(local) ||
+                            tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
+                            dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
                     }
                 }
@@ -1876,7 +1883,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode,SequenceAxes> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false)
         {
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
@@ -1887,7 +1894,19 @@ public sealed partial class UhdmElaborator
                 arr.SetString("VpiFullName", scope.HierPath + "." + name);
                 // A runtime-sized dimension has no fixed [0:0] range.
                 int shape=ti.AliasKind ?? UhdmVpi.VpiStaticArray;
-                if (ti.AliasKind!=null && decl.Dimensions.Count!=0)
+                // Declarator dimensions precede typedef dimensions. Do not
+                // change the cached typedef when constructing the inner row.
+                bool rowScope=activationRows || owner.ObjectType is UhdmObjectType.ModuleInst or
+                    UhdmObjectType.Begin or UhdmObjectType.NamedBegin;
+                bool rowElement=rowScope && !isPort && !isNet && !recordColumn && ti.Width is >0 and <=64 &&
+                    ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
+                        UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar;
+                bool patternRows=decl.Initializer==null || (activationRows || owner.ObjectType==UhdmObjectType.ModuleInst) &&
+                    decl.Initializer.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax};
+                int? aliasRow=rowElement && patternRows && decl.Dimensions.Count==1 &&
+                    decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
+                    ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ? ti.AliasKind : null;
+                if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
                 if (ti.MapAlias is { } alias)
                 {
@@ -1905,12 +1924,7 @@ public sealed partial class UhdmElaborator
                 // Static-lifetime module and procedural sequences use the same
                 // nested ArrayVar graph as class storage, without imposing
                 // the randomization subsystem's zero-based row restriction.
-                bool pair = !isPort && !isNet && !recordColumn &&
-                    owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
-                    ti.AliasKind==null && ti.Width is >0 and <=64 &&
-                    ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
-                        UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar &&
-                    decl.Dimensions.Count==2;
+                bool pair=rowElement && ti.AliasKind==null && decl.Dimensions.Count==2;
                 bool runtimeOuter = pair && decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null};
                 bool runtimeInner = pair && decl.Dimensions[1].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null};
                 // A fixed extent and an associative domain are alternatives.
@@ -1920,9 +1934,7 @@ public sealed partial class UhdmElaborator
                 if (runtimeInner && !fixedOuter && !runtimeOuter && decl.Initializer==null &&
                     decl.Dimensions[1].Specifier is QueueDimensionSpecifierSyntax)
                     mapRow=BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
-                bool localRows = fixedOuter || runtimeOuter &&
-                    (decl.Initializer==null || owner.ObjectType==UhdmObjectType.ModuleInst &&
-                     decl.Initializer.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax}) &&
+                bool localRows = aliasRow!=null || fixedOuter || runtimeOuter && patternRows &&
                     (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
@@ -2037,18 +2049,18 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    var inner=EvalDimRange(decl.Dimensions[1],scope,false);
+                    var inner=aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false);
                     if (inner is { } fixedRow)
                     {
                         container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
                         container.AddListRef("Ranges",MakeRange(fixedRow.Left,fixedRow.Right,container));
                     }
-                    else container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
-                        UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
+                    else container.SetInt("VpiArrayType",aliasRow ?? (decl.Dimensions[1].Specifier==null ?
+                        UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray));
                     sequenceAxes[arr]=new SequenceAxes(evalRanges.Count==1 ? evalRanges[0] : null,inner);
-                    if (localRows && decl.Initializer?.Expr is AssignmentPatternExpressionSyntax pattern)
-                        arr.SetRef("Expr",RowPattern(pattern,scope,arr,sm));
                     arr.AddListRef("Variables",container);
+                    if (localRows && decl.Initializer?.Expr is AssignmentPatternExpressionSyntax pattern)
+                        arr.SetRef("Expr",RowPattern(pattern,scope,arr,sm,arr,ti));
                 }
                 var elem = CreateVarNode(ti, name, container);
                 SetLoc(elem, decl, sm);
@@ -2075,7 +2087,7 @@ public sealed partial class UhdmElaborator
                 }
                 // Preserve the unpacked shape even for one item. A scalar
                 // concatenation would collapse it, losing its cardinality.
-                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst && decl.Dimensions.Count==1 &&
+                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst && !rows && decl.Dimensions.Count==1 &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
                     ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
                         UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
