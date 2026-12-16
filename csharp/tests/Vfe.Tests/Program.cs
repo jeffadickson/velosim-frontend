@@ -3364,6 +3364,26 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("projected_reduction_limit_tracks_declared_extent", () =>
+{
+    const string source="""
+        class Packet;
+          rand int data[9:6];
+          constraint bound { data.sum() with (item) < 1000; }
+        endclass
+        module t; Packet p; endmodule
+        """;
+    var trees=new[] { SyntaxTree.FromText(source) };
+    // The limit is an elaboration policy, not an array declaration cap.
+    var options=new ElaborationOptions { TopModule="t",ConstraintArrayLimit=3 };
+    var rejected=UhdmElaborator.ElaborateResult(trees,options);
+    AssertTrue(!rejected.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_CONSTRAINT_ARRAY_LIMIT"),
+        "oversized reduction was accepted or misreported");
+    options=options with { ConstraintArrayLimit=4 };
+    var legal=UhdmElaborator.ElaborateResult(trees,options);
+    AssertTrue(legal.TryGetValue(out _,out var error),error?.Message ?? "boundary");
+});
+
 RunTest("grid_retains_guarded_axis_and_procedural_iteration", () =>
 {
     const string source="""

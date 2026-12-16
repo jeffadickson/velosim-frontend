@@ -45,6 +45,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     bool uhdmDump = false;
     bool singleUnit = false;
     bool skipIdentical = true;
+    int? arrayLimit = null;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -64,6 +65,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--skip-identical":
                 skipIdentical = true;
+                break;
+            case "--constraint-array-limit":
+                if (arrayLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
+                    System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out int limit))
+                    return new VfeError.InvalidOption("--constraint-array-limit","","expected one nonnegative array limit");
+                arrayLimit=limit;
                 break;
             case "--no-skip-identical":
                 skipIdentical = false;
@@ -160,6 +167,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         }
     }
 
+    if (arrayLimit!=null && (preprocessOnly || (uhdmOut==null && !uhdmDump)))
+        return new VfeError.InvalidOption("--constraint-array-limit","","requires UHDM elaboration");
     var baseOpts = ParseOptions.WithLanguageVersion(langVer);
     var parseOptions = new ParseOptions
     {
@@ -176,7 +185,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     return new CliOptions(
         files, includeDirs, paramOverrides, cstJsonOut, uhdmOut, topModule,
-        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical);
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical, arrayLimit);
 }
 
 static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path) =>
@@ -234,7 +243,8 @@ static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, Prepr
 
 static Result<VfeError> RunCompile(CliOptions cli)
 {
-    UhdmCacheKey? cacheKey = cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    // A cached unrestricted graph cannot stand in for fresh diagnostics.
+    UhdmCacheKey? cacheKey = cli.ConstraintArrayLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides)
@@ -262,6 +272,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
         var elabRes = UhdmElaborator.ElaborateResult(trees, new ElaborationOptions
         {
             TopModule = cli.TopModule,
+            ConstraintArrayLimit = cli.ConstraintArrayLimit,
+            FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
         })
         .Tap(db =>
@@ -367,6 +379,18 @@ static SourceManager CreateSourceManager(List<string> includeDirs)
     return sm;
 }
 
+// Match the requested Verilator-compatible fatal-warning presentation.
+// The producer supplies all numbers and source text from the actual tree.
+static string FormatReductionLimit(ReductionLimitDiagnostic d)
+{
+    string number=d.Line.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(5);
+    string marker=new(' ',Math.Max(0,d.Column-1));
+    string tail=new('~',Math.Max(0,d.Method.Length-1));
+    return $"%Warning-CONSTRAINTIGN: {d.File}:{d.Line}:{d.Column}: Constraint array reduction ignored "+
+        $"(array size {d.Extent} exceeds --constraint-array-limit of {d.Limit}), treating as state\n"+
+        $"{number} | {d.SourceLine}\n      | {marker}^{tail}";
+}
+
 static void ReportError(VfeError error)
 {
     // Compiler-checked exhaustive C# 15 switch over the closed VfeError hierarchy.
@@ -385,8 +409,24 @@ static void ReportError(VfeError error)
             if (e.Formatted.Length > 0) Console.Error.Write(e.Formatted);
             break;
         case VfeError.Elaboration e:
+            int warnings=0;
             foreach (var err in e.Errors)
-                Console.Error.WriteLine($"elaboration error: {err}");
+            {
+                if (!err.StartsWith("%Warning-CONSTRAINTIGN: ",StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine($"elaboration error: {err}");
+                    continue;
+                }
+                // Compatibility diagnostics are LF-delimited even when the
+                // frontend runs on Windows and the consumer is in WSL.
+                Console.Error.Write(err+"\n");
+                if (++warnings==1)
+                {
+                    Console.Error.Write("                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest\n");
+                    Console.Error.Write("                        ... Use \"/* verilator lint_off CONSTRAINTIGN */\" and lint_on around source to disable this message.\n");
+                }
+            }
+            if (warnings>0) Console.Error.Write($"%Error: Exiting due to {warnings} warning(s)\n");
             break;
         case VfeError.CapnpFormat e:
             Console.Error.WriteLine($"capnp error: {e.Message}");
@@ -439,6 +479,7 @@ static void PrintUsage()
           -G, --param <NAME>=<VAL> Override top-module integer parameter
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
+          --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
           -E, --preprocess         Print preprocessed output and exit
@@ -465,4 +506,5 @@ internal sealed record CliOptions(
     bool PreprocessOnly,
     bool Roundtrip,
     ParseOptions ParseOptions,
-    bool SkipIdentical = true);
+    bool SkipIdentical = true,
+    int? ConstraintArrayLimit = null);

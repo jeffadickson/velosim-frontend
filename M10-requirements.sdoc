@@ -1606,3 +1606,11 @@ TITLE: Preserve guarded fixed-array predecessor identity
 STATEMENT: >>>
 Keep a separate induction variable for every fixed-array foreach dimension. Bind each predecessor edge to the guarded variable, rejecting different axes, non-unit subscripts and incomplete edge patterns. Preserve identity in packed transport. Trace UhdmElaborator.Classes, Sequence and Statements to grid_retains_guarded_axis_and_procedural_iteration, Grid_BindsPreviousAxis and VSIM-M10-QUAL-228.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-072
+STATUS: Draft
+TITLE: Resolve fixed array reduction limits before publication
+STATEMENT: >>>
+The C# elaborator shall compare the resolved extent of supported fixed one-dimensional projected reductions against the optional nonnegative limit. Over-limit inputs shall return VFE_CONSTRAINT_ARRAY_LIMIT with the method location. The CLI compatibility formatter shall emit fatal CONSTRAINTIGN diagnostics, bypass unrestricted cache hits and preserve previous output. Trace ElaborationOptions, UhdmElaborator.Sequence and Vfe.Cli to projected_reduction_limit_tracks_declared_extent, ReductionLimit_UsesElementCount and VSIM-M10-QUAL-230.
+<<<

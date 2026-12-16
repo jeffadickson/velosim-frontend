@@ -416,6 +416,25 @@ public sealed partial class UhdmElaborator
             return rule;
         }
 
+        // Use the resolved unpacked extent, never a packed width, high
+        // subscript or token count. A plain reduction lacks a projection.
+        private void CheckReductionLimit(ExpressionSyntax expr,ScopeContext scope,SourceManager sm,int limit)
+        {
+            while (expr is ParenthesizedExpressionSyntax p) expr=p.Expression;
+            if (expr is not ArrayOrRandomizeMethodExpressionSyntax {Constraints:null,Args:{ } args} fold ||
+                args.Expressions.Count!=1 || fold.Method is not InvocationExpressionSyntax call ||
+                SequenceMethod(call,out var field) is not ("sum" or "product" or "and" or "or" or "xor") ||
+                scope.LookupDecl(field) is not {ObjectType:UhdmObjectType.ArrayVar} arr ||
+                arr.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                scope.LookupArrayDims(field) is not ArrayDimInfo shape || shape.Dims.Length!=1 ||
+                shape.Dims[0].Length<=limit || call.Left.LastToken() is not Token token) return;
+            var loc=token.Location;
+            var detail=new ReductionLimitDiagnostic(sm.GetFileName(loc),sm.GetLineNumber(loc),
+                sm.GetColumnNumber(loc),sm.GetLineText(loc) ?? "",token.ValueText,shape.Dims[0].Length,limit);
+            AddError(options.FormatReductionLimit?.Invoke(detail) ??
+                $"VFE_CONSTRAINT_ARRAY_LIMIT {detail.File}:{detail.Line}:{detail.Column} {detail.Method} extent {detail.Extent} exceeds {limit}");
+        }
+
         private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext? scope=null)
         {
             List<SequenceClause> clauses=[];
@@ -505,6 +524,15 @@ public sealed partial class UhdmElaborator
             // scalar relations to the declaration-aware binding path.
             if (!clauses.Any(c=>c.Left.Kind!="") &&
                 (clauses.Count==0 || clauses.Any(c=>c.Values==null))) return null;
+            // Report only after the whole block has matched. Other
+            // constraint recognizers must be free to decline speculatively.
+            if (options.ConstraintArrayLimit is int configuredLimit && scope!=null)
+                foreach (var clause in clauses)
+                    if (clause.Source is BinaryExpressionSyntax relation)
+                    {
+                        CheckReductionLimit(relation.Left,scope,sm,configuredLimit);
+                        CheckReductionLimit(relation.Right,scope,sm,configuredLimit);
+                    }
             return EmitSequence(body,owner,sm,clauses,null);
         }
 

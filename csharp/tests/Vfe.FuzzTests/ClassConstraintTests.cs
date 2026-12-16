@@ -191,6 +191,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Vary direction and offset independently from the element count.</summary>
+    [Fact]
+    public void ReductionLimit_UsesElementCount()
+    {
+        var gen=Gen.Select(Gen.Int[1,32],Gen.Int[1,32],Gen.Bool,static (size,limit,up)=>(size,limit,up));
+        Check.Sample(gen,pair=>
+        {
+            var (size,limit,up)=pair;
+            string range=up?"5:"+(size+4):(size+4)+":5";
+            string source="class C; rand int data["+range+"]; constraint c { data.sum() with (item) < 1000; } "+
+                "endclass module t; C c; endmodule";
+            var tree=SyntaxTree.FromText(source);
+            var options=new ElaborationOptions { TopModule="t",ConstraintArrayLimit=limit };
+            var result=UhdmElaborator.ElaborateResult([tree],options);
+            if (size<=limit)
+                Assert.True(result.TryGetValue(out _,out var diagnostic),diagnostic?.Message);
+            else
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains($"extent {size} exceeds {limit}",error!.Message);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,355001).ToString(),threads:1);
+    }
+
     /// <summary>A guarded predecessor must move along the bound axis only.</summary>
     [Fact]
     public void Grid_BindsPreviousAxis()

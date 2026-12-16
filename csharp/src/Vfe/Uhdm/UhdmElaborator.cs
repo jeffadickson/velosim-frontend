@@ -11,8 +11,16 @@ using Vfe.Text;
 
 namespace Vfe.Uhdm;
 
+/// <summary>Source and resolved size for an over-limit fixed-array projection.</summary>
+public sealed record ReductionLimitDiagnostic(string File,int Line,int Column,string SourceLine,
+    string Method,long Extent,int Limit);
+
 public sealed record ElaborationOptions
 {
+    /// <summary>Optional maximum fixed extent for projected reductions in constraints.</summary>
+    public int? ConstraintArrayLimit { get; init; }
+    /// <summary>Optional compatibility formatter. Exceeding the limit always fails elaboration.</summary>
+    public Func<ReductionLimitDiagnostic,string>? FormatReductionLimit { get; init; }
     public string TopModule { get; init; } = string.Empty;
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
