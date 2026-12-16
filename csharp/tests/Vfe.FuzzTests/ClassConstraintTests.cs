@@ -172,6 +172,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Calls and writes must bind to the selected class even when member names collide.</summary>
+    [Fact]
+    public void StaticMembers_RetainOwner()
+    {
+        var gen=Gen.Select(Gen.Int[0,255],Gen.Int[0,1],static (n,which)=>(n,which));
+        Check.Sample(gen,sample=>
+        {
+            var (n,which)=sample;
+            string selected=$"C{n}_{which}";
+            var decls=Enumerable.Range(0,2).Select(i=>
+                $"class C{n}_{i}; static int value; static function int getv(); return value; endfunction endclass");
+            string source="module t; "+string.Join(" ",decls)+
+                $" initial begin {selected}::value={n}; if({selected}::getv()!={n}) $stop; end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var owner=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),x=>x.Name=="t::"+selected);
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall));
+            var use=Assert.Single(graph.GetFactory(UhdmObjectType.RefObj),x=>x.Name==selected+"::value");
+            Assert.Same(Assert.Single(owner.GetFieldList("Task_funcs")),call.GetFieldRef("Function"));
+            Assert.Same(Assert.Single(owner.GetFieldList("Variables")),use.GetFieldRef("Actual_group"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,297001).ToString(),threads:1);
+    }
+
     /// <summary>Keep preference order, hard flags and scalar endpoints across packed round trips.</summary>
     [Fact]
     public void SoftPins_PreserveSourcePriority()

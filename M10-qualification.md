@@ -1727,3 +1727,9 @@ Release SDK 11.0.101 and INTERVAL-017/027 procedure. The new queue unit first fa
 The previous C# writer rejected both scalar and range declarations in the new unit (138 passed, 1 failed). The new vfe.soft_intervals.4 tag carries one comparison or closed interval. The original source text stays in VpiValue. Multi-term soft blocks and conjunctions remain outside this subset. Cross-object relaxation requires additional support. Other ports deferred under issue #58.
 
 SDK 11.0.101 Release and INTERVAL-017/027. 139/139 units and 18 ClassConstraintTests with 256 samples each passed (4,608, new PCG stream 1 state 295001). An isolated replacement of the soft comparison tag by the hard tag failed at seed dcDzOZiwEuI1 reduced to (3,4). No Stryker score. Vfe.Tests Coverlet.Console 10.1.0 line/branch percentages were 53.58/37.95 for Vfe and 86.53/73.23 for Classes, 82.71/68.48 for Expressions primary types.
+
+## INTERVAL-040 | Class-qualified static access
+
+The old writer lost class declaration references and classified discarded functions as tasks (139 passed, 1 failed with the new positive test). Bind the lexical type to its Class_defn before looking up a simple member name. A discarded function stays a FuncCall. A module reference to an instance member with no receiver gives VFE_INSTANCE_REQUIRED. Directly declared members only. Other ports deferred under issue #58.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 140/140 unit tests and 19 ClassConstraintTests with 256 samples each passed (4,864 examples, new PCG stream 1 state 297001). Removing the static Actual_group assignment in an isolated build failed at seed 65XO-mcxZKF1 reduced to (1,0). No Stryker score. Vfe.Tests Coverlet.Console 10.1.0 line/branch percentages were 53.62/38.05 for Vfe and 87.05/73.29 for Classes, 82.78/68.92 for Expressions and 85.95/68.61 for Statements primary types.

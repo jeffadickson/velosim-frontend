@@ -3364,6 +3364,41 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("scoped_static_members_keep_declaration_identity", () =>
+{
+    const string source="""
+        module t;
+          class C;
+            static int value;
+            static function void clear(); value=0; endfunction
+            static function int read(); return value; endfunction
+          endclass
+          initial begin
+            C::clear();
+            C::value=42;
+            if(C::read()!=42) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "static scope");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    foreach (var name in new[]{"clear","read"})
+    {
+        var method=cls.GetFieldList("Task_funcs").Single(x=>x.Name==name);
+        var call=graph.GetFactory(UhdmObjectType.FuncCall).Single(x=>x.Name=="C::"+name);
+        AssertTrue(ReferenceEquals(method,call.GetFieldRef("Function")),"static "+name);
+    }
+    var field=cls.GetFieldList("Variables").Single();
+    var usage=graph.GetFactory(UhdmObjectType.RefObj).Single(x=>x.Name=="C::value");
+    AssertTrue(ReferenceEquals(field,usage.GetFieldRef("Actual_group")),"static write");
+    var invalid=SyntaxTree.FromText(source.Replace("static int value","int value",StringComparison.Ordinal));
+    var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var reason) &&
+        reason?.Message.Contains("VFE_INSTANCE_REQUIRED",StringComparison.Ordinal)==true,"instance write");
+});
+
 RunTest("soft_scalar_constraints_preserve_priority_and_hardness", () =>
 {
     const string source="""

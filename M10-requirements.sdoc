@@ -1350,3 +1350,11 @@ TITLE: Independent soft scalar preferences
 STATEMENT: >>>
 C# shall distinguish a single declared soft scalar comparison or range from a hard requirement and retain priority order, typed endpoints and source provenance in the packed graph. Reject unsupported compound preferences without splitting them. Trace UhdmElaborator.Expressions and Classes to soft_scalar_constraints_preserve_priority_and_hardness, SoftPins_PreserveSourcePriority and VSIM-M10-QUAL-194.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-040
+STATUS: Draft
+TITLE: Declaration identity for class-qualified static access
+STATEMENT: >>>
+The C# packed writer shall preserve the selected declaration of directly scoped static fields and methods. Discarding a function result shall preserve function identity. Reject a module use of a class-qualified instance field without an object. Trace UhdmElaborator.Classes, Statements and Expressions to scoped_static_members_keep_declaration_identity, StaticMembers_RetainOwner and VSIM-M10-QUAL-196.
+<<<

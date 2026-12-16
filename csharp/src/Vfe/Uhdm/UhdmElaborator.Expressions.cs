@@ -958,6 +958,8 @@ public sealed partial class UhdmElaborator
                     }
                     var r = MakeRefObj(ExtractNameText(sc), null, parent);
                     SetLoc(r, sc, sm);
+                    if (StaticMember(sc,scope,"Variables",sm) is { } field)
+                        r.SetRef("Actual_group",field);
                     return r;
                 }
                 case ElementSelectExpressionSyntax ese:
@@ -1170,7 +1172,13 @@ public sealed partial class UhdmElaborator
                     call.SetString("VpiName", fn);
                     if (!isSys)
                     {
-                        if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
+                        if (StaticMember(inv.Left,scope,"Task_funcs",sm) is { } methodDecl)
+                        {
+                            if (methodDecl.ObjectType==UhdmObjectType.Task)
+                                AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
+                            else call.SetRef("Function",methodDecl);
+                        }
+                        else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
                         {
                             string pn = fp.Identifier.ValueText, snm = fs.Identifier.ValueText;
                             EnsurePackageElaborated(pn);

@@ -384,6 +384,21 @@ public sealed partial class UhdmElaborator
             return scope;
         }
 
+        // Bind by declaration identity. Module-local and imported classes
+        // may have different packed names from the source qualifier.
+        private UhdmNode? StaticMember(ExpressionSyntax expr, ScopeContext scope, string list, SourceManager sm)
+        {
+            if (expr is not ScopedNameSyntax { Left: IdentifierNameSyntax type, Right: IdentifierNameSyntax member } sc ||
+                sc.Separator.Kind!=TokenKind.DoubleColon ||
+                scope.LookupTypedef(type.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is not { } cls)
+                return null;
+            var candidate=cls.GetFieldList(list).FirstOrDefault(x=>x.Name==member.Identifier.ValueText);
+            if (candidate==null || !candidate.GetFieldBool("VpiAutomatic")) return candidate;
+            if (!InClass(scope))
+                AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {ExtractNameText(sc)} requires an object");
+            return null;
+        }
+
         private static bool InClass(ScopeContext? scope)
         {
             for (;scope!=null;scope=scope.Parent)

@@ -614,11 +614,17 @@ public sealed partial class UhdmElaborator
                 if (fn.Length > 0)
                 {
                     bool isSys = fn.StartsWith('$');
-                    var call = db.Create(isSys ? UhdmObjectType.SysTaskCall : UhdmObjectType.TaskCall);
+                    // A discarded function is still a Function in packed UHDM.
+                    var target = isSys ? null : StaticMember(inv.Left,scope,"Task_funcs",sm);
+                    bool isFunction = target?.ObjectType==UhdmObjectType.Function;
+                    var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :
+                        isFunction ? UhdmObjectType.FuncCall : UhdmObjectType.TaskCall);
                     call.Parent = parent;
                     SetLoc(call, inv, sm);
                     call.SetString("VpiName", fn);
-                    if (!isSys && scope.LookupDecl(fn) is { } td)
+                    if (target!=null)
+                        call.SetRef(isFunction ? "Function" : "Task",target);
+                    else if (!isSys && scope.LookupDecl(fn) is { } td)
                         call.SetRef("Task", td);
                     if (inv.Arguments is not null)
                     {
