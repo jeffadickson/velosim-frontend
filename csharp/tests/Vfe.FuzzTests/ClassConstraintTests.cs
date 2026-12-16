@@ -213,6 +213,40 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Map declaration positions back from every physical cell, independently on each axis.</summary>
+    [Fact]
+    public void FixedInitializer_PreservesMixedDirections()
+    {
+        var gen=Gen.Select(Gen.Int[2,6],Gen.Int[2,6],Gen.Bool,Gen.Bool,Gen.Bool,
+            static (rows,cols,down,right,bad)=>(rows,cols,down,right,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (rows,cols,down,right,bad)=sample;
+            static string Range(int n,bool reverse) => reverse ? $"[{n+1}:2]" : $"[2:{n+1}]";
+            var data=Enumerable.Range(0,rows).Select(i=>
+                "'{"+string.Join(",",Enumerable.Range(1+i*cols,cols-(bad && i==rows-1 ? 1 : 0)))+"}");
+            string source="module t; int a"+Range(rows,down)+Range(cols,right)+"='{"+string.Join(",",data)+"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var values=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(rows*cols,values.Count);
+            for (int i=0;i<rows;i++)
+            for (int j=0;j<cols;j++)
+            {
+                int position=(down ? rows-1-i : i)*cols+(right ? cols-1-j : j);
+                Assert.Equal("INT:"+(position+1),values[i*cols+j].GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,411001).ToString(),threads:1);
+    }
+
     /// <summary>Alias width comes from its defining scope. The default cannot collide with an explicit key.</summary>
     [Fact]
     public void MapAlias_DefinitionScopeAndDefaults()

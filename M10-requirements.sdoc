@@ -1726,3 +1726,11 @@ TITLE: Retain scoped map aliases and distinguish defaults from entries
 STATEMENT: >>>
 The C# frontend shall bind a single supported associative dimension on a block, module or generate typedef at its declaration. Its variables shall retain the same key domain under shadowing. Serialize the sole default of a scalar map assignment as a terminal TaggedPattern and reject duplicate defaults and duplicate normalized keys. In Verilator compatibility usage preserve empty replacement as a zero-operand pattern. Trace UhdmElaborator, Associative, Modules, Statements and MapEntries to map_alias_default_is_not_an_entry, MapAlias_DefinitionScopeAndDefaults and VSIM-M10-QUAL-244.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-087
+STATUS: Draft
+TITLE: Preserve complete positional initialization of fixed module arrays
+STATEMENT: >>>
+For fixed unpacked module variables of integral element type, the C# frontend shall preserve supported positional literal patterns and unpacked concatenations, including singleton and nested dimensions. Verify every extent before publishing the initializer. Translate each flattened axis independently and leave rank-one ordering to the reader. Trace UhdmElaborator.Modules to fixed_initializer_tracks_each_declared_direction, FixedInitializer_PreservesMixedDirections and VSIM-M10-QUAL-245.
+<<<

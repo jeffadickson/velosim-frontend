@@ -1937,6 +1937,12 @@ public sealed partial class UhdmElaborator
                 owner.AddListRef("Variables", arr);
                 scope.Decls[name] = arr;
                 scope.DeclTypes[name] = ti;
+                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
+                    shape==UhdmVpi.VpiStaticArray && scope.ArrayDims.TryGetValue(name,out var dimensions) &&
+                    ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
+                        UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
+                    decl.Initializer?.Expr is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax)
+                    BindFixedInitializer(arr,decl.Initializer.Expr,dimensions,scope,sm);
                 return arr;
             }
 
@@ -1970,6 +1976,48 @@ public sealed partial class UhdmElaborator
             scope.Decls[name] = sig;
             scope.DeclTypes[name] = ti;
             return sig;
+        }
+
+        // A rank-one initializer is consumed in declaration order by the
+        // reader. Higher ranks have already become a single ascending range,
+        // so each original axis must be placed using the same low bound and
+        // stride as LowerFlattenedArrayIndex. Only reorder literal leaves.
+        private void BindFixedInitializer(UhdmNode array,ExpressionSyntax init,ArrayDimInfo shape,
+            ScopeContext scope,SourceManager sm)
+        {
+            var pattern=db.Create(UhdmObjectType.Operation);
+            pattern.Parent=array;
+            SetLoc(pattern,init,sm);
+            pattern.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            bool Visit(ExpressionSyntax item,int level)
+            {
+                if (level==shape.Dims.Length)
+                {
+                    if (item is not (LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression or
+                            SyntaxKind.UnbasedUnsizedLiteralExpression} or IntegerVectorExpressionSyntax or
+                            PrefixUnaryExpressionSyntax {Kind:SyntaxKind.UnaryMinusExpression,
+                                Operand.Kind:SyntaxKind.IntegerLiteralExpression})) return false;
+                    pattern.AddListRef("Operands",LowerExpr(item,scope,pattern,sm));
+                    return true;
+                }
+                var axis=shape.Dims[level];
+                var items=item switch
+                {
+                    AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax p} => p.Items.Nodes.ToArray(),
+                    ConcatenationExpressionSyntax concat => concat.Expressions.Nodes.ToArray(),
+                    _ => null
+                };
+                if (items==null || items.Length!=axis.Length) return false;
+                if (shape.Dims.Length>1 && axis.Left>axis.Right) Array.Reverse(items);
+                foreach (var next in items)
+                    if (!Visit(next,level+1)) return false;
+                return true;
+            }
+            if ((shape.Dims.Length==1 || options.FlattenMultidimArrays) &&
+                Visit(init,0) && pattern.GetFieldList("Operands").Count==shape.TotalDepth)
+                array.SetRef("Expr",pattern);
+            else
+                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected complete positional integral literals for {array.Name}");
         }
 
         private UhdmNode CreatePort(UhdmNode inst, string name, long dir, UhdmNode sig, TypeInfo ti, long index, SyntaxNode syn, SourceManager sm)

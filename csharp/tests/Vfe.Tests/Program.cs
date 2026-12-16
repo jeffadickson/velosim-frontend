@@ -3395,6 +3395,32 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("fixed_initializer_tracks_each_declared_direction", () =>
+{
+    const string source="""
+        module t;
+          int cells[3:2][5:6]='{'{1,2},'{3,4}};
+          int single[1]={9};
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"init.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var err),err?.Message ?? "fixed");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var arrays=graph.GetFactory(UhdmObjectType.ArrayVar).ToDictionary(v=>v.Name);
+    var init=arrays["cells"].GetFieldRef("Expr");
+    AssertTrue(init!=null,"lost declaration initializer");
+    var values=init!.GetFieldList("Operands");
+    AssertEq(values.Count,4);
+    AssertEq(string.Join(",",values.Select(v=>v.GetFieldString("VpiValue"))),"INT:3,INT:4,INT:1,INT:2");
+    AssertEq(arrays["single"].GetFieldRef("Expr")!.GetFieldList("Operands").Count,1);
+    foreach (var bad in new[]{source.Replace("1,2","1"),source.Replace("3,4","3,4,5"),
+        source.Replace("'{1,2},'{3,4}","1,2,3,4")})
+    {
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),"wrong extent");
+    }
+});
+
 RunTest("map_alias_default_is_not_an_entry", () =>
 {
     const string source="""
