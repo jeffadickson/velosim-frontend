@@ -1611,3 +1611,15 @@ at line 23. No new Stryker score. See VeloSim csharp-caller.json for
 execution evidence. Two original input diagnostics were removed at
 t_randomize_method_with_scoping line 62 and t_randomize_method_with
 line 58. Both inputs still contain unsupported predicates.
+
+## INTERVAL-019 | Joint signed constraints over nested objects
+
+Run the INTERVAL-017 Release and Coverlet commands. 115/115 tests
+passed. Vfe measured 50.60% lines and 34.15% branches. ObjectGraph.cs
+measured 92.10% and 74.54%. Negative tests include unrelated receiver,
+unknown endpoint, unknown member and a soft conjunct. The first
+implementation accepted a foreign path. The pre-existing object_path_inputs
+test caught it and the writer now resolves inline paths against the
+receiver before producing a block. Slang accepted the new graph fixture.
+C++ and Rust remain deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+VeloSim csharp-graph.json records the two focused driver runs.

@@ -3283,6 +3283,43 @@ RunTest("decimal_exclusion", () =>
     AssertEq(ops[1].GetFieldList("Operands")[0].Name,"x");
 });
 
+RunTest("nested_constraint_bindings", () =>
+{
+    var tree=SyntaxTree.FromText("""
+        class Outer;
+          class Child; rand int x; endclass
+          rand Child c;
+          rand int y;
+          constraint agree { c.x==y; }
+        endclass
+        module t; Outer o; int ok;
+          initial ok=o.randomize() with { c.x==32'hA5; };
+        endmodule
+        """);
+    var result=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions { TopModule="t" });
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "nested class");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var outer=g.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Outer");
+    var handle=outer.GetFieldList("Variables").Single(f=>f.Name=="c");
+    AssertEq(handle.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!.Name,"Outer::Child");
+    var rule=outer.GetFieldList("Constraints").Single();
+    var inline=g.GetFactory(UhdmObjectType.MethodFuncCall).Single().GetFieldRef("With")!;
+    foreach (var block in new[] {rule,inline})
+    {
+        AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.object_graph.1");
+        var path=block.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[0];
+        AssertEq(path.ObjectType,UhdmObjectType.HierPath);
+        AssertEq(string.Join(".",path.GetFieldList("Path_elems").Select(p=>p.Name)),"c.x");
+    }
+    foreach (var extra in new[] { "soft c.x==3;", "c.x==32'hx;", "c.missing==3;" })
+    {
+        var bad=SyntaxTree.FromText("class C; rand int x; endclass class P; rand C c; endclass "+
+            "module t; P p; int ok; initial ok=p.randomize() with { c.x==4; "+extra+" }; endmodule");
+        var rejected=UhdmElaborator.ElaborateResult([bad],new ElaborationOptions { TopModule="t" });
+        AssertTrue(!rejected.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT"),extra);
+    }
+});
+
 RunTest("caller_scope_inherited_identity", () =>
 {
     var tree=SyntaxTree.FromText("""

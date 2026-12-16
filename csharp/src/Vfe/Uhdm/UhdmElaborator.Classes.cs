@@ -168,10 +168,33 @@ public sealed partial class UhdmElaborator
                     cls.SetRef("Extends",ext);
                 }
             }
+            // Nested declarations occupy the enclosing type namespace.
+            // Fully qualified identities prevent collisions across owners.
+            foreach (var item in syntax.Items.Items)
+                if (item is ClassDeclarationSyntax nested)
+                {
+                    string local=nested.Name.ValueText;
+                    string qualified=name+"::"+local;
+                    if (nested.Parameters!=null || nested.ExtendsClause!=null ||
+                        scope.Typedefs.ContainsKey(local) || rootScope.Typedefs.ContainsKey(qualified))
+                    {
+                        AddError($"VFE_UNSUPPORTED_NESTED_CLASS {cls.File}:{cls.LineNo} {qualified}");
+                        continue;
+                    }
+                    DeclareClass(nested,rootScope,rootScope.ScopeNode!,sm,qualified);
+                    scope.Typedefs[local]=rootScope.Typedefs[qualified];
+                }
             List<FunctionDeclarationSyntax> methods=[];
             foreach (var member in syntax.Items.Items)
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
+                if (member is ClassDeclarationSyntax nested)
+                {
+                    var local=nested.Name.ValueText;
+                    if (scope.Typedefs.ContainsKey(local))
+                        PopulateClass(nested,rootScope,scope,sm,name+"::"+local);
+                    continue;
+                }
                 if (member is ClassMethodDeclarationSyntax method)
                 {
                     var fd=method.Declaration;
@@ -196,7 +219,8 @@ public sealed partial class UhdmElaborator
                 {
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
-                        DeclaredRange(rule.Block,cls,sm) : null;
+                        DeclaredRange(rule.Block,cls,sm) ??
+                        ObjectGraph(rule.Block,scope,cls,sm) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");

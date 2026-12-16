@@ -1178,3 +1178,15 @@ or unrelated declaration as an instance capture. Trace HasCallerInstance
 and ObjectRelation to caller_scope_inherited_identity, ClassConstraintTests
 and VeloSim verification/m10/csharp-caller.json.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-019
+STATUS: Draft
+TITLE: Joint signed constraints over nested objects
+STATEMENT: >>>
+Preserve nested class identity and all receiver-relative paths in
+supported declared and inline conjunctions. Reject unrelated lexical
+receivers, unknown digits and unsupported terms without partial blocks.
+Trace ObjectGraph and PopulateClass to nested_constraint_bindings,
+object_path_inputs and VeloSim csharp-graph.json.
+<<<
