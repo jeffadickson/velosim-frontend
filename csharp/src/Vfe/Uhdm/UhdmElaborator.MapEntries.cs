@@ -259,6 +259,16 @@ public sealed partial class UhdmElaborator
             else if (right!=null) return null;
             else if (type.VarKind==UhdmObjectType.StringVar)
                 return left.Kind==SyntaxKind.StringLiteralExpression ? LowerExpr(left,scope,parent,sm) : null;
+            else if (type.VarKind==UhdmObjectType.EnumVar)
+            {
+                // Compare declaration identity before extracting the bits. A
+                // same-sized enum from a different scope is not this key type.
+                if (left is not IdentifierNameSyntax id || type.Width is <1 or >64 ||
+                    scope.LookupDecl(id.Identifier.ValueText)!=null ||
+                    scope.LookupEnum(id.Identifier.ValueText) is not { } label ||
+                    type.Typespec?.GetFieldList("Enum_consts").Contains(label.Node)!=true) return null;
+                key=ConstBits.FromI64(label.Value,(uint)type.Width,type.IsSigned);
+            }
             else if (IntegralIndex(left,type.Width,scope) is { } bits) key=bits;
             else return null;
             var result=MakeBitsConst(key);

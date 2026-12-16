@@ -3422,6 +3422,36 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("static_enum_map_uses_the_declaring_enum", () =>
+{
+    const string source="""
+        class Labels;
+          typedef enum int {Low=-3, High=9, Next} code_t;
+          typedef enum int {Wrong=42} foreign_t;
+          static string names[code_t]='{Low:"low",Next:"next",High:"high"};
+        endclass
+        module t; Labels obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"names.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "enum map");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(n=>n.Name=="names");
+    AssertTrue(!map.GetFieldBool("VpiAutomatic"),"instance storage");
+    var key=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(key.Name,"code_t");
+    AssertEq(string.Join(",",map.GetFieldRef("Expr")!.GetFieldList("Operands").Select(n=>n.GetFieldString("VpiValue"))),
+        "INT:-3,STRING:low,INT:10,STRING:next,INT:9,STRING:high");
+    var missing=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("High=9","High=missing"),"missing.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!missing.TryGetValue(out _,out var problem) && problem!.Message.Contains("VFE_UNRESOLVED_ENUM_VALUE"),"fabricated ordinal");
+    foreach (var replacement in new[]{"Wrong","High","unknown"})
+    {
+        var invalid=source.Replace("Next:",replacement+":");
+        var negative=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!negative.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_MAP_PATTERN"),"accepted "+replacement);
+    }
+});
+
 RunTest("wildcard_maps_preserve_key_identity_initializer_and_default", () =>
 {
     const string source="""

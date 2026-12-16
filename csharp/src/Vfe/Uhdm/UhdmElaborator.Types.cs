@@ -228,7 +228,13 @@ public sealed partial class UhdmElaborator
                     }
                     foreach (var decl in en.Members.Nodes)
                     {
-                        if (decl.Initializer?.Expr is { } ie && EvalConst(ie, scope) is long ev) nextVal = ev;
+                        // An explicit but unresolved label must never become the
+                        // next implicit ordinal. It would also change every later key.
+                        if (decl.Initializer?.Expr is { } ie)
+                        {
+                            if (EvalConst(ie,scope) is long ev) nextVal=ev;
+                            else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
+                        }
                         string baseName = decl.Name.ValueText;
                         if (decl.Dimensions.Items.Length > 0 && EvalDimRange(decl.Dimensions.Items[0], scope) is (long sIdx, long eIdx))
                         {

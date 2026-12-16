@@ -598,6 +598,36 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Changing the enum origin must change the map keys, including implicit successors.</summary>
+    [Fact]
+    public void EnumDictionary_PreservesKeyOwnership()
+    {
+        var gen=Gen.Select(Gen.Int[-128,128],Gen.Bool,Gen.Bool,static (origin,reverse,foreign)=>(origin,reverse,foreign));
+        Check.Sample(gen,sample=>
+        {
+            var (origin,reverse,foreign)=sample;
+            var first=foreign ? "Other" : "A";
+            var entries=reverse ? "B:\"b\","+first+":\"a\"" : first+":\"a\",B:\"b\"";
+            var source="class C; typedef enum int {A="+origin+",B} kind_t; typedef enum int {Other=999} another_t; "+
+                "static string dict[kind_t]='{"+entries+"}; endclass module t; C obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var error);
+            if (foreign)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
+                return;
+            }
+            Assert.True(ok,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var map=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar));
+            var items=map.GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(4,items.Count);
+            Assert.Equal("INT:"+origin,items[reverse ? 2 : 0].GetFieldString("VpiValue"));
+            Assert.Equal("INT:"+(origin+1),items[reverse ? 0 : 2].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,422001).ToString(),threads:1);
+    }
+
     /// <summary>Pack equivalent numeric and text keys once, independent of typedef spelling.</summary>
     [Fact]
     public void WildcardLiteral_PreservesUnsignedBytes()

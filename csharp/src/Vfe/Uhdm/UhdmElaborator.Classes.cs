@@ -771,7 +771,14 @@ public sealed partial class UhdmElaborator
                             decl.Dimensions.Count==1 && type.VarKind==UhdmObjectType.IntVar &&
                             (arrayKind==UhdmVpi.VpiStaticArray || arrayKind==UhdmVpi.VpiQueueArray &&
                                 decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null});
-                        if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
+                        // Static dictionaries belong to the model. Accept only
+                        // constant patterns that need no object or method frame.
+                        if (shared && kind==1 && arrayKind==UhdmVpi.VpiAssocArray &&
+                            type.VarKind==UhdmObjectType.StringVar && associativeKeys.ContainsKey(field) &&
+                            initializer is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries} &&
+                            entries.Items.Nodes.All(item=>item.Expr.Kind==SyntaxKind.StringLiteralExpression))
+                            field.SetRef("Expr",MapPattern(field,null,entries,scope,field,sm));
+                        else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
                             AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
