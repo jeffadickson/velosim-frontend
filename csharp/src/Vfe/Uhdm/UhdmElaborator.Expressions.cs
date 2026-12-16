@@ -870,6 +870,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (scope.LookupDecl(name) is { } actual)
                     {
+                        if (recordArrays.Contains(actual))
+                            AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {actual.File}:{actual.LineNo} use the declared array member of {name}");
                         var rDecl = MakeRefObj(name, actual, parent);
                         SetLoc(rDecl, id, sm);
                         return rDecl;
@@ -928,6 +930,12 @@ public sealed partial class UhdmElaborator
                 }
                 case ScopedNameSyntax sc:
                 {
+                    if (RecordPath(sc,scope) is { } recordArray)
+                    {
+                        if (sc.Right is IdentifierSelectNameSyntax select)
+                            return LowerSelectorsOnDecl(recordArray.Name,recordArray,select.Selectors.Items,sc,scope,parent,sm);
+                        return MakeRefObj(recordArray.Name,recordArray,parent);
+                    }
                     if (sc.Separator.Kind == TokenKind.Dot)
                     {
                         var parts = new List<string>();
@@ -2015,7 +2023,8 @@ public sealed partial class UhdmElaborator
             if (baseName.Length > 0 && sels.Count > 0)
             {
                 if (baseActual!=null && associativeKeys.ContainsKey(baseActual) &&
-                    LiteralKey(baseActual,sels,scope,parent,sm) is { } key)
+                    (stringAxes.ContainsKey(baseActual) ? StringPath(baseActual,sels,scope,parent,sm) :
+                        LiteralKey(baseActual,sels,scope,parent,sm)) is { } key)
                 {
                     var access=db.Create(UhdmObjectType.BitSelect);
                     access.Parent=parent;

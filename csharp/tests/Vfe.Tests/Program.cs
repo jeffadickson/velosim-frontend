@@ -3364,6 +3364,38 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("associative_string_path_keeps_distinct_cursors", () =>
+{
+    const string source="""
+        class C;
+          rand int m[string][string][string];
+          function void fill();
+            m[""]["ab"]["c"]=1;
+            foreach (m[a,b,c]) m[a][b][c]++;
+          endfunction
+        endclass
+        module t; C inst; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "string map");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="m");
+    AssertEq(map.GetFieldList("Attributes").Single(a=>a.Name=="vfe.string_axes.1").GetFieldString("VpiValue"),"3");
+    var cursors=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="next")
+        .GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")).ToArray();
+    AssertEq(cursors.Length,3);
+    var paths=graph.GetFactory(UhdmObjectType.FuncCall).Where(c=>c.Name=="__vfe_string_path__").ToArray();
+    AssertTrue(paths.Any(p=>p.GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")).SequenceEqual(cursors)),
+        "same cursor order after reload");
+    foreach (string bad in new[]{source.Replace("m[a][b][c]","m[a][b]"),source.Replace("m[a,b,c]","m[a,b,b]"),
+                                source.Replace("m[a][b][c]","m[a][3][c]")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED"),
+            "invalid tuple must fail");
+    }
+});
+
 RunTest("solve_before_keeps_ordered_record_and_index_identity", () =>
 {
     const string source="""

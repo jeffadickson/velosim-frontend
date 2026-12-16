@@ -299,11 +299,13 @@ public sealed partial class UhdmElaborator
                     // dimension in declaration order. Each inner loop sees
                     // the enclosing indices through its lexical parent.
                     var axes=fe.LoopList.LoopVariables.Nodes.ToArray();
+                    if (RecordPath(fe.LoopList.ArrayName,scope) is { } view) arrName=view.Name;
                     var storage=scope.LookupDecl(arrName);
                     (long Outer,long Inner) lengths=default;
                     bool nested=axes.Length==2 && storage!=null && sequenceAxes.TryGetValue(storage,out lengths);
                     bool allAxes=axes.Length>1 && arrName.Length>0 &&
-                        (nested || scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
+                        (nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
+                         scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
                         axes.All(v=>v is IdentifierNameSyntax && ExtractNameText(v)!=arrName) &&
                         axes.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()==axes.Length;
                     if (axes.Length>1 && !allAxes)
@@ -325,7 +327,16 @@ public sealed partial class UhdmElaborator
                         bool runtimeBound=arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
-                        if (nested)
+                        if (axes.Length==1 && fe.LoopList.ArrayName is IdentifierSelectNameSyntax slice &&
+                            context.LookupArrayDims(slice.Identifier.ValueText) is ArrayDimInfo fixedShape &&
+                            slice.Selectors.Count<fixedShape.Dims.Length)
+                        {
+                            var axis=fixedShape.Dims[slice.Selectors.Count];
+                            runtimeBound=false;
+                            leftB=axis.Left;
+                            rightB=axis.Right;
+                        }
+                        else if (nested)
                         {
                             var length=level==0 ? lengths.Outer : lengths.Inner;
                             runtimeBound=length==0;
@@ -551,6 +562,89 @@ public sealed partial class UhdmElaborator
             return map;
         }
 
+        // One fixed unpacked array in a local record can share a single
+        // array declaration for iteration, indexed reads and random draws.
+        // Keep the original record typespec for its full member shape.
+        private readonly Dictionary<UhdmNode,(TypeInfo Type,DeclaratorSyntax Decl)> arrayRecords=new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<UhdmNode> recordArrays=new(ReferenceEqualityComparer.Instance);
+        private bool SingleArrayRecord(StructUnionTypeSyntax su,ScopeContext scope) =>
+            su.Kind==SyntaxKind.StructType && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count==1 &&
+            su.Members[0].RandomQualifier.Kind==TokenKind.RandKeyword && su.Members[0].Type is IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.IntType} &&
+            su.Members[0].Declarators.Count==1 && su.Members[0].Declarators.FirstNode is {Dimensions.Count:1,Initializer:null} field &&
+            EvalDimRange(field.Dimensions[0],scope,false) is {Left:0,Right:>=1 and <4096};
+
+        private UhdmNode? RecordPath(ExpressionSyntax expr,ScopeContext scope)
+        {
+            if (expr is not ScopedNameSyntax {Left:IdentifierNameSyntax name,Separator.Kind:TokenKind.Dot} sc ||
+                scope.LookupDecl(name.Identifier.ValueText) is not { } field || !recordArrays.Contains(field)) return null;
+            var part=sc.Right switch { IdentifierNameSyntax id=>id.Identifier.ValueText,IdentifierSelectNameSyntax sel=>sel.Identifier.ValueText,_=>"" };
+            return field.Name==name.Identifier.ValueText+"."+part ? field:null;
+        }
+
+        // Only expand known literal defaults. A positional row consumes
+        // one unpacked dimension before defaults replicate packed lanes.
+        private UhdmNode? FixedDefaults(BinaryExpressionSyntax bin,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (bin.Left is not IdentifierNameSyntax id || bin.Right is not AssignmentPatternExpressionSyntax top ||
+                scope.LookupDeclType(id.Identifier.ValueText) is not TypeInfo info) return null;
+            ExpressionSyntax? Default(ExpressionSyntax expr) =>
+                expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax st}
+                    && st.Items.Count==1 && st.Items.FirstNode?.Key.Kind==SyntaxKind.DefaultPatternKeyExpression ?
+                    st.Items.FirstNode.Expr : null;
+            ConstBits? Packed(ExpressionSyntax expr,long width)
+            {
+                if (Default(expr) is not { } value || info.PackedDims is not { } packed) return null;
+                long repeats=1;
+                foreach (var axis in packed)
+                {
+                    repeats*=Math.Abs(axis.Left-axis.Right)+1;
+                    if (repeats>width || width%repeats!=0) return null;
+                    if (Default(value) is { } nested) {value=nested;continue;}
+                    if (value is not IntegerVectorExpressionSyntax literal || literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])>=0 ||
+                        EvalConstBits(value,scope,null) is not { } bits) return null;
+                    return ConstBits.Replicate((uint)repeats,bits.Resize((uint)(width/repeats)));
+                }
+                return null;
+            }
+            if (scope.LookupArrayDims(id.Identifier.ValueText) is not ArrayDimInfo shape)
+                return info.Width is >0 and <=4096 && Packed(top,info.Width) is { } word ?
+                    MakeWideOrIntConst(word,top,parent,sm) : null;
+            if (shape.Dims.Length==1 && info.Typespec?.ObjectType==UhdmObjectType.StructTypespec &&
+                info.Width is >0 and <=64 && top.Pattern is SimpleAssignmentPatternSyntax records &&
+                records.Items.Nodes.Count()==shape.TotalDepth &&
+                info.Typespec.GetFieldList("Members").All(m=>m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.IntTypespec))
+            {
+                List<ConstBits> defaults=[];
+                foreach (var record in records.Items.Nodes)
+                {
+                    if (Default(record) is not { } init || DecimalArgument(init) is not int v) return null;
+                    defaults.Add(ConstBits.Replicate((uint)info.Width/32,ConstBits.FromI64(v,32,true)));
+                }
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=parent;
+                SetLoc(op,top,sm);
+                op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+                foreach (var item in defaults) op.AddListRef("Operands",MakeWideOrIntConst(item,top,op,sm));
+                return op;
+            }
+            if (shape.Dims.Length!=2 || shape.Dims.Any(axis=>axis.Left>axis.Right) || shape.TotalDepth>4096 || top.Pattern is not SimpleAssignmentPatternSyntax list ||
+                list.Items.Nodes.Count()!=shape.Dims[0].Length || info.Width is <=0 or >64) return null;
+            List<ConstBits> words=[];
+            foreach (var row in list.Items.Nodes)
+            {
+                if (Default(row) is not { } inner || Packed(inner,info.Width) is not { } bits) return null;
+                words.Add(bits);
+            }
+            var result=db.Create(UhdmObjectType.Operation);
+            result.Parent=parent;
+            SetLoc(result,top,sm);
+            result.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            foreach (var item in words)
+                for (int col=0;col<shape.Dims[1].Length;col++)
+                    result.AddListRef("Operands",MakeWideOrIntConst(item,top,result,sm));
+            return result;
+        }
+
         // A positional unpacked pattern owns one node per dimension.
         // Even a row with one element is a row, not a scalar concat.
         private UhdmNode RowPattern(AssignmentPatternExpressionSyntax pattern,ScopeContext scope,
@@ -626,8 +720,18 @@ public sealed partial class UhdmElaborator
                 asgn.Parent = parent;
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
+                if (bin.Left is IdentifierNameSyntax simple && scope.LookupDecl(simple.Identifier.ValueText) is { } view &&
+                    recordArrays.Contains(view) && bin.Kind==SyntaxKind.AssignmentExpression && bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax items} &&
+                    items.Items.Count==1 && items.Items.FirstNode is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax values0} &&
+                    values0.Items.Count==1 && values0.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} defaultItem)
+                {
+                    asgn.SetRef("Lhs",MakeRefObj(view.Name,view,asgn));
+                    asgn.SetRef("Rhs",LowerExpr(defaultItem.Expr,scope,asgn,sm));
+                    return asgn;
+                }
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
-                var rhs = bin.Right is AssignmentPatternExpressionSyntax
+                var rhs = FixedDefaults(bin,scope,asgn,sm) ??
+                    (bin.Right is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
                     LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar ?
                     RowPattern(rows,scope,asgn,sm) :
@@ -641,7 +745,7 @@ public sealed partial class UhdmElaborator
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
                     associativeKeys.ContainsKey(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
-                    LowerExpr(bin.Right, scope, asgn, sm);
+                    LowerExpr(bin.Right, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
                 {

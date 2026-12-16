@@ -43,14 +43,14 @@ public sealed partial class UhdmElaborator
 
         private void ValidatePairedUses()
         {
-            if (pairedKeys.Count==0) return;
-            var names=pairedKeys.Keys.Select(x=>x.Name).ToHashSet(StringComparer.Ordinal);
+            if (pairedKeys.Count==0 && stringAxes.Count==0) return;
+            var names=pairedKeys.Keys.Concat(stringAxes.Keys).Select(x=>x.Name).ToHashSet(StringComparer.Ordinal);
             foreach (var kind in new[]{UhdmObjectType.RefObj,UhdmObjectType.BitSelect,UhdmObjectType.PartSelect})
             foreach (var use in db.GetFactory(kind))
             {
                 if (!names.Contains(use.Name) || completePairAccess.Contains(use)) continue;
-                if (use.GetFieldRef("Actual_group") is { } actual && !pairedKeys.ContainsKey(actual)) continue;
-                AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {use.File}:{use.LineNo} expected two complete typed indices for {use.Name}");
+                if (use.GetFieldRef("Actual_group") is { } actual && !pairedKeys.ContainsKey(actual) && !stringAxes.ContainsKey(actual)) continue;
+                AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {use.File}:{use.LineNo} expected complete typed indices for {use.Name}");
             }
         }
 
@@ -67,7 +67,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode? LiteralKey(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
             UhdmNode parent,SourceManager sm)
         {
-            if (!associativeKeys.TryGetValue(map,out var type) || indices.Count==0 ||
+            if (stringAxes.ContainsKey(map) || !associativeKeys.TryGetValue(map,out var type) || indices.Count==0 ||
                 indices[0].Selector is not BitSelectSyntax left) return null;
             if (map.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.IntVar)
             {

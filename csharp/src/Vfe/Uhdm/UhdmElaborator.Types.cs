@@ -154,7 +154,19 @@ public sealed partial class UhdmElaborator
                                 (mem.Type is IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.IntType or SyntaxKind.LogicType} ||
                                  (mti.Typespec!=null && scalarLayouts.Contains(mti.Typespec) && mti.Typespec.GetFieldBool("VpiPacked"))) &&
                                 (!isUnion || totalWidth==0 || totalWidth==mti.Width);
-                            tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                            if (decl.Dimensions.Count==1 && SingleArrayRecord(su,scope) &&
+                                EvalDimRange(decl.Dimensions[0],scope,false) is { } extent)
+                            {
+                                var array=db.Create(UhdmObjectType.ArrayTypespec);
+                                array.Parent=tm;
+                                array.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
+                                array.AddListRef("Ranges",MakeRange(extent.Left,extent.Right,array));
+                                array.SetRef("Elem_typespec",WrapRefTypespec(mti.Typespec,array));
+                                tm.SetRef("Typespec",WrapRefTypespec(array,tm));
+                                totalWidth+=mti.Width*extent.Right;
+                                arrayRecords[ts]=(mti,decl);
+                            }
+                            else tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
                             ts.AddListRef("Members", tm);
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }

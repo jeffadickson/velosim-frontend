@@ -11,6 +11,51 @@ public sealed partial class UhdmElaborator
         // domains have independent widths, representations and signedness.
         private readonly Dictionary<UhdmNode,TypeInfo> associativeKeys=new(ReferenceEqualityComparer.Instance);
 
+        // All-string paths preserve tuple rank even though the runtime map
+        // has a single key. Only complete selections and complete foreach
+        // cursors can be expressed with the flat sparse representation.
+        private readonly Dictionary<UhdmNode,int> stringAxes=new(ReferenceEqualityComparer.Instance);
+        private bool BindStringAxes(DeclaratorSyntax decl,UhdmNode map,TypeInfo element)
+        {
+            int rank=decl.Dimensions.Count;
+            if (rank is <2 or >8 || map.Parent?.ObjectType!=UhdmObjectType.ClassDefn ||
+                element.VarKind!=UhdmObjectType.IntVar || decl.Initializer!=null ||
+                !decl.Dimensions.Items.All(axis=>axis.Specifier is RangeDimensionSpecifierSyntax {
+                    Selector:BitSelectSyntax {Expr.Kind:SyntaxKind.StringType}})) return false;
+            var index=db.Create(UhdmObjectType.StringTypespec);
+            index.Parent=map;
+            var key=new TypeInfo {Typespec=index,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
+            SetAssociativeType(map,element,key,index);
+            stringAxes.Add(map,rank);
+            var attr=db.Create(UhdmObjectType.Attribute);
+            attr.Parent=map;
+            attr.SetString("VpiName","vfe.string_axes.1");
+            attr.SetString("VpiValue",rank.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            map.AddListRef("Attributes",attr);
+            return true;
+        }
+
+        private UhdmNode? StringPath(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (!stringAxes.TryGetValue(map,out int rank) || indices.Count!=rank) return null;
+            List<ExpressionSyntax> parts=[];
+            foreach (var axis in indices)
+            {
+                if (axis.Selector is not BitSelectSyntax select ||
+                    (select.Expr.Kind!=SyntaxKind.StringLiteralExpression &&
+                     (select.Expr is not IdentifierNameSyntax id ||
+                      scope.LookupDecl(id.Identifier.ValueText)?.ObjectType!=UhdmObjectType.StringVar))) return null;
+                parts.Add(select.Expr);
+            }
+            var key=db.Create(UhdmObjectType.FuncCall);
+            key.Parent=parent;
+            SetLoc(key,parts[0],sm);
+            key.SetString("VpiName","__vfe_string_path__");
+            foreach (var expr in parts) key.AddListRef("Tf_call_args",LowerExpr(expr,scope,key,sm));
+            return key;
+        }
+
         private bool BindAssociativeKey(VariableDimensionSyntax dim,ScopeContext scope,UhdmNode array,
             TypeInfo element,SourceManager sm)
         {
@@ -66,13 +111,21 @@ public sealed partial class UhdmElaborator
         {
             var map=LookupContainer(fe.LoopList.ArrayName,outer);
             if (map==null || !associativeKeys.TryGetValue(map,out var keyType)) return false;
-            if (fe.LoopList.LoopVariables.Count!=1 || fe.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax cursor)
+            var variables=fe.LoopList.LoopVariables.Nodes.ToArray();
+            int rank=stringAxes.GetValueOrDefault(map,1);
+            if (variables.Length!=rank || !variables.All(v=>v is IdentifierNameSyntax) ||
+                variables.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()!=rank)
             {
-                AddError($"VFE_UNSUPPORTED_FOREACH {node.File}:{node.LineNo} expected one associative cursor");
+                AddError($"VFE_UNSUPPORTED_FOREACH {node.File}:{node.LineNo} expected one cursor per associative dimension");
                 return true;
             }
-            var key=EmitSignalDecl(loop,node,name,keyType,false,null,true,sm);
-            SetLoc(key,cursor,sm);
+            List<UhdmNode> keys=[];
+            foreach (var cursor in variables)
+            {
+                var key=EmitSignalDecl(loop,node,rank==1 ? name : ExtractNameText(cursor),keyType,false,null,true,sm);
+                SetLoc(key,cursor,sm);
+                keys.Add(key);
+            }
             var valid=EmitSignalDecl(loop,node,"$foreach_valid",intType,false,null,true,sm);
             UhdmNode Advance(string method)
             {
@@ -84,8 +137,10 @@ public sealed partial class UhdmElaborator
                 call.Parent=assign;
                 SetLoc(call,fe,sm);
                 call.SetString("VpiName",method);
-                call.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,outer,call,sm));
-                call.AddListRef("Tf_call_args",MakeRefObj(name,key,call));
+                var prefix=LowerExpr(fe.LoopList.ArrayName,outer,call,sm);
+                call.SetRef("Prefix",prefix);
+                if (rank>1) completePairAccess.Add(prefix);
+                foreach (var key in keys) call.AddListRef("Tf_call_args",MakeRefObj(key.Name,key,call));
                 assign.SetRef("Rhs",call);
                 return assign;
             }

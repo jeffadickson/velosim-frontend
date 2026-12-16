@@ -191,6 +191,33 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Every sparse key component survives serialization. Partial selections cannot alias a leaf.</summary>
+    [Fact]
+    public void StringAxes_RejectsMissingComponent()
+    {
+        var gen=Gen.Select(Gen.Int[2,8],Gen.Bool,static (rank,shorter)=>(rank,shorter));
+        Check.Sample(gen,pair=>
+        {
+            var (rank,shorter)=pair;
+            string axes=string.Concat(Enumerable.Repeat("[string]",rank));
+            string indices=string.Concat(Enumerable.Range(0,shorter?rank-1:rank).Select(i=>"[\"k"+i+"\"]"));
+            string source="class C; rand int m"+axes+"; function new(); m"+indices+"=1; endfunction endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (shorter)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var path=graph.GetFactory(UhdmObjectType.FuncCall).Single(c=>c.Name=="__vfe_string_path__");
+            var args=path.GetFieldList("Tf_call_args");
+            Assert.Equal(rank,args.Count);
+            for (int i=0;i<rank;i++) Assert.Equal("STRING:k"+i,args[i].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,376001).ToString(),threads:1);
+    }
+
     /// <summary>Static solve edges must select declared and in-range array elements.</summary>
     [Fact]
     public void ElementOrder_ValidatesFixedCoordinate()

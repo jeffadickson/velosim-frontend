@@ -1817,7 +1817,8 @@ public sealed partial class UhdmElaborator
                 // Runtime axes use live lengths, never singleton ranges.
                 bool rows=owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
-                    ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar &&
+                    (ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar ||
+                     ti.VarKind==UhdmObjectType.StructVar && ti.Typespec!=null && scalarLayouts.Contains(ti.Typespec)) &&
                     decl.Dimensions.Count==2 && decl.Dimensions.Items.Any(axis=>
                         axis.Specifier is null or QueueDimensionSpecifierSyntax) &&
                     decl.Dimensions.Items.All(axis=>
@@ -1847,7 +1848,8 @@ public sealed partial class UhdmElaborator
                 if (!rows && shape==UhdmVpi.VpiStaticArray &&
                     (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||
                      BindPairedKey(decl,scope,arr,ti,sm) ||
-                     BindMixedKey(decl,scope,arr,ti,sm)))
+                     BindMixedKey(decl,scope,arr,ti,sm) ||
+                     BindStringAxes(decl,arr,ti)))
                     shape=UhdmVpi.VpiAssocArray;
                 arr.SetInt("VpiArrayType",shape);
 

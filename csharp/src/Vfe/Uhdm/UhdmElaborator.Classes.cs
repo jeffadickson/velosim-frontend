@@ -466,7 +466,9 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax td && td.Dimensions.Count==0 &&
-                    td.Type is IntegerTypeSyntax or EnumTypeSyntax)
+                    (td.Type is IntegerTypeSyntax or EnumTypeSyntax ||
+                     td.Type is StructUnionTypeSyntax {Kind:SyntaxKind.StructType} layoutSyntax &&
+                     (layoutSyntax.Members.Items.All(m=>m.Declarators.Nodes.All(d=>d.Dimensions.Count==0)) || SingleArrayRecord(layoutSyntax,scope))))
                 {
                     var resolved=ResolveDataType(td.Type,scope,cls,sm);
                     if (resolved.Typespec==null || !scope.Typedefs.TryAdd(td.Name.ValueText,resolved)) complete=false;
@@ -703,6 +705,28 @@ public sealed partial class UhdmElaborator
                 var type=ResolveDataType(data.Type,scope,cls,sm);
                 foreach (var decl in data.Declarators.Nodes)
                 {
+                    if (type.Typespec!=null && arrayRecords.TryGetValue(type.Typespec,out var leaf))
+                    {
+                        if (kind!=2 || shared || immutable || leaf.Type.Width is <1 or >64 || decl.Dimensions.Count!=0 || decl.Initializer!=null)
+                        {
+                            complete=false;
+                            continue;
+                        }
+                        var memberName=decl.Name.ValueText+"."+leaf.Decl.Name.ValueText;
+                        var array=EmitSignalDecl(scope,cls,memberName,leaf.Type,false,leaf.Decl,false,sm);
+                        SetLoc(array,decl,sm);
+                        array.SetBool("VpiAutomatic",true);
+                        array.SetInt("VpiRandType",kind);
+                        array.SetBool("VpiIsRandomized",true);
+                        var fixedTag=db.Create(UhdmObjectType.Attribute);
+                        fixedTag.Parent=array;
+                        fixedTag.SetString("VpiName","vfe.fixed_sequence.1");
+                        array.AddListRef("Attributes",fixedTag);
+                        recordArrays.Add(array);
+                        scope.Decls[decl.Name.ValueText]=array;
+                        scope.DeclTypes[decl.Name.ValueText]=type;
+                        continue;
+                    }
                     var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,decl,false,sm);
                     if (field.ObjectType==UhdmObjectType.ArrayVar && decl.Initializer?.Expr is { } initializer)
                     {
@@ -736,12 +760,13 @@ public sealed partial class UhdmElaborator
                     // unpacked records require explicit rand on every
                     // member before authorizing a whole-element draw.
                     if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
-                        field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 &&
-                        type.VarKind==UhdmObjectType.StructVar && type.Width is >0 and <=32 &&
+                        (field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 ||
+                         sequenceAxes.ContainsKey(field)) &&
+                        type.VarKind==UhdmObjectType.StructVar && type.Width is >0 and <=64 &&
                         type.Typespec!=null && scalarLayouts.Contains(type.Typespec) &&
                         type.Typespec.GetFieldList("Members").All(m=>
                             (type.Typespec.GetFieldBool("VpiPacked") || m.GetFieldBool("VpiRandType")) &&
-                            m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.BitTypespec))
+                            m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.IntTypespec))
                     {
                         var record=db.Create(UhdmObjectType.Attribute);
                         record.Parent=field;
