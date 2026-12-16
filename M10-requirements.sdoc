@@ -1478,3 +1478,11 @@ TITLE: Preserve guarded equalities and live module queue reads
 STATEMENT: >>>
 The C# frontend shall bind module class types before variable declarations and their bodies after module storage registration. For a supported conditional equality, serialize ordered zero comparisons and a final pin with declaration identity, preserving live queue size reads. Reject mutating calls and invalid arguments. Trace UhdmElaborator.Classes, Modules and Types to guarded_pin_retains_queue_and_selector_declarations, GuardedPin_QueueReadsOnly and VSIM-M10-QUAL-212.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-056
+STATUS: Draft
+TITLE: Retain bounded integer exponent relations
+STATEMENT: >>>
+For a decimal exponent range and a matching sized power equality on two rand fields, C# shall preserve signed endpoints, the identity of the exponent, the power operation, the radix and the cast width. Reject mismatched references and unsupported bases. Trace UhdmElaborator.Classes to bounded_power_keeps_signed_exponent_and_cast, Power_RejectCrossFieldExponent and VSIM-M10-QUAL-213.
+<<<

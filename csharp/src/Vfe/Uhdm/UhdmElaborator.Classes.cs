@@ -541,6 +541,7 @@ public sealed partial class UhdmElaborator
                         MapPins(rule.Block,scope,cls,ruleSource) ??
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource) ??
+                        PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) : null;
                     if (block==null)
@@ -663,6 +664,73 @@ public sealed partial class UhdmElaborator
             if (!InClass(scope))
                 AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {ExtractNameText(sc)} requires an object");
             return null;
+        }
+
+        // Keep the power operation explicit until the exponent's signedness
+        // and the sized result's truncation have both been checked.
+        private UhdmNode? PowerRelation(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            static int? Endpoint(ExpressionSyntax expr) =>
+                expr is PrefixUnaryExpressionSyntax { Kind:SyntaxKind.UnaryMinusExpression } minus
+                    ? -DecimalArgument(minus.Operand) : DecimalArgument(expr);
+            if (body.Items.Count!=2 ||
+                body.Items[0] is not ExpressionConstraintSyntax a || !a.Soft.IsEmpty ||
+                body.Items[1] is not ExpressionConstraintSyntax b || !b.Soft.IsEmpty) return null;
+            if (b.Expr is InsideExpressionSyntax) (a,b)=(b,a);
+            if (a.Expr is not InsideExpressionSyntax {Expr:IdentifierNameSyntax name} inside ||
+                inside.Ranges.ValueRanges.Count!=1 ||
+                inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
+                range.Op.Kind!=TokenKind.Colon || Endpoint(range.Left) is not { } lo ||
+                Endpoint(range.Right) is not { } hi || lo>hi ||
+                b.Expr is not BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression,
+                    Left:IdentifierNameSyntax result,Right:CastExpressionSyntax cast} eq || eq.Attributes.Count!=0 ||
+                DecimalArgument(cast.Left) is not int width || width is <1 or >32 ||
+                cast.Right.Expression is not BinaryExpressionSyntax {Kind:SyntaxKind.PowerExpression,
+                    Right:IdentifierNameSyntax exponent} pow || pow.Attributes.Count!=0 ||
+                DecimalArgument(pow.Left) is not int radix || radix<1 ||
+                exponent.Identifier.ValueText!=name.Identifier.ValueText ||
+                scope.LookupDecl(name.Identifier.ValueText) is not { } selector ||
+                scope.LookupDecl(result.Identifier.ValueText) is not { } target ||
+                selector.Parent!=cls || target.Parent!=cls || selector==target ||
+                selector.GetFieldInt("VpiRandType")!=2 || target.GetFieldInt("VpiRandType")!=2) return null;
+
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.bounded_power.1");
+            block.AddListRef("Attributes",tag);
+            UhdmNode Op(UhdmNode parent,ExpressionSyntax expr,int kind)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=parent;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",kind);
+                return op;
+            }
+            var membership=Op(block,inside,UhdmVpi.VpiInsideOp);
+            membership.AddListRef("Operands",MakeRefObj(selector.Name,selector,membership));
+            var span=db.Create(UhdmObjectType.Range);
+            span.Parent=membership;
+            var left=MakeUIntConst(lo,32,true);
+            var right=MakeUIntConst(hi,32,true);
+            left.Parent=right.Parent=span;
+            span.SetRef("Left_expr",left);
+            span.SetRef("Right_expr",right);
+            membership.AddListRef("Operands",span);
+            block.AddListRef("Constraint_items",membership);
+            var pin=Op(block,eq,UhdmVpi.VpiEqOp);
+            pin.AddListRef("Operands",MakeRefObj(target.Name,target,pin));
+            var size=Op(pin,cast,UhdmVpi.VpiCastOp);
+            size.SetInt("VpiSize",width);
+            var power=Op(size,pow,UhdmVpi.VpiPowerOp);
+            power.AddListRef("Operands",LowerExpr(pow.Left,scope,power,sm));
+            power.AddListRef("Operands",MakeRefObj(selector.Name,selector,power));
+            size.AddListRef("Operands",power);
+            pin.AddListRef("Operands",size);
+            block.AddListRef("Constraint_items",pin);
+            return block;
         }
 
         // A guarded pin partitions the solution set by one-bit selectors

@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("bounded_power_keeps_signed_exponent_and_cast", () =>
+{
+    const string source="""
+        class P;
+          rand int exponent;
+          rand bit [8:0] answer;
+          constraint link { exponent inside {[-3:12]}; answer==9'(2**exponent); }
+        endclass
+        module t; P p; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "bounded power");
+    var rule=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.bounded_power.1");
+    var terms=rule.GetFieldList("Constraint_items");
+    var range=terms[0].GetFieldList("Operands");
+    AssertEq(range[1].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"),"INT:-3");
+    var cast=terms[1].GetFieldList("Operands")[1];
+    AssertEq(cast.GetFieldInt("VpiSize"),9L);
+    var power=cast.GetFieldList("Operands").Single();
+    AssertEq(power.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiPowerOp);
+    var selector=power.GetFieldList("Operands")[1].GetFieldRef("Actual_group");
+    AssertTrue(selector!=null && selector.GetFieldBool("VpiSigned") && selector==range[0].GetFieldRef("Actual_group"));
+    foreach (string change in new[]{"2**answer","2**missing","0**exponent"})
+    {
+        var malformed=SyntaxTree.FromText(source.Replace("2**exponent",change,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
+    }
+});
+
 RunTest("guarded_pin_retains_queue_and_selector_declarations", () =>
 {
     const string source="""

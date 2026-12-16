@@ -191,6 +191,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>The exponent in a bounded power must be the range declaration.</summary>
+    [Fact]
+    public void Power_RejectCrossFieldExponent()
+    {
+        var gen=Gen.Select(Gen.Int[1,30],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="class C; rand int exp; rand bit [7:0] y; constraint r {y==8'(3**"+
+                (bad?"y":"exp")+"); exp inside {[-"+n+":7]};} endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var term=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").First();
+            var range=term.GetFieldList("Operands")[1];
+            Assert.Equal("INT:-"+n,range.GetFieldRef("Left_expr")?.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,314001).ToString(),threads:1);
+    }
+
     /// <summary>Guards may read live state, never invoke a mutating queue operation.</summary>
     [Fact]
     public void GuardedPin_QueueReadsOnly()
