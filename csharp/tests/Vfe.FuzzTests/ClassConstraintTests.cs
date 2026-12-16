@@ -191,6 +191,61 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Check decimal lexer and round-trip export against exactly representable dyadic values.</summary>
+    [Fact]
+    public void Binary64_ExactFractionAndExponent()
+    {
+        var gen=Gen.Select(Gen.Int[0,65535],Gen.Bool,static (n,exp)=>(n,exp));
+        Check.Sample(gen,sample=>
+        {
+            var (n,exp)=sample;
+            string literal=n+(exp ? ".125e1" : ".125");
+            string source="module t; real x; initial x="+literal+"; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var node=Assert.Single(graph.GetFactory(UhdmObjectType.Constant),c=>
+                c.GetFieldInt("VpiConstType")==UhdmVpi.VpiRealConst);
+            var value=node.GetFieldString("VpiValue");
+            Assert.StartsWith("REAL:",value);
+            var parsed=double.Parse(value.AsSpan(5),System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal((n*8+1)*(exp ? 10 : 1)/8.0,parsed);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
+    }
+
+    /// <summary>Typed neighbors cannot supply a cursor or index type to a wildcard map.</summary>
+    [Fact]
+    public void WildcardMap_DistinguishesTypedNeighbors()
+    {
+        var gen=Gen.Select(Gen.Int[0,1023],Gen.Bool,Gen.Bool,static (n,first,bad)=>(n,first,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (n,first,bad)=sample;
+            var name="slot"+n;
+            var wild="rand int "+name+(bad ? "[*][*];" : "[*];");
+            var typed="rand int typed[string];";
+            var source="class C; "+(first ? wild+typed : typed+wild)+" endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var accepted=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(accepted);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",error!.Message);
+                return;
+            }
+            Assert.True(accepted,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var fields=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn)).GetFieldList("Variables");
+            Assert.Equal(2,fields.Count);
+            foreach(var field in fields)
+            {
+                var ts=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+                Assert.Equal(field.Name==name ? "assoc_wildcard" : "assoc_string",ts.Name);
+                Assert.Equal(field.Name==name,ts.GetFieldRef("Index_typespec")==null);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,406001).ToString(),threads:1);
+    }
+
     /// <summary>Keyed projection is injective over a graph and stable for repeated references.</summary>
     [Fact]
     public void ProjectedIdentifiers_DistinguishNames()

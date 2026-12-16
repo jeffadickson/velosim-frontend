@@ -61,6 +61,18 @@ public sealed partial class UhdmElaborator
                 return info;
             }
 
+            // The two-state runtime stores binary64 by its bit pattern. A
+            // shortreal requires its own binary32 conversions and storage.
+            if (dt.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+            {
+                var ts=db.Create(UhdmObjectType.RealTypespec);
+                ts.Parent=owner;
+                SetLoc(ts,dt,sm);
+                if (dt.Kind==SyntaxKind.ShortRealType)
+                    AddError($"VFE_UNSUPPORTED_SHORTREAL {ts.File}:{ts.LineNo} expected binary32 storage");
+                return new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,IsSigned=true,VarKind=UhdmObjectType.RealVar};
+            }
+
             // A SystemVerilog string owns a variable-length byte sequence.
             // The nominal width is the graph's handle convention. Consumers
             // must select string operations from the type, never that width.

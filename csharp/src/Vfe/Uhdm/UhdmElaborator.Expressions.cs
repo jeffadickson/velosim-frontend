@@ -882,6 +882,23 @@ public sealed partial class UhdmElaborator
                 }
                 case ParenthesizedExpressionSyntax pe:
                     return LowerExpr(pe.Expression, scope, parent, sm);
+                case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.RealLiteralExpression:
+                {
+                    // Keep the source spelling for diagnostics and a separate
+                    // invariant, round-trippable value for the graph consumer.
+                    var c=db.Create(UhdmObjectType.Constant);
+                    c.Parent=parent;
+                    SetLoc(c,lit,sm);
+                    c.SetInt("VpiConstType",UhdmVpi.VpiRealConst);
+                    var raw=lit.Literal.RawText;
+                    c.SetString("VpiDecompile",raw);
+                    if (lit.Literal.RealValue is not double value || !double.IsFinite(value) ||
+                        !double.TryParse(raw.Replace("_",""),NumberStyles.Float,CultureInfo.InvariantCulture,out var parsed) ||
+                        parsed!=value)
+                        AddError($"VFE_UNSUPPORTED_REAL_LITERAL {c.File}:{c.LineNo} expected finite binary64 literal");
+                    else c.SetString("VpiValue","REAL:"+value.ToString("R",CultureInfo.InvariantCulture));
+                    return c;
+                }
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:
                 {
                     long v = lit.Literal.IntValue?.AsUInt64() is ulong u ? unchecked((long)u) : ParseIntText(lit.Literal.RawText) ?? 0;
@@ -2294,9 +2311,17 @@ public sealed partial class UhdmElaborator
                 SetLoc(node, locSyn, sm);
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
-                // Preserve negative select values when widening the index for lookup.
-                node.SetRef("VpiIndex", EvalConst(bs.Expr, scope) is long iv
-                    ? MakeUIntConst(iv, isSigned: iv < 0) : LowerExpr(bs.Expr, scope, node, sm));
+                // A class path may resolve to a wildcard or a wide associative
+                // key only in the reader. Keep its self-determined width. A
+                // fixed slot still uses the normalized decimal storage index
+                // expected by the joint randomization path matcher.
+                bool mapOrPath=baseActual?.ObjectType==UhdmObjectType.HierPath ||
+                    baseActual?.ObjectType==UhdmObjectType.ArrayVar &&
+                    baseActual.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray;
+                var index=mapOrPath || EvalConst(bs.Expr,scope) is not long iv
+                    ? LowerExpr(bs.Expr,scope,node,sm) : MakeUIntConst(iv,isSigned:iv<0);
+                index.Parent=node;
+                node.SetRef("VpiIndex",index);
                 return node;
             }
             if (select.Selector is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)

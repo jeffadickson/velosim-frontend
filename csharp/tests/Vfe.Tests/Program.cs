@@ -3364,6 +3364,76 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
+{
+    const string source="""
+        class Sample; rand real value; endclass
+        module t;
+          Sample s;
+          realtime stamp;
+          initial begin s=new; stamp=1_0.5e-1; if (s.value < 0.4) $stop; end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "real");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.RealVar);
+    AssertEq(vars.Count,2);
+    foreach(var v in vars)
+    {
+        AssertEq(v.GetFieldInt("VpiSize"),64L);
+        AssertEq(v.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.RealTypespec);
+    }
+    var real=graph.GetFactory(UhdmObjectType.Constant).Where(c=>c.GetFieldInt("VpiConstType")==UhdmVpi.VpiRealConst)
+        .ToDictionary(c=>c.GetFieldString("VpiDecompile"),c=>c.GetFieldString("VpiValue"));
+    AssertEq(real["1_0.5e-1"],"REAL:1.05");
+    AssertEq(real["0.4"],"REAL:0.4");
+    foreach(var invalid in new[]{source.Replace("0.4","1.0e999"),source.Replace("rand real","rand shortreal")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),"unsupported real accepted");
+    }
+});
+
+RunTest("wildcard_class_array_has_no_fabricated_index_type", () =>
+{
+    const string source="""
+        class Bag;
+          rand int a[*];
+          rand int b[int];
+        endclass
+        module t;
+          Bag obj;
+          initial begin obj=new; obj.a[64'h1000000ff]=2; obj.a[8'shff]=3; if (!obj.randomize(null)) $stop; end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"bag.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "wildcard");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var fields=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Variables");
+    foreach(var field in fields)
+    {
+        AssertEq(field.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+        var ts=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(ts.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.IntTypespec);
+        AssertEq(field.Name=="a",ts.GetFieldRef("Index_typespec")==null);
+        AssertEq(field.GetFieldString("VpiDecompile"),field.Name=="a" ? "wildcard" : "int");
+    }
+    AssertEq(fields.Count,2);
+    var indices=graph.GetFactory(UhdmObjectType.BitSelect).Select(s=>s.GetFieldRef("VpiIndex")!).ToArray();
+    AssertEq(indices.Length,2);
+    AssertEq(indices[0].GetFieldInt("VpiSize"),64L);
+    AssertEq(indices[1].GetFieldInt("VpiSize"),8L);
+    foreach (var invalid in new[]{
+        source.Replace("a[*]","a[*][*]"),
+        source.Replace("int a[*]","string a[*]"),
+        source.Replace("if (!obj.randomize(null)) $stop;","foreach (obj.a[i]) $display(i);")})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED"),"invalid wildcard");
+    }
+});
+
 RunTest("keyed_class_projection_preserves_bindings_without_mutating_plain_graph", () =>
 {
     const string source="""

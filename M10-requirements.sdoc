@@ -1686,3 +1686,11 @@ TITLE: Export keyed scalar class identifiers and constraint provenance
 STATEMENT: >>>
 In the supported C# class subset, map source identities and user names consistently during packed export, resolve abbreviated symbol collisions and preserve graph bindings, literal data and diagnostic line numbers. Replace supported raw predicates with an explicit redaction marker. Refuse an empty key, unsupported metadata, conflicting outputs and existing destinations. Leave the original graph intact. Trace ProtectedNames.cs, UhdmGraph.cs and Vfe.Cli to keyed_class_projection_preserves_bindings_without_mutating_plain_graph, ProjectedIdentifiers_DistinguishNames and VSIM-M10-QUAL-239.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-082
+STATUS: Draft
+TITLE: Preserve wildcard index identity and real values in C# packed graphs
+STATEMENT: >>>
+For one-dimensional class int maps indexed by [*], retain the element type and the width of the index expression without inventing a declared index type. Reject untyped foreach cursors. Preserve finite real literals in invariant round-trip form and represent scalar real and realtime as binary64, with explicit errors on unsupported shortreal storage and nonfinite literals. Trace UhdmElaborator.Associative, Modules, Expressions and Types to wildcard_class_array_has_no_fabricated_index_type, real_members_and_literals_are_binary64_not_integer_fallbacks, WildcardMap_DistinguishesTypedNeighbors, Binary64_ExactFractionAndExponent and VSIM-M10-QUAL-240.
+<<<

@@ -89,19 +89,36 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // [*] stores the unsigned packed value of each index expression.
+        // There is no declared cursor type. Keep it out of typed projections
+        // and reject iteration instead of silently synthesizing an int key.
+        private bool BindWildcardKey(DeclaratorSyntax decl,UhdmNode array,TypeInfo element)
+        {
+            if (decl.Dimensions.Count!=1 || decl.Dimensions[0].Specifier is not WildcardDimensionSpecifierSyntax ||
+                array.Parent?.ObjectType!=UhdmObjectType.ClassDefn || decl.Initializer!=null ||
+                element.VarKind!=UhdmObjectType.IntVar || element.AliasRange!=null || element.Typespec==null)
+                return false;
+            WriteMapType(array,element,"wildcard",null);
+            return true;
+        }
+
         private void SetAssociativeType(UhdmNode array,TypeInfo element,TypeInfo k,UhdmNode index)
         {
-            var category=k.VarKind==UhdmObjectType.StringVar ? "string" : "int";
+            WriteMapType(array,element,k.VarKind==UhdmObjectType.StringVar ? "string" : "int",index);
+            associativeKeys.Add(array,k);
+        }
+
+        private void WriteMapType(UhdmNode array,TypeInfo element,string category,UhdmNode? index)
+        {
             array.SetString("VpiDecompile",category);
             var tspec=db.Create(UhdmObjectType.ArrayTypespec);
             tspec.Parent=array;
             tspec.SetString("VpiName","assoc_"+category);
             tspec.SetInt("VpiArrayType",UhdmVpi.VpiAssocArray);
-            tspec.SetRef("Index_typespec",WrapRefTypespec(index,tspec));
+            if (index!=null) tspec.SetRef("Index_typespec",WrapRefTypespec(index,tspec));
             if (element.Typespec!=null)
                 tspec.SetRef("Elem_typespec",WrapRefTypespec(element.Typespec,tspec));
             array.SetRef("Typespec",WrapRefTypespec(tspec,array));
-            associativeKeys.Add(array,k);
         }
 
         // Emit for(valid=map.first(key); valid; valid=map.next(key)).
@@ -110,6 +127,11 @@ public sealed partial class UhdmElaborator
             UhdmNode node,TypeInfo intType,string name,SourceManager sm)
         {
             var map=LookupContainer(fe.LoopList.ArrayName,outer);
+            if (map?.GetFieldString("VpiDecompile")=="wildcard")
+            {
+                AddError($"VFE_UNSUPPORTED_FOREACH {node.File}:{node.LineNo} wildcard map has no declared cursor type");
+                return true;
+            }
             if (map==null || !associativeKeys.TryGetValue(map,out var keyType)) return false;
             var variables=fe.LoopList.LoopVariables.Nodes.ToArray();
             int rank=stringAxes.GetValueOrDefault(map,1);
