@@ -122,6 +122,7 @@ public sealed partial class UhdmElaborator
                     SetLoc(ts, dt, sm);
                     ts.SetBool("VpiPacked", !su.Packed.IsEmpty);
                     if (isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword) ts.SetBool("VpiTagged", true);
+                    bool fixedLayout=su.TaggedOrSoft.IsEmpty && (!isUnion || !su.Packed.IsEmpty);
                     long totalWidth = 0;
                     bool anyFour = false;
                     foreach (var mem in su.Members.Items)
@@ -134,12 +135,21 @@ public sealed partial class UhdmElaborator
                             tm.Parent = ts;
                             SetLoc(tm, decl, sm);
                             tm.SetString("VpiName", decl.Name.ValueText);
+                            // A packed aggregate is a single integral draw. An
+                            // unpacked struct needs explicit member qualifiers.
+                            tm.SetBool("VpiRandType",mem.RandomQualifier.Kind==TokenKind.RandKeyword);
+                            fixedLayout &= (mem.RandomQualifier.IsEmpty || mem.RandomQualifier.Kind==TokenKind.RandKeyword) &&
+                                decl.Dimensions.Count==0 && decl.Initializer==null &&
+                                (mem.Type is IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.IntType or SyntaxKind.LogicType} ||
+                                 (mti.Typespec!=null && scalarLayouts.Contains(mti.Typespec) && mti.Typespec.GetFieldBool("VpiPacked"))) &&
+                                (!isUnion || totalWidth==0 || totalWidth==mti.Width);
                             tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
                             ts.AddListRef("Members", tm);
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }
                     }
                     info.Typespec = ts;
+                    if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);
                     info.Width = Math.Max(1, totalWidth);
                     info.IsSigned = su.Signing.Kind == TokenKind.SignedKeyword;
                     info.IsTwoState = !anyFour;

@@ -191,6 +191,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Round-trip rand markers independently for adjacent unpacked members.</summary>
+    [Fact]
+    public void Member_PreservesRandomQualifiers()
+    {
+        var gen=Gen.Select(Gen.Int[1,30],Gen.Bool,static (n,first)=>(n,first));
+        Check.Sample(gen,pair=>
+        {
+            var (n,first)=pair;
+            string source="typedef struct { "+(first?"rand ":"")+"bit ["+n+":0] a; "+
+                (first?"":"rand ")+"int b; } S; class C; rand S entry; endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var members=graph.GetFactory(UhdmObjectType.StructTypespec).Single().GetFieldList("Members");
+            Assert.Equal(2,members.Count);
+            Assert.Equal(first,members[0].GetFieldBool("VpiRandType"));
+            Assert.Equal(!first,members[1].GetFieldBool("VpiRandType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,317001).ToString(),threads:1);
+    }
+
     /// <summary>Keep solve direction independent of field declaration order.</summary>
     [Fact]
     public void Solve_OrdersDeclarations()

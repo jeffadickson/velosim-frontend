@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("aggregate_members_keep_storage_and_qualifiers", () =>
+{
+    const string source="""
+        typedef struct { rand bit [7:0] key; rand int val; int fixed_value; } S;
+        class C;
+          rand S entry;
+          constraint domain { entry.key inside {8'h0f,8'h81}; entry.val inside {[1:7]}; }
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "member domains");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rule=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.member_domains.1");
+    var args=rule.GetFieldList("Constraint_items")[0].GetFieldList("Operands");
+    AssertEq(args.Count,3);
+    var path=args[0].GetFieldList("Path_elems");
+    AssertEq(path[1].Name,"key");
+    var field=path[0].GetFieldRef("Actual_group")!;
+    AssertEq(field.Name,"entry");
+    AssertTrue(field.GetFieldList("Attributes").Any(x=>x.Name=="vfe.scalar_layout.1"));
+    var members=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Members");
+    AssertEq(members.Count,3);
+    AssertTrue(members[0].GetFieldBool("VpiRandType") && members[1].GetFieldBool("VpiRandType"));
+    AssertTrue(!members[2].GetFieldBool("VpiRandType"));
+    foreach (string change in new[]{"key[2];","key[];"})
+    {
+        var unsupported=SyntaxTree.FromText(source.Replace("key;",change,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([unsupported],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
+    }
+});
+
 RunTest("solve_order_retains_identity_and_nested_conditions", () =>
 {
     const string source="""

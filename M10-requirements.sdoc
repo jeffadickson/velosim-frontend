@@ -1502,3 +1502,11 @@ TITLE: Bind ordered scalar constraints to their declarations
 STATEMENT: >>>
 For an unweighted chain of unsigned rand bit fields, C# shall preserve solve direction, comparison and membership terms, sized constants and conditional nesting across companion rules. Reject self-edges and unresolved references. Keep the weighted representation separate. Trace UhdmElaborator.Classes and UhdmElaborator.Ordered to solve_order_retains_identity_and_nested_conditions, Solve_OrdersDeclarations and VSIM-M10-QUAL-215.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-059
+STATUS: Draft
+TITLE: Preserve scalar aggregate layouts and member constraints
+STATEMENT: >>>
+C# shall preserve unpacked member rand participation and bind supported aggregate member constraints to the class declaration and the selected member or fixed slice. Only mark supported scalar layouts, excluding members with unpacked array dimensions. Trace UhdmElaborator.Types, Classes and ObjectGraph to aggregate_members_keep_storage_and_qualifiers, Member_PreservesRandomQualifiers and VSIM-M10-QUAL-216.
+<<<

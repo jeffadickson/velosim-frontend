@@ -542,6 +542,7 @@ public sealed partial class UhdmElaborator
                         UnsignedRelations(null,rule.Block,scope,cls,ruleSource,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,ruleSource,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
+                        MemberDomains(rule.Block,scope,cls,ruleSource) ??
                         ObjectGraph(rule.Block,scope,cls,ruleSource) ??
                         Alignment(rule.Block,scope,cls,ruleSource) ??
                         MapPins(rule.Block,scope,cls,ruleSource) ??
@@ -616,6 +617,14 @@ public sealed partial class UhdmElaborator
                         shape.Parent=field;
                         shape.SetString("VpiName","vfe.unbounded_sequence.1");
                         field.AddListRef("Attributes",shape);
+                    }
+                    if (kind==2 && !shared && type.Typespec!=null && scalarLayouts.Contains(type.Typespec) &&
+                        field.ObjectType is UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
+                    {
+                        var layout=db.Create(UhdmObjectType.Attribute);
+                        layout.Parent=field;
+                        layout.SetString("VpiName","vfe.scalar_layout.1");
+                        field.AddListRef("Attributes",layout);
                     }
                     field.SetBool("VpiAutomatic",!shared);
                     field.SetInt("VpiRandType",kind);

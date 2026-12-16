@@ -1839,3 +1839,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 157/157 units and 36 Class
 The initial unit failed on the conditional block (157 passed, one failed). The first implementation stole the queue projection contract, failing sequence_projection_and_shape. Limit this representation to scalar bit declarations. Keep weighted distributions and sequence projections separate. Bind every solve edge to both declarations and retain conditional subtrees under vfe.solve_chain.1. See issue #58 for deferred parity.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 158/158 units and 37 ClassConstraintTests passed with 256 examples each (9,472 examples, new PCG stream 1 state 316001). Replacing the before reference with the after reference failed seed 2coLfp4juHh1 after four shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.53/39.45 for Vfe, 96.13/76.29 for Classes and 96.57/73.70 for Ordered.
+
+## INTERVAL-059 | Fixed aggregate members
+
+The initial unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (158 passed, one failed). The schema has a Boolean VpiRandType on TypespecMember. Retain the explicit rand bit and mark only supported scalar layouts with vfe.scalar_layout.1. For member equalities, sets, ranges and constant part selects, preserve declaration identity, path elements and operand widths in vfe.member_domains.1. Unpacked arrays inside structs are outside the layout contract. See issue #58 for deferred parity.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 159/159 units and 38 ClassConstraintTests passed with 256 examples each (9,728 examples, new PCG stream 1 state 317001). Removing the member rand markers failed seed 81EzoV8yYiU1 after two shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.63/39.61 for Vfe, 96.16/76.46 for Classes, 87.81/78.66 for Types and 90.85/75.22 for ObjectGraph.
