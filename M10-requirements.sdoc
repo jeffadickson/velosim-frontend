@@ -1414,3 +1414,11 @@ TITLE: Distinguish a scope draw with no arguments
 STATEMENT: >>>
 Represent an unconstrained empty standard scope draw as a separate operation in value and statement contexts. A variable list, with clause or implicit class method must not become an empty scope draw. Trace UhdmElaborator.ScopeTuple to empty_scope_draw_is_explicit_and_unconstrained, ScopeDraws_PreserveArity and VSIM-M10-QUAL-204.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-048
+STATUS: Draft
+TITLE: Preserve validation-only activation and member bounds
+STATEMENT: >>>
+The C# elaborator shall distinguish a null activation of object randomize from numeric zero, including an implicit instance call. Preserve the source location of the argument and both operands and direction of inclusive member bounds. Trace UhdmElaborator.Classes and Expressions to state_validation_preserves_null_and_relations, StateChecks_PreserveNull and VSIM-M10-QUAL-205.
+<<<

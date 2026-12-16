@@ -172,6 +172,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Integer arguments never request validation-only semantics.</summary>
+    [Fact]
+    public void StateChecks_PreserveNull()
+    {
+        Check.Sample(Gen.Int[0,127],value=>
+        {
+            string source="class C; rand int a; int limit; constraint hi {a<=limit;} endclass "+
+                "module t; C c; int ok; initial begin c=new; ok=c.randomize(null); ok=c.randomize("+value+"); end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(n=>n.Name=="randomize");
+            var args=calls.Select(n=>Assert.Single(n.GetFieldList("Tf_call_args"))).ToList();
+            Assert.Equal(2,args.Count);
+            Assert.Single(args,a=>a.ObjectType==UhdmObjectType.SysFuncCall && a.Name=="vfe.check_only.1");
+            Assert.Single(args,a=>a.ObjectType==UhdmObjectType.Constant);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
+    }
+
     /// <summary>Only an argument-free call is allowed to encode the empty tuple.</summary>
     [Fact]
     public void ScopeDraws_PreserveArity()

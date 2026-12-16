@@ -629,16 +629,32 @@ public sealed partial class UhdmElaborator
         private UhdmNode? MethodCall(ExpressionSyntax expression, ArgumentListSyntax? arguments,
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
         {
-            if (expression is not MemberAccessExpressionSyntax method) return null;
+            var method=expression as MemberAccessExpressionSyntax;
+            if (method==null && !(expression is IdentifierNameSyntax bare && bare.Identifier.ValueText=="randomize" &&
+                InClass(scope) && HasCallerInstance(scope) && scope.LookupFunction("randomize")==null &&
+                arguments?.Parameters.Count==1 && arguments.Parameters.FirstNode is OrderedArgumentSyntax single &&
+                UnwrapPropExpr(single.Expr)?.Kind==SyntaxKind.NullLiteralExpression)) return null;
             var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
             call.Parent=owner;
-            SetLoc(call,method,sm);
-            call.SetString("VpiName",method.Name.ValueText);
-            call.SetRef("Prefix",LowerExpr(method.Left,scope,call,sm));
+            SetLoc(call,expression,sm);
+            call.SetString("VpiName",method?.Name.ValueText ?? "randomize");
+            call.SetRef("Prefix",method==null ? MakeRefObj("this",null,call) : LowerExpr(method.Left,scope,call,sm));
             if (arguments!=null)
                 foreach (var a in arguments.Parameters.Nodes)
                     if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
-                        call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));
+                    {
+                        // Null requests a feasibility check with every field
+                        // held as state. An integer zero is never equivalent.
+                        if (call.Name=="randomize" && value.Kind==SyntaxKind.NullLiteralExpression)
+                        {
+                            var marker=db.Create(UhdmObjectType.SysFuncCall);
+                            marker.Parent=call;
+                            marker.SetString("VpiName","vfe.check_only.1");
+                            SetLoc(marker,value,sm);
+                            call.AddListRef("Tf_call_args",marker);
+                        }
+                        else call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));
+                    }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
             return call;
         }

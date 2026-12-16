@@ -378,7 +378,8 @@ public sealed partial class UhdmElaborator
                 }
                 // Both names are resolved against the specialized receiver.
                 if (b.Left is IdentifierNameSyntax left && b.Right is IdentifierNameSyntax right &&
-                    b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression)
+                    (b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression ||
+                     declaration && b.Kind is SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression))
                 {
                     terms.Add((b,left.Identifier.ValueText,0,0,right.Identifier.ValueText));
                     return true;
@@ -428,7 +429,9 @@ public sealed partial class UhdmElaborator
             attr.Parent=block;
             bool typed=terms.Any(t => t.Expr.Kind==SyntaxKind.InequalityExpression ||
                 t.Expr.Right.Kind==SyntaxKind.IntegerVectorExpression);
-            attr.SetString("VpiName",preference ? "vfe.soft_intervals.4" : order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
+            bool inclusive=order && terms.Any(t=>t.Expr.Kind is SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression);
+            attr.SetString("VpiName",inclusive ? "vfe.member_bounds.1" :
+                preference ? "vfe.soft_intervals.4" : order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
                 typed ? "vfe.hard_intervals.4" : "vfe.hard_intervals.1");
             block.AddListRef("Attributes",attr);
             foreach (var (expr,field,width,value,peer) in terms)

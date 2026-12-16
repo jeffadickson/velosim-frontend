@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("state_validation_preserves_null_and_relations", () =>
+{
+    const string source="""
+        class C;
+          rand int x;
+          int lo,hi;
+          constraint bounds {x>=lo; x<=hi;}
+          function int check(); return randomize(null); endfunction
+        endclass
+        module t; C c; int ok; initial begin
+          c=new;
+          ok=c.randomize(null);
+          ok=c.randomize(0);
+        end endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "state validation");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var block=cls.GetFieldList("Constraints").Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.member_bounds.1");
+    var terms=block.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    AssertEq(terms[0].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGeOp);
+    AssertEq(terms[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiLeOp);
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(n=>n.Name=="randomize").ToArray();
+    AssertEq(calls.Length,3);
+    AssertEq(calls.Count(n=>n.GetFieldList("Tf_call_args").Single().Name=="vfe.check_only.1"),2);
+    AssertEq(calls.Count(n=>n.GetFieldList("Tf_call_args").Single().ObjectType==UhdmObjectType.Constant),1);
+});
+
 RunTest("empty_scope_draw_is_explicit_and_unconstrained", () =>
 {
     const string source="module t; int ok; initial begin ok=std::randomize(); std::randomize(); end endmodule";

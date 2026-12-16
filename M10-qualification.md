@@ -1775,3 +1775,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 146/146 units and 25 Class
 The new unit failed with the old writer (146 passed and one failed) and the reader reported an unresolved std::randomize function. After resolving scope identity, require an empty argument list without a with clause before emitting vfe.std.empty.1. User methods and implicit class draws keep their existing dispatch. Invalid empty calls with predicates remain unsupported. C++ and Rust writers are deferred under issue #58.
 
 SDK 11.0.101 Release, INTERVAL-017/027 procedure. 147/147 units and 26 ClassConstraintTests of 256 samples passed (6,656 examples, new PCG stream 1 state 305001). Allowing a one-argument draw to use the empty contract failed seed 00033vOgRo91 on arity one without shrinking. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.03/38.72 for Vfe and 95.16/78.01 for ScopeTuple.
+
+## INTERVAL-048 | Preserve validation-only activation
+
+The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (147 passed, one failed). Preserve inclusive member comparisons in vfe.member_bounds.1 and tag the null argument vfe.check_only.1 before constant folding can conflate it with integer zero. Bare calls require instance scope and no user-declared randomize. The consumer handles matching integral predicates only. C++ and Rust writers deferred under issue #58.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 148/148 units and 27 ClassConstraintTests with 256 examples each passed (6,912 examples, new PCG stream 1 state 306001). Marking integer literals as validation requests failed seed 9xSdt60M7ta1, reduced to zero after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.06/38.79 for Vfe, 95.52/75.84 for Classes and 82.95/69.57 for Expressions primary implementations.
