@@ -191,6 +191,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Keyed projection is injective over a graph and stable for repeated references.</summary>
+    [Fact]
+    public void ProjectedIdentifiers_DistinguishNames()
+    {
+        var gen=Gen.Select(Gen.Int[0,65535],Gen.Int[0,65535],static (first,second)=>(first,second));
+        Check.Sample(gen,pair=>
+        {
+            var (first,second)=pair;
+            var db=new UhdmDatabase();
+            foreach (var text in new[]{"id_"+first,"id_"+second,"id_"+first})
+                db.Create(UhdmObjectType.RefObj).SetString("VpiName",text);
+            var data=db.ToIdentifierProtectedBytes("p"+second);
+            var refs=UhdmDatabase.Load(data).GetFactory(UhdmObjectType.RefObj);
+            Assert.Equal(refs[0].Name,refs[2].Name);
+            Assert.Equal(first==second,refs[0].Name==refs[1].Name);
+            Assert.StartsWith("PS",refs[0].Name);
+            Assert.DoesNotContain("_",refs[0].Name);
+            Assert.Equal(data,db.ToIdentifierProtectedBytes("p"+second));
+            Assert.Equal("id_"+first,db.GetFactory(UhdmObjectType.RefObj)[0].Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,405001).ToString(),threads:1);
+    }
+
     /// <summary>A nested foreach projection must use the declaring record and both lexical indices.</summary>
     [Fact]
     public void RecordColumns_BindOuterAndInner()

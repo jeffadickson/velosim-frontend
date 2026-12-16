@@ -1678,3 +1678,11 @@ TITLE: Preserve projected record ownership and nested foreach axes
 STATEMENT: >>>
 For supported class-local unpacked bit/int records with array fields, preserve each field's storage, axes, rand qualifier and key type. Match foreach receiver and all indices before lowering inside domains. Reject mismatched bindings, unsupported map selectors and incomplete queue records. Trace UhdmElaborator.Columns, Classes, Modules, Associative, Expressions and Statements to record_columns_preserve_member_and_outer_axis_identity, record_column_constructors_and_sparse_owners_survive_reload, RecordColumns_BindOuterAndInner and VSIM-M10-QUAL-238.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-081
+STATUS: Draft
+TITLE: Export keyed scalar class identifiers and constraint provenance
+STATEMENT: >>>
+In the supported C# class subset, map source identities and user names consistently during packed export, resolve abbreviated symbol collisions and preserve graph bindings, literal data and diagnostic line numbers. Replace supported raw predicates with an explicit redaction marker. Refuse an empty key, unsupported metadata, conflicting outputs and existing destinations. Leave the original graph intact. Trace ProtectedNames.cs, UhdmGraph.cs and Vfe.Cli to keyed_class_projection_preserves_bindings_without_mutating_plain_graph, ProjectedIdentifiers_DistinguishNames and VSIM-M10-QUAL-239.
+<<<

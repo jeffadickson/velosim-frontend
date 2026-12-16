@@ -43,6 +43,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     string? uhdmOut = null;
     string topModule = string.Empty;
     bool uhdmDump = false;
+    bool protectIds = false;
     bool singleUnit = false;
     bool skipIdentical = true;
     int? arrayLimit = null;
@@ -72,6 +73,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     return new VfeError.InvalidOption("--constraint-array-limit","","expected one nonnegative array limit");
                 arrayLimit=limit;
                 break;
+            case "--protect-ids":
+                if (protectIds) return new VfeError.InvalidOption("--protect-ids","","duplicate protection request");
+                protectIds=true;
+                break;
+            case var protection when protection.StartsWith('-') && protection.TrimStart('-').StartsWith("protect-",StringComparison.Ordinal):
+                return new VfeError.InvalidOption("--protect-ids","","use --protect-ids with VFE_PROTECT_KEY");
             case "--no-skip-identical":
                 skipIdentical = false;
                 break;
@@ -169,6 +176,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     if (arrayLimit!=null && (preprocessOnly || (uhdmOut==null && !uhdmDump)))
         return new VfeError.InvalidOption("--constraint-array-limit","","requires UHDM elaboration");
+    if (protectIds && (uhdmOut==null || uhdmDump || cstJsonOut!=null || roundtrip || preprocessOnly ||
+        arrayLimit!=null || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("VFE_PROTECT_KEY"))))
+        return new VfeError.InvalidOption("--protect-ids","","requires VFE_PROTECT_KEY and only packed --uhdm output");
     var baseOpts = ParseOptions.WithLanguageVersion(langVer);
     var parseOptions = new ParseOptions
     {
@@ -185,7 +195,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     return new CliOptions(
         files, includeDirs, paramOverrides, cstJsonOut, uhdmOut, topModule,
-        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical, arrayLimit);
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds);
 }
 
 static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path) =>
@@ -255,6 +265,9 @@ static Result<VfeError> RunCompile(CliOptions cli)
     if (!ParseAllTrees(cli).TryGetValue(out var parsed, out var parseErr)) return parseErr;
 
     var (trees, hadParseErrors) = parsed;
+    if (cli.ProtectIds && hadParseErrors)
+        return Result.Fail<VfeError>(new VfeError.ParseFailed(
+            trees.SelectMany(static t => t.Diagnostics.Items).ToArray(),string.Empty));
 
     // Hash sources/includes on the thread pool while elaboration and serialization run.
     Task<UhdmCacheDep[]>? depHashTask = cacheKey is not null && !hadParseErrors
@@ -281,7 +294,9 @@ static Result<VfeError> RunCompile(CliOptions cli)
             if (cli.UhdmDump) Console.Write(db.DumpSummary());
         })
         .Bind(db => cli.UhdmOut is not null
-            ? db.TrySave(cli.UhdmOut)
+            ? cli.ProtectIds
+                ? db.TrySaveProtected(cli.UhdmOut,Environment.GetEnvironmentVariable("VFE_PROTECT_KEY")!)
+                : db.TrySave(cli.UhdmOut)
             : Result.Ok<VfeError>());
 
         if (elabRes.IsError)
@@ -480,6 +495,7 @@ static void PrintUsage()
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
+          --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
           -E, --preprocess         Print preprocessed output and exit
@@ -507,4 +523,5 @@ internal sealed record CliOptions(
     bool Roundtrip,
     ParseOptions ParseOptions,
     bool SkipIdentical = true,
-    int? ConstraintArrayLimit = null);
+    int? ConstraintArrayLimit = null,
+    bool ProtectIds = false);

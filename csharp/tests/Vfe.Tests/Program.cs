@@ -3364,6 +3364,63 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("keyed_class_projection_preserves_bindings_without_mutating_plain_graph", () =>
+{
+    const string source="""
+        class PrivateWord;
+          rand bit [7:0] private_data;
+          constraint low_marker { private_data > 125; }
+          constraint high_marker { private_data < 20; }
+        endclass
+        module t;
+          PrivateWord item;
+          initial begin item=new(); if (item.randomize()) $stop; $display("literal"); $finish; end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"sample.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "projection");
+    var plain=db!.ToPackedBytes();
+    var bytes=db.ToIdentifierProtectedBytes("demo-key");
+    AssertTrue(bytes.SequenceEqual(db.ToIdentifierProtectedBytes("demo-key")),"unstable export");
+    AssertTrue(!bytes.SequenceEqual(db.ToIdentifierProtectedBytes("another-key")),"key not applied");
+    AssertTrue(plain.SequenceEqual(db.ToPackedBytes()),"plain graph changed");
+    var graph=UhdmDatabase.Load(bytes);
+    var word=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    AssertEq(word.Name,"PSSemY");
+    AssertEq(word.File,"PSMWeY");
+    var variable=word.GetFieldList("Variables").Single();
+    AssertEq(variable.Name,"PSB8dc");
+    AssertEq(variable.FullName,word.Name+"."+variable.Name);
+    foreach (var clause in graph.GetFactory(UhdmObjectType.Constraint))
+    {
+        AssertEq(clause.GetFieldList("Attributes").Single().GetFieldString("VpiValue"),"vfe.redacted.1");
+        var lhs=clause.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[0];
+        AssertEq(lhs.Name,variable.Name);
+    }
+    AssertTrue(graph.GetFactory(UhdmObjectType.Constant).Any(c=>c.GetFieldString("VpiValue")=="STRING:literal"),"literal changed");
+    var colliding=new UhdmDatabase();
+    foreach (string name in new[]{"row4118","row6084","row4118"})
+        colliding.Create(UhdmObjectType.RefObj).SetString("VpiName",name);
+    var ids=UhdmDatabase.Load(colliding.ToIdentifierProtectedBytes("demo-key")).GetFactory(UhdmObjectType.RefObj);
+    AssertEq(string.Join(",",ids.Select(n=>n.Name)),"PS8tXt,PS8tXt97l,PS8tXt");
+    bool invalid=false;
+    try { db.ToIdentifierProtectedBytes(" "); }
+    catch (ArgumentException) { invalid=true; }
+    AssertTrue(invalid,"blank key");
+    foreach (var (kind,field,value) in new[]{
+        (UhdmObjectType.Attribute,"VpiName","private_attribute"),
+        (UhdmObjectType.Constant,"VpiValue","STRING:%m"),
+        (UhdmObjectType.Function,"VpiName","randomize")})
+    {
+        var other=new UhdmDatabase();
+        other.Create(kind).SetString(field,value);
+        invalid=false;
+        try { other.ToIdentifierProtectedBytes("demo-key"); }
+        catch (InvalidDataException) { invalid=true; }
+        AssertTrue(invalid,"unsupported payload escaped");
+    }
+});
+
 RunTest("record_column_constructors_and_sparse_owners_survive_reload", () =>
 {
     const string source="""

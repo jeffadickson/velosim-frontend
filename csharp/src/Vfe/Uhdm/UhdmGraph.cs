@@ -569,7 +569,42 @@ public sealed class UhdmDatabase
         File.WriteAllBytes(path, ToPackedBytes());
     }
 
-    public byte[] ToPackedBytes()
+    /// <summary>
+    /// Write a fresh protected graph. Never reuse a cache entry or overwrite
+    /// an existing graph. Stage beside the destination for a single rename.
+    /// </summary>
+    public Result<VfeError> TrySaveProtected(string path,string key) =>
+        Result.Try(() =>
+        {
+            var bytes=ToIdentifierProtectedBytes(key);
+            string destination=Path.GetFullPath(path);
+            var folder=Path.GetDirectoryName(destination)!;
+            Directory.CreateDirectory(folder);
+            var temporary=Path.Combine(folder,Path.GetRandomFileName());
+            bool staged=false;
+            try
+            {
+                using (var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                {
+                    staged=true;
+                    output.Write(bytes);
+                }
+                File.Move(temporary,destination);
+                staged=false;
+            }
+            finally { if (staged) File.Delete(temporary); }
+        },ex=>(VfeError)new VfeError.IoWrite(path,ex.Message,ex.GetType().Name));
+
+    public byte[] ToPackedBytes() => Serialize(null);
+
+    /// <summary>
+    /// Export a scalar-class graph under keyed identifiers without modifying
+    /// the source database. Literal program output is deliberately preserved.
+    /// Unsupported symbol payloads fail before a result is produced.
+    /// </summary>
+    public byte[] ToIdentifierProtectedBytes(string key) => Serialize(new ProtectedNames(key));
+
+    private byte[] Serialize(ProtectedNames? protection)
     {
         var symbolMap = new Dictionary<string, ulong>(256, StringComparer.Ordinal) { [BadSymbol] = 0 };
         List<string> symbolList = [with(capacity: 256), BadSymbol];
@@ -618,7 +653,7 @@ public sealed class UhdmDatabase
             int firstElemWord = writer.AllocateCompositeStructList(listPtrWord, list.Count, spec.DataWords, spec.PointerCount);
             int stride = spec.DataWords + spec.PointerCount;
             for (int i = 0; i < list.Count; i++)
-                WriteNodeChain(writer, list[i], firstElemWord + i * stride, Intern, nodeIndex);
+                WriteNodeChain(writer, list[i], firstElemWord + i * stride, Intern, nodeIndex, protection);
         }
 
         int symPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootSymbolsPointerSlot;
@@ -629,7 +664,7 @@ public sealed class UhdmDatabase
     }
 
     private static void WriteNodeChain(CapnpMessageWriter writer, UhdmNode node, int structStartWord,
-        Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex)
+        Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex, ProtectedNames? protection)
     {
         int curStart = structStartWord;
         var chain = node.Spec.Chain;
@@ -653,7 +688,7 @@ public sealed class UhdmDatabase
                 switch (field.Kind)
                 {
                     case UhdmFieldKind.Symbol:
-                        if (slot.Ref is string s) writer.SetUInt64(curStart, field.Offset, intern(s));
+                        if (slot.Ref is string s) writer.SetUInt64(curStart, field.Offset, intern(protection?.Symbol(node,field.Name,s) ?? s));
                         break;
                     case UhdmFieldKind.Bool:
                         writer.SetBool(curStart, field.Offset, slot.Scalar != 0);
@@ -729,7 +764,7 @@ public sealed class UhdmDatabase
             {
                 int anyStart = writer.AllocateStruct(ptrBase, UhdmSchema.AnyDataWords, UhdmSchema.AnyPointerCount);
                 writer.SetUInt64(anyStart, UhdmSchema.AnyUhdmIdByteOffset, node.UhdmId);
-                writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(node.File));
+                writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(protection?.Name(node.File) ?? node.File));
                 writer.SetUInt32(anyStart, UhdmSchema.AnyVpiLineNoByteOffset, node.LineNo);
                 writer.SetUInt32(anyStart, UhdmSchema.AnyVpiEndLineNoByteOffset, node.EndLineNo);
                 writer.SetUInt16(anyStart, UhdmSchema.AnyVpiColumnNoByteOffset, node.ColumnNo);
