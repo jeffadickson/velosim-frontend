@@ -1446,3 +1446,11 @@ TITLE: Retain unknown fill identity for reset policy
 STATEMENT: >>>
 The C# packed graph shall distinguish an unbased X fill from zero and retain its unsized marker and the declared target width and type. Trace the existing UhdmElaborator.Expressions literal path to reset_unknown_preserves_fill_width, ResetValues_PreserveUnknown and VSIM-M10-QUAL-208.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-052
+STATUS: Draft
+TITLE: Class constraint prototypes and external definitions
+STATEMENT: >>>
+The C# elaborator shall propagate named pure constraint obligations through virtual ancestors and require matching bodies in concrete descendants. Keep an empty conjunction distinct from an implicit prototype with no body. Bind supported compilation-unit out-of-class constraint bodies and no-argument void methods to the declared class, retaining definition locations and rejecting missing explicit definitions, duplicates and mismatches. Trace UhdmElaborator, Classes and Modules to class_constraint_contracts_and_external_bodies, ClassContracts_CheckImplementation and VSIM-M10-QUAL-209.
+<<<

@@ -191,6 +191,32 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Only a matching definition may discharge an inherited pure prototype.</summary>
+    [Fact]
+    public void ClassContracts_CheckImplementation()
+    {
+        var gen=Gen.Select(Gen.Int[0,99],Gen.Bool,static (n,wrong)=>(n,wrong));
+        Check.Sample(gen,pair=>
+        {
+            var (n,wrong)=pair;
+            string source="virtual class Base; pure constraint required"+n+"; endclass "+
+                "virtual class Mid extends Base; endclass class C extends Mid; rand int x; "+
+                "constraint required"+(wrong?n+1:n)+" {x==5;} endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (wrong)
+            {
+                Assert.False(result.TryGetValue(out _,out var diagnostic));
+                Assert.Contains("VFE_MISSING_PURE_CONSTRAINT",diagnostic!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var type=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="C");
+            Assert.Equal("required"+n,type.GetFieldList("Constraints").Single().Name);
+            Assert.DoesNotContain(type.GetFieldList("Attributes"),a=>a.Name=="vfe.pure_constraint.1");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,310001).ToString(),threads:1);
+    }
+
     /// <summary>Keep X fill constants distinguishable from explicit bit values across widths.</summary>
     [Fact]
     public void ResetValues_PreserveUnknown()

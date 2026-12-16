@@ -3364,6 +3364,53 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("class_constraint_contracts_and_external_bodies", () =>
+{
+    const string source="""
+        virtual class Root;
+          pure constraint bound;
+        endclass
+        virtual class Mid extends Root;
+        endclass
+        class P extends Mid;
+          rand int x;
+          extern constraint bound;
+          extern function void step();
+          constraint empty {}
+          constraint optional_rule;
+        endclass
+        constraint P::bound {x==23;}
+        function void P::step(); x=7; endfunction
+        module t; P p; initial begin p=new; p.step(); end endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "class contracts");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=graph.GetFactory(UhdmObjectType.ClassDefn);
+    foreach (string name in new[]{"Root","Mid"})
+    {
+        var type=classes.Single(n=>n.Name==name);
+        AssertTrue(type.GetFieldBool("VpiVirtual"));
+        AssertEq(type.GetFieldList("Attributes").Single(n=>n.Name=="vfe.pure_constraint.1").GetFieldString("VpiValue"),"bound");
+    }
+    var p=classes.Single(n=>n.Name=="P");
+    AssertTrue(!p.GetFieldBool("VpiVirtual"));
+    AssertEq(p.GetFieldList("Task_funcs").Single().Name,"step");
+    AssertTrue(p.GetFieldList("Constraints").Single(n=>n.Name=="bound").LineNo==13);
+    AssertEq(p.GetFieldList("Constraints").Single(n=>n.Name=="empty").GetFieldList("Attributes").Single().Name,"vfe.empty_constraint.1");
+    AssertEq(p.GetFieldList("Attributes").Single(n=>n.Name=="vfe.implicit_constraint.1").GetFieldString("VpiValue"),"optional_rule");
+    foreach (var (decl,reason) in new[]{
+        ("class A; pure constraint a; endclass","VFE_INVALID_PURE_CONSTRAINT"),
+        ("class A; extern constraint a; endclass","VFE_MISSING_EXTERNAL_CONSTRAINT"),
+        ("class A; constraint a; constraint a; endclass","VFE_DUPLICATE_CONSTRAINT"),
+        ("class A; endclass function void A::f(); endfunction","VFE_UNBOUND_EXTERNAL_MEMBER"),
+        ("class A; extern function void f(); endclass function void A::f(int x); endfunction","VFE_INVALID_EXTERNAL_METHOD")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(decl+" module t; endmodule")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diag) && diag!.Message.Contains(reason),reason);
+    }
+});
+
 RunTest("reset_unknown_preserves_fill_width", () =>
 {
     const string source="module t; logic [63:0] wide='x; reg flag='X; bit plain='x; endmodule";

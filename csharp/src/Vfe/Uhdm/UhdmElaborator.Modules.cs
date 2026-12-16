@@ -878,7 +878,8 @@ public sealed partial class UhdmElaborator
 
         private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
         {
-            string fname = ExtractNameText(fd.Prototype.Name);
+            string fname = parentScope.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn &&
+                fd.Prototype.Name is ScopedNameSyntax scoped ? ExtractNameText(scoped.Right) : ExtractNameText(fd.Prototype.Name);
             var tf = parentScope.LookupFunction(fname);
             if (tf is null) return;
 

@@ -270,6 +270,9 @@ public sealed partial class UhdmElaborator
         {
             var keyName=specialization ?? syntax.Name.ValueText;
             var cls=parent.Typedefs[keyName].Typespec!.GetFieldRef("Class_defn")!;
+            bool abstractClass=syntax.VirtualOrInterface.Kind==TokenKind.VirtualKeyword;
+            cls.SetBool("VpiVirtual",abstractClass);
+            HashSet<string> obligations=new(StringComparer.Ordinal);
             var name=cls.Name;
             var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
             if (intTemplates.TryGetValue(syntax.Name.ValueText,out var template))
@@ -295,6 +298,9 @@ public sealed partial class UhdmElaborator
                 }
                 else
                 {
+                    if (baseType.GetFieldRef("Class_defn") is { } source)
+                        foreach (var entry in source.GetFieldList("Attributes"))
+                            if (entry.Name=="vfe.pure_constraint.1") obligations.Add(entry.GetFieldString("VpiValue"));
                     if (baseType.GetFieldRef("Class_defn") is { } baseClass &&
                         classEnvironments.TryGetValue(baseClass,out var body) && typeTemplates.ContainsKey(baseClass))
                     {
@@ -343,6 +349,20 @@ public sealed partial class UhdmElaborator
             bool ordered=rules.Any(r=>r.Block.Items.Items.Any(i=>i is SolveBeforeConstraintSyntax)) &&
                 rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax {Expr:ExpressionOrDistSyntax}));
             if (ordered) orderedClasses.Add(cls);
+            // A plain prototype, a pure declaration and a body all
+            // occupy the same local constraint name.
+            HashSet<string> constraintNames=new(StringComparer.Ordinal);
+            UhdmNode EmptyRule()
+            {
+                var empty=db.Create(UhdmObjectType.Constraint);
+                empty.Parent=cls;
+                empty.SetBool("VpiIsConstraintEnabled",true);
+                var marker=db.Create(UhdmObjectType.Attribute);
+                marker.Parent=empty;
+                marker.SetString("VpiName","vfe.empty_constraint.1");
+                empty.AddListRef("Attributes",marker);
+                return empty;
+            }
             List<FunctionDeclarationSyntax> methods=[];
             foreach (var member in syntax.Items.Items)
             {
@@ -378,6 +398,35 @@ public sealed partial class UhdmElaborator
                     }
                     continue;
                 }
+                if (member is ClassMethodPrototypeSyntax proto && proto.Qualifiers.Tokens.Length==1 &&
+                    proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword && parent==rootScope &&
+                    proto.Prototype.Name is IdentifierNameSyntax methodId)
+                {
+                    var key=methodId.Identifier.ValueText;
+                    if (!externalMembers.Remove(name+"::"+key,out var source) ||
+                        source.Member is not FunctionDeclarationSyntax impl ||
+                        impl.Kind!=SyntaxKind.FunctionDeclaration || impl.Prototype.ReturnType?.Kind!=SyntaxKind.VoidType ||
+                        proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword || proto.Prototype.ReturnType?.Kind!=SyntaxKind.VoidType ||
+                        (impl.Prototype.PortList?.Ports.Count ?? 0)!=0 || (proto.Prototype.PortList?.Ports.Count ?? 0)!=0 ||
+                        !impl.Prototype.Lifetime.IsEmpty || impl.Prototype.Specifiers.Count!=0 ||
+                        proto.Prototype.Specifiers.Count!=0 || scope.Functions.ContainsKey(key) ||
+                        syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>ExtractNameText(m.Declaration.Prototype.Name)==key))
+                    {
+                        AddError($"VFE_INVALID_EXTERNAL_METHOD {cls.File}:{sm.GetLineNumber(methodId.Identifier.Location)} {name}.{key}");
+                        complete=false;
+                        continue;
+                    }
+                    var function=db.Create(UhdmObjectType.Function);
+                    function.Parent=cls;
+                    function.SetString("VpiName",key);
+                    function.SetString("VpiFullName",name+"::"+key);
+                    function.SetBool("VpiAutomatic",true);
+                    SetLoc(function,impl,source.Sm);
+                    cls.AddListRef("Task_funcs",function);
+                    scope.Functions[key]=function;
+                    classBodies.Add((impl,scope,source.Sm));
+                    continue;
+                }
                 if (member is ClassMethodDeclarationSyntax method)
                 {
                     var fd=method.Declaration;
@@ -408,33 +457,97 @@ public sealed partial class UhdmElaborator
                     methods.Add(fd);
                     continue;
                 }
-                if (member is ConstraintDeclarationSyntax rule)
+                var declaredName=member switch {
+                    ConstraintDeclarationSyntax definitionSyntax=>definitionSyntax.Name,
+                    ConstraintPrototypeSyntax prototypeSyntax=>prototypeSyntax.Name,
+                    _=>null
+                };
+                if (declaredName!=null && !constraintNames.Add(ExtractNameText(declaredName)))
                 {
-                    var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
-                        ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
-                        UniqueBlock(rule.Block,scope,cls,sm) ??
-                        DistributionBlock(rule.Block,cls,sm) ??
-                        // Resolve enum declarations before a bare name can
-                        // be treated as a numeric or state-variable bound.
-                        EnumPins(null,rule.Block,scope,cls,sm,false) ??
-                        UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
-                        ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
-                        DeclaredRange(rule.Block,cls,sm,scope,methods) ??
-                        ObjectGraph(rule.Block,scope,cls,sm) ??
-                        Alignment(rule.Block,scope,cls,sm) ??
-                        MapPins(rule.Block,scope,cls,sm) ??
-                        MapRelations(rule.Block,scope,cls,sm) ??
-                        SequenceBlock(rule.Block,cls,sm) ??
-                        BitPredicate(rule.Block,scope,cls,sm) : null;
-                    if (block==null)
+                    AddError($"VFE_DUPLICATE_CONSTRAINT {cls.File}:{cls.LineNo} {name}.{ExtractNameText(declaredName)}");
+                    complete=false;
+                    continue;
+                }
+                if (member is ConstraintPrototypeSyntax prototype && prototype.Qualifiers.Tokens.Length==1 &&
+                    prototype.Qualifiers.Tokens[0].Kind==TokenKind.PureKeyword && prototype.Specifiers.Count==0 &&
+                    prototype.Name is IdentifierNameSyntax declaration)
+                {
+                    string required=declaration.Identifier.ValueText;
+                    if (!abstractClass || !obligations.Add(required))
                     {
-                        AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");
+                        AddError($"VFE_INVALID_PURE_CONSTRAINT {cls.File}:{sm.GetLineNumber(prototype.Keyword.Location)} {name}.{required}");
+                        complete=false;
+                    }
+                    continue;
+                }
+                var rule=member as ConstraintDeclarationSyntax;
+                var ruleSource=sm;
+                string? externalKey=null;
+                if (member is ConstraintPrototypeSyntax external && parent==rootScope &&
+                    external.Specifiers.Count==0 && external.Name is IdentifierNameSyntax ruleId &&
+                    (external.Qualifiers.Tokens.Length==0 ||
+                     external.Qualifiers.Tokens.Length==1 && external.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword))
+                {
+                    var key=ruleId.Identifier.ValueText;
+                    if (!externalMembers.Remove(name+"::"+key,out var source))
+                    {
+                        // An implicit prototype without a definition has no body.
+                        if (external.Qualifiers.Tokens.Length!=0)
+                        {
+                            AddError($"VFE_MISSING_EXTERNAL_CONSTRAINT {cls.File}:{sm.GetLineNumber(external.Keyword.Location)} {name}.{key}");
+                            complete=false;
+                        }
+                        else
+                        {
+                            var noBody=db.Create(UhdmObjectType.Attribute);
+                            noBody.Parent=cls;
+                            noBody.SetString("VpiName","vfe.implicit_constraint.1");
+                            noBody.SetString("VpiValue",key);
+                            SetLoc(noBody,external,sm);
+                            cls.AddListRef("Attributes",noBody);
+                        }
+                        continue;
+                    }
+                    if (source.Member is not ConstraintDeclarationSyntax definition)
+                    {
+                        AddError($"VFE_INVALID_EXTERNAL_CONSTRAINT {cls.File}:{sm.GetLineNumber(external.Keyword.Location)} {name}.{key}");
                         complete=false;
                         continue;
                     }
-                    SetLoc(block,rule,sm);
-                    block.SetString("VpiName",ExtractNameText(rule.Name));
-                    block.GetFieldList("Attributes")[0].SetString("VpiValue",sm.GetLineText(rule.Keyword.Location) ?? string.Empty);
+                    rule=definition;
+                    ruleSource=source.Sm;
+                    externalKey=key;
+                }
+                if (rule!=null)
+                {
+                    var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
+                        rule.Block.Items.Count==0 ? EmptyRule() :
+                        ordered ? OrderedBlock(rule.Block,scope,cls,ruleSource) :
+                        UniqueBlock(rule.Block,scope,cls,ruleSource) ??
+                        DistributionBlock(rule.Block,cls,ruleSource) ??
+                        // Resolve enum declarations before a bare name can
+                        // be treated as a numeric or state-variable bound.
+                        EnumPins(null,rule.Block,scope,cls,ruleSource,false) ??
+                        UnsignedRelations(null,rule.Block,scope,cls,ruleSource,false) ??
+                        ReceiverBounds(null,rule.Block,scope,cls,ruleSource,false,declaration:true) ??
+                        DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
+                        ObjectGraph(rule.Block,scope,cls,ruleSource) ??
+                        Alignment(rule.Block,scope,cls,ruleSource) ??
+                        MapPins(rule.Block,scope,cls,ruleSource) ??
+                        MapRelations(rule.Block,scope,cls,ruleSource) ??
+                        SequenceBlock(rule.Block,cls,ruleSource) ??
+                        BitPredicate(rule.Block,scope,cls,ruleSource) : null;
+                    if (block==null)
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");
+                        complete=false;
+                        continue;
+                    }
+                    SetLoc(block,rule,ruleSource);
+                    block.SetString("VpiName",externalKey ?? ExtractNameText(rule.Name));
+                    block.GetFieldList("Attributes")[0].SetString("VpiValue",ruleSource.GetLineText(rule.Keyword.Location) ?? string.Empty);
+                    // Only a successfully elaborated body discharges an inherited prototype.
+                    obligations.Remove(block.Name);
                     cls.AddListRef("Constraints",block);
                     continue;
                 }
@@ -493,6 +606,22 @@ public sealed partial class UhdmElaborator
                     MarkConstant(field,data);
                     if (immutable) field.SetBool("VpiConstantVariable",true);
                 }
+            }
+            // Forward unresolved obligations by declaration name, separately
+            // from executable predicates. Concrete classes must close all.
+            foreach (var required in obligations.Order(StringComparer.Ordinal))
+            {
+                if (!abstractClass)
+                {
+                    AddError($"VFE_MISSING_PURE_CONSTRAINT {cls.File}:{cls.LineNo} {name}.{required}");
+                    complete=false;
+                    continue;
+                }
+                var obligation=db.Create(UhdmObjectType.Attribute);
+                obligation.Parent=cls;
+                obligation.SetString("VpiName","vfe.pure_constraint.1");
+                obligation.SetString("VpiValue",required);
+                cls.AddListRef("Attributes",obligation);
             }
             // Retain inherited lookup for scoped inline constraints.
             classEnvironments[cls]=scope;

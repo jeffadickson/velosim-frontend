@@ -308,6 +308,9 @@ public sealed partial class UhdmElaborator
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
         private readonly List<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=[];
+        // Out-of-block definitions belong to the declaring class, not
+        // to the compilation unit's free function table.
+        private readonly Dictionary<string,(MemberSyntax Member,SourceManager Sm,string Where)> externalMembers=[];
         private bool unitBound;
         private ulong genCounter;
         private UhdmNode? signedConstTs;
@@ -406,6 +409,20 @@ public sealed partial class UhdmElaborator
                 var sm = tree.SourceManager;
                 foreach (var m in cu.Members.Items)
                 {
+                    NameSyntax? memberName=m switch {
+                        FunctionDeclarationSyntax method=>method.Prototype.Name,
+                        ConstraintDeclarationSyntax constraint=>constraint.Name,
+                        _=>null
+                    };
+                    if (memberName is ScopedNameSyntax {Left:IdentifierNameSyntax owner,Right:IdentifierNameSyntax id} &&
+                        declaredClasses.ContainsKey(owner.Identifier.ValueText))
+                    {
+                        var key=owner.Identifier.ValueText+"::"+id.Identifier.ValueText;
+                        string where=$"{sm.GetFileName(id.Identifier.Location)}:{sm.GetLineNumber(id.Identifier.Location)}";
+                        if (!externalMembers.TryAdd(key,(m,sm,where)))
+                            AddError($"VFE_DUPLICATE_EXTERNAL_MEMBER {where} {key}");
+                        continue;
+                    }
                     if (m is FunctionDeclarationSyntax fd)
                     {
                         string fname = ExtractNameText(fd.Prototype.Name);
@@ -500,6 +517,8 @@ public sealed partial class UhdmElaborator
             // Class identities are visible in unit declarations. Resolve their
             // fields only after the unit typedefs (including map keys) exist.
             PopulateClasses(rootScope,declaredClasses);
+            foreach (var (unbound,source) in externalMembers)
+                AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             unitBound=true;
             foreach (var (method,environment,source) in classBodies)
                 ElaborateFunctionBody(method,environment,source);
