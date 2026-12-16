@@ -3364,6 +3364,44 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("class_alias_array_and_queue_assignment", () =>
+{
+    const string source="""
+        class Cell; int value; endclass
+        typedef Cell Slot;
+        typedef Slot List_t[4];
+        class Wrapper; Cell data[$]; endclass
+        module t;
+          initial begin
+            automatic Cell c=new;
+            automatic Wrapper w=new;
+            automatic Cell queue[$]={c};
+            List_t list;
+            w.data={c};
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "class alias");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var array=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="list");
+    AssertEq(array.GetFieldList("Ranges").Count,1);
+    var element=array.GetFieldList("Variables").Single();
+    var type=element.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(type.GetFieldRef("Class_defn")!.Name,"Cell");
+    var constructors=graph.GetFactory(UhdmObjectType.Operation)
+        .Where(x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp).ToArray();
+    AssertEq(constructors.Length,2);
+    foreach (var op in constructors) AssertEq(op.GetFieldList("Operands").Single().Name,"c");
+    foreach (string bad in new[]{source.Replace("List_t[4]","List_t[missing]"),
+        source.Replace("List_t[4]","List_t[0]"),source.Replace("List_t list;","List_t list[2];")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),
+            "lost alias shape diagnostic");
+    }
+});
+
 RunTest("class_method_receiver_independent_local_lifetime", () =>
 {
     const string source="""

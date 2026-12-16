@@ -1784,7 +1784,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
             bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
         {
-            if (decl is not null && decl.Dimensions.Items.Length > 0)
+            if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.ClassArrayRange!=null))
             {
                 var arr = db.Create(UhdmObjectType.ArrayVar);
                 arr.Parent = owner;
@@ -1824,6 +1824,13 @@ public sealed partial class UhdmElaborator
                     evalRanges.Add(range);
                 }
 
+                if (ti.ClassArrayRange is { } inherited)
+                {
+                    if (decl.Dimensions.Count!=0)
+                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional class alias {name}");
+                    evalRanges.Add(inherited);
+                    ti.ClassArrayRange=null;
+                }
                 if (evalRanges.Count > 0)
                 {
                     var dims = new ArrayDim[evalRanges.Count];

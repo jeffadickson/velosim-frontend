@@ -68,15 +68,7 @@ public sealed partial class UhdmElaborator
         private bool AssociativeLoop(ForeachLoopStatementSyntax fe,ScopeContext outer,ScopeContext loop,
             UhdmNode node,TypeInfo intType,string name,SourceManager sm)
         {
-            List<string> parts=[];
-            if (!CollectDottedParts(fe.LoopList.ArrayName,parts) || parts.Count==0) return false;
-            var map=outer.LookupDecl(parts[0]);
-            foreach (var part in parts.Skip(1))
-            {
-                if (map?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is not { } cls ||
-                    !classEnvironments.TryGetValue(cls,out var environment)) return false;
-                map=environment.LookupDecl(part);
-            }
+            var map=LookupContainer(fe.LoopList.ArrayName,outer);
             if (map==null || !associativeKeys.TryGetValue(map,out var keyType)) return false;
             if (fe.LoopList.LoopVariables.Count!=1 || fe.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax cursor)
             {

@@ -173,6 +173,40 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void ClassAlias_RetainsExtentAndCanonicalElement()
+    {
+        var gen=Gen.Select(Gen.Int[1,1024],Gen.Bool,Gen.Bool,static (size,chain,bad)=>(size,chain,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (size,chain,bad)=sample;
+            string extent=bad ? "UNBOUND" : size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string source=$$"""
+                class Cell; int x; endclass
+                typedef Cell Slots[{{extent}}];
+                typedef Slots Again;
+                module t; {{(chain ? "Again" : "Slots")}} items; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var map=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar));
+            var item=Assert.Single(map.GetFieldList("Variables"));
+            Assert.Same(Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn)),
+                item.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn"));
+            var axis=Assert.Single(map.GetFieldList("Ranges"));
+            Assert.EndsWith(":0",axis.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
+            Assert.EndsWith(":"+(size-1),axis.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,284001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void ProjectedFold_PreservesOperationOrderAndIteratorBinding()
     {
         string[] methods=["sum","product","and","or","xor"];

@@ -79,6 +79,8 @@ public sealed partial class UhdmElaborator
         public UhdmObjectType VarKind;
         public UhdmNode? ElemStructTs;
         public (long Left, long Right)[]? PackedDims;
+        // Unpacked extent belongs to the alias, not to the class identity.
+        public (long L,long R)? ClassArrayRange;
 
         public static TypeInfo Default => new() { Width = 1, VarKind = UhdmObjectType.LogicVar };
     }
@@ -424,7 +426,17 @@ public sealed partial class UhdmElaborator
                     {
                         string tname = td.Name.ValueText;
                         var ti = ResolveDataType(td.Type, rootScope, design, sm);
-                        if (ti.Typespec is not null)
+                        if (ti.VarKind==UhdmObjectType.ClassVar)
+                        {
+                            if (td.Dimensions.Count!=0)
+                            {
+                                if (ti.ClassArrayRange!=null || td.Dimensions.Count!=1 ||
+                                    EvalDimRange(td.Dimensions[0],rootScope,false) is not { } range)
+                                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {design.File}:{sm.GetLineNumber(td.Name.Location)} class alias {tname}");
+                                else ti.ClassArrayRange=range;
+                            }
+                        }
+                        else if (ti.Typespec is not null)
                         {
                             ti.Typespec.SetString("VpiName", tname);
                             design.AddListRef("Typespecs", ti.Typespec);

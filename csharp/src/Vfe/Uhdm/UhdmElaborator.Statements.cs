@@ -76,6 +76,20 @@ public sealed partial class UhdmElaborator
                             {
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
                                 MarkConstant(variable,dd);
+                                if (variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray &&
+                                    d.Initializer?.Expr is ConcatenationExpressionSyntax init &&
+                                    dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
+                                {
+                                    // Automatic block initializers follow prior
+                                    // handle declarations at each activation.
+                                    var assign=db.Create(UhdmObjectType.Assignment);
+                                    assign.Parent=b;
+                                    SetLoc(assign,d,sm);
+                                    assign.SetBool("VpiBlocking",true);
+                                    assign.SetRef("Lhs",MakeRefObj(variable.Name,variable,assign));
+                                    assign.SetRef("Rhs",QueueValues(init,blkScope,assign,sm));
+                                    b.AddListRef("Stmts",assign);
+                                }
                                 if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
                                     variable.SetBool("VpiAutomatic",true);
                             }
@@ -549,6 +563,35 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Use the same class declaration walk for container assignments
+        // and foreach. The receiver is evaluated once in the emitted access.
+        private UhdmNode? LookupContainer(ExpressionSyntax expression,ScopeContext outer)
+        {
+            List<string> parts=[];
+            if (!CollectDottedParts(expression,parts) || parts.Count==0) return null;
+            var map=outer.LookupDecl(parts[0]);
+            foreach (var part in parts.Skip(1))
+            {
+                if (map?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is not { } cls ||
+                    !classEnvironments.TryGetValue(cls,out var environment)) return null;
+                map=environment.LookupDecl(part);
+            }
+            return map;
+        }
+
+        // Unpacked singleton concatenation constructs one queue entry.
+        // The ordinary scalar concatenation simplifier drops its braces.
+        private UhdmNode QueueValues(ConcatenationExpressionSyntax values,ScopeContext scope,UhdmNode owner,SourceManager sm)
+        {
+            var op=db.Create(UhdmObjectType.Operation);
+            op.Parent=owner;
+            SetLoc(op,values,sm);
+            op.SetInt("VpiOpType",UhdmVpi.VpiConcatOp);
+            foreach (var value in values.Expressions.Nodes)
+                op.AddListRef("Operands",LowerExpr(value,scope,op,sm));
+            return op;
+        }
+
         private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             // A zero-argument system task is legal without parentheses.
@@ -578,7 +621,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
-                var rhs = bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
+                var rhs = bin.Right is ConcatenationExpressionSyntax values &&
+                    LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ?
+                    QueueValues(values,scope,asgn,sm) :
+                    bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
                     associativeKeys.ContainsKey(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
                     LowerExpr(bin.Right, scope, asgn, sm);

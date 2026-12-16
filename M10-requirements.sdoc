@@ -1278,3 +1278,11 @@ TITLE: Projected reductions and class method lifetime
 STATEMENT: >>>
 The C# frontend shall preserve supported array reduction expressions, scoped item and item.index operands, comparison order, masks and accompanying per-element restrictions. It shall mark method-scope declarations automatic by default regardless of receiver kind while preserving explicit static locals. Trace UhdmElaborator.Iterator, Sequence and Modules to iterator_fold_graph_and_negative_controls, class_method_receiver_independent_local_lifetime, ProjectedFold_PreservesOperationOrderAndIteratorBinding and VSIM-M10-QUAL-182.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-031
+STATUS: Draft
+TITLE: Class handle arrays and queue construction
+STATEMENT: >>>
+C# shall preserve the fixed unpacked extent of a compilation-unit class alias through alias chains without renaming the class. Reject unbound, zero-length or additional unsupported dimensions. Preserve singleton handle concatenations for automatic block queue initializers and direct or dotted queue assignment. Trace UhdmElaborator, Modules, Statements and Associative to class_alias_array_and_queue_assignment, ClassAlias_RetainsExtentAndCanonicalElement and VSIM-M10-QUAL-183.
+<<<
