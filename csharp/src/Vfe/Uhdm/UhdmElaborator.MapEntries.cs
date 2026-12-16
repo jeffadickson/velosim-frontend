@@ -201,9 +201,44 @@ public sealed partial class UhdmElaborator
             return KeyBits(expr,width,scope);
         }
 
+        // A wildcard literal is an unsigned bit pattern of its own width.
+        // Normalize to the supported 64-bit domain only after verifying that
+        // the discarded bits are zero. This also catches duplicate spellings
+        // such as "AB" and 16'h4142 before publishing an assignment pattern.
+        private UhdmNode? WildcardLiteral(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (expr is IntegerVectorExpressionSyntax literal &&
+                literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])>=0) return null;
+            if (expr.Kind is not (SyntaxKind.StringLiteralExpression or SyntaxKind.IntegerLiteralExpression) &&
+                expr is not IntegerVectorExpressionSyntax) return null;
+            if (EvalConstBits(expr,scope,null) is not { } bits ||
+                bits.Width>64 && bits.Slice(bits.Width-1,64).IsNonZero) return null;
+            var key=MakeBitsConst(bits.ResizeWithExt(64,false,false));
+            key.Parent=parent;
+            SetLoc(key,expr,sm);
+            return key;
+        }
+
+        private UhdmNode MapIndex(UhdmNode? map,ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (IsWildcardMap(map) && expr.Kind==SyntaxKind.StringLiteralExpression)
+            {
+                if (WildcardLiteral(expr,scope,parent,sm) is { } key) return key;
+                AddError($"VFE_UNSUPPORTED_WILDCARD_KEY {parent.File}:{parent.LineNo} packed literal exceeds 64 bits");
+            }
+            return LowerExpr(expr,scope,parent,sm);
+        }
+
+        private static bool IsWildcardMap(UhdmNode? map) =>
+            map?.ObjectType==UhdmObjectType.ArrayVar && map.GetFieldString("VpiDecompile")=="wildcard";
+
+        private bool HasMapDomain(UhdmNode map) => associativeKeys.ContainsKey(map) || IsWildcardMap(map);
+
         private UhdmNode? PatternKey(UhdmNode map,ExpressionSyntax left,ExpressionSyntax? right,ScopeContext scope,
             UhdmNode parent,SourceManager sm)
         {
+            if (IsWildcardMap(map))
+                return right==null ? WildcardLiteral(left,scope,parent,sm) : null;
             var type=associativeKeys[map];
             ConstBits key;
             if (pairedKeys.TryGetValue(map,out var axes))
@@ -245,14 +280,14 @@ public sealed partial class UhdmElaborator
 
         // Stage every key and value in an assignment-pattern operation.
         // The consumer builds a fresh map before replacing old storage.
-        private UhdmNode MapPattern(UhdmNode map,UhdmNode lhs,StructuredAssignmentPatternSyntax pattern,
+        private UhdmNode MapPattern(UhdmNode map,UhdmNode? lhs,StructuredAssignmentPatternSyntax pattern,
             ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
             var op=db.Create(UhdmObjectType.Operation);
             op.Parent=parent;
             SetLoc(op,pattern,sm);
             op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
-            completePairAccess.Add(lhs);
+            if (lhs!=null) completePairAccess.Add(lhs);
             HashSet<string> seen=new(StringComparer.Ordinal);
             bool Emit(ExpressionSyntax left,ExpressionSyntax? right,ExpressionSyntax value)
             {

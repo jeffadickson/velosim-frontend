@@ -766,10 +766,10 @@ public sealed partial class UhdmElaborator
                     QueueValues(values,scope,asgn,sm) :
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
-                    associativeKeys.ContainsKey(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
+                    HasMapDomain(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
-                    associativeKeys.ContainsKey(target) ? EmptyMap(empty,asgn,sm) :
+                    HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
                     LowerExpr(bin.Right, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)

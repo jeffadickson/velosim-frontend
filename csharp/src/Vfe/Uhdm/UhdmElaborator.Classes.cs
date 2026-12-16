@@ -1441,6 +1441,8 @@ public sealed partial class UhdmElaborator
                             SetLoc(marker,value,sm);
                             call.AddListRef("Tf_call_args",marker);
                         }
+                        else if (call.Name is "exists" or "delete")
+                            call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
                         else call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");

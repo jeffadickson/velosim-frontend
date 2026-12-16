@@ -1874,6 +1874,8 @@ public sealed partial class UhdmElaborator
                     ti.MapAlias=null;
                     SetAssociativeType(arr,ti,alias.Key,alias.Key.Typespec!);
                 }
+                else if (shape==UhdmVpi.VpiAssocArray)
+                    WriteMapType(arr,ti,"wildcard",null);
                 // Preserve both sequence axes for native class storage.
                 // Fixed axes must be explicit, ascending and zero-based.
                 // Runtime axes use live lengths, never singleton ranges.
@@ -1917,6 +1919,10 @@ public sealed partial class UhdmElaborator
                      BindWildcardKey(decl,arr,ti) ||
                      BindStringAxes(decl,arr,ti)))
                     shape=UhdmVpi.VpiAssocArray;
+                // Class randomization currently supports only int wildcard values.
+                // Check aliases too, since their declaration may be outside the class.
+                if (IsWildcardMap(arr) && owner.ObjectType==UhdmObjectType.ClassDefn && ti.VarKind!=UhdmObjectType.IntVar)
+                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} wildcard class field {name} requires int values");
                 arr.SetInt("VpiArrayType",shape);
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
@@ -2000,6 +2006,17 @@ public sealed partial class UhdmElaborator
                         UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
                     decl.Initializer?.Expr is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax)
                     BindFixedInitializer(arr,decl.Initializer.Expr,dimensions,scope,sm);
+                // Static declarations initialize once. Automatic block maps are
+                // reconstructed by the reader on every entry into their scope.
+                if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
+                    shape==UhdmVpi.VpiAssocArray && HasMapDomain(arr) && decl.Initializer?.Expr is { } mapInit)
+                {
+                    if (mapInit is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries})
+                        arr.SetRef("Expr",MapPattern(arr,null,entries,scope,arr,sm));
+                    else if (mapInit is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}})
+                        arr.SetRef("Expr",EmptyMap(mapInit,arr,sm));
+                    else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
+                }
                 // Preserve each string as a sequence element, including a singleton.
                 if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&

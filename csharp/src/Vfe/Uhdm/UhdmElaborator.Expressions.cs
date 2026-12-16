@@ -2386,7 +2386,7 @@ public sealed partial class UhdmElaborator
                     baseActual?.ObjectType==UhdmObjectType.ArrayVar &&
                     baseActual.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray;
                 var index=mapOrPath || EvalConst(bs.Expr,scope) is not long iv
-                    ? LowerExpr(bs.Expr,scope,node,sm) : MakeUIntConst(iv,isSigned:iv<0);
+                    ? MapIndex(baseActual,bs.Expr,scope,node,sm) : MakeUIntConst(iv,isSigned:iv<0);
                 index.Parent=node;
                 node.SetRef("VpiIndex",index);
                 return node;

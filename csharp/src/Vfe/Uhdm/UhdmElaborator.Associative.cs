@@ -65,6 +65,12 @@ public sealed partial class UhdmElaborator
             if (element.AliasKind==null && alias.Dimensions.Count==1)
             {
                 var axis=alias.Dimensions[0];
+                if (axis.Specifier is WildcardDimensionSpecifierSyntax && SupportsWildcard(element))
+                {
+                    // The absence of MapAlias is significant. No cursor type exists.
+                    element.AliasKind=UhdmVpi.VpiAssocArray;
+                    return element;
+                }
                 if (AssociativeDomain(axis,scope,owner,sm) is { } key)
                 {
                     element.AliasKind=UhdmVpi.VpiAssocArray;
@@ -136,11 +142,14 @@ public sealed partial class UhdmElaborator
         // [*] stores the unsigned packed value of each index expression.
         // There is no declared cursor type. Keep it out of typed projections
         // and reject iteration instead of silently synthesizing an int key.
+        private static bool SupportsWildcard(TypeInfo element) =>
+            element.VarKind is UhdmObjectType.IntVar or UhdmObjectType.StringVar &&
+            element.AliasRange==null && element.Typespec!=null;
+
         private bool BindWildcardKey(DeclaratorSyntax decl,UhdmNode array,TypeInfo element)
         {
             if (decl.Dimensions.Count!=1 || decl.Dimensions[0].Specifier is not WildcardDimensionSpecifierSyntax ||
-                array.Parent?.ObjectType!=UhdmObjectType.ClassDefn || decl.Initializer!=null ||
-                element.VarKind!=UhdmObjectType.IntVar || element.AliasRange!=null || element.Typespec==null)
+                !SupportsWildcard(element))
                 return false;
             WriteMapType(array,element,"wildcard",null);
             return true;

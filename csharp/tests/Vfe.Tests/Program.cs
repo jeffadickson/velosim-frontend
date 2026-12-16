@@ -3422,6 +3422,47 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("wildcard_maps_preserve_key_identity_initializer_and_default", () =>
+{
+    const string source="""
+        module t;
+          initial begin
+            typedef string names_t[*];
+            static names_t a='{default:"absent","AB":"word",8'shff:"byte"};
+            static string b[*]='{79'h4343:"pair"};
+            a[16'h4142]=b["CC"];
+            if (!a.exists("AB")) $stop;
+            a.delete("AB");
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"dict.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "wildcard");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var maps=graph.GetFactory(UhdmObjectType.ArrayVar).ToArray();
+    AssertEq(maps.Length,2);
+    foreach (var map in maps)
+    {
+        var spec=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(spec.Name,"assoc_wildcard");
+        AssertTrue(spec.GetFieldRef("Index_typespec")==null,"invented key type");
+        var items=map.GetFieldRef("Expr")!.GetFieldList("Operands");
+        AssertEq(items.Count,map.Name=="a" ? 5 : 2);
+        AssertEq(Convert.ToUInt64(items[0].GetFieldString("VpiValue")[4..],16),map.Name=="a" ? 0x4142UL : 0x4343UL);
+        if (map.Name=="a")
+        {
+            AssertEq(Convert.ToUInt64(items[2].GetFieldString("VpiValue")[4..],16),255UL);
+            AssertEq(items[4].GetFieldRef("Pattern")!.GetFieldString("VpiValue"),"STRING:absent");
+        }
+    }
+    foreach (var bad in new[]{"16'h4142","8'hxz","80'h10000000000000000","default"})
+    {
+        var broken=source.Replace("8'shff",bad);
+        var negative=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(broken,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!negative.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_MAP_PATTERN"),"accepted "+bad);
+    }
+});
+
 RunTest("nested_interface_expands_cells_and_resolves_qualified_indices", () =>
 {
     const string source="""

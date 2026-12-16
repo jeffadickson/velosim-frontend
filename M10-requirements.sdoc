@@ -1782,3 +1782,11 @@ TITLE: Preserve nested interface identities across module and port boundaries
 STATEMENT: >>>
 C# elaboration shall resolve supported constant interface array selections in the owning child scope and evaluate indices in caller scope. Scalar nested interfaces in unrestricted array ports shall retain parameter overrides, position and separate names in the connection path. Reject unsupported nested array expansion. Trace UhdmElaborator, Types and ConstEval to nested_interface_expands_cells_and_resolves_qualified_indices, NestedInterface_PreservesEachPath and VSIM-M10-QUAL-252.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-094
+STATUS: Draft
+TITLE: Wildcard map literals and declaration lifetime
+STATEMENT: >>>
+C# shall preserve one-dimensional wildcard maps and typedefs without assigning them a cursor type. Canonicalize supported packed literal keys by unsigned value across lookup, replacement, membership and deletion. Reject ambiguous duplicate keys, unknown initializer digits and significant overflow. Trace UhdmElaborator.Associative, MapEntries, Modules, Expressions, Statements and Classes to wildcard_maps_preserve_key_identity_initializer_and_default and WildcardLiteral_PreservesUnsignedBytes. See VSIM-M10-QUAL-254.
+<<<

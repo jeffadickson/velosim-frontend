@@ -598,6 +598,35 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Pack equivalent numeric and text keys once, independent of typedef spelling.</summary>
+    [Fact]
+    public void WildcardLiteral_PreservesUnsignedBytes()
+    {
+        var gen=Gen.Select(Gen.Int[65,90],Gen.Int[65,90],Gen.Bool,Gen.Bool,static (a,b,alias,duplicate)=>(a,b,alias,duplicate));
+        Check.Sample(gen,sample=>
+        {
+            var (a,b,alias,duplicate)=sample;
+            var bytes=new string([(char)a,(char)b]);
+            int packed=(a<<8)|b;
+            var declaration=alias ? "typedef string t_dict[*]; t_dict d" : "string d[*]";
+            var source="module t; "+declaration+"='{\""+bytes+"\":\"a\",79'd"+(packed+(duplicate ? 0 : 1))+":\"b\"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var error);
+            if (duplicate)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
+                return;
+            }
+            Assert.True(ok,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var args=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(4,args.Count);
+            for (int i=0;i<2;++i)
+                Assert.Equal((ulong)(packed+i),Convert.ToUInt64(args[2*i].GetFieldString("VpiValue")[4..],16));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,421001).ToString(),threads:1);
+    }
+
     /// <summary>Typed neighbors cannot supply a cursor or index type to a wildcard map.</summary>
     [Fact]
     public void WildcardMap_DistinguishesTypedNeighbors()
