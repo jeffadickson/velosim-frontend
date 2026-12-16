@@ -940,6 +940,34 @@ public sealed partial class UhdmElaborator
                 }
                 case ParenthesizedExpressionSyntax pe:
                     return LowerExpr(pe.Expression, scope, parent, sm);
+                case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.WildcardLiteralExpression:
+                {
+                    // The nearest select owns '$'. Reuse the existing signed
+                    // queue size operation so it is read at execution time.
+                    var last = db.Create(UhdmObjectType.Operation);
+                    last.Parent = parent;
+                    SetLoc(last, lit, sm);
+                    for (var select = parent; select != null; select = select.Parent)
+                    {
+                        if (select.ObjectType is not (UhdmObjectType.BitSelect or UhdmObjectType.PartSelect)) continue;
+                        var queue = select.GetFieldRef("Actual_group");
+                        if (queue?.ObjectType != UhdmObjectType.ArrayVar ||
+                            queue.GetFieldInt("VpiArrayType") != UhdmVpi.VpiQueueArray) break;
+                        last.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                        var size = db.Create(UhdmObjectType.MethodFuncCall);
+                        size.Parent = last;
+                        SetLoc(size, lit, sm);
+                        size.SetString("VpiName", "size");
+                        size.SetRef("Prefix", MakeRefObj(queue.Name, queue, size));
+                        last.AddListRef("Operands", size);
+                        var one = MakeUIntConst(1, 32, true);
+                        one.Parent = last;
+                        last.AddListRef("Operands", one);
+                        return last;
+                    }
+                    AddError($"VFE_UNBOUND_QUEUE_END {last.File}:{last.LineNo} expected a queue selector for $");
+                    return last;
+                }
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.RealLiteralExpression:
                 {
                     // Keep the source spelling for diagnostics and a separate
@@ -2431,6 +2459,16 @@ public sealed partial class UhdmElaborator
                 SetLoc(node, locSyn, sm);
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
+                if (baseActual?.ObjectType == UhdmObjectType.ArrayVar &&
+                    baseActual.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray)
+                {
+                    // Unlike a packed part-select, both endpoints may be
+                    // dynamic. Keep their signed type for clipping at runtime.
+                    node.SetBool("VpiConstantSelect", EvalConst(rs.Left, scope) != null && EvalConst(rs.Right, scope) != null);
+                    node.SetRef("Left_range", LowerExpr(rs.Left, scope, node, sm));
+                    node.SetRef("Right_range", LowerExpr(rs.Right, scope, node, sm));
+                    return node;
+                }
                 node.SetBool("VpiConstantSelect", true);
                 node.SetRef("Left_range", EvalConst(rs.Left, scope) is long lv ? MakeUIntConst(lv) : LowerExpr(rs.Left, scope, node, sm));
                 node.SetRef("Right_range", EvalConst(rs.Right, scope) is long rv ? MakeUIntConst(rv) : LowerExpr(rs.Right, scope, node, sm));

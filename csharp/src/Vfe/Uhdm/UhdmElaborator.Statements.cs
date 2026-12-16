@@ -76,6 +76,14 @@ public sealed partial class UhdmElaborator
                             {
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
                                 MarkConstant(variable,dd);
+                                // A static queue owns its initializer. Emitting
+                                // a block statement would reset it on reentry.
+                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword) &&
+                                    variable.ObjectType==UhdmObjectType.ArrayVar &&
+                                    variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray &&
+                                    d.Initializer?.Expr is AssignmentPatternExpressionSyntax
+                                        {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
+                                    variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
                                 if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) &&
                                     IsSequence(variable) &&
                                     d.Initializer?.Expr is { } init &&
@@ -802,7 +810,12 @@ public sealed partial class UhdmElaborator
                 var rhs = FixedDefaults(bin,scope,asgn,sm) ??
                     (bin.Right is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
-                    LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar ?
+                    // A one-element or empty queue pattern is still a
+                    // sequence. Do not collapse it into a scalar concat.
+                    ((lhs.ObjectType is UhdmObjectType.RefObj or UhdmObjectType.PartSelect &&
+                      lhs.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } queueTarget &&
+                      queueTarget.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ||
+                     LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
                     RowPattern(rows,scope,asgn,sm) :
                     bin.Right is ConcatenationExpressionSyntax values &&
                     (LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||

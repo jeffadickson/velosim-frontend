@@ -1886,3 +1886,11 @@ TITLE: Packed arrays of enum elements
 STATEMENT: >>>
 Preserve packed axes following an enum body separately from the enum base, labels and their widths. Reject unknown dimensions and shapes over 65536 bits. Trace Types to packed_enum_preserves_outer_and_element_widths and PackedEnum_LaneWidthAndOffset. See VSIM-M10-QUAL-266.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-107
+STATUS: Draft
+TITLE: Live queue bounds and value slices
+STATEMENT: >>>
+Bind $ to the nearest supported queue selector. Retain variable range expressions with their signedness, preserve positional singleton patterns and initialize explicit static block queues with a simple assignment pattern once. Trace Expressions and Statements to queue_end_uses_nearest_selector_receiver, queue_singleton_pattern_retains_shape and QueueEnd_RetainsReceiver. See VSIM-M10-QUAL-267.
+<<<

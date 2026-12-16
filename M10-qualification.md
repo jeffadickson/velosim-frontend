@@ -2139,3 +2139,9 @@ Release SDK 11.0.101 passed 213/213 units and 89/89 ClassConstraintTests. VFE_FU
 Before the change 213/214 units passed. The new test found no packed vector storage. Emit PackedArrayTypespec with the enum as Elem_typespec. Preserve outer declaration order, retaining the element dimensions in selection metadata. Missing and oversized dimensions fail VFE_UNSUPPORTED_PACKED_ENUM. Flat labels remain attached to the element enum.
 
 Windows .NET 11.0.101 Release passed 214/214 units and 90/90 ClassConstraintTests. VFE_FUZZ_ITER=256. CsCheck PCG(1,436001) varies width, count and direction. Swapping left and right in the selection metadata failed after five shrinks at (1,2,False) seed 7En8mNaB1Qa1. No Stryker score. Coverlet.Console measured 57.21% lines and 43.72% branches for Vfe, Types Impl 88.37% and 81.35%. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-107 | Live queue bounds and value slices
+
+The first red test found zero size calls instead of two. Bind the end index as signed size minus one at the closest queue, even inside another index. Reject an unbound $ with VFE_UNBOUND_QUEUE_END. A second red test found no pattern nodes for the two singletons. Preserve shape at both whole-queue and slice destinations. A static string queue was empty in the reader. Keep its pattern on the declaration across block reentry.
+
+Release .NET 11.0.101 passed 216/216 units and 91/91 ClassConstraintTests. CsCheck PCG(1,437001), VFE_FUZZ_ITER=256. Changing the decrement from one to zero during endpoint work failed after three shrinks at (0,False) seed f1HxYmVRZL_1. No aggregate mutation score. Coverlet.Console final Vfe 57.25% lines and 43.76% branches, Expressions Impl 84.38% and 71.42%, Statements Impl 80.36% and 63.80%. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

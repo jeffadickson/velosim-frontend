@@ -3804,6 +3804,50 @@ RunTest("constant_frame_cannot_swallow_effects", () =>
     }
 });
 
+RunTest("queue_singleton_pattern_retains_shape", () =>
+{
+    const string source="module t; typedef string names_t[$]; names_t names; initial begin names='{\"a\"}; names[0:0]='{\"b\"}; end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "queue pattern");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var patterns=graph.GetFactory(UhdmObjectType.Operation)
+        .Where(op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).ToArray();
+    AssertEq(patterns.Length,2);
+    foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
+});
+
+RunTest("queue_end_uses_nearest_selector_receiver", () =>
+{
+    const string source="""
+        module t;
+          int q[$], p[$], i;
+          initial begin
+            i=q[p[$]];
+            p=q[0:$-1];
+            q=q[i:i+1];
+            p=q[-1:1];
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"slice.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "queue slices");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var sizes=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="size").ToArray();
+    AssertEq(sizes.Length,2);
+    foreach (var (line,name) in new[]{(4,"p"),(5,"q")})
+    {
+        var call=sizes.Single(c=>c.LineNo==line);
+        AssertEq(call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name,name);
+        AssertEq(call.Parent!.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiSubOp);
+    }
+    foreach (var range in graph.GetFactory(UhdmObjectType.PartSelect))
+        AssertTrue(range.GetFieldBool("VpiConstantSelect")==(range.LineNo==7),"incorrect constant range flag");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText("module t; int i; initial i=i[$]; endmodule","bad.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNBOUND_QUEUE_END bad.sv:1"),
+        "wildcard outside a queue cannot become zero");
+});
+
 RunTest("packed_enum_preserves_outer_and_element_widths", () =>
 {
     const string source="""

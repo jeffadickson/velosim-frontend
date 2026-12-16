@@ -649,6 +649,28 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>The queue bound must refer to the selected queue even when assignment targets differ.</summary>
+    [Fact]
+    public void QueueEnd_RetainsReceiver()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,63],Gen.Bool,static (count,other)=>(count,other)),sample=>
+        {
+            var (count,other)=sample;
+            string name=other ? "b" : "a";
+            string source=$"module t; int a[$],b[$]; initial a={name}[0:$-{count}]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var part=Assert.Single(graph.GetFactory(UhdmObjectType.PartSelect));
+            var size=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            Assert.False(part.GetFieldBool("VpiConstantSelect"));
+            Assert.Equal(name,size.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
+            var last=part.GetFieldRef("Right_range")!.GetFieldList("Operands")[0];
+            Assert.Equal((long)UhdmVpi.VpiSubOp,last.GetFieldInt("VpiOpType"));
+            Assert.Equal("INT:1",last.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,437001).ToString(),threads:1);
+    }
+
     /// <summary>Translate the rightmost lane to bit zero for both directions of a packed enum array.</summary>
     [Fact]
     public void PackedEnum_LaneWidthAndOffset()
