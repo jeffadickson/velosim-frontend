@@ -1910,3 +1910,11 @@ TITLE: Live bounds on named runtime sequences
 STATEMENT: >>>
 A direct queue or dynamic array query shall use the current size and signed last index on its runtime axis. Count the unpacked axes before packed element dimensions. Reject an unsupported variable dimension. Trace ConstEval and Expressions to runtime_queries_do_not_fold_to_element_bounds and SequenceQuery_RetainsLiveReceiver. See VSIM-M10-QUAL-269.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-110
+STATUS: Draft
+TITLE: Runtime rows under fixed and typed indices
+STATEMENT: >>>
+Preserve zero-based fixed extents over unbounded queues or dynamic rows, typed associative keys over queues and simple nested sequence declaration patterns at module scope. Retain singleton assignments. Trace Modules and Statements to nested_sequence_declarations_bind_keys_and_initializers and NestedInitializer_KeepsRows. See VSIM-M10-QUAL-270.
+<<<

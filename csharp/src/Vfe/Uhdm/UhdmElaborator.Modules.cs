@@ -1905,15 +1905,25 @@ public sealed partial class UhdmElaborator
                 // Static-lifetime module and procedural sequences use the same
                 // nested ArrayVar graph as class storage, without imposing
                 // the randomization subsystem's zero-based row restriction.
-                bool localRows = !isPort && !isNet && !recordColumn && decl.Initializer==null &&
+                bool pair = !isPort && !isNet && !recordColumn &&
                     owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
                         UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar &&
-                    decl.Dimensions.Count==2 &&
-                    decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
-                    (decl.Dimensions[1].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} ||
-                     EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
+                    decl.Dimensions.Count==2;
+                bool runtimeOuter = pair && decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null};
+                bool runtimeInner = pair && decl.Dimensions[1].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null};
+                // A fixed extent and an associative domain are alternatives.
+                // Bind only the outer key and preserve the row as its value.
+                bool fixedOuter = runtimeInner && decl.Initializer==null &&
+                    EvalDimRange(decl.Dimensions[0],scope,false) is {Left:0,Right:>=0 and <65536};
+                if (runtimeInner && !fixedOuter && !runtimeOuter && decl.Initializer==null &&
+                    decl.Dimensions[1].Specifier is QueueDimensionSpecifierSyntax)
+                    mapRow=BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
+                bool localRows = fixedOuter || runtimeOuter &&
+                    (decl.Initializer==null || owner.ObjectType==UhdmObjectType.ModuleInst &&
+                     decl.Initializer.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax}) &&
+                    (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     (ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar ||
@@ -2036,6 +2046,8 @@ public sealed partial class UhdmElaborator
                     else container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
                         UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
                     sequenceAxes[arr]=new SequenceAxes(evalRanges.Count==1 ? evalRanges[0] : null,inner);
+                    if (localRows && decl.Initializer?.Expr is AssignmentPatternExpressionSyntax pattern)
+                        arr.SetRef("Expr",RowPattern(pattern,scope,arr,sm));
                     arr.AddListRef("Variables",container);
                 }
                 var elem = CreateVarNode(ti, name, container);

@@ -818,6 +818,8 @@ public sealed partial class UhdmElaborator
                     ((lhs.ObjectType is UhdmObjectType.RefObj or UhdmObjectType.PartSelect &&
                       lhs.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } queueTarget &&
                       queueTarget.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ||
+                     (lhs.ObjectType==UhdmObjectType.BitSelect && lhs.GetFieldRef("Actual_group") is { } rowTarget &&
+                      sequenceAxes.ContainsKey(rowTarget)) ||
                      LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
                     RowPattern(rows,scope,asgn,sm) :
                     bin.Right is ConcatenationExpressionSyntax values &&

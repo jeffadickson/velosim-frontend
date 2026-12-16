@@ -649,6 +649,29 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Nested patterns retain both queue and dynamic axes, including empty and singleton rows.</summary>
+    [Fact]
+    public void NestedInitializer_KeepsRows()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,7],Gen.Bool,Gen.Bool,static (len,q,r)=>(len,q,r)),sample=>
+        {
+            var (len,q,r)=sample;
+            var values=string.Join(",",Enumerable.Range(1,len));
+            string source="module t; int a["+(q ? "$" : "")+"]["+(r ? "$" : "")+"]='{'{"+values+"},'{9}}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var outer=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name=="a");
+            Assert.Equal(q ? UhdmVpi.VpiQueueArray : UhdmVpi.VpiDynamicArray,outer.GetFieldInt("VpiArrayType"));
+            var inner=Assert.Single(outer.GetFieldList("Variables"));
+            Assert.Equal(r ? UhdmVpi.VpiQueueArray : UhdmVpi.VpiDynamicArray,inner.GetFieldInt("VpiArrayType"));
+            var rows=outer.GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(2,rows.Count);
+            Assert.Equal(len,rows[0].GetFieldList("Operands").Count);
+            Assert.Single(rows[1].GetFieldList("Operands"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,440001).ToString(),threads:1);
+    }
+
     /// <summary>Live extent queries cannot depend on a queue's declared capacity or element width.</summary>
     [Fact]
     public void SequenceQuery_RetainsLiveReceiver()

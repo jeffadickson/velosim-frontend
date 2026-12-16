@@ -3816,6 +3816,39 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("nested_sequence_declarations_bind_keys_and_initializers", () =>
+{
+    const string source="""
+        module t;
+          int fixed_outer[3][$];
+          int indexed[int][$];
+          int values[][$]='{'{1},'{2,3}};
+          int empty[$][2]='{};
+          int dyn[2][];
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"nested.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "nested");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    UhdmNode Get(string name)=>graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name==name);
+    AssertEq(Get("fixed_outer").GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:2");
+    AssertEq(Get("indexed").GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+    AssertEq(Get("indexed").GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    AssertEq(Get("dyn").GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+    AssertEq(Get("empty").GetFieldRef("Expr")!.GetFieldList("Operands").Count,0);
+    var rows=Get("values").GetFieldRef("Expr")!.GetFieldList("Operands");
+    AssertEq(rows.Count,2);
+    AssertEq(rows[0].GetFieldList("Operands").Count,1);
+    AssertEq(rows[1].GetFieldList("Operands").Count,2);
+    foreach (string axis in new[]{"[3][$:2]","[missing][$]","[0:65536][$]"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[3][$]",axis),"nested.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE nested.sv:2"),
+            "accepted or mislocated shape "+axis);
+    }
+});
+
 RunTest("runtime_queries_do_not_fold_to_element_bounds", () =>
 {
     const string source="""
