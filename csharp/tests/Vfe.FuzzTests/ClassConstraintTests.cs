@@ -649,6 +649,30 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Coordinates map bijectively into low-index-first flattened storage.</summary>
+    [Fact]
+    public void FixedPatterns_PhysicalSlots()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,7],Gen.Int[1,7],Gen.Bool,Gen.Bool,static (n,m,x,y)=>(n,m,x,y)),sample=>
+        {
+            var (n,m,x,y)=sample;
+            string Range(int size,bool reverse)=>reverse ? $"[{size}:1]" : $"[1:{size}]";
+            string source="module t; int a"+Range(n,x)+Range(m,y)+"; initial a='{"+n+"{'{"+m+"{3}}}}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var writes=graph.GetFactory(UhdmObjectType.Assignment);
+            Assert.Equal(n*m,writes.Count);
+            for (int i=0;i<n*m;i++)
+            {
+                int row=x ? n-1-i/m : i/m;
+                int col=y ? m-1-i%m : i%m;
+                var lhs=writes[i].GetFieldRef("Lhs")!;
+                Assert.Equal("UINT:"+(row*m+col),lhs.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,450001).ToString(),threads:1);
+    }
+
     /// <summary>Only homogeneous unbounded string records receive the queue layout.</summary>
     [Fact]
     public void StringQueue_Members()

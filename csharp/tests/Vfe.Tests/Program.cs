@@ -3816,6 +3816,24 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("fixed_pattern_plan_is_complete_before_writes", () =>
+{
+    const string source="module t; int a[1:0][3:4]; initial a='{2{'{5,9}}}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"pattern.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "pattern");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var writes=graph.GetFactory(UhdmObjectType.Assignment);
+    AssertEq(writes.Count,4);
+    AssertEq(string.Join(",",writes.Select(n=>n.GetFieldRef("Lhs")!.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"))),
+        "UINT:2,UINT:3,UINT:0,UINT:1");
+    foreach (var bad in new[]{"'{3{'{5,9}}}","'{2{'{5}}}","'{0:'{5,9},0:'{1,2}}","'{9:'{1,2},default:0}"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("'{2{'{5,9}}}",bad),"pattern.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_FIXED_PATTERN"),"reject "+bad);
+    }
+});
+
 RunTest("scope_randomization_counts_targets_without_separators", () =>
 {
     const string source="""

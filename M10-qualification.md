@@ -2199,3 +2199,9 @@ The first implementation counted separators as operands, failing one of 226 unit
 The free scope path counted comma tokens against its eight-destination limit. The earlier eight-scalar reproducer reached reader exit 4 on std::randomize. JointDraw already used a list of destinations. ScopeTuple now checks the target list during enumeration, before any call is published. This remains a bounded subset.
 
 SDK 11.0.101 Release passed 227/227 units and 101/101 ClassConstraintTests. Expanded ScopeDraws_PreserveArity to zero through eight targets, PCG(1,305001) over 256 samples. Mutating the limit to four failed at five, seed 00000001atI1 with zero shrinks. Directed mutation only. Coverlet.Console Vfe lines and branches 57.59/44.48%, ScopeTuple Impl 95.34/79.91%. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-119 | Fixed unpacked patterns and constant slices
+
+Before the new plan, selected slices and row assignments failed generation. Limit expansion to two dimensions, 4,096 elements, known fixed ranges and blocking writes of side-effect-free literals or separate module arrays. This does not establish semantic coverage of aliasing, NBA writes, side effects or recursive arbitrary types. Preserve the existing paths for other expressions.
+
+Release SDK 11.0.101 passed 228/228 units and 102/102 ClassConstraintTests including 256 PCG(1,450001) generated layouts. Forcing low-to-high traversal failed on (2,1,True,False), four shrinks, seed aJKIiBuEUiA1. Directed mutation only. Coverlet.Console Vfe lines and branches 57.63/44.47%, FixedPatterns Impl 65.60/38.42%. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

@@ -852,6 +852,7 @@ public sealed partial class UhdmElaborator
                 or SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.LogicalRightShiftAssignmentExpression
                 or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression)
             {
+                if (FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
                 var asgn = db.Create(UhdmObjectType.Assignment);
                 asgn.Parent = parent;
                 SetLoc(asgn, expr, sm);
