@@ -18,7 +18,9 @@ public sealed partial class UhdmElaborator
         private bool BindStringAxes(DeclaratorSyntax decl,UhdmNode map,TypeInfo element)
         {
             int rank=decl.Dimensions.Count;
-            if (rank is <2 or >8 || map.Parent?.ObjectType!=UhdmObjectType.ClassDefn ||
+            // Module storage uses the same ranked key encoding as class fields.
+            // Ports require shape propagation across the instance boundary.
+            if (rank is <2 or >8 || map.Parent?.ObjectType is not (UhdmObjectType.ClassDefn or UhdmObjectType.ModuleInst) ||
                 element.VarKind!=UhdmObjectType.IntVar || decl.Initializer!=null ||
                 !decl.Dimensions.Items.All(axis=>axis.Specifier is RangeDimensionSpecifierSyntax {
                     Selector:BitSelectSyntax {Expr.Kind:SyntaxKind.StringType}})) return false;

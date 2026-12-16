@@ -1918,3 +1918,11 @@ TITLE: Runtime rows under fixed and typed indices
 STATEMENT: >>>
 Preserve zero-based fixed extents over unbounded queues or dynamic rows, typed associative keys over queues and simple nested sequence declaration patterns at module scope. Retain singleton assignments. Trace Modules and Statements to nested_sequence_declarations_bind_keys_and_initializers and NestedInitializer_KeepsRows. See VSIM-M10-QUAL-270.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-111
+STATUS: Draft
+TITLE: Module string tuples and selected-row iteration
+STATEMENT: >>>
+Module variables with int values and two through eight string axes shall retain complete key order and loop-owned string cursors after packed reload. Reject incomplete keys. A selected fixed row shall use its declared bounds. Trace Associative, Modules and Statements to module_string_maps_bind_private_tuple_cursors and ModuleTuples_RejectPartialKeys. See VSIM-M10-QUAL-271.
+<<<

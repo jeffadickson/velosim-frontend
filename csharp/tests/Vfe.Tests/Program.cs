@@ -3816,6 +3816,48 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("module_string_maps_bind_private_tuple_cursors", () =>
+{
+    const string source="""
+        module t;
+          string a,b;
+          int m[string][string];
+          initial begin
+            m["a"]["b"]=42;
+            foreach (m[a,b]) m[a][b]++;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"paths.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "tuple");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="m");
+    AssertEq(map.GetFieldList("Attributes").Single(a=>a.Name=="vfe.string_axes.1").GetFieldString("VpiValue"),"2");
+    var next=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(v=>v.Name=="next");
+    AssertTrue(next.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")==map,"receiver identity");
+    foreach (var arg in next.GetFieldList("Tf_call_args"))
+    {
+        var key=arg.GetFieldRef("Actual_group")!;
+        AssertEq(key.ObjectType,UhdmObjectType.StringVar);
+        AssertEq(key.Parent!.ObjectType,UhdmObjectType.ForStmt);
+    }
+    // A selected fixed row must not acquire a synthetic size() call.
+    var fixedRow=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(
+        "module t; int a[][5:3]; int n; initial foreach(a[0][j]) n+=j; endmodule")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(fixedRow.TryGetValue(out var rows,out var problem),problem?.Message ?? "row");
+    var loop=UhdmDatabase.Load(rows!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt).Single();
+    AssertEq(loop.GetFieldRef("VpiCondition")!.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiNeqOp);
+    AssertEq(loop.GetFieldRef("VpiForIncStmt")!.GetFieldRef("Rhs")!.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiSubOp);
+    foreach (var bad in new[]{"m[a]","m[a][1]","m[a][b][a]"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("m[a][b]",bad),"paths.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED"),
+            "invalid tuple "+bad);
+    }
+});
+
 RunTest("nested_sequence_declarations_bind_keys_and_initializers", () =>
 {
     const string source="""

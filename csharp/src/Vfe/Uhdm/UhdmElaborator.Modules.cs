@@ -1972,7 +1972,7 @@ public sealed partial class UhdmElaborator
                      BindPairedKey(decl,scope,arr,ti,sm) ||
                      BindMixedKey(decl,scope,arr,ti,sm) ||
                      BindWildcardKey(decl,arr,ti) ||
-                     BindStringAxes(decl,arr,ti)))
+                     !isPort && !isNet && BindStringAxes(decl,arr,ti)))
                     shape=UhdmVpi.VpiAssocArray;
                 // Class randomization currently supports only int wildcard values.
                 // Check aliases too, since their declaration may be outside the class.

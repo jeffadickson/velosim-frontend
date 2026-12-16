@@ -347,6 +347,15 @@ public sealed partial class UhdmElaborator
                             runtimeBound=false;
                             rightB=count-1;
                         }
+                        // A selected fixed row has its own declared direction.
+                        // ArrayDims only describes the fixed outer prefix.
+                        else if (axes.Length==1 && fe.LoopList.ArrayName is IdentifierSelectNameSyntax rowName &&
+                            rowName.Selectors.Count==1 && context.LookupDecl(rowName.Identifier.ValueText) is { } root &&
+                            sequenceAxes.TryGetValue(root,out var selected) && selected.Inner is { } innerAxis)
+                        {
+                            runtimeBound=false;
+                            (leftB,rightB)=innerAxis;
+                        }
                         else if (axes.Length==1 && fe.LoopList.ArrayName is IdentifierSelectNameSyntax slice &&
                             context.LookupArrayDims(slice.Identifier.ValueText) is ArrayDimInfo fixedShape &&
                             slice.Selectors.Count<fixedShape.Dims.Length)

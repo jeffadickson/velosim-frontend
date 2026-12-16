@@ -649,6 +649,34 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>All module string axes survive packed reload in traversal order.</summary>
+    [Fact]
+    public void ModuleTuples_RejectPartialKeys()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,8],Gen.Bool,static (rank,shorter)=>(rank,shorter)),sample=>
+        {
+            var (rank,shorter)=sample;
+            var keys=Enumerable.Range(0,rank).Select(i=>"k"+i).ToArray();
+            string axes=string.Concat(Enumerable.Repeat("[string]",rank));
+            string path=string.Concat(keys.Take(shorter ? rank-1 : rank).Select(k=>"["+k+"]"));
+            string source=$"module t; int m{axes}; initial foreach (m[{string.Join(",",keys)}]) m{path}=1; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (shorter)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall),v=>v.Name=="__vfe_string_path__");
+            var next=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),v=>v.Name=="next");
+            var cursors=next.GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")!).ToArray();
+            Assert.Equal(keys,cursors.Select(c=>c.Name));
+            Assert.Equal(cursors,call.GetFieldList("Tf_call_args").Select(a=>a.GetFieldRef("Actual_group")!));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,441001).ToString(),threads:1);
+    }
+
     /// <summary>Nested patterns retain both queue and dynamic axes, including empty and singleton rows.</summary>
     [Fact]
     public void NestedInitializer_KeepsRows()
