@@ -213,6 +213,39 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Repeated offsets retain their own signed operator, magnitude and state declaration.</summary>
+    [Fact]
+    public void StateWindows_KeepIndependentOperands()
+    {
+        var gen=Gen.Select(Gen.Int[0,9999],Gen.Bool,Gen.Bool,Gen.Bool,static (n,sub,equal,bad)=>(n,sub,equal,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (n,sub,equal,bad)=sample;
+            var op=sub ? "-" : "+";
+            var cmp=equal ? ">=" : ">";
+            var rhs=bad ? "missing" : "s";
+            var source=$"class C; rand int x; int s,hi; constraint w {{ x {cmp} {rhs} {op} {n}; x < hi + 1; }} endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var accepted=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(accepted);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(accepted,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var terms=Assert.Single(graph.GetFactory(UhdmObjectType.Constraint)).GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            Assert.Equal((long)(equal ? UhdmVpi.VpiGeOp : UhdmVpi.VpiGtOp),terms[0].GetFieldInt("VpiOpType"));
+            var expr=terms[0].GetFieldList("Operands")[1];
+            Assert.Equal((long)(sub ? UhdmVpi.VpiSubOp : UhdmVpi.VpiAddOp),expr.GetFieldInt("VpiOpType"));
+            var args=expr.GetFieldList("Operands");
+            Assert.Equal("s",args[0].GetFieldRef("Actual_group")!.Name);
+            Assert.Equal("INT:"+n,args[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,408001).ToString(),threads:1);
+    }
+
     /// <summary>Distinguish the selected row from its size limit across both call spellings.</summary>
     [Fact]
     public void RaggedSizes_PreserveSubscriptAndLimit()

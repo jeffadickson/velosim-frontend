@@ -14,7 +14,8 @@ public sealed partial class UhdmElaborator
         private sealed record SequenceOperand(string Field,string Kind="",int? Index=null,string? Symbol=null,
             IteratorTerm? Projection=null,int? Mask=null);
         private sealed record SequenceClause(SyntaxNode Source,long Code,SequenceOperand Left,
-            SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null,(uint Value,int Width)? Typed=null);
+            SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null,(uint Value,int Width)? Typed=null,
+            UhdmNode? State=null,long StepOp=UhdmVpi.VpiAddOp);
 
         private static string? SequenceMethod(ExpressionSyntax expr,out string field)
         {
@@ -565,24 +566,31 @@ public sealed partial class UhdmElaborator
                 $"VFE_CONSTRAINT_ARRAY_LIMIT {detail.File}:{detail.Line}:{detail.Column} {detail.Method} extent {detail.Extent} exceeds {limit}");
         }
 
-        // A strict comparison against live receiver state is not a
-        // relation between two solver variables. Preserve the signed add
-        // and declaration identity so overflow is resolved at draw time.
+        // Keep each endpoint bound to its own receiver declaration.
+        // The live signed operation must wrap before comparison, so even
+        // a pair of inclusive bounds cannot be folded to a static range.
         private UhdmNode? StateOffset(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext scope)
         {
-            if (body.Items.Count!=1 || body.Items[0] is not ExpressionConstraintSyntax
-                {Expr:BinaryExpressionSyntax {Left:IdentifierNameSyntax dst,
-                    Right:BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression,Left:IdentifierNameSyntax src} add} cmp} item ||
-                !item.Soft.IsEmpty || cmp.Kind is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression) ||
-                cmp.Attributes.Count!=0 || add.Attributes.Count!=0 || DecimalArgument(add.Right) is not int offset ||
-                scope.LookupDecl(dst.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} target ||
-                scope.LookupDecl(src.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} state ||
-                target.Parent!=owner || state.Parent!=owner || target.GetFieldInt("VpiRandType")!=2 ||
-                state.GetFieldInt("VpiRandType")!=1 || !state.GetFieldBool("VpiAutomatic") ||
-                !target.GetFieldBool("VpiAutomatic") || !target.GetFieldBool("VpiSigned") ||
-                !state.GetFieldBool("VpiSigned")) return null;
-            return EmitSequence(body,owner,sm,
-                [new(cmp,BinaryVpiOp(cmp.Kind),new(target.Name),new(state.Name),offset)],state,"vfe.field_order.3");
+            List<SequenceClause> terms=[];
+            foreach (var row in body.Items.Items)
+            {
+                if (row is not ExpressionConstraintSyntax
+                    {Expr:BinaryExpressionSyntax {Left:IdentifierNameSyntax dst,
+                        Right:BinaryExpressionSyntax {Left:IdentifierNameSyntax src} step} cmp} item ||
+                    !item.Soft.IsEmpty || cmp.Kind is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or
+                        SyntaxKind.GreaterThanEqualExpression or SyntaxKind.LessThanEqualExpression) ||
+                    step.Kind is not (SyntaxKind.AddExpression or SyntaxKind.SubtractExpression) ||
+                    cmp.Attributes.Count!=0 || step.Attributes.Count!=0 || DecimalArgument(step.Right) is not int offset ||
+                    scope.LookupDecl(dst.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} target ||
+                    scope.LookupDecl(src.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} state ||
+                    target.Parent!=owner || state.Parent!=owner || target.GetFieldInt("VpiRandType")!=2 ||
+                    state.GetFieldInt("VpiRandType")!=1 || !state.GetFieldBool("VpiAutomatic") ||
+                    !target.GetFieldBool("VpiAutomatic") || !target.GetFieldBool("VpiSigned") ||
+                    !state.GetFieldBool("VpiSigned")) return null;
+                terms.Add(new(cmp,BinaryVpiOp(cmp.Kind),new(target.Name),new(state.Name),offset,
+                    State:state,StepOp:BinaryVpiOp(step.Kind)));
+            }
+            return terms.Count==0 ? null : EmitSequence(body,owner,sm,terms,null,"vfe.field_order.3");
         }
 
         private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext? scope=null)
@@ -751,8 +759,9 @@ public sealed partial class UhdmElaborator
                 {
                     var sum=db.Create(UhdmObjectType.Operation);
                     sum.Parent=op;
-                    sum.SetInt("VpiOpType",UhdmVpi.VpiAddOp);
-                    sum.AddListRef("Operands",Operand(clause.Right,sum));
+                    sum.SetInt("VpiOpType",clause.StepOp);
+                    sum.AddListRef("Operands",clause.State==null ? Operand(clause.Right,sum) :
+                        MakeRefObj(clause.Right.Field,clause.State,sum));
                     sum.AddListRef("Operands",Number(step,sum));
                     op.AddListRef("Operands",sum);
                 }

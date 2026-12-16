@@ -3395,6 +3395,40 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("receiver_window_binds_each_signed_endpoint", () =>
+{
+    const string source="""
+        class Window;
+          rand int value;
+          int low, high;
+          constraint bounds { value > low - 1; value <= high + 2; }
+        endclass
+        module t; Window w; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"window.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var err),err?.Message ?? "bounds");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var owner=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var terms=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    foreach (var (i,cmp,op,name) in new[]{(0,UhdmVpi.VpiGtOp,UhdmVpi.VpiSubOp,"low"),
+        (1,UhdmVpi.VpiLeOp,UhdmVpi.VpiAddOp,"high")})
+    {
+        AssertEq(terms[i].GetFieldInt("VpiOpType"),(long)cmp);
+        var endpoint=terms[i].GetFieldList("Operands")[1];
+        AssertEq(endpoint.GetFieldInt("VpiOpType"),(long)op);
+        var args=endpoint.GetFieldList("Operands");
+        AssertTrue(args[0].GetFieldRef("Actual_group")==owner.GetFieldList("Variables").Single(v=>v.Name==name),"wrong state field");
+        AssertEq(args[1].GetFieldString("VpiValue"),"INT:"+(i+1));
+    }
+    foreach (var invalid in new[]{source.Replace("int low","int unsigned low"),
+        source.Replace("low - 1","value - 1"),source.Replace("high + 2","high + low")})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED"),"invalid window");
+    }
+});
+
 RunTest("ragged_row_and_state_offset_constraints_keep_both_operands", () =>
 {
     const string source="""

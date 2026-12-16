@@ -1702,3 +1702,11 @@ TITLE: Retain the selected dynamic row and signed receiver state expressions
 STATEMENT: >>>
 The C# frontend shall preserve the array, decimal row index, comparison, and bound for both forms of a selected row size query in a hard constraint. For a signed instance int random field strictly ordered against a non-random signed int instance field plus a nonnegative decimal int, retain the state declaration, addition, offset and strict comparison. Reject unsupported variable row selectors and arguments without dropping terms. Trace UhdmElaborator.Sequence to ragged_row_and_state_offset_constraints_keep_both_operands, RaggedSizes_PreserveSubscriptAndLimit and VSIM-M10-QUAL-241.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-084
+STATUS: Draft
+TITLE: Bind signed state intervals independently for every receiver
+STATEMENT: >>>
+The C# frontend shall serialize every signed int receiver endpoint in a hard conjunction with its own state declaration, comparison, binary addition or subtraction and nonnegative decimal int offset. Preserve strict and inclusive comparisons. Reject unsupported operands without dropping any term. Trace UhdmElaborator.Sequence to receiver_window_binds_each_signed_endpoint, StateWindows_KeepIndependentOperands and VSIM-M10-QUAL-242.
+<<<
