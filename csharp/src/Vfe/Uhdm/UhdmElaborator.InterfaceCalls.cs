@@ -52,7 +52,9 @@ public sealed partial class UhdmElaborator
             if (!statement && !function) return Reject("task cannot return a value");
             call.SetRef(function ? "Function" : "Task",target);
             var formals=target.GetFieldList("Io_decls");
-            if ((args?.Parameters.Count ?? 0)!=formals.Count) return Reject("expected all positional arguments");
+            // The separated list includes comma tokens. Count syntax nodes
+            // so that omitted slots still reach the ordered-argument check.
+            if ((args?.Parameters.Nodes.Count() ?? 0)!=formals.Count) return Reject("expected all positional arguments");
             if (args!=null)
                 foreach (var arg in args.Parameters.Nodes)
                 {

@@ -1822,3 +1822,11 @@ TITLE: Sequence deletion and sparse address preservation
 STATEMENT: >>>
 C# shall normalize signed decimal assignment-pattern keys to the declared integral domain before duplicate detection. In the Verilator compatibility mode foreach over a simple queue or dynamic array variable shall retain its current index after a net size decrease, including through continue or an indirect call. Preserve the independent first and next cursors on typed maps. Trace UhdmElaborator.MapEntries and Statements to foreach_tracks_per_iteration_shrink_and_signed_sparse_keys, class_sequence_graph and SparseKeys_NormalizeBeforeDuplicateCheck. See VSIM-M10-QUAL-258.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-099
+STATUS: Draft
+TITLE: Interface call positional arity
+STATEMENT: >>>
+C# shall bind one positional argument per formal to a visible interface subroutine. Commas are separators, while an omitted argument cannot supply a required value. Preserve order and receiver identity. Trace UhdmElaborator.InterfaceCalls.cs to interface_positional_arity_counts_nodes and InterfaceCall_PositionalArity. See VSIM-M10-QUAL-259.
+<<<

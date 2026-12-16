@@ -3717,6 +3717,43 @@ RunTest("interface_shape_preserves_all_axes", () =>
     }
 });
 
+RunTest("interface_positional_arity_counts_nodes", () =>
+{
+    const string source="""
+        interface Bus;
+          function automatic int pair(input int a,input int b);
+            return a*10+b;
+          endfunction
+          task automatic write_pair(input int a,input int b);
+          endtask
+        endinterface
+        module sink(interface p);
+          int y;
+          initial begin
+            y=p.pair(4,7);
+            p.write_pair(8,9);
+          end
+        endmodule
+        module t; Bus bus(); sink s(bus); endmodule
+        """;
+    var options=new ElaborationOptions {TopModule="t"};
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"pair.sv")],options);
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "call");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var (kind,name,link) in new[]{(UhdmObjectType.FuncCall,"pair","Function"),(UhdmObjectType.TaskCall,"write_pair","Task")})
+    {
+        var call=graph.GetFactory(kind).Single(n=>n.Name==name);
+        AssertEq(call.GetFieldRef(link)!.Name,name);
+        AssertEq(call.GetFieldList("Tf_call_args").Count,2);
+    }
+    foreach (var arguments in new[]{"","4","4,7,2","4,",",7","4,,7",".a(4),.b(7)"})
+    {
+        var bad=source.Replace("pair(4,7)","pair("+arguments+")");
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"arity.sv")],options);
+        AssertTrue(!check.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_CALL"),"accepted "+arguments);
+    }
+});
+
 RunTest("generic_interface_specializes_each_instance", () =>
 {
     const string source="""

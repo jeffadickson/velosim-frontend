@@ -598,6 +598,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Only argument nodes consume a positional slot. An empty slot never supplies a value.</summary>
+    [Fact]
+    public void InterfaceCall_PositionalArity()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,6],Gen.Int[0,6],Gen.Bool,static (n,m,gap)=>(n,m,gap)),sample=>
+        {
+            var (n,m,gap)=sample;
+            string formals=string.Join(",",Enumerable.Range(1,n).Select(i=>"input int x"+i));
+            string args=string.Join(",",Enumerable.Range(1,m).Select(i=>gap && i==1 ? "" : i.ToString()));
+            string source="interface b; task f("+formals+"); endtask endinterface "+
+                "module sink(interface p); initial p.f("+args+"); endmodule module t; b bus(); sink s(bus); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var error);
+            Assert.Equal(n==m && !gap,ok);
+            if (ok)
+            {
+                var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+                var call=Assert.Single(graph.GetFactory(UhdmObjectType.TaskCall));
+                Assert.Equal(n,call.GetFieldList("Tf_call_args").Count);
+            }
+            else Assert.Contains("VFE_INTERFACE_CALL",error!.Message);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,427001).ToString(),threads:1);
+    }
+
     /// <summary>Signed and hexadecimal spellings of an int key collide after conversion.</summary>
     [Fact]
     public void SparseKeys_NormalizeBeforeDuplicateCheck()
