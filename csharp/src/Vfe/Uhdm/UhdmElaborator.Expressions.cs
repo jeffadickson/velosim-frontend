@@ -961,7 +961,24 @@ public sealed partial class UhdmElaborator
                     call.SetString("VpiName","__new_array__");
                     call.AddListRef("Tf_call_args",LowerExpr(allocation.SizeExpr,scope,call,sm));
                     if (allocation.Initializer!=null)
-                        call.AddListRef("Tf_call_args",LowerExpr(allocation.Initializer,scope,call,sm));
+                    {
+                        // The optional source is an unpacked value. Preserve
+                        // braces even for a single element or an empty source.
+                        ExpressionSyntax source=allocation.Initializer;
+                        while (source is ParenthesizedExpressionSyntax wrap) source=wrap.Expression;
+                        UhdmNode input;
+                        if (source is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
+                            input=RowPattern(pattern,scope,call,sm);
+                        else if (source is ConcatenationExpressionSyntax values)
+                            input=QueueValues(values,scope,call,sm);
+                        else
+                        {
+                            if (source is AssignmentPatternExpressionSyntax)
+                                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {call.File}:{call.LineNo} expected a positional new[] source");
+                            input=LowerExpr(source,scope,call,sm);
+                        }
+                        call.AddListRef("Tf_call_args",input);
+                    }
                     return call;
                 }
                 case CopyClassExpressionSyntax copy:

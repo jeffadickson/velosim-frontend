@@ -649,6 +649,28 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Allocation extent and positional source count are independent, even at zero.</summary>
+    [Fact]
+    public void Allocation_SourceCardinality()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,9],Gen.Int[0,7],static (n,len)=>(n,len)),sample=>
+        {
+            var (n,len)=sample;
+            var values=string.Join(",",Enumerable.Range(1,len));
+            string text="module t; int a[]=new["+n+"]('{"+values+"}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var array=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),a=>a.Name=="a");
+            var alloc=array.GetFieldRef("Expr");
+            Assert.NotNull(alloc);
+            var args=alloc.GetFieldList("Tf_call_args");
+            Assert.Equal(2,args.Count);
+            Assert.Equal(len,args[1].GetFieldList("Operands").Count);
+            Assert.Equal(UhdmVpi.VpiAssignmentPatternOp,args[1].GetFieldInt("VpiOpType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,444001).ToString(),threads:1);
+    }
+
     /// <summary>Row repetition preserves an empty or singleton pattern and an explicit count.</summary>
     [Fact]
     public void ReplicatedRows_RetainCount()

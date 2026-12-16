@@ -2130,6 +2130,11 @@ public sealed partial class UhdmElaborator
                     else if (init is AssignmentPatternExpressionSyntax)
                         AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {arr.File}:{arr.LineNo} expected positional elements for {name}");
                 }
+                // Allocation at module initialization has the same source
+                // and cardinality contract as a procedural new expression.
+                if (!isPort && !isNet && !rows && owner.ObjectType==UhdmObjectType.ModuleInst &&
+                    shape==UhdmVpi.VpiDynamicArray && decl.Initializer?.Expr is NewArrayExpressionSyntax allocation)
+                    arr.SetRef("Expr",LowerExpr(allocation,scope,arr,sm));
                 // Preserve each string as a sequence element, including a singleton.
                 if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&

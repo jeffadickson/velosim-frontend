@@ -3816,6 +3816,34 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("new_array_initializers_are_never_silently_resized", () =>
+{
+    const string source="""
+        module t;
+          int a[]=new[3]('{5});
+          initial begin
+            a=new[2]('{a[0],7});
+            a=new[1](a);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"new.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "new");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var a=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
+    AssertTrue(a.GetFieldRef("Expr")?.Name=="__new_array__","lost declaration allocation");
+    var single=a.GetFieldRef("Expr")!.GetFieldList("Tf_call_args")[1];
+    AssertEq(single.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAssignmentPatternOp);
+    AssertEq(single.GetFieldList("Operands").Count,1);
+    var calls=graph.GetFactory(UhdmObjectType.FuncCall).Where(c=>c.Name=="__new_array__").ToArray();
+    AssertEq(calls.Length,3);
+    AssertTrue(calls.Any(c=>c.GetFieldList("Tf_call_args")[1].GetFieldRef("Actual_group")==a),"copy receiver");
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("'{5}","'{default:5}"),"new.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER new.sv:2"),
+        "unsupported pattern");
+});
+
 RunTest("selected_row_queries_retain_keys_and_replication", () =>
 {
     const string source="""

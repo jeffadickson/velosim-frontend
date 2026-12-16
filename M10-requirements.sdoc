@@ -1942,3 +1942,11 @@ TITLE: Dynamic row values and keyed lifetimes
 STATEMENT: >>>
 Preserve row replication, row identity for live queries and bare methods, typed and wildcard outer domains, and independent members of supported scalar unpacked module records. Reject unsupported replication counts and whole projected records. Trace Columns, ConstEval, Expressions, Modules and Statements to selected_row_queries_retain_keys_and_replication and ReplicatedRows_RetainCount. See VSIM-M10-QUAL-273.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-114
+STATUS: Draft
+TITLE: Fresh allocation and source preservation
+STATEMENT: >>>
+Carry the new array expression and the positional source cardinality separately. Preserve static module allocation and execute automatic block allocation on every activation. Reject unsupported initializer patterns with locations. Trace Expressions, Modules and Statements to new_array_initializers_are_never_silently_resized and Allocation_SourceCardinality. See VSIM-M10-QUAL-274.
+<<<

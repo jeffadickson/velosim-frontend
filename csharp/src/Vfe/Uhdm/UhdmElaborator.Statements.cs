@@ -90,7 +90,8 @@ public sealed partial class UhdmElaborator
                                 if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) &&
                                     IsSequence(variable) &&
                                     d.Initializer?.Expr is { } init &&
-                                    init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax })
+                                    (init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax } ||
+                                     init is NewArrayExpressionSyntax && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray))
                                 {
                                     // Automatic block initializers follow prior
                                     // handle declarations at each activation.
