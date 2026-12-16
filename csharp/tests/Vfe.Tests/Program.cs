@@ -3364,6 +3364,45 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("mixed_parameter_forwarding_tracks_input_identity", () =>
+{
+    const string source="""
+        class Item #(type T=int, int W=8); rand T data; rand bit [W-1:0] mask; endclass
+        class Driver #(type T=int, int W=8);
+          function int draw(T v, bit [W-1:0] m);
+            Item #(.W(W),.T(T)) it;
+            it=new;
+            return it.randomize() with {data==local::v; mask==local::m;};
+          endfunction
+        endclass
+        module t; Driver #(int,13) d; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "forward");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var types=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(x=>x.Name);
+    foreach(int width in new[]{8,13})
+    {
+        var suffix=width==8 ? "" : "#(int,13)";
+        var item=types["Item"+suffix];
+        AssertEq(item.GetFieldList("Parameters").Count,2);
+        AssertEq(item.GetFieldList("Variables").Single(x=>x.Name=="mask").GetFieldInt("VpiSize"),(long)width);
+        var fn=types["Driver"+suffix].GetFieldList("Task_funcs").Single();
+        var actual=fn.GetFieldList("Io_decls")[1];
+        AssertEq(actual.GetFieldInt("VpiSize"),(long)width);
+        AssertTrue(graph.GetFactory(UhdmObjectType.MethodFuncCall).Any(c=>ReferenceEquals(
+            c.GetFieldRef("With")?.GetFieldList("Constraint_items")[1].GetFieldList("Operands")[1].GetFieldRef("Actual_group"),actual)),
+            "wrong capture");
+    }
+    foreach(var invalid in new[]{"int,0","int,65","int,missing",".W(2),.W(7)",".T(int),.BAD(9)"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("Driver #(int,13)","Driver #("+invalid+")",StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) &&
+            why?.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT",StringComparison.Ordinal)==true,"accepted "+invalid);
+    }
+});
+
 RunTest("type_parameterized_base_preserves_specialization", () =>
 {
     const string source="""

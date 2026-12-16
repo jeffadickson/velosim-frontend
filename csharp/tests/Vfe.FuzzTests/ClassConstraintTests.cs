@@ -172,6 +172,29 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Input aliases resolve by specialization, including widths different from the default.</summary>
+    [Fact]
+    public void MixedClassParameters_ForwardWidths()
+    {
+        var gen=Gen.Select(Gen.Int[1,32],Gen.Int[1,32],static (initial,width)=>(initial,width));
+        Check.Sample(gen,sample=>
+        {
+            var (initial,width)=sample;
+            string source="class Item #(type T=int,int W="+initial+"); rand bit [W-1:0] mask; endclass "+
+                "class Link #(type U=int,int N="+initial+"); Item #(.W(N),.T(U)) nested; endclass "+
+                "module t; Link #(int,"+width+") link; Item #(.W("+width+")) same; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var vars=graph.GetFactory(UhdmObjectType.ClassVar);
+            UhdmNode ClassOf(UhdmNode field)=>field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            var link=ClassOf(Assert.Single(vars,n=>n.Name=="link"));
+            var specialization=ClassOf(Assert.Single(link.GetFieldList("Variables")));
+            Assert.Same(specialization,ClassOf(Assert.Single(vars,n=>n.Name=="same")));
+            Assert.Equal((long)width,Assert.Single(specialization.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,304001).ToString(),threads:1);
+    }
+
     /// <summary>Base handle identity follows the actual type across packages and sibling specializations.</summary>
     [Fact]
     public void TypedBases_CanonicalizeHandles()

@@ -1398,3 +1398,11 @@ TITLE: Type identity in parameterized class bases
 STATEMENT: >>>
 For a single type parameter defaulting to signed int, bind the default and equivalent explicit int to the same declaration. Preserve distinct class handle type arguments and reuse the same specialization for named and positional uses. Preserve the derived lexical namespace for imported bases. Reject unresolved actuals. Trace UhdmElaborator.Classes and Types to type_parameterized_base_preserves_specialization, TypedBases_CanonicalizeHandles and VSIM-M10-QUAL-202.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-046
+STATUS: Draft
+TITLE: Mixed type and width specialization in method locals
+STATEMENT: >>>
+For a supported type parameter followed by an int parameter in 1 through 64, the C# elaborator shall distinguish width specializations, bind forwarded arguments in caller scope, retain parameter metadata and preserve explicit local:: input declaration identity on an object draw. Reject duplicate, unresolved and out-of-range actuals. Trace UhdmElaborator.Classes and Expressions to mixed_parameter_forwarding_tracks_input_identity, MixedClassParameters_ForwardWidths and VSIM-M10-QUAL-203.
+<<<

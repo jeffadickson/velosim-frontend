@@ -21,18 +21,30 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record TypeTemplate(ClassDeclarationSyntax Syntax, ScopeContext Parent,
-            SourceManager Sm, TypeAssignmentSyntax Formal, IntegerTypeSyntax Default);
+            SourceManager Sm, TypeAssignmentSyntax Formal, IntegerTypeSyntax Default, ParameterDeclarationSyntax? Extent, int Initial);
         private readonly Dictionary<UhdmNode,TypeTemplate> typeTemplates=new(ReferenceEqualityComparer.Instance);
 
         private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
         {
-            if (cls.Parameters?.Declarations is not {Count:1} list ||
+            if (cls.Parameters?.Declarations is not { } list || list.Nodes.Count() is not (1 or 2) ||
                 list.FirstNode is not TypeParameterDeclarationSyntax {TypeRestriction:null} p ||
                 p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal ||
                 formal.Assignment?.Type is not IntegerTypeSyntax {Kind:SyntaxKind.IntType} initial ||
                 initial.Signing.Kind==TokenKind.UnsignedKeyword || initial.Dimensions.Count!=0) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
-            typeTemplates.Add(decl,new(cls,parent,sm,formal,initial));
+            ParameterDeclarationSyntax? width=null;
+            int initialWidth=0;
+            if (list.Nodes.Skip(1).Any())
+            {
+                if (list.Nodes.Last() is not ParameterDeclarationSyntax {Type:IntegerTypeSyntax {Kind:SyntaxKind.IntType} wt} value ||
+                    wt.Signing.Kind==TokenKind.UnsignedKeyword || wt.Dimensions.Count!=0 || value.Declarators.Count!=1 ||
+                    value.Declarators.FirstNode is not { } widthDecl || widthDecl.Dimensions.Count!=0 ||
+                    widthDecl.Name.ValueText==formal.Name.ValueText ||
+                    DecimalArgument(widthDecl.Initializer?.Expr) is not int size || size is <1 or >64) return false;
+                width=value;
+                initialWidth=size;
+            }
+            typeTemplates.Add(decl,new(cls,parent,sm,formal,initial,width,initialWidth));
             return true;
         }
 
@@ -47,27 +59,57 @@ public sealed partial class UhdmElaborator
                 !typeTemplates.TryGetValue(cls,out var template)) return null;
             var args=use.Parameters.Parameters;
             if (args.Count==0) return basic;
-            var arg=args.Count!=1 ? null : args.FirstNode switch
+            // Resolve forwarding at the use site, before switching back
+            // to the template's lexical environment for its body.
+            ExpressionSyntax? arg=null,extent=null;
+            bool positional=args.FirstNode is OrderedParamAssignmentSyntax;
+            foreach (var param in args.Nodes)
             {
-                OrderedParamAssignmentSyntax ordered=>ordered.Expr,
-                NamedParamAssignmentSyntax named when named.Name.ValueText==template.Formal.Name.ValueText=>named.Expr,
-                _=>null
-            };
-            if (arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
-                type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0) return basic;
-            if (arg is not IdentifierNameSyntax id || scope.LookupTypedef(id.Identifier.ValueText) is not { } actual ||
-                actual.AliasRange!=null || actual.AliasKind!=null) return null;
-            if (actual.VarKind==UhdmObjectType.IntVar && actual.Width==32 && actual.IsSigned) return basic;
-            if (actual.Typespec?.GetFieldRef("Class_defn") is not { } item || template.Syntax.ExtendsClause!=null)
-                return null;
-            string key=name+"#("+item.Name+")";
+                if (positional && param is OrderedParamAssignmentSyntax ordered)
+                {
+                    if (arg==null) arg=ordered.Expr;
+                    else if (template.Extent!=null && extent==null) extent=ordered.Expr;
+                    else return null;
+                }
+                else if (!positional && param is NamedParamAssignmentSyntax named && named.Expr!=null)
+                {
+                    if (arg==null && named.Name.ValueText==template.Formal.Name.ValueText) arg=named.Expr;
+                    else if (extent==null && named.Name.ValueText==template.Extent?.Declarators.FirstNode?.Name.ValueText) extent=named.Expr;
+                    else return null;
+                }
+                else return null;
+            }
+            int width=template.Initial;
+            if (extent!=null)
+            {
+                long? value=extent is IdentifierNameSyntax keyName ? scope.LookupParam(keyName.Identifier.ValueText) : DecimalArgument(extent);
+                if (value is not (>=1 and <=64)) return null;
+                width=(int)value;
+            }
+            TypeInfo? actual=null;
+            string typeName="int";
+            if (arg!=null && !(arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
+                type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0))
+            {
+                if (arg is not IdentifierNameSyntax id || scope.LookupTypedef(id.Identifier.ValueText) is not { } resolved ||
+                    resolved.AliasRange!=null || resolved.AliasKind!=null) return null;
+                if (resolved.Typespec?.GetFieldRef("Class_defn") is { } item)
+                {
+                    actual=resolved;
+                    typeName=item.Name;
+                }
+                else if (resolved.VarKind!=UhdmObjectType.IntVar || resolved.Width!=32 || !resolved.IsSigned) return null;
+            }
+            if (actual==null && width==template.Initial) return basic;
+            if (template.Syntax.ExtendsClause!=null) return null;
+            string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
             if (!template.Parent.Typedefs.TryGetValue(key,out var result))
             {
                 DeclareClass(template.Syntax,template.Parent,rootScope.ScopeNode!,template.Sm,key);
                 result=template.Parent.Typedefs[key];
                 var decl=result.Typespec!.GetFieldRef("Class_defn")!;
                 typeTemplates.Add(decl,template);
-                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,typeArgument:actual);
+                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,width,typeArgument:actual);
             }
             return result;
         }
@@ -91,7 +133,7 @@ public sealed partial class UhdmElaborator
                 return;
             }
             var cls=rootScope.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
-            AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected scalar int class with one int parameter");
+            AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected one supported int parameter or type parameter with optional int width");
         }
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,IntTemplate template,SourceManager sm)
@@ -233,8 +275,13 @@ public sealed partial class UhdmElaborator
             if (intTemplates.TryGetValue(syntax.Name.ValueText,out var template))
                 scope.Params[template.Formal]=argument ?? template.Default;
             if (typeTemplates.TryGetValue(cls,out var typeTemplate))
+            {
                 EmitTypeParameter(scope,cls,typeTemplate.Formal,typeTemplate.Formal.Name.ValueText,
                     typeArgument ?? ResolveDataType(typeTemplate.Default,parent,cls,sm),false,sm);
+                if (typeTemplate.Extent is { } extent && extent.Declarators.FirstNode is { } dimension)
+                    EmitParameter(scope,cls,extent.Type,dimension,dimension.Name.ValueText,
+                        argument ?? typeTemplate.Initial,false,argument.HasValue,sm);
+            }
             bool complete=(syntax.Parameters==null || template!=null || typeTemplate!=null) && syntax.ImplementsClause==null;
             if (syntax.ExtendsClause is { } clause)
             {
@@ -596,10 +643,11 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
-        // An implicit receiver captures input declarations by identity.
-        // The consumer rejects receiver shadowing before reading a caller value.
+        // The same input binding works for an explicit receiver only
+        // when local:: unambiguously selects the caller. Bare names on
+        // implicit receivers are checked for shadowing at generation.
         private UhdmNode? InputEqualities(ArrayOrRandomizeMethodExpressionSyntax aw,ConstraintBlockSyntax body,
-            ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
+            ScopeContext scope,UhdmNode owner,SourceManager sm,bool task,ExpressionSyntax? receiver=null)
         {
             if (body.Items.Count==0) return null;
             List<(BinaryExpressionSyntax Expr,string Field,UhdmNode Input)> terms=[];
@@ -607,8 +655,11 @@ public sealed partial class UhdmElaborator
             {
                 if (part is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax b } term ||
                     !term.Soft.IsEmpty || b.Attributes.Count!=0 || b.Kind!=SyntaxKind.EqualityExpression ||
-                    b.Left is not IdentifierNameSyntax lhs || b.Right is not IdentifierNameSyntax rhs ||
-                    scope.LookupDecl(rhs.Identifier.ValueText) is not { ObjectType: UhdmObjectType.IoDecl } input ||
+                    b.Left is not IdentifierNameSyntax lhs) return null;
+                var rhs=receiver==null ? b.Right as IdentifierNameSyntax :
+                    b.Right is ScopedNameSyntax {Left.Kind:SyntaxKind.LocalScope, Separator.Kind:TokenKind.DoubleColon,
+                        Right:IdentifierNameSyntax name} ? name : null;
+                if (rhs==null || scope.LookupDecl(rhs.Identifier.ValueText) is not { ObjectType: UhdmObjectType.IoDecl } input ||
                     input.GetFieldInt("VpiDirection")!=UhdmVpi.VpiInput ||
                     input.GetFieldInt("VpiSize") is <1 or >32) return null;
                 terms.Add((b,lhs.Identifier.ValueText,input));
@@ -617,7 +668,7 @@ public sealed partial class UhdmElaborator
             call.Parent=owner;
             SetLoc(call,aw,sm);
             call.SetString("VpiName","randomize");
-            call.SetRef("Prefix",MakeRefObj("this",null,call));
+            call.SetRef("Prefix",receiver==null ? MakeRefObj("this",null,call) : LowerExpr(receiver,scope,call,sm));
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=call;
             SetLoc(block,aw,sm);
@@ -625,7 +676,7 @@ public sealed partial class UhdmElaborator
             block.SetBool("VpiIsConstraintEnabled",true);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName","vfe.hard_intervals.9");
+            attr.SetString("VpiName",receiver==null ? "vfe.hard_intervals.9" : "vfe.hard_intervals.6");
             if (aw.FirstToken() is { } first && first.Location.Valid)
                 attr.SetString("VpiValue",sm.GetLineText(first.Location) ?? string.Empty);
             block.AddListRef("Attributes",attr);

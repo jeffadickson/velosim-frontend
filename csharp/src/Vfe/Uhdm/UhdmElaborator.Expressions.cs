@@ -591,7 +591,8 @@ public sealed partial class UhdmElaborator
                 if (inv.Attributes.Count==0 &&
                     FilteredOrder(aw,method.Left,body,scope,owner,sm,task) is { } filtered) return filtered;
                 if (aw.Args==null && inv.Attributes.Count==0 &&
-                    (UnsignedRelations(method.Left,body,scope,owner,sm,task) ??
+                    (InputEqualities(aw,body,scope,owner,sm,task,method.Left) ??
+                     UnsignedRelations(method.Left,body,scope,owner,sm,task) ??
                      ReceiverBounds(method.Left,body,scope,owner,sm,task) ??
                      HandleSlot(method.Left,body,scope,owner,sm,task) ??
                      ScopedPredicate(method.Left,body,scope,owner,sm,task) ??
