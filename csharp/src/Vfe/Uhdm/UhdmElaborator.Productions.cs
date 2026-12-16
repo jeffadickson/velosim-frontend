@@ -38,6 +38,9 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_RS_GUARD {loc.File}:{loc.LineNo} unresolved production guard {id.Identifier.ValueText}");
                 return false;
             }
+            // A break abandons the entire randsequence, across nested
+            // productions and repeats. Bind a disable to that exact block.
+            UhdmNode? boundary=null;
             int budget = 4096;
             string first = seq.FirstProduction.ValueText;
             bool valid = true;
@@ -101,10 +104,26 @@ public sealed partial class UhdmElaborator
                 // A single weighted rule can be disabled. The optional
                 // weight block belongs to the selected rule only.
                 bool choice=def.Rules.Count>1 || def.Rules.FirstNode.WeightClause!=null;
-                bool exits=false;
+                bool exits=false,tailCall=false,hasBreak=false;
                 UhdmNode? Action(SyntaxNode action,UhdmNode container)
                 {
                     if (--budget<0) return null;
+                    if (action is JumpStatementSyntax {BreakOrContinue.Kind:TokenKind.BreakKeyword})
+                    {
+                        hasBreak=true;
+                        if (boundary==null)
+                        {
+                            boundary=db.Create(UhdmObjectType.NamedBegin);
+                            boundary.Parent=parent;
+                            SetLoc(boundary,seq,sm);
+                            boundary.SetString("VpiName","$vfe$randsequence");
+                        }
+                        var disable=db.Create(UhdmObjectType.Disable);
+                        disable.Parent=container;
+                        SetLoc(disable,action,sm);
+                        disable.SetRef("VpiExpr",MakeRefObj(boundary.Name,boundary,disable));
+                        return disable;
+                    }
                     if (action is ReturnStatementSyntax {ReturnValue:null})
                     {
                         exits=true;
@@ -252,7 +271,19 @@ public sealed partial class UhdmElaborator
                             }
                             continue;
                         }
-                        if (part is RsProdItemSyntax call) n = Invoke(call, body,local);
+                        if (part is RsProdItemSyntax call)
+                        {
+                            // A direct, parameterless final call has no
+                            // continuation or frame state to preserve.
+                            if (!choice && ports.Length==0 && call.ArgList==null &&
+                                call.Name.ValueText==name && ReferenceEquals(part,rule.Prods.Items[^1]))
+                            {
+                                if (!hasBreak && !exits) return null;
+                                tailCall=true;
+                                continue;
+                            }
+                            n=Invoke(call,body,local);
+                        }
                         else if (part is RsCaseSyntax dispatch)
                         {
                             if (!Bound(dispatch.Expr,local) || dispatch.Items.Items.Length==0) return null;
@@ -323,9 +354,9 @@ public sealed partial class UhdmElaborator
                 }
                 // A production return resumes the caller. Give it a
                 // private exit target even within an outer repeat.
-                if (exits)
+                if (exits || tailCall)
                 {
-                    var once=db.Create(UhdmObjectType.Repeat);
+                    var once=db.Create(tailCall ? UhdmObjectType.WhileStmt : UhdmObjectType.Repeat);
                     once.Parent=owner;
                     SetLoc(once,def,sm);
                     var count=MakeUIntConst(1);
@@ -340,7 +371,13 @@ public sealed partial class UhdmElaborator
                 activation.AddListRef("Stmts",root);
                 return activation;
             }
-            if (valid && Expand(first,parent,scope,null) is { } result) return result;
+            if (valid && Expand(first,parent,scope,null) is { } result)
+            {
+                if (boundary==null) return result;
+                result.Parent=boundary;
+                boundary.AddListRef("Stmts",result);
+                return boundary;
+            }
             var bad = db.Create(UhdmObjectType.UnsupportedStmt);
             bad.Parent = parent;
             SetLoc(bad, seq, sm);

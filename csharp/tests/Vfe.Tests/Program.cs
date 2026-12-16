@@ -3364,6 +3364,33 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("tail_exit_binds_enclosing_sequence", () =>
+{
+    const string source="""
+        module t; int n;
+          initial randsequence(start)
+            start: first again;
+            first: { n++; return; };
+            again: { n++; if (n==12) break; } again;
+          endsequence
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "recursive production");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.NamedBegin).Single(b=>b.Name=="$vfe$randsequence");
+    var exit=graph.GetFactory(UhdmObjectType.Disable).Single();
+    AssertTrue(ReferenceEquals(block,exit.GetFieldRef("VpiExpr")!.GetFieldRef("Actual_group")),"break target");
+    AssertEq(graph.GetFactory(UhdmObjectType.WhileStmt).Count(),1);
+    AssertEq(graph.GetFactory(UhdmObjectType.BreakStmt).Count(),1);
+    foreach (var suffix in new[]{"again first;","again; again: first;"})
+    {
+        var bad=source.Replace("} again;","} "+suffix);
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diag) && diag!.Message.Contains("VFE_UNSUPPORTED_RANDSEQUENCE"),suffix);
+    }
+});
+
 RunTest("conditional_distribution_retains_polarity", () =>
 {
     const string source="""

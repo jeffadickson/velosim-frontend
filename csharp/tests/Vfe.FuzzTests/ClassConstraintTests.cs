@@ -191,6 +191,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Direct recursion must have no following continuation.</summary>
+    [Fact]
+    public void Production_RejectsNonTail()
+    {
+        var gen=Gen.Select(Gen.Int[1,1024],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="module t; int k; initial randsequence(step) step: { k++; if (k=="+n+
+                ") break; } step"+(bad?" finish_up":"")+"; finish_up: { k++; }; endsequence endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_RANDSEQUENCE",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Single(graph.GetFactory(UhdmObjectType.WhileStmt));
+            var target=graph.GetFactory(UhdmObjectType.Disable).Single().GetFieldRef("VpiExpr")!.GetFieldRef("Actual_group");
+            Assert.Same(graph.GetFactory(UhdmObjectType.NamedBegin).Single(),target);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,336001).ToString(),threads:1);
+    }
+
     /// <summary>Guard polarity is part of the rule, independent of the selected mass.</summary>
     [Fact]
     public void Distribution_PreservesGuardSense()

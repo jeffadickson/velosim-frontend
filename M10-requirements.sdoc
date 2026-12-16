@@ -1574,3 +1574,11 @@ TITLE: Preserve implication-controlled distribution tables
 STATEMENT: >>>
 Keep each guard name and polarity, the identity of a fixed foreach iterator and the literal weights of all implication arms. Keep ordinary conditional support checks intact. Bind collection table sources to live declarations and preserve positional initializer elements. Reject duplicate distribution laws on the same target in one bundle. Trace UhdmElaborator.Classes and Distribution to conditional_distribution_retains_polarity, array_distribution_preserves_live_storage, packed_weighted_distributions, Distribution_PreservesGuardSense, Distribution_RejectsDuplicateTarget and VSIM-M10-QUAL-224.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-068
+STATUS: Draft
+TITLE: Distinguish production return from whole sequence break
+STATEMENT: >>>
+Lower a direct final self call in a single unweighted parameterless production with an exit to a loop. Preserve production-local return. Bind break to the exact enclosing sequence across production expansions and repeats. Reject duplicate definitions and non-tail recursive calls. Trace UhdmElaborator.Productions to tail_exit_binds_enclosing_sequence, Production_RejectsNonTail and VSIM-M10-QUAL-225.
+<<<
