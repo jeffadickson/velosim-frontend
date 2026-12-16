@@ -183,7 +183,7 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, LetDeclarationSyntax> LetDecls = [];
         public Dictionary<string, ArrayDimInfo> ArrayDims = [];
         public HashSet<string> Checkers = [];
-        public Dictionary<string, (string IfaceName, List<long> Indices)> IfaceArrays = [];
+        public Dictionary<string, (string IfaceName, InterfaceShape Shape)> IfaceArrays = [];
         public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];
         // Concrete definitions belong to instances, including forwarded formals.
         public Dictionary<string,InterfaceBinding> IfaceBindings = [];
@@ -261,7 +261,7 @@ public sealed partial class UhdmElaborator
         public bool HasChecker(string name) =>
             Checkers.Contains(name) || (Parent?.HasChecker(name) ?? false);
 
-        public (string IfaceName, List<long> Indices)? LookupIfaceArray(string name) =>
+        public (string IfaceName, InterfaceShape Shape)? LookupIfaceArray(string name) =>
             IfaceArrays.TryGetValue(name, out var a) ? a : Parent?.LookupIfaceArray(name);
 
         public HashSet<string>? LookupIfacePortMpMembers(string name) =>
@@ -271,14 +271,17 @@ public sealed partial class UhdmElaborator
             IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
     }
 
+    // Ordinals identify positions, while each suffix preserves all declared indices.
+    private sealed record InterfaceShape(int[] Lengths,string[] Suffixes);
+
     private sealed class IfacePortInfo(
         string ifaceName,
-        List<long>? indices,
-        List<(long? Idx, string MemberName, UhdmNode Port)> expanded)
+        InterfaceShape? shape,
+        List<(int? Position, string MemberName, UhdmNode Port)> expanded)
     {
         public string IfaceName { get; } = ifaceName;
-        public List<long>? Indices { get; } = indices;
-        public List<(long? Idx, string MemberName, UhdmNode Port)> Expanded { get; } = expanded;
+        public InterfaceShape? Shape { get; } = shape;
+        public List<(int? Position, string MemberName, UhdmNode Port)> Expanded { get; } = expanded;
     }
 
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);

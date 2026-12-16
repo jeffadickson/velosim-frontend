@@ -232,10 +232,12 @@ public sealed partial class UhdmElaborator
                                 continue;
                             }
                             ifaceName=bound.Type;
-                            scope.IfaceBindings[ipname]=bound.Restrict(actual,modportName);
+
                         }
                         if (interfaces.TryGetValue(ifaceName, out var ifaceDef))
                         {
+                            if (genericBindings?.TryGetValue(ipname,out var methods)==true)
+                                scope.IfaceBindings[ipname]=methods.Restrict(ifaceDef,modportName);
                             Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
                             ifaceParamOverrides?.TryGetValue(ipname, out pov);
                             var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, ipname,
@@ -1578,18 +1580,23 @@ public sealed partial class UhdmElaborator
             foreach (var instSyn in hi.Instances.Nodes)
             {
                 string instName = instSyn.Decl?.Name.ValueText ?? modType;
-                if (isIface && instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent) is { } arrIndices)
+                if (isIface && instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent, parentNode, instName) is { } arrIndices)
                 {
                     parent.IfaceArrays[instName] = (modType, arrIndices);
-                    foreach (long idx in arrIndices)
+                    // Whole arrays carry the common type and parameters. Only a
+                    // selected element may provide a concrete subroutine target.
+                    parent.IfaceBindings[instName]=new InterfaceBinding(modType,new Dictionary<string,UhdmNode>());
+                    foreach (string suffix in arrIndices.Suffixes)
                     {
-                        string elemName = $"{instName}[{idx}]";
+                        string elemName = instName+suffix;
                         string ePath = parent.HierPath + "." + elemName;
                         var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
                             namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                             namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
                             null, parent);
                         if (subMod is not null) parentNode.AddListRef("Modules", subMod);
+                        if (suffix==arrIndices.Suffixes[0] && parent.IfaceInstParams.TryGetValue(elemName,out var values))
+                            parent.IfaceInstParams[instName]=values;
                     }
                     continue;
                 }
@@ -1604,13 +1611,22 @@ public sealed partial class UhdmElaborator
                     {
                         if (type.Length==0) return;
                         var inner=expression==null ? null : UnwrapPropExpr(expression);
-                        if (type=="interface")
+                        var parts=new List<string>();
+                        if (inner==null) parts.Add(port);
+                        else if (!CollectDottedPartsEval(inner,parent,parts)) return;
+                        var concrete=parent.LookupBinding(string.Join('.',parts));
+                        // A qualified actual can narrow the interface even if the
+                        // formal itself is unqualified. Apply both restrictions.
+                        if (concrete==null && parts.Count==2 && parent.LookupBinding(parts[0]) is { } root &&
+                            interfaces.TryGetValue(root.Type,out var definition) && InterfaceHasModport(definition,parts[1]))
+                            concrete=root.Restrict(definition,parts[1]);
+                        if (concrete!=null)
                         {
-                            var parts=new List<string>();
-                            if (inner==null) parts.Add(port);
-                            else if (!CollectDottedPartsEval(inner,parent,parts)) return;
-                            string actual=string.Join('.',parts);
-                            if (parent.LookupBinding(actual) is not { } concrete) return;
+                            if (type!="interface" && type!=concrete.Type)
+                            {
+                                AddError($"VFE_INTERFACE_TYPE {parentNode.File}:{parentNode.LineNo} {port} expects {type}, got {concrete.Type}");
+                                return;
+                            }
                             type=concrete.Type;
                             bindings ??= new(StringComparer.Ordinal);
                             bindings[port]=concrete;

@@ -213,6 +213,40 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Every formal position must select the corresponding concrete tuple.</summary>
+    [Fact]
+    public void InterfaceShape_MapsDeclarationOrder()
+    {
+        var gen=Gen.Select(Gen.Int[2,5],Gen.Int[2,5],Gen.Bool,Gen.Bool,Gen.Bool,
+            static (rows,cols,down,right,bad)=>(rows,cols,down,right,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (rows,cols,down,right,bad)=sample;
+            static string Range(int n,bool reverse)=>reverse ? $"[{n-2}:-1]" : $"[-1:{n-2}]";
+            string actual=Range(rows,down)+Range(cols+(bad ? 1 : 0),right);
+            string source=$"interface bus; int v; endinterface module peer(interface p[{rows}][{cols}]); endmodule module t; bus a{actual}(); peer u(a); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_INTERFACE_SHAPE",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var ports=graph.GetFactory(UhdmObjectType.Port).ToDictionary(p=>p.Name);
+            Assert.Equal(rows*cols,ports.Count);
+            for (int i=0;i<rows;i++)
+            for (int j=0;j<cols;j++)
+            {
+                int x=down ? rows-2-i : i-1, y=right ? cols-2-j : j-1;
+                var connection=ports[$"p[{i}][{j}].v"].GetFieldRef("High_conn")!;
+                Assert.Equal($"a[{x}][{y}].v",connection.GetFieldString("VpiFullName"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,414001).ToString(),threads:1);
+    }
+
     /// <summary>Interleaved scalar connections cannot shift or replace interface bindings.</summary>
     [Fact]
     public void GenericInterface_ForwardsParameterWidths()

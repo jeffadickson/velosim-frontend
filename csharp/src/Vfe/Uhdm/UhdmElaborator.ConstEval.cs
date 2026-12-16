@@ -295,6 +295,19 @@ public sealed partial class UhdmElaborator
                 if (scope.LookupParam(nm) is not null) return 32L;
                 return null;
             }
+            // A fixed field's width is a property of its declaration. No
+            // handle dereference or constructed instance is required by $bits.
+            if (expr is MemberAccessExpressionSyntax or ScopedNameSyntax {Separator.Kind:TokenKind.Dot})
+            {
+                var path=new List<string>();
+                if (CollectDottedPartsEval(expr,scope,path) && path.Count==2 &&
+                    scope.LookupDeclType(path[0])?.Typespec?.GetFieldRef("Class_defn") is { } cls &&
+                    cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==path[1]) is { } field &&
+                    field.ObjectType is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
+                        UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar &&
+                    field.GetFieldInt("VpiSize") is long width && width>0)
+                    return width;
+            }
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
             {
                 string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;

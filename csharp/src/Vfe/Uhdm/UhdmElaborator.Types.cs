@@ -719,27 +719,53 @@ public sealed partial class UhdmElaborator
             dt is NamedTypeSyntax { Name: IdentifierNameSyntax id } && interfaces.ContainsKey(id.Identifier.ValueText)
                 ? id.Identifier.ValueText : null;
 
-        private List<long>? EvalUnpackedDimIndices(SyntaxList<VariableDimensionSyntax> dims, ScopeContext scope)
+        // Expand in declaration order with the rightmost dimension varying
+        // fastest. The bound limits the entire instance fan-out, not each axis.
+        private InterfaceShape? EvalUnpackedDimIndices(SyntaxList<VariableDimensionSyntax> dims, ScopeContext scope,
+            UhdmNode owner, string name)
         {
-            if (dims.Count == 0) return null;
-            var first = dims.Items[0];
-            SyntaxNode? inner = first.Specifier is RangeDimensionSpecifierSyntax rds ? rds.Selector : first.Specifier;
-            var indices = new List<long>();
-            if (inner is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)
+            if (dims.Count==0) return null;
+            const int maxInstances=4096;
+            InterfaceShape? Invalid()
             {
-                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv) return null;
-                long count = Math.Abs(lv - rv) + 1;
-                if (count <= 0 || count > 4096) return null;
-                long step = lv <= rv ? 1 : -1;
-                for (long k = 0, cur = lv; k < count; k++, cur += step) indices.Add(cur);
+                AddError($"VFE_INTERFACE_SHAPE {owner.File}:{owner.LineNo} {name} requires constant dimensions with 1..{maxInstances} total instances");
+                return null;
             }
-            else if (inner is BitSelectSyntax bs)
+            var lengths=new int[dims.Count];
+            string[] suffixes=[string.Empty];
+            int axis=0;
+            foreach (var dim in dims.Items)
             {
-                if (EvalConst(bs.Expr, scope) is not long sz || sz <= 0 || sz > 4096) return null;
-                for (long k = 0; k < sz; k++) indices.Add(k);
+                SyntaxNode? inner=dim.Specifier is RangeDimensionSpecifierSyntax rds ? rds.Selector : dim.Specifier;
+                long first,step;
+                int length;
+                if (inner is RangeSelectSyntax {Kind:SyntaxKind.SimpleRangeSelect} range &&
+                    EvalConst(range.Left,scope) is long left && EvalConst(range.Right,scope) is long right)
+                {
+                    // Widen before subtraction to reject extreme bounds without overflow.
+                    var distance=Int128.Abs((Int128)right-left);
+                    if (distance>=maxInstances) return Invalid();
+                    length=(int)distance+1;
+                    step=left<=right ? 1 : -1;
+                    first=left;
+                }
+                else if (inner is BitSelectSyntax bit && EvalConst(bit.Expr,scope) is long size &&
+                    size is >=1 and <=maxInstances)
+                {
+                    first=0;
+                    step=1;
+                    length=(int)size;
+                }
+                else return Invalid();
+                if (length>maxInstances/suffixes.Length) return Invalid();
+                lengths[axis++]=length;
+                var expanded=new string[suffixes.Length*length];
+                int pos=0;
+                foreach (var prefix in suffixes)
+                    for (int k=0;k<length;k++) expanded[pos++]=$"{prefix}[{first+k*step}]";
+                suffixes=expanded;
             }
-            else return null;
-            return indices;
+            return new(lengths,suffixes);
         }
 
         private ScopeContext EvalIfaceScopeParams(ModuleDef ifaceDef,
@@ -807,13 +833,14 @@ public sealed partial class UhdmElaborator
             bool filterByMp = modportName is not null && mpDirs.Count > 0;
             if (filterByMp)
                 scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
-            var indices = EvalUnpackedDimIndices(portDims, scope);
+            var indices = EvalUnpackedDimIndices(portDims, scope, modNode, pname);
             if (indices is not null) scope.IfaceArrays[pname] = (ifaceName, indices);
 
-            var expanded = new List<(long? Idx, string MemberName, UhdmNode Port)>();
-            var prefixes = new List<(long? Idx, string Prefix)>();
+            var expanded = new List<(int? Position, string MemberName, UhdmNode Port)>();
+            var prefixes = new List<(int? Position, string Prefix)>();
             if (indices is not null)
-                foreach (long idx in indices) prefixes.Add((idx, $"{pname}[{idx}]"));
+                for (int i=0;i<indices.Suffixes.Length;i++)
+                    prefixes.Add((i,pname+indices.Suffixes[i]));
             else
                 prefixes.Add((null, pname));
 
@@ -896,9 +923,14 @@ public sealed partial class UhdmElaborator
                 if (InterfaceHasModport(idef, baseParts[^1]))
                     baseParts.RemoveAt(baseParts.Count - 1);
             }
-            List<long>? actualArrayIdxs = null;
-            if (ifinfo.Indices is not null && baseParts.Count == 1 && scope.LookupIfaceArray(baseParts[0]) is { } arr)
-                actualArrayIdxs = arr.Indices;
+            InterfaceShape? actualShape=baseParts.Count==1 ? scope.LookupIfaceArray(baseParts[0])?.Shape : null;
+            if (ifinfo.Shape is { } formal &&
+                (actualShape==null || !formal.Lengths.SequenceEqual(actualShape.Lengths)))
+            {
+                var port=ifinfo.Expanded.FirstOrDefault().Port;
+                AddError($"VFE_INTERFACE_SHAPE {port?.File}:{port?.LineNo} incompatible dimensions for {baseParts[0]}");
+                return;
+            }
             HashSet<string>? allowedMpMembers = null;
             if (baseParts.Count == 1)
             {
@@ -913,12 +945,8 @@ public sealed partial class UhdmElaborator
                     continue;
                 var fullParts = new List<string>(baseParts.Count + 1);
                 fullParts.AddRange(baseParts);
-                if (optFidx is long fidx && ifinfo.Indices is { } fidxs && actualArrayIdxs is not null)
-                {
-                    int pos = fidxs.IndexOf(fidx);
-                    if (pos >= 0 && pos < actualArrayIdxs.Count)
-                        fullParts[^1] += $"[{actualArrayIdxs[pos]}]";
-                }
+                if (optFidx is int position && actualShape!=null)
+                    fullParts[^1]+=actualShape.Suffixes[position];
                 fullParts.Add(mname);
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;

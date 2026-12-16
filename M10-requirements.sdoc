@@ -1750,3 +1750,11 @@ TITLE: Bind generic interface formals from the concrete caller
 STATEMENT: >>>
 The C# elaborator shall specialize supported ANSI generic interface ports before expanding their members. Preserve logical argument ordinals, forwarded parameter values and the identity of imported routines. Reject missing bindings, direct drives of modport inputs, calls hidden by a modport and invalid positional arity. Trace UhdmElaborator.Modules, Types, Classes, Expressions, Statements and InterfaceCalls to generic_interface_specializes_each_instance, GenericInterface_ForwardsParameterWidths and VSIM-M10-QUAL-248.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-090
+STATUS: Draft
+TITLE: Preserve complete interface shapes and intersect explicit import views
+STATEMENT: >>>
+C# elaboration shall preserve every axis of supported interface instance arrays, connect compatible ports by declaration position, and reject incompatible ranks or lengths and expansions beyond 4096 instances. A named interface port shall bind methods from its concrete actual and retain both actual and formal import restrictions. Resolve the width of a direct fixed integral class member without dereferencing its handle. Trace UhdmElaborator, Types, Modules and ConstEval to interface_shape_preserves_all_axes, interface_view_binds_imports_and_member_width, InterfaceShape_MapsDeclarationOrder and VSIM-M10-QUAL-249.
+<<<

@@ -3395,6 +3395,59 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("interface_view_binds_imports_and_member_width", () =>
+{
+    const string source="""
+        interface Bus;
+          int v;
+          function int get(input int n); return v+n; endfunction
+          modport mp(input v, import get);
+        endinterface
+        class Packet; bit [12:0] data; endclass
+        module peer(Bus.mp b);
+          Packet handle;
+          localparam int width=$bits(handle.data);
+          initial if (b.get(1)!=2) $stop;
+        endmodule
+        module t; Bus x(); peer u(.b(x.mp)); endmodule
+        """;
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"view.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "view");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var call=graph.GetFactory(UhdmObjectType.FuncCall).Single(n=>n.Name=="get");
+    AssertEq(call.GetFieldRef("Function")!.Parent!.Name,"x");
+    AssertEq(graph.GetFactory(UhdmObjectType.Parameter).Single(p=>p.Name=="width").GetFieldString("VpiValue"),"INT:13");
+    var bad=source.Replace("input v, import get","input v");
+    var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
+});
+
+RunTest("interface_shape_preserves_all_axes", () =>
+{
+    const string source="""
+        interface bus; int v; endinterface
+        module peer(interface cells[2][3]); endmodule
+        module t; bus grid[2][3](); peer u(grid); endmodule
+        """;
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"shape.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "shape");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var ports=graph.GetFactory(UhdmObjectType.Port).ToArray();
+    AssertEq(ports.Length,6);
+    for (int i=0;i<2;i++)
+    for (int j=0;j<3;j++)
+    {
+        var p=ports.Single(p=>p.Name==$"cells[{i}][{j}].v");
+        AssertEq(p.GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),$"grid[{i}][{j}].v");
+    }
+    foreach (var dims in new[]{"[6]","[3][2]","[256][256]","[2][0]"})
+    {
+        var bad=source.Replace("grid[2][3]","grid"+dims);
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_SHAPE"),"accepted "+bad);
+    }
+});
+
 RunTest("generic_interface_specializes_each_instance", () =>
 {
     const string source="""
