@@ -1526,3 +1526,11 @@ TITLE: Bind fixed handle array members and queue iterators
 STATEMENT: >>>
 For supported fixed arrays of class handles, retain the array declaration, field name, loop binder, range or guarded predecessor comparison and constant indices. A comparison with the previous element requires exclusion of index zero. Trace UhdmElaborator.Classes and ObjectGraph to fixed_handle_predecessor_binds_loop_and_storage, Objects_PreserveLoopGuard and VSIM-M10-QUAL-218. For vfe.queue_bounds.1 preserve each state queue declaration and its local index even with repeated names. Trace UhdmElaborator.Sequence to state_queue_repeated_names_create_distinct_binders and Queue_BindOnlyTheDeclaredIndex.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-062
+STATUS: Draft
+TITLE: Preserve guarded dynamic unsigned shift bounds
+STATEMENT: >>>
+Bind the guard and the shift count to the same unsigned instance state declaration. Keep the original width, zero extension, strict comparison and source location. Do not infer a width bound from unrelated state. Trace UhdmElaborator.Classes ShiftLimit to shift_limit_preserves_unsigned_width_and_count, Shift_RequiresGuardedCount and VSIM-M10-QUAL-219.
+<<<

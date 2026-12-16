@@ -3364,6 +3364,29 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("shift_limit_preserves_unsigned_width_and_count", () =>
+{
+    const string source="""
+        class F;
+          rand logic [31:0] value;
+          int unsigned size;
+          constraint c { if (64'd64 > {32'd0,size}) { {32'd0,value} < (64'd1<<size); } }
+        endclass
+        module t; F item; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "shift bound");
+    var rule=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.shift_limit.1");
+    var guard=rule.GetFieldList("Constraint_items").Single();
+    var count=guard.GetFieldRef("Condition")!.GetFieldList("Operands")[1].GetFieldList("Operands")[1];
+    var bound=guard.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
+    AssertEq(bound.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiLShiftOp);
+    AssertEq(bound.GetFieldList("Operands")[0].GetFieldInt("VpiSize"),64L);
+    AssertEq(count.GetFieldRef("Actual_group")!.Name,"size");
+    AssertTrue(count.GetFieldRef("Actual_group")==bound.GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
+});
+
 RunTest("fixed_handle_predecessor_binds_loop_and_storage", () =>
 {
     const string source="""

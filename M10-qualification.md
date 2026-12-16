@@ -1857,3 +1857,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 160/160 units and 39 Class
 The two new tests first failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (160 passed). Preserve both fixed array references, field identity and the index-zero exclusion for predecessor constraints. Bind each queue iterator to a fresh declaration even when siblings reuse the same name. An intermediate implementation left an extra Constraint on a guarded scalar pin. Resolve existing scalar forms before trying QueueBounds. See issue #58 for deferred parity.
 
 SDK 11.0.101 Release via INTERVAL-017/027. 162/162 units and 41 ClassConstraintTests passed (10,496 examples, 256 each, new PCG stream 1 states 319001 and 320001). Three isolated source mutations were detected. Allowing a nonzero predecessor guard failed dSLT8_Dzzx_1 (2, True). Binding every identifier failed dJW9PNNHNhR1 (0, False). Accepting undeclared indices failed 5SKKpa5KM4u1 (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.85/39.85 for Vfe and 96.18/76.57 for Classes, 91.18/70.91 for ObjectGraph, 89.87/77.85 for Sequence (main entries).
+
+## INTERVAL-062 | Guarded shift limits
+
+The new positive unit initially failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (162 passed). Resolve the live count by declaration and retain both original expressions in vfe.shift_limit.1. The two-element concatenation uses Nodes.Count() because the separated syntax list also counts its comma. Parity tracked by issue #58.
+
+SDK 11.0.101 Release via INTERVAL-017/027. 163/163 units passed. ClassConstraintTests passed 42 properties times 256 (10,752 examples, new PCG stream 1 state 321001). Removing the common declaration check failed seed f-Vl-8I4NZN1, four shrinks to (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.91/39.92 for Vfe and 96.25/75.63 for Classes (main entry).

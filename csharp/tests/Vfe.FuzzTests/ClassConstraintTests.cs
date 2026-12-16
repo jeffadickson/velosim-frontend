@@ -191,6 +191,32 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Reject unrelated live counts even when both fields have the same type.</summary>
+    [Fact]
+    public void Shift_RequiresGuardedCount()
+    {
+        var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string count="size"+n;
+            string source="class F; rand logic [63:0] v; int unsigned "+count+",other; constraint c { if(64>"+
+                count+") v<(64'h1<<"+(bad?"other":count)+"); } endclass module t; F h; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var guard=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
+            var shift=guard.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
+            Assert.Equal(count,shift.GetFieldList("Operands")[1].GetFieldRef("Actual_group")?.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,321001).ToString(),threads:1);
+    }
+
     /// <summary>The predecessor is legal only with an index-zero exclusion.</summary>
     [Fact]
     public void Objects_PreserveLoopGuard()

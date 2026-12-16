@@ -551,6 +551,7 @@ public sealed partial class UhdmElaborator
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
+                        ShiftLimit(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) ??
                         // Queue lowering allocates loop-local nodes. Try it only after
@@ -759,6 +760,63 @@ public sealed partial class UhdmElaborator
         // A guarded pin partitions the solution set by one-bit selectors
         // and read-only state. Keep the declarations, including an external
         // queue, so the consumer can re-evaluate guards on every invocation.
+        // Normalize an unsigned 64-bit power-of-two limit only when its
+        // live shift count is the same declaration tested by the guard.
+        // A leading all-zero extension cannot change an unsigned value.
+        private UhdmNode? ShiftLimit(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            static ExpressionSyntax Strip(ExpressionSyntax e)
+            {
+                while (e is ParenthesizedExpressionSyntax p) e=p.Expression;
+                return e;
+            }
+            static bool Sized(ExpressionSyntax e,string width,string value)=>
+                Strip(e) is IntegerVectorExpressionSyntax vector && vector.Size.RawText==width &&
+                vector.Base.RawText is "'d" or "'h" && vector.Value.RawText==value &&
+                (value=="0" || value=="1" || vector.Base.RawText=="'d");
+            UhdmNode? Field(ExpressionSyntax e,bool extend)
+            {
+                e=Strip(e);
+                if (extend && e is ConcatenationExpressionSyntax concat && concat.Expressions.Nodes.Count()==2 &&
+                    Sized(concat.Expressions.FirstNode!,"32","0"))
+                    e=Strip(concat.Expressions.Nodes.Last());
+                if (e is not IdentifierNameSyntax id) return null;
+                var field=scope.LookupDecl(id.Identifier.ValueText);
+                return field?.Parent==cls && !field.GetFieldBool("VpiSigned") &&
+                    field.GetFieldBool("VpiAutomatic") ? field:null;
+            }
+            if (body.Items.Count!=1 || body.Items[0] is not ConditionalConstraintSyntax {ElseClause:null} branch ||
+                Strip(branch.Condition) is not BinaryExpressionSyntax {Kind:SyntaxKind.GreaterThanExpression} guard ||
+                guard.Attributes.Count!=0 || (DecimalArgument(Strip(guard.Left))!=64 && !Sized(guard.Left,"64","64")) ||
+                Field(guard.Right,true) is not {ObjectType:UhdmObjectType.IntVar} count ||
+                count.GetFieldInt("VpiRandType")!=1) return null;
+            var row=branch.Constraints;
+            while (row is ConstraintBlockSyntax group && group.Items.Count==1) row=group.Items[0];
+            if (row is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
+                Strip(term.Expr) is not BinaryExpressionSyntax {Kind:SyntaxKind.LessThanExpression} cmp ||
+                cmp.Attributes.Count!=0 || Field(cmp.Left,true) is not { } value ||
+                value.ObjectType is not (UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar) ||
+                value.GetFieldInt("VpiRandType")!=2 ||
+                Strip(cmp.Right) is not BinaryExpressionSyntax {Kind:SyntaxKind.LogicalShiftLeftExpression} shift ||
+                shift.Attributes.Count!=0 || !Sized(shift.Left,"64","1") || Field(shift.Right,false)!=count)
+                return null;
+            var rule=db.Create(UhdmObjectType.Constraint);
+            rule.Parent=cls;
+            rule.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=rule;
+            tag.SetString("VpiName","vfe.shift_limit.1");
+            rule.AddListRef("Attributes",tag);
+            // Retain both original predicates and their source locations.
+            var conditional=db.Create(UhdmObjectType.ConstrIf);
+            conditional.Parent=rule;
+            SetLoc(conditional,branch,sm);
+            conditional.SetRef("Condition",LowerExpr(guard,scope,conditional,sm));
+            conditional.AddListRef("Constraint_exprs",LowerExpr(cmp,scope,conditional,sm));
+            rule.AddListRef("Constraint_items",conditional);
+            return rule;
+        }
+
         private UhdmNode? GuardedPin(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
         {
             static ExpressionSyntax Strip(ExpressionSyntax e)
