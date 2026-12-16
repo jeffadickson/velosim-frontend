@@ -3816,6 +3816,38 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("string_record_queue_keeps_pattern_context", () =>
+{
+    const string source="""
+        typedef struct { string a,b; } R;
+        class C;
+          R q[$];
+          function void put(R item); q.push_back(item); endfunction
+        endclass
+        module t;
+          C obj;
+          initial begin
+            obj=new;
+            obj.put('{"a","b"});
+            obj.q.push_front('{"c","d"});
+            $display("%s",{"a","b"});
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "record");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var q=graph.GetFactory(UhdmObjectType.ArrayVar).Single(n=>n.Name=="q");
+    var layout=q.GetFieldList("Attributes").Single(n=>n.Name=="vfe.string_record.1");
+    AssertEq(layout.GetFieldString("VpiValue"),"2");
+    var formal=graph.GetFactory(UhdmObjectType.IoDecl).Single(n=>n.Name=="item");
+    var element=q.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec");
+    AssertTrue(ReferenceEquals(element,formal.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),"nominal identity");
+    var tags=graph.GetFactory(UhdmObjectType.Attribute).Where(n=>n.Name=="vfe.pattern.positional.1").ToList();
+    AssertEq(tags.Count,2);
+    AssertTrue(tags.All(tag=>tag.Parent!.GetFieldList("Operands").Count==2),"argument boundaries");
+});
+
 RunTest("fixed_queue_rows_keep_leaf_and_extent", () =>
 {
     const string source="""

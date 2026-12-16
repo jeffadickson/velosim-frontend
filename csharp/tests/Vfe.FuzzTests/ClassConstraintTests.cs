@@ -649,6 +649,29 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Only homogeneous unbounded string records receive the queue layout.</summary>
+    [Fact]
+    public void StringQueue_Members()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,10],Gen.Bool,Gen.Bool,static (n,mixed,bound)=>(n,mixed,bound)),sample=>
+        {
+            var (n,mixed,bound)=sample;
+            string fields=string.Join(" ",Enumerable.Range(0,n).Select(i=>(mixed && i==n-1 ? "int " : "string ")+"f"+i+";"));
+            string source="typedef struct {"+fields+"} R; class C; R q["+(bound ? "$:2" : "$")+"]; endclass module t; C obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            if (!result.TryGetValue(out var db,out var why))
+            {
+                Assert.True(bound && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),why?.Message);
+                return;
+            }
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var q=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),a=>a.Name=="q");
+            var attrs=q.GetFieldList("Attributes").Where(a=>a.Name=="vfe.string_record.1");
+            if (mixed || bound) Assert.Empty(attrs);
+            else Assert.Equal(n.ToString(),Assert.Single(attrs).GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,448001).ToString(),threads:1);
+    }
+
     /// <summary>Row typedefs retain their declared direction and the full packed width.</summary>
     [Fact]
     public void QueueRow_Domain()

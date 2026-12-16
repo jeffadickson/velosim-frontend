@@ -1507,7 +1507,24 @@ public sealed partial class UhdmElaborator
                             call.AddListRef("Tf_call_args",SequenceRow(value,queue,scope,call,sm));
                         else if (call.Name is "exists" or "delete")
                             call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
-                        else call.AddListRef("Tf_call_args",LowerExpr(value,scope,call,sm));
+                        else
+                        {
+                            var actual=LowerExpr(value,scope,call,sm);
+                            // A positional pattern is context typed by its formal or
+                            // queue element. A plain concatenation cannot replace it.
+                            // Keep legacy concatenation lowering for scalar consumers.
+                            if (value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax p} &&
+                                actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp &&
+                                actual.GetFieldList("Operands") is {Count:>1} items && items.Count==p.Items.Nodes.Count())
+                            {
+                                var tag=db.Create(UhdmObjectType.Attribute);
+                                tag.Parent=actual;
+                                tag.SetString("VpiName","vfe.pattern.positional.1");
+                                tag.SetString("VpiValue",items.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                                actual.AddListRef("Attributes",tag);
+                            }
+                            call.AddListRef("Tf_call_args",actual);
+                        }
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
             return call;

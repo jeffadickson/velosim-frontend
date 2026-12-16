@@ -2026,6 +2026,17 @@ public sealed partial class UhdmElaborator
                 if (IsWildcardMap(arr) && owner.ObjectType==UhdmObjectType.ClassDefn && ti.VarKind!=UhdmObjectType.IntVar)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} wildcard class field {name} requires int values");
                 arr.SetInt("VpiArrayType",shape);
+                if (shape==UhdmVpi.VpiQueueArray && ti.Typespec!=null && stringRecords.Contains(ti.Typespec) &&
+                    owner.ObjectType==UhdmObjectType.ClassDefn && decl.Dimensions.Count==1 &&
+                    decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
+                    decl.Initializer==null && ti.AliasKind==null)
+                {
+                    var layout=db.Create(UhdmObjectType.Attribute);
+                    layout.Parent=arr;
+                    layout.SetString("VpiName","vfe.string_record.1");
+                    layout.SetString("VpiValue",ti.Typespec.GetFieldList("Members").Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    arr.AddListRef("Attributes",layout);
+                }
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);
                 foreach (var dim in decl.Dimensions.Items)

@@ -49,6 +49,9 @@ public sealed partial class UhdmElaborator
         // Remember complete integral layouts separately so enum leaves
         // never enter the raw packed-bits sampler.
         private readonly HashSet<UhdmNode> plainStructures=new(ReferenceEqualityComparer.Instance);
+        // Qualify only declarations whose members are all scalar strings.
+        // The graph's nominal string width is never a storage layout.
+        private readonly HashSet<UhdmNode> stringRecords=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo ResolveDataType(DataTypeSyntax? dt, ScopeContext scope, UhdmNode? owner, SourceManager sm)
         {
@@ -165,6 +168,8 @@ public sealed partial class UhdmElaborator
                     ts.SetBool("VpiPacked", !su.Packed.IsEmpty);
                     if (isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword) ts.SetBool("VpiTagged", true);
                     bool plain=!isUnion && su.TaggedOrSoft.IsEmpty;
+                    bool strings=plain && su.Packed.IsEmpty;
+                    HashSet<string>? names=null;
                     bool fixedLayout=su.TaggedOrSoft.IsEmpty && (!isUnion || !su.Packed.IsEmpty);
                     long totalWidth = 0;
                     bool anyFour = false;
@@ -185,6 +190,9 @@ public sealed partial class UhdmElaborator
                                 (fieldType.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
                                  UhdmObjectType.IntTypespec or UhdmObjectType.LongIntTypespec or
                                  UhdmObjectType.EnumTypespec || plainStructures.Contains(fieldType));
+                            strings = strings && mti.VarKind==UhdmObjectType.StringVar && mti.AliasKind==null &&
+                                mem.RandomQualifier.IsEmpty && decl.Initializer==null && decl.Dimensions.Count==0 &&
+                                (names??=new(StringComparer.Ordinal)).Add(decl.Name.ValueText);
                             tm.SetBool("VpiRandType",mem.RandomQualifier.Kind==TokenKind.RandKeyword);
                             fixedLayout &= (mem.RandomQualifier.IsEmpty || mem.RandomQualifier.Kind==TokenKind.RandKeyword) &&
                                 decl.Dimensions.Count==0 && decl.Initializer==null &&
@@ -209,6 +217,7 @@ public sealed partial class UhdmElaborator
                         }
                     }
                     info.Typespec = ts;
+                    if (strings && names is {Count:>0}) stringRecords.Add(ts);
                     if (plain && totalWidth>0) plainStructures.Add(ts);
                     if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);
                     info.Width = Math.Max(1, totalWidth);

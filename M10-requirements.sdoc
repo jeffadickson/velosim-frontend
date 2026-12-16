@@ -1966,3 +1966,11 @@ TITLE: Queue values with fixed unpacked rows
 STATEMENT: >>>
 Keep the row bounds and element type under a separate unbounded queue node. Reject additional or unsupported axes. Trace ResolveAlias and EmitSignalDecl to fixed_queue_rows_keep_leaf_and_extent and QueueRow_Domain. See VSIM-M10-QUAL-276.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-117
+STATUS: Draft
+TITLE: Typed string records through class queues
+STATEMENT: >>>
+Bind eligible unbounded class queue elements to their unpacked string record declaration. Preserve positional method pattern identity separately from ordinary concatenation. Trace Types, Modules and Classes to string_record_queue_keeps_pattern_context and StringQueue_Members. See VSIM-M10-QUAL-277.
+<<<
