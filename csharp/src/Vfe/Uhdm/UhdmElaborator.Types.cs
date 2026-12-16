@@ -257,7 +257,12 @@ public sealed partial class UhdmElaborator
                         // next implicit ordinal. It would also change every later key.
                         if (decl.Initializer?.Expr is { } ie)
                         {
-                            if (EvalConst(ie,scope) is long ev) nextVal=ev;
+                            // Preserve self-determined concatenation widths and
+                            // expand unbased fills to the enum base width.
+                            if (baseTi.Width is >0 and <=64 &&
+                                EvalConstBits(ie,scope,null,0) is ConstBits bits && bits.Width is >0 and <=64)
+                                nextVal=CoerceParamBits(ie,bits,((uint)baseTi.Width,baseTi.IsSigned)).ToI64();
+                            else if (EvalConst(ie,scope) is long ev) nextVal=ev;
                             else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
                         }
                         string baseName = decl.Name.ValueText;

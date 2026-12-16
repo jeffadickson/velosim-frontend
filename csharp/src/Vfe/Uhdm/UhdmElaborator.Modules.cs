@@ -177,19 +177,6 @@ public sealed partial class UhdmElaborator
                 {
                     foreach (var item in imp.Items.Nodes) ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
                 }
-                else if (m is TypedefDeclarationSyntax td)
-                {
-                    string tname = td.Name.ValueText;
-                    var ti = ResolveAlias(td, scope, inst, sm);
-                    // A class typedef is an alias. Renaming its shared target
-                    // also changes all sibling aliases and parameter bindings.
-                    if (ti.Typespec is not null && ti.VarKind!=UhdmObjectType.ClassVar)
-                    {
-                        ti.Typespec.SetString("VpiName", tname);
-                        inst.AddListRef("Typespecs", ti.Typespec);
-                    }
-                    scope.Typedefs[tname] = ti;
-                }
                 else if (m is FunctionDeclarationSyntax fd)
                 {
                     string fname = ExtractNameText(fd.Prototype.Name);
@@ -202,7 +189,7 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            // Declare types before module variables can refer to them.
+            // Seed class identities before resolving aliases and data declarations.
             // Bind class bodies once the module's storage identities exist.
             var scopedClasses=DeclareScopedClasses(flatMembers,scope,inst,sm);
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
@@ -327,6 +314,22 @@ public sealed partial class UhdmElaborator
             {
                 switch (m)
                 {
+                    // Bind typedefs alongside values. Earlier ports, storage and
+                    // parameters supply their dimensions and enum constants.
+                    case TypedefDeclarationSyntax td:
+                    {
+                        string tname = td.Name.ValueText;
+                        var ti = ResolveAlias(td, scope, inst, sm);
+                        // A class typedef is an alias. Renaming its shared target
+                        // also changes all sibling aliases and parameter bindings.
+                        if (ti.Typespec is not null && ti.VarKind!=UhdmObjectType.ClassVar)
+                        {
+                            ti.Typespec.SetString("VpiName", tname);
+                            inst.AddListRef("Typespecs", ti.Typespec);
+                        }
+                        scope.Typedefs[tname] = ti;
+                        break;
+                    }
                     case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
                     {
                         bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;

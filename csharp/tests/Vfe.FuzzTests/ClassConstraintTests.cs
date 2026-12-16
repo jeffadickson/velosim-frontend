@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Check dependent module enum labels against integers chosen to fit the declared base type.</summary>
+    [Fact]
+    public void EnumValues_FollowEarlierModuleParameters()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,12],Gen.Int[1,7],static (shift,factor)=>(shift,factor)),sample=>
+        {
+            var (shift,factor)=sample;
+            string source=$"module t; parameter int STEP={factor}; localparam logic [15:0] M=STEP<<{shift}; "+
+                "typedef enum logic [15:0] {Start=M, Next, EndValue=M+9} code_t; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            int start=factor*(1<<shift);
+            foreach (var (name,value) in new[]{("Start",start),("Next",start+1),("EndValue",start+9)})
+                Assert.Equal("UINT:"+value,Assert.Single(graph.GetFactory(UhdmObjectType.EnumConst),n=>n.Name==name).GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,435001).ToString(),threads:1);
+    }
+
     /// <summary>Queue bounds are evaluated in declaration scope without converting the maximum into a length.</summary>
     [Fact]
     public void QueueBound_UsesConstantMaximum()

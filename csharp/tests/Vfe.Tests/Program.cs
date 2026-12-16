@@ -3804,6 +3804,28 @@ RunTest("constant_frame_cannot_swallow_effects", () =>
     }
 });
 
+RunTest("module_enum_depends_on_prior_parameters", () =>
+{
+    const string source="""
+        module t #(parameter int SHIFT=2);
+          localparam logic [7:0] A=(1<<SHIFT), B=(A<<1);
+          typedef enum logic [7:0] {Zero='0, Low=A, Both=A|B, Next} flags_t;
+          localparam flags_t DEFAULT_VALUE=Both;
+          typedef enum int {FromType=DEFAULT_VALUE+5, Successor} counter_t;
+          typedef enum logic [3:0] {Packed={2'b01,2'b10}, All='1} packed_t;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"enum.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "enum labels");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var (name,value) in new[]{("Zero",0),("Low",4),("Both",12),("Next",13),("FromType",17),("Successor",18),("Packed",6),("All",15)})
+        AssertEq(graph.GetFactory(UhdmObjectType.EnumConst).Single(n=>n.Name==name).GetFieldString("VpiValue"),"UINT:"+value);
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Both=A|B","Both=A|missing"),"enum.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNRESOLVED_ENUM_VALUE enum.sv:3 Both"),
+        "unresolved enum label must retain its diagnostic");
+});
+
 RunTest("bounded_queue_preserves_inclusive_maximum", () =>
 {
     const string source="""

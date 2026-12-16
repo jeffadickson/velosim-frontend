@@ -1870,3 +1870,11 @@ TITLE: Inclusive queue bounds and observable arguments
 STATEMENT: >>>
 For a flat module or procedural queue [$:N], preserve the nonnegative constant maximum as a range [0:N] independent of initial size. Reject invalid bounds. Retain runtime calls with effects outside the constant frame. Trace Modules and ConstEval to bounded_queue_preserves_inclusive_maximum, QueueBound_UsesConstantMaximum and constant_frame_cannot_swallow_effects. See VSIM-M10-QUAL-264.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-105
+STATUS: Draft
+TITLE: Declaration order for dependent enum constants
+STATEMENT: >>>
+Bind module typedefs with earlier value declarations and parameter overrides in scope. Preserve the enum base width for valid concatenations and unbased fills up to 64 bits and reject unresolved labels. Trace Modules and Types to module_enum_depends_on_prior_parameters and EnumValues_FollowEarlierModuleParameters. See VSIM-M10-QUAL-265.
+<<<
