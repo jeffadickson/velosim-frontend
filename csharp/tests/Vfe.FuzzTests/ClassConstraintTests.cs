@@ -191,6 +191,33 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Resizing one sequence must never authorize projections onto another.</summary>
+    [Fact]
+    public void HandleMembers_RequireSameDeclaration()
+    {
+        var gen=Gen.Select(Gen.Int[0,64],Gen.Bool,static (count,other)=>(count,other));
+        Check.Sample(gen,pair=>
+        {
+            var (count,other)=pair;
+            var name=other?"b":"a";
+            var source="class Leaf; rand int x; endclass class C; rand Leaf a[]; rand Leaf b[]; "+
+                "constraint c { "+name+".size()=="+count+"; foreach(a[i]) a[i].x>=1; } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (other)
+            {
+                Assert.False(result.TryGetValue(out _,out var diagnostic));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diagnostic!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var items=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            var args=items[1].GetFieldList("Operands");
+            Assert.Equal("INT:"+count,args[1].GetFieldString("VpiValue"));
+            Assert.Equal("a",args[0].GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,391001).ToString(),threads:1);
+    }
+
     /// <summary>Identical radix digits must preserve the declared signedness on disk.</summary>
     [Fact]
     public void WordPredicate_ExponentSignedness()

@@ -3364,6 +3364,36 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("declared_member_loop_binds_size_and_projection_to_one_sequence", () =>
+{
+    const string source="""
+        class Child; rand int number; endclass
+        class C;
+          rand Child elems[];
+          constraint c { foreach (elems[i]) elems[i].number<7; elems.size()==2; }
+        endclass
+        module t; C inst; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "handle loop");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.handle_members.1");
+    var items=block.GetFieldList("Constraint_items");
+    var array=items[0].GetFieldRef("Variable")!.GetFieldRef("Actual_group");
+    AssertTrue(ReferenceEquals(array,items[1].GetFieldList("Operands")[0].GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")),
+        "size and loop share storage");
+    var target=items[0].GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[0].GetFieldRef("Actual_group");
+    AssertEq(target!.Name,"number");
+    AssertEq(target.Parent!.Name,"Child");
+    foreach (var bad in new[]{"elems[j].number","elems[i].missing"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("elems[i].number",bad))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),
+            "unbound member or index");
+    }
+});
+
 RunTest("word_predicates_preserve_signed_exponents_and_both_branches", () =>
 {
     const string source="""

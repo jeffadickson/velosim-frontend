@@ -207,21 +207,51 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // A declared projection can change the retained prefix before
+        // the foreach. Its loop and equality must bind the same container.
+        private UhdmNode? HandleBlock(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count is <1 or >2) return null;
+            LoopConstraintSyntax? loop=null;
+            BinaryExpressionSyntax? size=null;
+            foreach (var item in body.Items.Items)
+            {
+                if (item is LoopConstraintSyntax row && loop==null) loop=row;
+                else if (size==null && item is ExpressionConstraintSyntax
+                    {Expr:BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} eq} term && term.Soft.IsEmpty &&
+                    eq.Attributes.Count==0 && DecimalArgument(eq.Right) is >=0 and <int.MaxValue)
+                    size=eq;
+                else return null;
+            }
+            if (loop?.LoopList.ArrayName is not IdentifierNameSyntax name ||
+                scope.LookupDecl(name.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} array ||
+                array.Parent!=cls || array.GetFieldInt("VpiRandType")!=2 || !array.GetFieldBool("VpiAutomatic") ||
+                array.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray) ||
+                array.GetFieldList("Variables").FirstOrDefault()?.ObjectType!=UhdmObjectType.ClassVar ||
+                size!=null && (SequenceMethod(size.Left,out var target)!="size" || target!=array.Name)) return null;
+            return HandleForeach(null,body,loop,scope,cls,sm,false,array,size);
+        }
+
         // Keep exactly one binder for the element projection. Reject
         // any foreign subscript before attaching operations to the graph.
-        private UhdmNode? HandleForeach(ExpressionSyntax receiver, ConstraintBlockSyntax body,
-            LoopConstraintSyntax clause, ScopeContext scope, UhdmNode owner, SourceManager sm, bool task)
+        private UhdmNode? HandleForeach(ExpressionSyntax? receiver, ConstraintBlockSyntax body,
+            LoopConstraintSyntax clause, ScopeContext scope, UhdmNode owner, SourceManager sm, bool task,
+            UhdmNode? arrayDecl=null,BinaryExpressionSyntax? size=null)
         {
             var list=clause.LoopList;
-            if (receiver is not IdentifierNameSyntax root || scope.LookupDecl(root.Identifier.ValueText)==null ||
+            if (receiver!=null && (receiver is not IdentifierNameSyntax root || scope.LookupDecl(root.Identifier.ValueText)==null) ||
                 list.ArrayName is not IdentifierNameSyntax array || list.LoopVariables.Count!=1 ||
-                list.LoopVariables.FirstNode is not IdentifierNameSyntax index ||
-                clause.Constraints is not ConstraintBlockSyntax arm || arm.Items.Count==0) return null;
+                list.LoopVariables.FirstNode is not IdentifierNameSyntax index) return null;
+            var members=arrayDecl?.GetFieldList("Variables").Single().GetFieldRef("Typespec")?
+                .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn")?.GetFieldList("Variables");
+            ConstraintItemSyntax[] rows=clause.Constraints is ConstraintBlockSyntax arm ?
+                arm.Items.Items : [clause.Constraints];
+            if (rows.Length==0 || arrayDecl!=null && members==null) return null;
             var name=array.Identifier.ValueText;
             var key=index.Identifier.ValueText;
             if (name==key || name.Length==0 || key.Length==0) return null;
             List<(BinaryExpressionSyntax Expr,string Field)> terms=[];
-            foreach (var item in arm.Items.Items)
+            foreach (var item in rows)
             {
                 if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty ||
                     term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
@@ -249,27 +279,46 @@ public sealed partial class UhdmElaborator
                     path.Selectors.Count!=1 || path.Selectors[0].Selector is not BitSelectSyntax bit ||
                     bit.Expr is not IdentifierNameSyntax sub || sub.Identifier.ValueText!=key ||
                     field.Length==0) return null;
+                if (members!=null && members.Count(v=>v.Name==field && v.GetFieldInt("VpiRandType")==2)!=1) return null;
                 terms.Add((b,field));
             }
-            var call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
-            call.Parent=owner;
-            SetLoc(call,receiver,sm);
-            call.SetString("VpiName","randomize");
-            call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            UhdmNode? call=null;
+            if (receiver!=null)
+            {
+                call=db.Create(task ? UhdmObjectType.MethodTaskCall : UhdmObjectType.MethodFuncCall);
+                call.Parent=owner;
+                SetLoc(call,receiver,sm);
+                call.SetString("VpiName","randomize");
+                call.SetRef("Prefix",LowerExpr(receiver,scope,call,sm));
+            }
             var block=db.Create(UhdmObjectType.Constraint);
-            block.Parent=call;
+            block.Parent=call ?? owner;
             SetLoc(block,body,sm);
             block.SetBool("VpiIsConstraintEnabled",true);
-            call.SetRef("With",block);
+            call?.SetRef("With",block);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName","vfe.handle_foreach.1");
+            attr.SetString("VpiName",arrayDecl==null ? "vfe.handle_foreach.1":"vfe.handle_members.1");
             block.AddListRef("Attributes",attr);
             var group=db.Create(UhdmObjectType.ConstrForeach);
             group.Parent=block;
             SetLoc(group,clause,sm);
             block.AddListRef("Constraint_items",group);
-            group.SetRef("Variable",MakeRefObj(name,null,group));
+            group.SetRef("Variable",MakeRefObj(name,arrayDecl,group));
+            if (size!=null)
+            {
+                var equal=db.Create(UhdmObjectType.Operation);
+                equal.Parent=block;
+                SetLoc(equal,size,sm);
+                equal.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                var length=db.Create(UhdmObjectType.FuncCall);
+                length.SetString("VpiName","vfe.array.size");
+                length.Parent=equal;
+                length.AddListRef("Tf_call_args",MakeRefObj(name,arrayDecl,length));
+                equal.AddListRef("Operands",length);
+                equal.AddListRef("Operands",LowerExpr(size.Right,scope,equal,sm));
+                block.AddListRef("Constraint_items",equal);
+            }
             var binder=db.Create(UhdmObjectType.IntVar);
             binder.Parent=group;
             binder.SetString("VpiName",key);
@@ -280,13 +329,13 @@ public sealed partial class UhdmElaborator
                 op.Parent=group;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var lhs=MakeRefObj(field,null,op);
+                var lhs=MakeRefObj(field,members?.First(v=>v.Name==field),op);
                 SetLoc(lhs,expr.Left,sm);
                 op.AddListRef("Operands",lhs);
                 op.AddListRef("Operands",LowerExpr(expr.Right,scope,op,sm));
                 group.AddListRef("Constraint_exprs",op);
             }
-            return call;
+            return call ?? block;
         }
 
         // Interval constraints require an exact known unsigned bound. Do

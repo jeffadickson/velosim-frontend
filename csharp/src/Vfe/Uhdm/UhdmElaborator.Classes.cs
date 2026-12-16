@@ -649,6 +649,7 @@ public sealed partial class UhdmElaborator
                         UnsignedRelations(null,rule.Block,scope,cls,ruleSource,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,ruleSource,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
+                        HandleBlock(rule.Block,scope,cls,ruleSource) ??
                         FixedObjects(rule.Block,scope,cls,ruleSource) ??
                         MemberDomains(rule.Block,scope,cls,ruleSource) ??
                         EqualityChoice(rule.Block,cls,ruleSource) ??

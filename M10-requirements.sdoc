@@ -1662,3 +1662,11 @@ TITLE: Preserve signed based literals and pure word predicates
 STATEMENT: >>>
 A based literal marked s or S must retain its width, radix, digits and signed typespec through packed serialization. Bind supported constant-exponent scalar predicate classes consistently, retaining operand order, implication and both conditional arms. Reject unknown digits and unsupported or impure companions. Trace UhdmElaborator.Expressions and Classes to word_predicates_preserve_signed_exponents_and_both_branches, WordPredicate_ExponentSignedness and VSIM-M10-QUAL-236.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-079
+STATUS: Draft
+TITLE: Bind declared handle sequence projections and retained lengths
+STATEMENT: >>>
+A supported dynamic handle array or queue foreach constraint must bind the selected declaration and its actual randomized member. A companion size equality in the same block must refer to the same sequence. Reject foreign subscripts and missing members. Trace UhdmElaborator.Classes and Expressions to declared_member_loop_binds_size_and_projection_to_one_sequence, HandleMembers_RequireSameDeclaration and VSIM-M10-QUAL-237.
+<<<
