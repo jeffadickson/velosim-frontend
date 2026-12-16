@@ -191,6 +191,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Member qualifiers must prevent an enclosing whole-struct draw.</summary>
+    [Fact]
+    public void PlainStruct_RejectsMemberModes()
+    {
+        var gen=Gen.Select(Gen.Int[1,64],Gen.Bool,static (n,partial)=>(n,partial));
+        Check.Sample(gen,pair=>
+        {
+            var (n,partial)=pair;
+            string source="typedef struct { "+(partial?"rand ":"")+"bit ["+(n-1)+":0] data; int keep; } T; "+
+                "class F; rand T row; endclass module t; F obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var field=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Variables").Single();
+            Assert.Equal(partial?"vfe.scalar_layout.1":"vfe.struct_value.1",field.GetFieldList("Attributes").Single().Name);
+            var members=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Members");
+            Assert.Equal(partial,members[0].GetFieldBool("VpiRandType"));
+            Assert.False(members[1].GetFieldBool("VpiRandType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,330001).ToString(),threads:1);
+    }
+
     /// <summary>Omitting a required actual must never select a fabricated default width.</summary>
     [Fact]
     public void RequiredClassWidth_RejectsOmission()

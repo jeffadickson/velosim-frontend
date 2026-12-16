@@ -45,6 +45,11 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // A wholly unqualified struct has no per-member mode map.
+        // Remember complete integral layouts separately so enum leaves
+        // never enter the raw packed-bits sampler.
+        private readonly HashSet<UhdmNode> plainStructures=new(ReferenceEqualityComparer.Instance);
+
         private TypeInfo ResolveDataType(DataTypeSyntax? dt, ScopeContext scope, UhdmNode? owner, SourceManager sm)
         {
             var info = TypeInfo.Default;
@@ -122,6 +127,7 @@ public sealed partial class UhdmElaborator
                     SetLoc(ts, dt, sm);
                     ts.SetBool("VpiPacked", !su.Packed.IsEmpty);
                     if (isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword) ts.SetBool("VpiTagged", true);
+                    bool plain=!isUnion && su.TaggedOrSoft.IsEmpty;
                     bool fixedLayout=su.TaggedOrSoft.IsEmpty && (!isUnion || !su.Packed.IsEmpty);
                     long totalWidth = 0;
                     bool anyFour = false;
@@ -135,8 +141,13 @@ public sealed partial class UhdmElaborator
                             tm.Parent = ts;
                             SetLoc(tm, decl, sm);
                             tm.SetString("VpiName", decl.Name.ValueText);
-                            // A packed aggregate is a single integral draw. An
-                            // unpacked struct needs explicit member qualifiers.
+                            // Preserve qualifiers even if a future consumer
+                            // must reject the full layout.
+                            plain &= mem.RandomQualifier.IsEmpty && decl.Dimensions.Count==0 &&
+                                decl.Initializer==null && mti.Typespec is { } fieldType &&
+                                (fieldType.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
+                                 UhdmObjectType.IntTypespec or UhdmObjectType.LongIntTypespec or
+                                 UhdmObjectType.EnumTypespec || plainStructures.Contains(fieldType));
                             tm.SetBool("VpiRandType",mem.RandomQualifier.Kind==TokenKind.RandKeyword);
                             fixedLayout &= (mem.RandomQualifier.IsEmpty || mem.RandomQualifier.Kind==TokenKind.RandKeyword) &&
                                 decl.Dimensions.Count==0 && decl.Initializer==null &&
@@ -149,6 +160,7 @@ public sealed partial class UhdmElaborator
                         }
                     }
                     info.Typespec = ts;
+                    if (plain && totalWidth>0) plainStructures.Add(ts);
                     if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);
                     info.Width = Math.Max(1, totalWidth);
                     info.IsSigned = su.Signing.Kind == TokenKind.SignedKeyword;

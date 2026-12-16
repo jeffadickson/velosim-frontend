@@ -1558,3 +1558,11 @@ TITLE: Bind required class widths and preserve packed reduction operands
 STATEMENT: >>>
 For a class with one int or implicit width parameter, bind positional and named decimal actuals before populating fields and methods. Reject omitted required arguments. Keep each unsigned reduction reference attached to the declaration with its full width. Visit fixed ranges in declared order through the final index. Trace UhdmElaborator.Classes, Types and Statements to required_width_specializes_cycles, packed_reduction_preserves_source_and_iteration, RequiredClassWidth_RejectsOmission, PackedIterations_StopAfterRightBound and VSIM-M10-QUAL-222.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-066
+STATUS: Draft
+TITLE: Preserve complete structure and nested enum domains
+STATEMENT: >>>
+Distinguish whole integral structures with no member qualifiers from structures with a partial randomization mask. Retain the exact nested type, enum declarations and field widths. Do not classify member arrays or initialized members as plain scalars. Trace UhdmElaborator.Types and Classes to plain_struct_draw_keeps_nested_enum_domain, PlainStruct_RejectsMemberModes and VSIM-M10-QUAL-223.
+<<<

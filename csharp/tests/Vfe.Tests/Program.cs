@@ -3364,6 +3364,28 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("plain_struct_draw_keeps_nested_enum_domain", () =>
+{
+    const string source="""
+        typedef enum bit [7:0] { FIRST=2, LAST=71 } Key;
+        typedef struct packed { longint payload; Key tag_id; } Inner;
+        typedef struct { Inner item; int code; } Packet;
+        class Bundle; rand Packet packet; endclass
+        module t; Bundle b; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "plain aggregate");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var field=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Variables").Single();
+    AssertEq(field.GetFieldList("Attributes").Single().Name,"vfe.struct_value.1");
+    AssertEq(field.GetFieldInt("VpiSize"),104L);
+    var outer=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    var nested=outer.GetFieldList("Members")[0].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    var key=nested.GetFieldList("Members")[1].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(key.ObjectType,UhdmObjectType.EnumTypespec);
+    AssertEq(key.GetFieldList("Enum_consts")[1].Name,"LAST");
+});
+
 RunTest("required_width_specializes_cycles", () =>
 {
     const string template="""

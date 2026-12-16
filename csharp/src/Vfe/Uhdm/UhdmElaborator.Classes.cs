@@ -720,7 +720,16 @@ public sealed partial class UhdmElaborator
                         shape.SetString("VpiName","vfe.unbounded_sequence.1");
                         field.AddListRef("Attributes",shape);
                     }
-                    if (kind==2 && !shared && type.Typespec!=null && scalarLayouts.Contains(type.Typespec) &&
+                    if (kind==2 && !shared && type.Typespec!=null && plainStructures.Contains(type.Typespec) &&
+                        field.ObjectType==UhdmObjectType.StructVar &&
+                        !syntax.Items.Items.Any(item=>item is ConstraintDeclarationSyntax))
+                    {
+                        var layout=db.Create(UhdmObjectType.Attribute);
+                        layout.Parent=field;
+                        layout.SetString("VpiName","vfe.struct_value.1");
+                        field.AddListRef("Attributes",layout);
+                    }
+                    else if (kind==2 && !shared && type.Typespec!=null && scalarLayouts.Contains(type.Typespec) &&
                         field.ObjectType is UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
                     {
                         var layout=db.Create(UhdmObjectType.Attribute);
