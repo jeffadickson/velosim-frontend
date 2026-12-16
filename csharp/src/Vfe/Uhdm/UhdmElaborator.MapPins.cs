@@ -69,6 +69,13 @@ public sealed partial class UhdmElaborator
         {
             if (!associativeKeys.TryGetValue(map,out var type) || indices.Count==0 ||
                 indices[0].Selector is not BitSelectSyntax left) return null;
+            if (map.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.IntVar)
+            {
+                if (indices.Count==1) return PatternKey(map,left.Expr,null,scope,parent,sm);
+                if (indices.Count==2 && indices[1].Selector is BitSelectSyntax sub)
+                    return PatternKey(map,left.Expr,sub.Expr,scope,parent,sm);
+                return null;
+            }
             ConstBits key;
             if (pairedKeys.TryGetValue(map,out var axes))
             {

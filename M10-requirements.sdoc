@@ -1262,3 +1262,11 @@ TITLE: Wide map selections and constrained entries
 STATEMENT: >>>
 For typed bit-vector indices on class maps, C# shall preserve complete known literal keys across procedural accesses and equality constraints. The supported two-axis subset requires complete selectors with matching unsigned bit widths and must reject escaped rows. Trace UhdmElaborator.MapPins, Expressions and Classes to wide_associative_reject_incomplete_or_unknown_keys, WideMapKey_RoundTripsBothAxesAgainstBigInteger and VSIM-M10-QUAL-180.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-029
+STATUS: Draft
+TITLE: Keyed assignment patterns and map entry relations
+STATEMENT: >>>
+For the supported C# map subset, keyed patterns shall preserve converted keys and element values, reject duplicate converted keys, and bind entries to the same declarations used in constraints. A fixed row created by an indexed write shall include the other elements with their two-state defaults. Trace UhdmElaborator.MapEntries, MapPins and Statements to map_patterns_and_mixed_keys, MapEntry_DetectsDuplicateConvertedKeys and VSIM-M10-QUAL-181.
+<<<

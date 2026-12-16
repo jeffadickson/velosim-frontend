@@ -1794,7 +1794,8 @@ public sealed partial class UhdmElaborator
                 }
                 if (shape==UhdmVpi.VpiStaticArray &&
                     (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||
-                     BindPairedKey(decl,scope,arr,ti,sm)))
+                     BindPairedKey(decl,scope,arr,ti,sm) ||
+                     BindMixedKey(decl,scope,arr,ti,sm)))
                     shape=UhdmVpi.VpiAssocArray;
                 arr.SetInt("VpiArrayType",shape);
 

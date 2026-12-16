@@ -578,7 +578,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
-                var rhs = LowerExpr(bin.Right, scope, asgn, sm);
+                var rhs = bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
+                    lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
+                    associativeKeys.ContainsKey(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
+                    LowerExpr(bin.Right, scope, asgn, sm);
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
                 {
@@ -593,7 +596,7 @@ public sealed partial class UhdmElaborator
                 }
                 asgn.SetRef("Lhs", lhs);
                 asgn.SetRef("Rhs", rhs);
-                return asgn;
+                return WithFixedRow(asgn,lhs,parent,sm,expr);
             }
             if (expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression
                 or SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression)

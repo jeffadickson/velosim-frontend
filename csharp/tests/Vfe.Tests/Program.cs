@@ -3364,6 +3364,46 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("map_patterns_and_mixed_keys", () =>
+{
+    const string source="""
+        class C;
+          rand int m[string][bit [7:0]];
+          rand int cols[int];
+          rand int rows[string][2];
+          constraint c {
+            m["a"][8'd1] inside {3,5};
+            cols[2] + cols[10] == 3;
+            rows["b"][1] == 8;
+          }
+          function new();
+            m='{"a":'{8'd1:4,8'd2:7}};
+            cols='{2:8,10:20};
+            rows["b"][0]=1;
+          endfunction
+        endclass
+        module t; C v; endmodule
+        """;
+    var good=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(good.TryGetValue(out var db,out var why),why?.Message ?? "typed pattern");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var patterns=graph.GetFactory(UhdmObjectType.Operation)
+        .Where(x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).ToArray();
+    AssertEq(patterns.Length,2);
+    foreach (var pattern in patterns) AssertEq(pattern.GetFieldList("Operands").Count,4);
+    var pair=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(x=>x.Name=="vfe.array.key_sum");
+    AssertEq(pair.GetFieldList("Tf_call_args").Count,4);
+    AssertTrue(graph.GetFactory(UhdmObjectType.MethodFuncCall).Any(c=>c.Name=="exists"),"missing sibling test");
+    foreach (string bad in new[]{source.Replace("8'd2:7","8'd1:7"),
+        source.Replace("10:20","2:20"),source.Replace("[0]=1","[2]=1"),
+        source.Replace("8'd1:4","8'hxx:4"),source.Replace("[0]=1","[0]<=1")})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!result.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_"),
+            "accepted malformed map "+bad);
+    }
+});
+
 RunTest("wide_associative_reject_incomplete_or_unknown_keys", () =>
 {
     // A flattened tuple cannot answer a query about an outer row.

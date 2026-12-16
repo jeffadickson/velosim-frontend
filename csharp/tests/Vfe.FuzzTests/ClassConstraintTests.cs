@@ -173,6 +173,39 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void MapEntry_DetectsDuplicateConvertedKeys()
+    {
+        // Numerically distinct decimal keys can name the same stored key.
+        var gen=Gen.Select(Gen.Int[1,15],Gen.Int[0,32767],Gen.Bool,static (bits,start,alias)=>(bits,start,alias));
+        Check.Sample(gen,sample=>
+        {
+            var (bits,start,alias)=sample;
+            int next=start+(1<<bits)+(alias ? 0 : 1);
+            string source=$$"""
+                class C;
+                  rand int data[bit [{{bits-1}}:0]];
+                  function new(); data='{ {{start}}:3, {{next}}:5 }; endfunction
+                endclass
+                module t; C v; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (alias)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var operands=graph.GetFactory(UhdmObjectType.Operation)
+                .Single(n=>n.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
+            Assert.Equal(4,operands.Count);
+            Assert.NotEqual(operands[0].GetFieldString("VpiValue"),operands[2].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,282001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void WideMapKey_RoundTripsBothAxesAgainstBigInteger()
     {
         // The independent oracle computes the numeric tuple, without

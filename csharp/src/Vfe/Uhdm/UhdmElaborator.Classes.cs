@@ -284,6 +284,7 @@ public sealed partial class UhdmElaborator
                         ObjectGraph(rule.Block,scope,cls,sm) ??
                         Alignment(rule.Block,scope,cls,sm) ??
                         MapPins(rule.Block,scope,cls,sm) ??
+                        MapRelations(rule.Block,scope,cls,sm) ??
                         SequenceBlock(rule.Block,cls,sm) : null;
                     if (block==null)
                     {
