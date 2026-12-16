@@ -7,6 +7,46 @@ namespace Vfe.FuzzTests;
 /// <summary>Exercise the serialized constraint contract through real source input.</summary>
 public sealed class ClassConstraintTests
 {
+    /// <summary>Vary per-value versus shared mass and reject a non-iterator select.</summary>
+    [Fact]
+    public void ForeachDistribution_PreservesWeights()
+    {
+        var gen=Gen.Select(Gen.Int[1,126],Gen.Int[0,255],Gen.Bool,Gen.Bool,
+            static (upper,weight,share,wrong)=>(upper,weight,share,wrong));
+        Check.Sample(gen,sample=>
+        {
+            var (upper,weight,share,wrong)=sample;
+            var op=share ? ":/" : ":=";
+            var use=wrong ? "other" : "i";
+            string source=$$"""
+                module t;
+                  class Packet;
+                    rand bit [7:0] data[4];
+                    int other;
+                    constraint c { foreach(data[i]) data[{{use}}] dist { [0:{{upper}}] {{op}} {{weight}}, 255 }; }
+                  endclass
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (wrong)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var packed=UhdmDatabase.Load(db!.ToPackedBytes());
+            var terms=Assert.Single(packed.GetFactory(UhdmObjectType.Constraint)).GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            Assert.Equal(share ? "vfe.dist.foreach.range" : "vfe.dist.foreach.each",terms[0].Name);
+            var args=terms[0].GetFieldList("Tf_call_args");
+            Assert.Equal($"INT:{upper}",args[2].GetFieldString("VpiValue"));
+            Assert.Equal($"INT:{weight}",args[3].GetFieldString("VpiValue"));
+            Assert.Equal("INT:1",terms[1].GetFieldList("Tf_call_args")[3].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,278001).ToString(),threads:1);
+    }
+
     /// <summary>Vary widths and iterator names, including a shadowed module variable.</summary>
     [Fact]
     public void FixedScope_BindsOnlyTheDeclaredIterator()

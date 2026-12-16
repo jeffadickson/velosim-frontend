@@ -199,6 +199,7 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            BindModuleClasses(flatMembers,scope,inst,sm);
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
             var nonAnsiPortNames = new List<string>();

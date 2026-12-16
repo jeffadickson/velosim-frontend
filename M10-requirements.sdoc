@@ -1230,3 +1230,11 @@ TITLE: Unsigned state bounds and class emission
 STATEMENT: >>>
 The C# frontend shall preserve receiver state, caller inputs and operand order for supported unsigned int bounds and dividend % field == 0. A block-local class alias shall preserve class identity. Unsupported combinations shall fail before simulation.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-025
+STATUS: Draft
+TITLE: Module-local classes and weighted distributions
+STATEMENT: >>>
+The C# elaborator shall retain distinct module-instance class definitions, local inheritance and handle types through packing. It shall preserve every term in supported conjunctive interval blocks and distinguish per-value and shared weights, receiver fields, conditional alternatives and current-element foreach gates. Unrepresentable distributions shall fail explicitly.
+<<<

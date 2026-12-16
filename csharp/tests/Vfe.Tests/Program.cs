@@ -3364,6 +3364,87 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("packed_weighted_distributions", () =>
+{
+    const string source="""
+        module t;
+          class Weighted;
+            rand int value;
+            int count;
+            constraint bins_c { value dist {[-3:1] :/ count, 5 := 2}; }
+          endclass
+          class Select;
+            rand bit mode;
+            rand bit [7:0] x;
+            constraint c { if (mode) x dist {0:=1, 255:=3}; else x dist {0:=3, 255:=1}; }
+          endclass
+          class Bulk;
+            bit enable;
+            rand bit [7:0] values[3];
+            rand int low, high;
+            constraint limits { low inside {[1:10]}; high inside {[5:12]}; }
+            constraint dist_c { foreach(values[k]) enable -> values[k] dist {0:=1,[1:7]:/2}; }
+          endclass
+          Bulk b;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "module distributions");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=g.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    var bulk=classes["t::Bulk"];
+    AssertEq(bulk.Parent!.Name,"t");
+    AssertTrue(g.GetFactory(UhdmObjectType.ClassVar).Single(c=>c.Name=="b").GetFieldRef("Typespec")!
+        .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")==bulk,"module class lost");
+    var rules=bulk.GetFieldList("Constraints");
+    AssertEq(rules[0].GetFieldList("Constraint_items").Count,2);
+    AssertEq(rules[1].GetFieldList("Attributes").Single().Name,"vfe.dist.4");
+    var range=rules[1].GetFieldList("Constraint_items")[1];
+    AssertEq(range.Name,"vfe.dist.foreach.range");
+    AssertEq(range.GetFieldList("Tf_call_args")[4].Name,"enable");
+    var weighted=classes["t::Weighted"].GetFieldList("Constraints").Single().GetFieldList("Constraint_items")[0];
+    AssertEq(weighted.Name,"vfe.dist.range");
+    AssertEq(weighted.GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"),"INT:-3");
+    AssertEq(weighted.GetFieldList("Tf_call_args")[3].Name,"count");
+    var conditional=classes["t::Select"].GetFieldList("Constraints").Single();
+    AssertEq(conditional.GetFieldList("Attributes").Single().Name,"vfe.dist.3");
+    var args=conditional.GetFieldList("Constraint_items")[1].GetFieldList("Tf_call_args");
+    AssertEq(args[3].GetFieldString("VpiValue"),"INT:3");
+    AssertEq(args[4].Name,"mode");
+    AssertEq(args[5].GetFieldString("VpiValue"),"INT:1");
+    foreach (var (before,after) in new[]{("values[k] dist","values[j] dist"),(":/2",":/k"),
+        ("5 := 2","1 := 2"),("255:=1","254:=1"),("[5:12]","[12:5]"),("0:=1,[1:7]","0:=1,[1:2'd7]")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace(before,after))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),after);
+    }
+});
+
+RunTest("module_class_identity_across_instances", () =>
+{
+    const string source="""
+        class Base; int outsider; endclass
+        module child;
+          class Base; int holder; endclass
+          class Local extends Base; rand int value; endclass
+          Local obj;
+        endmodule
+        module t; child a(); child b(); endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "module classes");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=g.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    AssertEq(classes.Count,5);
+    foreach (var instance in new[]{"t.a","t.b"})
+    {
+        var derived=classes[instance+"::Local"];
+        var actual=derived.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertTrue(actual.GetFieldRef("Class_defn")==classes[instance+"::Base"],"incorrect inherited identity");
+    }
+});
+
 RunTest("unsigned_state_bound_operands", () =>
 {
     const string source="""

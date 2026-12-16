@@ -92,6 +92,33 @@ public sealed partial class UhdmElaborator
                             if (cls.Parameters!=null) RegisterIntTemplate(cls,tree.SourceManager);
                         }
 
+            PopulateClasses(root,classes);
+        }
+
+        // Class identity belongs to an elaborated instance. The short name
+        // lives only in that instance's type namespace, while the design
+        // indexes all declarations for the packed model consumer.
+        private void BindModuleClasses(IEnumerable<MemberSyntax> members,ScopeContext scope,UhdmNode inst,SourceManager sm)
+        {
+            Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
+            foreach (var member in members)
+            {
+                if (member is not ClassDeclarationSyntax cls) continue;
+                var local=cls.Name.ValueText;
+                if (scope.Typedefs.ContainsKey(local) || !classes.TryAdd(local,(cls,sm)))
+                {
+                    AddError($"VFE_DUPLICATE_CLASS {inst.File}:{sm.GetLineNumber(cls.Name.Location)} duplicate {local}");
+                    continue;
+                }
+                if (cls.Parameters!=null || intTemplates.ContainsKey(local))
+                    AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {inst.File}:{sm.GetLineNumber(cls.Name.Location)} module class {local}");
+                DeclareClass(cls,scope,rootScope.ScopeNode!,sm);
+            }
+            if (classes.Count!=0) PopulateClasses(scope,classes);
+        }
+
+        private void PopulateClasses(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
+        {
             Dictionary<string,ScopeContext> scopes=[];
             foreach (var name in classes.Keys)
             {
@@ -126,9 +153,10 @@ public sealed partial class UhdmElaborator
         // ClassTypespec and ClassDefn. A packed handle is not a logic vector.
         private void DeclareClass(ClassDeclarationSyntax syntax, ScopeContext parent, UhdmNode design, SourceManager sm, string? specialization=null)
         {
-            string name=specialization ?? syntax.Name.ValueText;
+            string key=specialization ?? syntax.Name.ValueText;
+            string name=parent==rootScope ? key : parent.HierPath+"::"+key;
             var cls=db.Create(UhdmObjectType.ClassDefn);
-            cls.Parent=design;
+            cls.Parent=parent.ScopeNode ?? design;
             SetLoc(cls,syntax,sm);
             cls.SetString("VpiName",name);
             cls.SetString("VpiFullName",name);
@@ -138,14 +166,15 @@ public sealed partial class UhdmElaborator
             ts.SetString("VpiName",name);
             ts.SetRef("Class_defn",cls);
             cls.AddListRef("Class_typespecs",ts);
-            parent.Typedefs[name]=new TypeInfo { Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar };
+            parent.Typedefs[key]=new TypeInfo { Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar };
         }
 
         private ScopeContext PopulateClass(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
             string? specialization=null,int? argument=null)
         {
-            var name=specialization ?? syntax.Name.ValueText;
-            var cls=parent.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
+            var keyName=specialization ?? syntax.Name.ValueText;
+            var cls=parent.Typedefs[keyName].Typespec!.GetFieldRef("Class_defn")!;
+            var name=cls.Name;
             var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
             if (intTemplates.TryGetValue(syntax.Name.ValueText,out var template))
                 scope.Params[template.Formal]=argument ?? template.Default;
@@ -248,6 +277,7 @@ public sealed partial class UhdmElaborator
                 {
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
+                        DistributionBlock(rule.Block,cls,sm) ??
                         UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,sm) ??
@@ -417,12 +447,7 @@ public sealed partial class UhdmElaborator
         // digits, oversized endpoints and reversed ranges fail closed.
         private UhdmNode? DeclaredRange(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
         {
-            if (body.Items.Count!=1 || body.Items.Items.First() is not
-                ExpressionConstraintSyntax { Expr: InsideExpressionSyntax inside } term ||
-                !term.Soft.IsEmpty || inside.Expr is not IdentifierNameSyntax field ||
-                inside.Ranges.ValueRanges.Count!=1 ||
-                inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
-                range.Op.Kind!=TokenKind.Colon) return null;
+            if (body.Items.Count==0) return null;
             static (uint Value,int Width)? Endpoint(ExpressionSyntax expr)
             {
                 if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } n &&
@@ -436,8 +461,20 @@ public sealed partial class UhdmElaborator
                     value>=(1UL<<width)) return null;
                 return (value,width);
             }
-            if (Endpoint(range.Left) is not { } lo || Endpoint(range.Right) is not { } hi ||
-                lo.Width!=hi.Width || lo.Value>hi.Value) return null;
+            // Preserve each conjunction as a separate membership. Validate
+            // the entire block before publishing any of its constraints.
+            List<(InsideExpressionSyntax Inside,string Field,uint Lo,uint Hi,int Width)> terms=[];
+            foreach (var row in body.Items.Items)
+            {
+                if (row is not ExpressionConstraintSyntax { Expr: InsideExpressionSyntax inside } term ||
+                    !term.Soft.IsEmpty || inside.Expr is not IdentifierNameSyntax field ||
+                    inside.Ranges.ValueRanges.Count!=1 ||
+                    inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
+                    range.Op.Kind!=TokenKind.Colon ||
+                    Endpoint(range.Left) is not { } lo || Endpoint(range.Right) is not { } hi ||
+                    lo.Width!=hi.Width || lo.Value>hi.Value) return null;
+                terms.Add((inside,field.Identifier.ValueText,lo.Value,hi.Value,lo.Width));
+            }
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=cls;
             block.SetBool("VpiIsConstraintEnabled",true);
@@ -445,20 +482,23 @@ public sealed partial class UhdmElaborator
             attr.Parent=block;
             attr.SetString("VpiName","vfe.hard_intervals.4");
             block.AddListRef("Attributes",attr);
-            var op=db.Create(UhdmObjectType.Operation);
-            op.Parent=block;
-            SetLoc(op,inside,sm);
-            op.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
-            op.AddListRef("Operands",MakeRefObj(field.Identifier.ValueText,null,op));
-            var span=db.Create(UhdmObjectType.Range);
-            span.Parent=op;
-            var left=MakeUIntConst(lo.Value,lo.Width,lo.Width==32);
-            var right=MakeUIntConst(hi.Value,hi.Width,hi.Width==32);
-            left.Parent=right.Parent=span;
-            span.SetRef("Left_expr",left);
-            span.SetRef("Right_expr",right);
-            op.AddListRef("Operands",span);
-            block.AddListRef("Constraint_items",op);
+            foreach (var (inside,field,lo,hi,width) in terms)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,inside,sm);
+                op.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+                op.AddListRef("Operands",MakeRefObj(field,null,op));
+                var span=db.Create(UhdmObjectType.Range);
+                span.Parent=op;
+                var left=MakeUIntConst(lo,width,width==32);
+                var right=MakeUIntConst(hi,width,width==32);
+                left.Parent=right.Parent=span;
+                span.SetRef("Left_expr",left);
+                span.SetRef("Right_expr",right);
+                op.AddListRef("Operands",span);
+                block.AddListRef("Constraint_items",op);
+            }
             return block;
         }
 
