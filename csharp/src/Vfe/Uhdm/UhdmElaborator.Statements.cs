@@ -580,6 +580,11 @@ public sealed partial class UhdmElaborator
                     return node;
                 }
                 case VoidCastedCallStatementSyntax ignored:
+                    // A discarded $cast is still a function. Its status may
+                    // be ignored, but no task error can be raised on failure.
+                    if (ignored.Expr is InvocationExpressionSyntax {Left:SystemNameSyntax system} &&
+                        system.SystemIdentifier.ValueText=="$cast")
+                        return LowerExpr(ignored.Expr,scope,parent,sm);
                     // Discarding a result still executes the call.
                     return LowerExprAsStmt(ignored.Expr, scope, parent, sm);
                 case ExpressionStatementSyntax es:

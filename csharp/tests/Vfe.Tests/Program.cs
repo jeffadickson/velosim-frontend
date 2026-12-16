@@ -3789,6 +3789,35 @@ RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
     }
 });
 
+RunTest("null_and_discarded_cast_preserve_function_context", () =>
+{
+    const string source="""
+        class Item; endclass
+        module t;
+          Item obj;
+          initial begin
+            obj=Item'(null);
+            void'($cast(obj,null));
+            $cast(obj,null);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"nullcast.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "null cast");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.SysFuncCall).Where(o=>o.Name=="$cast").ToArray();
+    AssertEq(calls.Length,1);
+    var task=graph.GetFactory(UhdmObjectType.SysTaskCall).Single(o=>o.Name=="$cast");
+    foreach (var call in new[]{calls[0],task})
+    {
+        var literal=call.GetFieldList("Tf_call_args").Last();
+        AssertEq(literal.GetFieldString("VpiDecompile"),"null");
+        AssertEq(literal.GetFieldInt("VpiSize"),64L);
+        AssertTrue(literal.LineNo>0,"missing null literal location");
+    }
+    AssertEq(graph.GetFactory(UhdmObjectType.Constant).Count(c=>c.GetFieldString("VpiDecompile")=="null"),3);
+});
+
 RunTest("locator_retains_queue_type_and_initial_elements", () =>
 {
     const string source="""

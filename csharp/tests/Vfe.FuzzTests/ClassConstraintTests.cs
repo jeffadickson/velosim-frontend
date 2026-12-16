@@ -649,6 +649,27 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>The system function and task differ even if the source expression has the same payload.</summary>
+    [Fact]
+    public void Cast_SeparatesNullFromZeroAndTaskFromDiscard()
+    {
+        Check.Sample(Gen.Select(Gen.Bool,Gen.Bool,Gen.Int[0,12],static (discard,handle,space)=>(discard,handle,space)),sample=>
+        {
+            var (discard,handle,space)=sample;
+            string text=handle ? "null" : "0";
+            string call=$"$cast(x,{new string(' ',space)}{text})";
+            if (discard) call=$"void'({call})";
+            string source=$"class Item; endclass module t; Item x; initial {call}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var kind=discard ? UhdmObjectType.SysFuncCall : UhdmObjectType.SysTaskCall;
+            var cast=Assert.Single(graph.GetFactory(kind),o=>o.Name=="$cast");
+            var arg=cast.GetFieldList("Tf_call_args").Last();
+            Assert.Equal(text,arg.GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,431001).ToString(),threads:1);
+    }
+
     /// <summary>A locator result always has one queue dimension, independent of key and call spelling.</summary>
     [Fact]
     public void Locator_UsesValueTypeAndQueueShape()

@@ -1854,3 +1854,11 @@ TITLE: Queue results of integral array locators
 STATEMENT: >>>
 For direct array min and max with or without parentheses C# shall retain a queue result of the declared element type across packing. Module-level integral queue and dynamic-array positional initializers shall retain their items in order including singletons. Trace Classes, Expressions and Modules to locator_retains_queue_type_and_initial_elements and Locator_UsesValueTypeAndQueueShape. See VSIM-M10-QUAL-262.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-103
+STATUS: Draft
+TITLE: Null handles and discarded dynamic casts
+STATEMENT: >>>
+A literal null shall remain distinct from integer zero after packing. A discarded $cast function shall retain function semantics and side effects. A bare cast statement shall retain task semantics. Trace Expressions and Statements to null_and_discarded_cast_preserve_function_context and Cast_SeparatesNullFromZeroAndTaskFromDiscard. See VSIM-M10-QUAL-263.
+<<<

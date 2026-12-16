@@ -957,6 +957,17 @@ public sealed partial class UhdmElaborator
                     else c.SetString("VpiValue","REAL:"+value.ToString("R",CultureInfo.InvariantCulture));
                     return c;
                 }
+                case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.NullLiteralExpression:
+                {
+                    // Preserve the untyped null literal across serialization.
+                    // Its zero payload alone cannot distinguish it from 0
+                    // for checked casts and contextual handle conversion.
+                    var c = MakeUIntConst(0,64);
+                    c.SetString("VpiDecompile","null");
+                    c.Parent = parent;
+                    SetLoc(c,lit,sm);
+                    return c;
+                }
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:
                 {
                     long v = lit.Literal.IntValue?.AsUInt64() is ulong u ? unchecked((long)u) : ParseIntText(lit.Literal.RawText) ?? 0;
