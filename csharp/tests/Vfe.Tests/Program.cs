@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("solve_before_keeps_ordered_record_and_index_identity", () =>
+{
+    const string source="""
+        typedef struct { rand bit left; rand bit right; } Word;
+        class C;
+          rand Word words[3];
+          rand bit mode;
+          constraint c {
+            foreach (words[i]) {
+              solve mode before words[i].left, words[i].right;
+              solve words[i].left before words[i].right;
+            }
+          }
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "ordered elements");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var loop=graph.GetFactory(UhdmObjectType.ConstrForeach).Single();
+    var binder=loop.GetFieldList("VpiLoopVars").Single();
+    var array=loop.GetFieldRef("Variable")!.GetFieldRef("Actual_group")!;
+    var edges=loop.GetFieldList("Constraint_exprs");
+    AssertEq(edges.Count,2);
+    var after=edges[0].GetFieldList("Solve_afters");
+    AssertEq(after.Count,2);
+    var selected=after[1].GetFieldList("Path_elems");
+    AssertTrue(ReferenceEquals(selected[0].GetFieldRef("Actual_group"),array),"same array");
+    AssertTrue(ReferenceEquals(selected[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group"),binder),"bound loop variable");
+    AssertEq(selected[1].GetFieldRef("Actual_group")!.Name,"right");
+    var before=edges[1].GetFieldList("Solve_befores").Single().GetFieldList("Path_elems");
+    AssertEq(before[1].GetFieldRef("Actual_group")!.Name,"left");
+});
+
 RunTest("guard_tree_keeps_both_arms_and_conditional_soft_disable", () =>
 {
     const string source="""

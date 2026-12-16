@@ -651,6 +651,7 @@ public sealed partial class UhdmElaborator
                         MapPins(rule.Block,scope,cls,ruleSource) ??
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
                         GridBlock(rule.Block,scope,cls,ruleSource) ??
+                        ElementOrder(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource,scope) ??
                         RowDomains(rule.Block,scope,cls,ruleSource) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
@@ -730,6 +731,22 @@ public sealed partial class UhdmElaborator
                         axis.Parent=field;
                         axis.SetString("VpiName","vfe.fixed_sequence.1");
                         field.AddListRef("Attributes",axis);
+                    }
+                    // A rand packed struct can use its packed word. For
+                    // unpacked records require explicit rand on every
+                    // member before authorizing a whole-element draw.
+                    if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&
+                        field.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 &&
+                        type.VarKind==UhdmObjectType.StructVar && type.Width is >0 and <=32 &&
+                        type.Typespec!=null && scalarLayouts.Contains(type.Typespec) &&
+                        type.Typespec.GetFieldList("Members").All(m=>
+                            (type.Typespec.GetFieldBool("VpiPacked") || m.GetFieldBool("VpiRandType")) &&
+                            m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.BitTypespec))
+                    {
+                        var record=db.Create(UhdmObjectType.Attribute);
+                        record.Parent=field;
+                        record.SetString("VpiName","vfe.record_sequence.1");
+                        field.AddListRef("Attributes",record);
                     }
                     // Do not authorize resizing bounded queues, handle
                     // arrays or nested dimensions as flat scalar sequences.

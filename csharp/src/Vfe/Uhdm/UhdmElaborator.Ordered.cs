@@ -72,6 +72,186 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // Retain solve-before endpoints as selections, including struct
+        // member identity. Preserve the loop binder in the selected index.
+        private UhdmNode? ElementOrder(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1) return null;
+            var loop=body.Items[0] as LoopConstraintSyntax;
+            UhdmNode? array=null;
+            string index="";
+            var items=body.Items.Items;
+            if (loop!=null)
+            {
+                if (loop.LoopList.ArrayName is not IdentifierNameSyntax id || loop.LoopList.LoopVariables.Count!=1 ||
+                    loop.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax iter ||
+                    loop.Constraints is not ConstraintBlockSyntax group ||
+                    scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} field ||
+                    field.Parent!=cls || field.GetFieldInt("VpiRandType")!=2 ||
+                    field.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                    scope.LookupArrayDims(field.Name) is not ArrayDimInfo shape ||
+                    shape.Dims.Length!=1 || shape.Dims[0].Low!=0 || shape.Dims[0].Length>256) return null;
+                array=field;
+                index=iter.Identifier.ValueText;
+                if (index==array.Name || group.Items.Count==0) return null;
+                items=group.Items.Items;
+            }
+            if (items[0] is not SolveBeforeConstraintSyntax) return null;
+            UhdmNode? binder=null;
+            UhdmNode New(UhdmObjectType type,UhdmNode parent,SyntaxNode site)
+            {
+                var node=db.Create(type);
+                node.Parent=parent;
+                SetLoc(node,site,sm);
+                return node;
+            }
+            UhdmNode Number(uint value,int width,UhdmNode parent)
+            {
+                // Literal coordinates and equality selectors are decimal
+                // int. Preserve unsigned widths on array element literals.
+                var n=MakeUIntConst(value,width,width==32 && value<=int.MaxValue);
+                n.Parent=parent;
+                return n;
+            }
+            bool Endpoint(ExpressionSyntax expr,UhdmNode? owner,string list)
+            {
+                if (expr is IdentifierNameSyntax id && id.Identifier.ValueText!=index &&
+                    scope.LookupDecl(id.Identifier.ValueText) is { } field && field.Parent==cls &&
+                    field.ObjectType is UhdmObjectType.BitVar or UhdmObjectType.IntVar &&
+                    field.GetFieldInt("VpiRandType")==2)
+                {
+                    if (owner!=null) owner.AddListRef(list,MakeRefObj(field.Name,field,owner));
+                    return true;
+                }
+                var member=expr as MemberAccessExpressionSyntax;
+                if ((member?.Left ?? expr) is not IdentifierSelectNameSyntax selected ||
+                    selected.Selectors.Count!=1 || selected.Selectors[0].Selector is not BitSelectSyntax sub ||
+                    scope.LookupDecl(selected.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} arr ||
+                    arr.Parent!=cls || arr.GetFieldInt("VpiRandType")!=2 ||
+                    arr.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                    scope.LookupArrayDims(arr.Name) is not ArrayDimInfo shape ||
+                    shape.Dims.Length!=1 || shape.Dims[0].Low!=0 || shape.Dims[0].Length>256) return false;
+                var position=DecimalArgument(sub.Expr);
+                if (array!=null ? arr!=array || sub.Expr is not IdentifierNameSyntax key || key.Identifier.ValueText!=index :
+                    position==null || position>=shape.Dims[0].Length) return false;
+                UhdmNode? slot=null;
+                if (member!=null)
+                {
+                    var leaf=arr.GetFieldList("Variables").SingleOrDefault();
+                    var layout=leaf?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+                    if (layout==null || !scalarLayouts.Contains(layout) || layout.ObjectType!=UhdmObjectType.StructTypespec ||
+                        layout.GetFieldList("Members").FirstOrDefault(m=>m.Name==member.Name.ValueText) is not { } part)
+                        return false;
+                    slot=part;
+                }
+                if (owner==null) return true;
+                var parent=owner;
+                if (slot!=null)
+                {
+                    parent=New(UhdmObjectType.HierPath,owner,expr);
+                    owner.AddListRef(list,parent);
+                    list="Path_elems";
+                }
+                var cell=New(UhdmObjectType.BitSelect,parent,selected);
+                cell.SetString("VpiName",arr.Name);
+                cell.SetRef("Actual_group",arr);
+                cell.SetRef("VpiIndex",binder!=null ? MakeRefObj(index,binder,cell) : Number((uint)position!.Value,32,cell));
+                parent.AddListRef(list,cell);
+                if (slot!=null) parent.AddListRef(list,MakeRefObj(slot.Name,slot,parent));
+                return true;
+            }
+            bool Emit(ConstraintItemSyntax row,UhdmNode? owner,string list)
+            {
+                if (row is SolveBeforeConstraintSyntax order)
+                {
+                    if (order.BeforeExpr.Count!=1 || order.AfterExpr.Count==0 ||
+                        loop==null && order.BeforeExpr.FirstNode is not IdentifierSelectNameSyntax) return false;
+                    var edge=owner==null ? null:New(UhdmObjectType.ConstraintOrdering,owner,row);
+                    if (edge!=null) owner!.AddListRef(list,edge);
+                    return Endpoint(order.BeforeExpr.FirstNode!,edge,"Solve_befores") &&
+                        order.AfterExpr.Nodes.All(e=>Endpoint(e,edge,"Solve_afters"));
+                }
+                if (array==null) return false;
+                if (row is ConditionalConstraintSyntax {ElseClause:{ } other,
+                    Condition:BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression,
+                        Left:IdentifierNameSyntax id} condition} branch &&
+                    condition.Attributes.Count==0 && DecimalArgument(condition.Right) is int selector &&
+                    scope.LookupDecl(id.Identifier.ValueText) is {ObjectType:UhdmObjectType.BitVar} mode &&
+                    mode.Parent==cls && mode.GetFieldInt("VpiRandType")==2)
+                {
+                    UhdmNode? node=null;
+                    if (owner!=null)
+                    {
+                        node=New(UhdmObjectType.ConstrIfElse,owner,row);
+                        owner.AddListRef(list,node);
+                        var op=New(UhdmObjectType.Operation,node,condition);
+                        op.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                        op.AddListRef("Operands",MakeRefObj(mode.Name,mode,op));
+                        op.AddListRef("Operands",Number((uint)selector,32,op));
+                        node.SetRef("Condition",op);
+                    }
+                    return Emit(branch.Constraints,node,"Constraint_exprs") &&
+                        Emit(other.Constraints,node,"Else_constraint_exprs");
+                }
+                if (row is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return false;
+                var eq=term.Expr as BinaryExpressionSyntax;
+                var set=term.Expr as InsideExpressionSyntax;
+                if ((eq?.Left ?? set?.Expr) is not IdentifierSelectNameSyntax target ||
+                    eq!=null && (eq.Kind!=SyntaxKind.EqualityExpression || eq.Attributes.Count!=0)) return false;
+                var rule=owner==null ? null:New(UhdmObjectType.Operation,owner,row);
+                if (!Endpoint(target,rule,"Operands")) return false;
+                if (rule!=null)
+                {
+                    rule.SetInt("VpiOpType",set==null ? UhdmVpi.VpiEqOp:UhdmVpi.VpiInsideOp);
+                    owner!.AddListRef(list,rule);
+                }
+                if (eq!=null)
+                {
+                    if (SizedBound(eq.Right) is not { } point) return false;
+                    if (rule!=null) rule.AddListRef("Operands",Number(point.Value,point.Width,rule));
+                    return true;
+                }
+                if (set==null || set.Ranges.ValueRanges.Count==0) return false;
+                foreach (var part in set.Ranges.ValueRanges.Nodes)
+                {
+                    if (SizedBound(part) is { } point)
+                    {
+                        if (rule!=null) rule.AddListRef("Operands",Number(point.Value,point.Width,rule));
+                    }
+                    else if (part is ValueRangeExpressionSyntax range && range.Op.Kind==TokenKind.Colon &&
+                        SizedBound(range.Left) is { } lo && SizedBound(range.Right) is { } hi &&
+                        lo.Width==hi.Width && lo.Value<=hi.Value)
+                    {
+                        if (rule==null) continue;
+                        var r=New(UhdmObjectType.Range,rule,range);
+                        r.SetRef("Left_expr",Number(lo.Value,lo.Width,r));
+                        r.SetRef("Right_expr",Number(hi.Value,hi.Width,r));
+                        rule.AddListRef("Operands",r);
+                    }
+                    else return false;
+                }
+                return true;
+            }
+            foreach (var row in items) if (!Emit(row,null,"")) return null;
+            var block=New(UhdmObjectType.Constraint,cls,body);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var attr=New(UhdmObjectType.Attribute,block,body);
+            attr.SetString("VpiName","vfe.element_order.1");
+            block.AddListRef("Attributes",attr);
+            var parent=block;
+            if (loop!=null)
+            {
+                parent=New(UhdmObjectType.ConstrForeach,block,loop);
+                parent.SetRef("Variable",MakeRefObj(array!.Name,array,parent));
+                binder=New(UhdmObjectType.IntVar,parent,loop);
+                binder.SetString("VpiName",index);
+                parent.AddListRef("VpiLoopVars",binder);
+                block.AddListRef("Constraint_items",parent);
+            }
+            foreach (var row in items) Emit(row,parent,loop!=null?"Constraint_exprs":"Constraint_items");
+            return block;
+        }
+
         // An independent all-different group shares the select/list representation
         // with solve-before but does not imply an ordering or distribution.
         private UhdmNode? UniqueBlock(ConstraintBlockSyntax body, ScopeContext scope,

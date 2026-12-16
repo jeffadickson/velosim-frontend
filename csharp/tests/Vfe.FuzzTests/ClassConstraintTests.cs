@@ -191,6 +191,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Static solve edges must select declared and in-range array elements.</summary>
+    [Fact]
+    public void ElementOrder_ValidatesFixedCoordinate()
+    {
+        var gen=Gen.Select(Gen.Int[1,32],Gen.Bool,static (length,outside)=>(length,outside));
+        Check.Sample(gen,pair=>
+        {
+            var (length,outside)=pair;
+            var sub=outside?length:length-1;
+            string source="class C; rand int a["+length+"]; rand int y; constraint c { solve a["+
+                sub+"] before y; } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (outside)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var edge=graph.GetFactory(UhdmObjectType.ConstraintOrdering).Single();
+            var cell=edge.GetFieldList("Solve_befores").Single();
+            Assert.Equal("a",cell.GetFieldRef("Actual_group")!.Name);
+            Assert.Equal("INT:"+sub,cell.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+            Assert.Equal("y",edge.GetFieldList("Solve_afters").Single().GetFieldRef("Actual_group")!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,368001).ToString(),threads:1);
+    }
+
     /// <summary>Reject crossed loop variables even under a conditional consequence.</summary>
     [Fact]
     public void GuardTree_BindsArrayIndex()

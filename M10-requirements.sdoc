@@ -1638,3 +1638,11 @@ TITLE: Preserve guarded constraints and conditional cancellation of soft predica
 STATEMENT: >>>
 Retain both branches of supported conditional constraints, nested implications, enum declaration identity and iterator binding. Preserve the target path and nonrandom selector of conditional disable soft through serialization. Reject unsupported selectors and malformed predicates. Trace UhdmElaborator.Alignment, Classes and ObjectGraph to guard_tree_keeps_both_arms_and_conditional_soft_disable, GuardTree_BindsArrayIndex and VSIM-M10-QUAL-233.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-076
+STATUS: Draft
+TITLE: Preserve ordering on array elements and declared struct members
+STATEMENT: >>>
+Represent solve-before endpoints with the actual declaration, constant coordinate or bound iterator and optional struct member identity. Keep both branches of a supported selector-dependent element constraint and preserve point and range support. Reject invalid static and loop coordinates. Trace UhdmElaborator.Ordered and Classes to solve_before_keeps_ordered_record_and_index_identity, ElementOrder_ValidatesFixedCoordinate and VSIM-M10-QUAL-234.
+<<<
