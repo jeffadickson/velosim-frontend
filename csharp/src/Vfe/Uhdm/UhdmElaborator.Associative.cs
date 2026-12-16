@@ -77,7 +77,14 @@ public sealed partial class UhdmElaborator
             else if (bit.Expr is NamedTypeSyntax named)
                 key=scope.LookupTypedef(ExtractNameText(named.Name));
             if (key is not {Typespec:{ } index} k || k.Width<1) return false;
-            if (k.VarKind is UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
+            // Retain the declared class, including through typedefs. Its
+            // handle width is not a numeric key representation.
+            if (k.VarKind==UhdmObjectType.ClassVar)
+            {
+                if (index.ObjectType!=UhdmObjectType.ClassTypespec ||
+                    index.GetFieldRef("Class_defn")==null) return false;
+            }
+            else if (k.VarKind is UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
             {
                 if (!index.GetFieldBool("VpiPacked") || k.IsSigned) return false;
             }
@@ -104,7 +111,12 @@ public sealed partial class UhdmElaborator
 
         private void SetAssociativeType(UhdmNode array,TypeInfo element,TypeInfo k,UhdmNode index)
         {
-            WriteMapType(array,element,k.VarKind==UhdmObjectType.StringVar ? "string" : "int",index);
+            WriteMapType(array,element,k.VarKind switch
+            {
+                UhdmObjectType.StringVar => "string",
+                UhdmObjectType.ClassVar => "class",
+                _ => "int"
+            },index);
             associativeKeys.Add(array,k);
         }
 

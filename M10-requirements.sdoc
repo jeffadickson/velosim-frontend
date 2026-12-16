@@ -1710,3 +1710,11 @@ TITLE: Bind signed state intervals independently for every receiver
 STATEMENT: >>>
 The C# frontend shall serialize every signed int receiver endpoint in a hard conjunction with its own state declaration, comparison, binary addition or subtraction and nonnegative decimal int offset. Preserve strict and inclusive comparisons. Reject unsupported operands without dropping any term. Trace UhdmElaborator.Sequence to receiver_window_binds_each_signed_endpoint, StateWindows_KeepIndependentOperands and VSIM-M10-QUAL-242.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-085
+STATUS: Draft
+TITLE: Preserve class keys, paired integral keys and update expressions
+STATEMENT: >>>
+The C# frontend shall serialize class key declaration identity, encode complete known unsigned bit or logic key pairs without truncating either axis, and reject partial or unknown tuples. Prefix and postfix updates in expressions shall preserve store identity and distinguish the new and old result. Trace UhdmElaborator.Associative, MapPins, Expressions and Statements to typed_map_retains_handle_and_tuple_identity, TypedMap_SeparateAxesAndCursorEffects and VSIM-M10-QUAL-243.
+<<<

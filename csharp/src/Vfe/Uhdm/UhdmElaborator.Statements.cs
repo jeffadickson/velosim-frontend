@@ -786,21 +786,7 @@ public sealed partial class UhdmElaborator
             if (expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression
                 or SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression)
             {
-                var operand = expr is PostfixUnaryExpressionSyntax post ? post.Operand : ((PrefixUnaryExpressionSyntax)expr).Operand;
-                bool isInc = expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.UnaryPreincrementExpression;
-                var asgn = db.Create(UhdmObjectType.Assignment);
-                asgn.Parent = parent;
-                SetLoc(asgn, expr, sm);
-                asgn.SetBool("VpiBlocking", true);
-                var lhs = LowerExpr(operand, scope, asgn, sm);
-                asgn.SetRef("Lhs", lhs);
-                var op = db.Create(UhdmObjectType.Operation);
-                op.Parent = asgn;
-                op.SetInt("VpiOpType", isInc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
-                op.AddListRef("Operands", lhs);
-                op.AddListRef("Operands", MakeUIntConst(1));
-                asgn.SetRef("Rhs", op);
-                return asgn;
+                return LowerUpdate(expr, scope, parent, sm, statement:true);
             }
             // A bare procedure name is a call statement. Preserve the same
             // task-call convention used for an explicit empty argument list.

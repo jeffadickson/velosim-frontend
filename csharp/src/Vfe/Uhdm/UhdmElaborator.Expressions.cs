@@ -815,6 +815,46 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // Share the exact lvalue node between the implicit read and write.
+        // The reader binds its index once and yields the old value only for
+        // postfix expressions. A statement needs no result.
+        private UhdmNode LowerUpdate(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
+            SourceManager sm, bool statement)
+        {
+            var operand = expr is PostfixUnaryExpressionSyntax post ? post.Operand : ((PrefixUnaryExpressionSyntax)expr).Operand;
+            bool inc = expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.UnaryPreincrementExpression;
+            var update = db.Create(statement ? UhdmObjectType.Assignment : UhdmObjectType.Operation);
+            update.Parent = parent;
+            SetLoc(update, expr, sm);
+            var lhs = LowerExpr(operand, scope, update, sm);
+            var rhs = db.Create(UhdmObjectType.Operation);
+            rhs.Parent = update;
+            SetLoc(rhs, expr, sm);
+            rhs.SetInt("VpiOpType", inc ? UhdmVpi.VpiAddOp : UhdmVpi.VpiSubOp);
+            rhs.AddListRef("Operands", lhs);
+            var one = MakeUIntConst(1);
+            one.Parent = rhs;
+            rhs.AddListRef("Operands", one);
+            if (statement)
+            {
+                update.SetBool("VpiBlocking", true);
+                update.SetRef("Lhs", lhs);
+                update.SetRef("Rhs", rhs);
+            }
+            else
+            {
+                update.SetInt("VpiOpType", expr.Kind switch
+                {
+                    SyntaxKind.PostincrementExpression => UhdmVpi.VpiPostIncOp,
+                    SyntaxKind.PostdecrementExpression => UhdmVpi.VpiPostDecOp,
+                    _ => UhdmVpi.VpiAssignmentOp
+                });
+                update.AddListRef("Operands", lhs);
+                update.AddListRef("Operands", rhs);
+            }
+            return update;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
@@ -1597,6 +1637,9 @@ public sealed partial class UhdmElaborator
                     foreach (var e in items) catOp.AddListRef("Operands", LowerExpr(e, scope, catOp, sm));
                     return catOp;
                 }
+                case PostfixUnaryExpressionSyntax { Kind: SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression }:
+                case PrefixUnaryExpressionSyntax { Kind: SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression }:
+                    return LowerUpdate(expr, scope, parent, sm, statement:false);
                 case PrefixUnaryExpressionSyntax u when UnaryVpiOp(u.Kind) is long uop and not 0:
                 {
                     var op = db.Create(UhdmObjectType.Operation);

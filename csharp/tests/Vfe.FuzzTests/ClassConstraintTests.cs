@@ -213,6 +213,41 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Check the full serialized tuple against independent integer arithmetic, including malformed rows.</summary>
+    [Fact]
+    public void TypedMap_SeparateAxesAndCursorEffects()
+    {
+        var gen=Gen.Select(Gen.Int[1,32],Gen.Int[1,64],Gen.Int[0,65535],Gen.Int[0,65535],Gen.Bool,
+            static (w,h,x,y,bad)=>(w,h,x,y,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (w,h,x,y,bad)=sample;
+            var inner=bad ? "" : $"[{y}]";
+            var source=$"module t; logic [7:0] grid[logic [{w-1}:0]][bit [{h-1}:0]]; int m[int],i; initial begin grid[{x}]{inner}=1; m[i++]=2; end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var accepted=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(accepted);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",error!.Message);
+                return;
+            }
+            Assert.True(accepted,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var keys=graph.GetFactory(UhdmObjectType.BitSelect).ToDictionary(k=>k.Name,k=>k.GetFieldRef("VpiIndex")!);
+            Assert.Equal((long)(w+h),keys["grid"].GetFieldInt("VpiSize"));
+            var expected=(((UInt128)x % ((UInt128)1<<w))<<h) + (UInt128)y % ((UInt128)1<<h);
+            var hex=keys["grid"].GetFieldString("VpiValue");
+            Assert.StartsWith("HEX:",hex);
+            Assert.Equal(expected,UInt128.Parse(hex.AsSpan(4),System.Globalization.NumberStyles.HexNumber));
+            Assert.Equal((long)UhdmVpi.VpiPostIncOp,keys["m"].GetFieldInt("VpiOpType"));
+            var operands=keys["m"].GetFieldList("Operands");
+            Assert.Equal("i",operands[0].Name);
+            Assert.Same(operands[0],operands[1].GetFieldList("Operands")[0]);
+            Assert.Equal((long)UhdmVpi.VpiAddOp,operands[1].GetFieldInt("VpiOpType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,409001).ToString(),threads:1);
+    }
+
     /// <summary>Repeated offsets retain their own signed operator, magnitude and state declaration.</summary>
     [Fact]
     public void StateWindows_KeepIndependentOperands()

@@ -3395,6 +3395,36 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("typed_map_retains_handle_and_tuple_identity", () =>
+{
+    const string source="""
+        class Key; int id; endclass
+        module t;
+          int m[Key];
+          logic [31:0] grid[logic [31:0]][logic [63:0]];
+          initial grid[5][8]=9;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"map.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var err),err?.Message ?? "typed map");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var maps=graph.GetFactory(UhdmObjectType.ArrayVar).ToDictionary(m=>m.Name);
+    AssertEq(maps["m"].GetFieldString("VpiDecompile"),"class");
+    var ts=maps["m"].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    var key=ts.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(key.ObjectType,UhdmObjectType.ClassTypespec);
+    AssertTrue(key.GetFieldRef("Class_defn")==graph.GetFactory(UhdmObjectType.ClassDefn).Single(),"lost handle declaration");
+    AssertEq(maps["grid"].GetFieldList("Attributes").Single(a=>a.Name=="vfe.paired_key.1").GetFieldString("VpiValue"),"32,64");
+    var access=graph.GetFactory(UhdmObjectType.BitSelect).Single(v=>v.Name=="grid");
+    AssertEq(access.GetFieldRef("VpiIndex")!.GetFieldInt("VpiSize"),96L);
+    foreach (var malformed in new[]{source.Replace("[Key]","[Missing]"),source.Replace("[5][8]","[5]"),
+        source.Replace("[5][8]","[5][4'bxx01]")})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(malformed,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),"bad typed key");
+    }
+});
+
 RunTest("receiver_window_binds_each_signed_endpoint", () =>
 {
     const string source="""

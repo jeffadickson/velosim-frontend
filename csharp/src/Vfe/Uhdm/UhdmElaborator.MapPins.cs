@@ -15,12 +15,13 @@ public sealed partial class UhdmElaborator
 
         private bool BindPairedKey(DeclaratorSyntax declaration,ScopeContext scope,UhdmNode map,TypeInfo element,SourceManager sm)
         {
-            if (map.Parent?.ObjectType!=UhdmObjectType.ClassDefn || declaration.Dimensions.Count!=2 ||
-                element.VarKind!=UhdmObjectType.BitVar || element.Width is <1 or >32) return false;
+            if (declaration.Dimensions.Count!=2 || declaration.Initializer!=null ||
+                element.VarKind is not (UhdmObjectType.BitVar or UhdmObjectType.LogicVar) ||
+                element.Width is <1 or >32 || element.AliasRange!=null) return false;
             long Width(VariableDimensionSyntax axis)
             {
                 if (axis.Specifier is not RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax
-                    {Expr:IntegerTypeSyntax {Kind:SyntaxKind.BitType} bits}} ||
+                    {Expr:IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.LogicType} bits}} ||
                     bits.Dimensions.Count!=1 || bits.Dimensions.Items.Any(d=>EvalDimRange(d,scope,false)==null)) return 0;
                 var type=ResolveDataType(bits,scope,map,sm);
                 return type.IsSigned ? 0 : type.Width;
@@ -67,7 +68,8 @@ public sealed partial class UhdmElaborator
         private UhdmNode? LiteralKey(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
             UhdmNode parent,SourceManager sm)
         {
-            if (stringAxes.ContainsKey(map) || !associativeKeys.TryGetValue(map,out var type) || indices.Count==0 ||
+            if (stringAxes.ContainsKey(map) || !associativeKeys.TryGetValue(map,out var type) ||
+                type.VarKind==UhdmObjectType.ClassVar || indices.Count==0 ||
                 indices[0].Selector is not BitSelectSyntax left) return null;
             if (map.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.IntVar)
             {
@@ -79,8 +81,12 @@ public sealed partial class UhdmElaborator
             ConstBits key;
             if (pairedKeys.TryGetValue(map,out var axes))
             {
+                // Decimal literals fit the scalar conversion path. Wide
+                // axes still require explicit matching widths on every limb.
+                ConstBits? Axis(ExpressionSyntax e,long w) =>
+                    w<=64 ? IntegralIndex(e,w,scope) : KeyBits(e,w,scope);
                 if (indices.Count!=2 || indices[1].Selector is not BitSelectSyntax right ||
-                    KeyBits(left.Expr,axes.Outer,scope) is not { } a || KeyBits(right.Expr,axes.Inner,scope) is not { } b)
+                    Axis(left.Expr,axes.Outer) is not { } a || Axis(right.Expr,axes.Inner) is not { } b)
                     return null;
                 key=ConstBits.Concat([a,b]);
             }
