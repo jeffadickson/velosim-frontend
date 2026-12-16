@@ -630,7 +630,9 @@ public sealed partial class UhdmElaborator
                         rule.Block.Items.Count==0 ? EmptyRule() :
                         WholeUnique(rule.Block,scope,cls,ruleSource) ??
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
+                        DistributionGroup(rule.Block,scope,cls,ruleSource) ??
                         DistributionBlock(rule.Block,cls,ruleSource) ??
+                        GuardedDistribution(rule.Block,cls,ruleSource) ??
                         // Resolve enum declarations before a bare name can
                         // be treated as a numeric or state-variable bound.
                         EnumPins(null,rule.Block,scope,cls,ruleSource,false) ??
@@ -693,9 +695,18 @@ public sealed partial class UhdmElaborator
                     var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,decl,false,sm);
                     if (field.ObjectType==UhdmObjectType.ArrayVar && decl.Initializer?.Expr is { } initializer)
                     {
-                        if (field.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiQueueArray || shared ||
+                        var arrayKind=field.GetFieldInt("VpiArrayType");
+                        // Positional patterns supply elements, in declaration
+                        // order. The consumer also checks the fixed extent.
+                        bool pattern=initializer is AssignmentPatternExpressionSyntax
+                            { Type:null,Pattern:SimpleAssignmentPatternSyntax list } &&
+                            list.Items.Nodes.All(x=>DecimalArgument(x)!=null) &&
+                            decl.Dimensions.Count==1 && type.VarKind==UhdmObjectType.IntVar &&
+                            (arrayKind==UhdmVpi.VpiStaticArray || arrayKind==UhdmVpi.VpiQueueArray &&
+                                decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null});
+                        if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
-                            concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null))
+                            concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
                             AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }

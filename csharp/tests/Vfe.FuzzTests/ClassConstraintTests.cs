@@ -191,6 +191,52 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Guard polarity is part of the rule, independent of the selected mass.</summary>
+    [Fact]
+    public void Distribution_PreservesGuardSense()
+    {
+        var gen=Gen.Select(Gen.Int[1,127],Gen.Bool,static (n,invert)=>(n,invert));
+        Check.Sample(gen,pair=>
+        {
+            var (n,invert)=pair;
+            string source="class D; rand bit g; rand bit [7:0] x; constraint c { "+
+                (invert?"(g=='0)":"g")+" -> x dist { 7:="+n+" }; } endclass module t; D o; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rule=graph.GetFactory(UhdmObjectType.Constraint).Single();
+            var args=rule.GetFieldList("Constraint_items").Single().GetFieldList("Tf_call_args");
+            Assert.Equal("INT:"+n,args[3].GetFieldString("VpiValue"));
+            Assert.Equal("g",args[4].Name);
+            Assert.Equal(invert?"INT:0":"INT:1",args[5].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,332001).ToString(),threads:1);
+    }
+
+    /// <summary>Combining two independent distributions must not fuse two laws on the same target.</summary>
+    [Fact]
+    public void Distribution_RejectsDuplicateTarget()
+    {
+        var gen=Gen.Select(Gen.Int[1,127],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="class D; rand int x,y; constraint c { x dist { 0:="+n+" }; "+
+                (bad?"x":"y")+" dist { 1:=2 }; } endclass module t; D o; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rows=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            Assert.Equal("INT:"+n,rows[0].GetFieldList("Tf_call_args")[3].GetFieldString("VpiValue"));
+            Assert.Equal("y",rows[1].GetFieldList("Tf_call_args")[0].GetFieldRef("Actual_group")!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,333001).ToString(),threads:1);
+    }
+
     /// <summary>Member qualifiers must prevent an enclosing whole-struct draw.</summary>
     [Fact]
     public void PlainStruct_RejectsMemberModes()

@@ -3364,6 +3364,58 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("conditional_distribution_retains_polarity", () =>
+{
+    const string source="""
+        class Draw;
+          rand bit [7:0] x;
+          rand bit a,b;
+          constraint c { if (a) x dist { 1:=1 }; else (b=='0) -> x dist { 3:=2 }; }
+          constraint d { a==1'b0; b==1'b0; }
+        endclass
+        module t; Draw f; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "guarded bins");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.Constraint).Single(b=>b.Name=="c");
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.dist.5");
+    var rows=block.GetFieldList("Constraint_items");
+    var yes=rows[0].GetFieldList("Tf_call_args");
+    var no=rows[1].GetFieldList("Tf_call_args");
+    AssertEq(yes[5].GetFieldString("VpiValue"),"INT:1");
+    AssertEq(no[4].Name,"a");
+    AssertEq(no[5].GetFieldString("VpiValue"),"INT:0");
+    AssertEq(no[6].Name,"b");
+    AssertEq(no[7].GetFieldString("VpiValue"),"INT:0");
+});
+
+RunTest("array_distribution_preserves_live_storage", () =>
+{
+    const string source="""
+        class Bag;
+          rand int x,y;
+          int items[2]='{7,11};
+          int queue[$]='{3,5,9};
+          constraint rows { x dist {items}; y dist {queue}; }
+        endclass
+        module t; Bag f; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "collection");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.dist.bundle.1");
+    var rows=block.GetFieldList("Constraint_items");
+    for (int i=0;i<2;i++)
+    {
+        AssertEq(rows[i].Name,"vfe.dist.members");
+        var array=rows[i].GetFieldList("Tf_call_args")[1].GetFieldRef("Actual_group")!;
+        AssertEq(array.Name,i==0?"items":"queue");
+        AssertEq(array.GetFieldRef("Expr")!.GetFieldList("Operands").Count,i+2);
+    }
+});
+
 RunTest("plain_struct_draw_keeps_nested_enum_domain", () =>
 {
     const string source="""

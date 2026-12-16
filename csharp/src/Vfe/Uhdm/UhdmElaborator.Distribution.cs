@@ -51,6 +51,165 @@ public sealed partial class UhdmElaborator
             return bins.Count==0 ? null : bins;
         }
 
+        // Preserve all guard polarities, even when another constraint
+        // forces a constant result. Only the solver knows the active rules.
+        private UhdmNode? GuardedDistribution(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1) return null;
+            List<(string Field,List<DistBin> Bins,(string Name,bool Test)[] Conditions)> rows=[];
+            // Direct if/else tables still require common support in
+            // vfe.dist.3. This path handles explicit implication trees.
+            bool implication=false;
+            List<(string Name,bool Test)> path=[];
+            string? array=null,iterator=null;
+            ConstraintItemSyntax root=body.Items[0];
+            if (root is LoopConstraintSyntax loop)
+            {
+                if (loop.LoopList.ArrayName is not IdentifierNameSyntax a || loop.LoopList.LoopVariables.Count!=1 ||
+                    loop.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax index) return null;
+                array=a.Identifier.ValueText;
+                iterator=index.Identifier.ValueText;
+                if (array==iterator) return null;
+                root=loop.Constraints;
+            }
+            bool Push(ExpressionSyntax test,bool when)
+            {
+                while (test is ParenthesizedExpressionSyntax p) test=p.Expression;
+                if (test is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} eq &&
+                    eq.Attributes.Count==0 && eq.Right is LiteralExpressionSyntax { Literal.RawText:"'0" })
+                {
+                    test=eq.Left;
+                    when=!when;
+                }
+                if (test is not IdentifierNameSyntax id || id.Identifier.ValueText==iterator ||
+                    path.Count>=32) return false;
+                string name=id.Identifier.ValueText;
+                if (!cls.GetFieldList("Variables").Any(v=>v.Name==name && v.ObjectType==UhdmObjectType.BitVar &&
+                    v.GetFieldInt("VpiRandType")==2 && v.GetFieldBool("VpiAutomatic") &&
+                    v.GetFieldInt("VpiSize") is >=1 and <=32)) return false;
+                path.Add((name,when));
+                return true;
+            }
+            bool Visit(ConstraintItemSyntax item,int depth)
+            {
+                if (depth>32 || rows.Count>=64) return false;
+                while (item is ConstraintBlockSyntax set && set.Items.Count==1) item=set.Items[0];
+                if (item is ConditionalConstraintSyntax branch)
+                {
+                    int basis=path.Count;
+                    if (!Push(branch.Condition,true) || !Visit(branch.Constraints,depth+1)) return false;
+                    path.RemoveRange(basis,path.Count-basis);
+                    return branch.ElseClause==null ||
+                        Push(branch.Condition,false) && Visit(branch.ElseClause.Constraints,depth+1);
+                }
+                if (item is ImplicationConstraintSyntax arrow)
+                {
+                    implication=true;
+                    return Push(arrow.Left,true) && Visit(arrow.Constraints,depth+1);
+                }
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty || path.Count==0 ||
+                    term.Expr is not ExpressionOrDistSyntax dist || DistributionBins(dist,iterator) is not { } bins ||
+                    bins.Any(b=>b.Lo.Field!=null || b.Hi.Field!=null || b.Mass.Field!=null)) return false;
+                string target;
+                if (array==null && dist.Expr is IdentifierNameSyntax id) target=id.Identifier.ValueText;
+                else if (array!=null && dist.Expr is IdentifierSelectNameSyntax sel && sel.Identifier.ValueText==array &&
+                    sel.Selectors.Count==1 && sel.Selectors[0].Selector is BitSelectSyntax {Expr:IdentifierNameSyntax use} &&
+                    use.Identifier.ValueText==iterator) target=array;
+                else return false;
+                if (rows.Count!=0 && rows[0].Field!=target || path.Any(p=>p.Name==target)) return false;
+                rows.Add((target,bins,path.ToArray()));
+                return true;
+            }
+            if (!Visit(root,0) || !implication) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.dist.5");
+            block.AddListRef("Attributes",tag);
+            foreach (var row in rows) foreach (var bin in row.Bins)
+            {
+                var term=db.Create(UhdmObjectType.SysFuncCall);
+                term.Parent=block;
+                SetLoc(term,bin.Syntax,sm);
+                term.SetString("VpiName",(array==null ? "vfe.dist." : "vfe.dist.foreach.")+(bin.Shared ? "range" : "each"));
+                void Add(UhdmNode arg)
+                {
+                    arg.Parent=term;
+                    term.AddListRef("Tf_call_args",arg);
+                }
+                Add(MakeRefObj(row.Field,null,term));
+                Add(MakeUIntConst(bin.Lo.Number,32,true));
+                Add(MakeUIntConst(bin.Hi.Number,32,true));
+                Add(MakeUIntConst(bin.Mass.Number,32,true));
+                foreach (var gate in row.Conditions)
+                {
+                    Add(MakeRefObj(gate.Name,null,term));
+                    Add(MakeUIntConst(gate.Test ? 1 : 0,32,true));
+                }
+                block.AddListRef("Constraint_items",term);
+            }
+            return block;
+        }
+
+        // Several independent distributions can share one mode bit.
+        // Retain a live array reference for a list-valued source.
+        private UhdmNode? DistributionGroup(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count==0) return null;
+            List<(string Name,List<DistBin> Items,UhdmNode? Source)> tables=[];
+            List<BinaryExpressionSyntax> bounds=[];
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+                if (term.Expr is BinaryExpressionSyntax {Kind:SyntaxKind.LessThanExpression,Left:IdentifierNameSyntax} limit &&
+                    limit.Attributes.Count==0 && DecimalArgument(limit.Right)!=null)
+                {
+                    bounds.Add(limit);
+                    continue;
+                }
+                if (term.Expr is not ExpressionOrDistSyntax {Expr:IdentifierNameSyntax id} dist ||
+                    DistributionBins(dist,null) is not { } bins) return null;
+                UhdmNode? source=null;
+                if (bins.Count==1 && bins[0].Lo.Field is { } key && bins[0].Syntax.Range is IdentifierNameSyntax &&
+                    bins[0].Syntax.Weight==null && scope.LookupDecl(key) is {ObjectType:UhdmObjectType.ArrayVar} array)
+                    source=array;
+                else if (bins.Any(b=>b.Lo.Field!=null || b.Hi.Field!=null || b.Mass.Field!=null)) return null;
+                // Multiple laws over one field require a joint solver.
+                if (tables.Any(t=>t.Name==id.Identifier.ValueText)) return null;
+                tables.Add((id.Identifier.ValueText,bins,source));
+            }
+            if (tables.Count==0 || body.Items.Count==1 && tables[0].Source==null) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.dist.bundle.1");
+            block.AddListRef("Attributes",tag);
+            foreach (var table in tables) foreach (var bin in table.Items)
+            {
+                var call=db.Create(UhdmObjectType.SysFuncCall);
+                call.Parent=block;
+                SetLoc(call,bin.Syntax,sm);
+                call.SetString("VpiName",table.Source!=null ? "vfe.dist.members" :
+                    bin.Shared ? "vfe.dist.range" : "vfe.dist.each");
+                call.AddListRef("Tf_call_args",MakeRefObj(table.Name,scope.LookupDecl(table.Name),call));
+                if (table.Source!=null)
+                    call.AddListRef("Tf_call_args",MakeRefObj(table.Source.Name,table.Source,call));
+                else foreach (var value in new[]{bin.Lo,bin.Hi,bin.Mass})
+                {
+                    var arg=MakeUIntConst(value.Number,32,true);
+                    arg.Parent=call;
+                    call.AddListRef("Tf_call_args",arg);
+                }
+                block.AddListRef("Constraint_items",call);
+            }
+            foreach (var limit in bounds) block.AddListRef("Constraint_items",LowerExpr(limit,scope,block,sm));
+            return block;
+        }
+
         // vfe.dist.2 carries scalar or fixed-array bins, .3 carries alternative
         // weights for identical singleton support, .4 gates a foreach table.
         private UhdmNode? DistributionBlock(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
@@ -104,6 +263,8 @@ public sealed partial class UhdmElaborator
             while (array!=null && row is ImplicationConstraintSyntax implication)
             {
                 if (implication.Left is not IdentifierNameSyntax guard) return null;
+                if (cls.GetFieldList("Variables").Any(v=>v.Name==guard.Identifier.ValueText &&
+                    v.GetFieldInt("VpiRandType")==2)) return null;
                 gates.Add(guard.Identifier.ValueText);
                 row=Unwrap(implication.Constraints);
             }

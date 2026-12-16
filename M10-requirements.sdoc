@@ -1566,3 +1566,11 @@ TITLE: Preserve complete structure and nested enum domains
 STATEMENT: >>>
 Distinguish whole integral structures with no member qualifiers from structures with a partial randomization mask. Retain the exact nested type, enum declarations and field widths. Do not classify member arrays or initialized members as plain scalars. Trace UhdmElaborator.Types and Classes to plain_struct_draw_keeps_nested_enum_domain, PlainStruct_RejectsMemberModes and VSIM-M10-QUAL-223.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-067
+STATUS: Draft
+TITLE: Preserve implication-controlled distribution tables
+STATEMENT: >>>
+Keep each guard name and polarity, the identity of a fixed foreach iterator and the literal weights of all implication arms. Keep ordinary conditional support checks intact. Bind collection table sources to live declarations and preserve positional initializer elements. Reject duplicate distribution laws on the same target in one bundle. Trace UhdmElaborator.Classes and Distribution to conditional_distribution_retains_polarity, array_distribution_preserves_live_storage, packed_weighted_distributions, Distribution_PreservesGuardSense, Distribution_RejectsDuplicateTarget and VSIM-M10-QUAL-224.
+<<<
