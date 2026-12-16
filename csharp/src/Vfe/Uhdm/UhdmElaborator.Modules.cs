@@ -1809,15 +1809,20 @@ public sealed partial class UhdmElaborator
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
                 // Preserve both sequence axes for native class storage.
-                // A dynamic row is an ArrayVar, never a fabricated [0:0].
+                // Each unbounded row retains its own queue or dynamic
+                // dimension. Never infer a fixed singleton for either axis.
                 bool rows=owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar &&
-                    decl.Dimensions.Count==2 && decl.Dimensions[0].Specifier==null &&
-                    decl.Dimensions[1].Specifier==null;
+                    decl.Dimensions.Count==2 && decl.Dimensions.Items.All(axis=>
+                        axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null});
                 foreach (var axis in decl.Dimensions.Items)
                 {
-                    if (rows) { shape=UhdmVpi.VpiDynamicArray; break; }
+                    if (rows)
+                    {
+                        shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
+                        break;
+                    }
                     if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
                     if (decl.Dimensions.Items.Length!=1 ||
                         axis.Specifier is QueueDimensionSpecifierSyntax { MaxSizeClause: not null })
@@ -1888,7 +1893,8 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    container.SetInt("VpiArrayType",UhdmVpi.VpiDynamicArray);
+                    container.SetInt("VpiArrayType",decl.Dimensions[1].Specifier==null ?
+                        UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
                     arr.AddListRef("Variables",container);
                 }
                 var elem = CreateVarNode(ti, name, container);

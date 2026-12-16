@@ -135,6 +135,11 @@ public sealed partial class UhdmElaborator
             }
             if (DecimalArgument(b.Right) is int literal)
                 return left.Kind=="select" || left.Kind=="" && !scalarLiteral ? null : new(b,code,left,Number:literal);
+            // Retain a live integral lower bound on size, including
+            // strictness. Never turn a variable into a numeric default.
+            if (array==null && left.Kind=="size" && b.Right is IdentifierNameSyntax floor &&
+                b.Kind is SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression)
+                return new(b,code,left,new(floor.Identifier.ValueText));
             if (array!=null || b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression)) return null;
             var rhs=b.Right;
             int? step=null;
@@ -384,7 +389,7 @@ public sealed partial class UhdmElaborator
                 var clause=term.Expr switch
                 {
                     InsideExpressionSyntax inside=>SequenceInside(inside,array,iterator),
-                    BinaryExpressionSyntax b=>(array==null ? SpecializedFold(b) ?? FoldRelation(b) : null) ?? SequenceRelation(b,array,iterator),
+                    BinaryExpressionSyntax b=>(array==null ? SpecializedFold(b) ?? FoldRelation(b) : null) ?? SequenceRelation(b,array,iterator,scalarLiteral:array==null),
                     _=>null
                 };
                 if (clause==null) return null;

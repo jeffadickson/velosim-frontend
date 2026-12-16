@@ -423,6 +423,10 @@ public sealed partial class UhdmElaborator
             {
                 List<string> names=[];
                 if (!CollectDottedParts(expr,names) || names.Count is <1 or >16 || names[0]=="$root") return false;
+                // The optional parentheses on array.size do not turn
+                // it into a data member of a class object.
+                if (names.Count==2 && names[1]=="size" &&
+                    scope.LookupDecl(names[0])?.ObjectType==UhdmObjectType.ArrayVar) return false;
                 if (target!=null)
                 {
                     UhdmNode? current=target;

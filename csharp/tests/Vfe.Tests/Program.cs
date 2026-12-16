@@ -3364,6 +3364,36 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("nested_queue_keeps_axes_and_singleton_rows", () =>
+{
+    const string source="""
+        class C;
+          rand int table_q[$][$];
+          rand int q[$];
+          rand int floor;
+          constraint limit { floor>1; q.size()>=floor; q.size()<12; }
+          function new();
+            table_q = '{ '{1,2}, '{5} };
+          endfunction
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "nested queue");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var table=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="table_q");
+    AssertEq(table.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    var row=table.GetFieldList("Variables").Single();
+    AssertEq(row.ObjectType,UhdmObjectType.ArrayVar);
+    AssertEq(row.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    var items=graph.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!.GetFieldList("Operands");
+    AssertEq(items.Count,2);
+    AssertEq(items[1].GetFieldList("Operands").Single().GetFieldString("VpiValue"),"INT:5");
+    var bound=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items")[1];
+    AssertEq(bound.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGeOp);
+    AssertEq(bound.GetFieldList("Operands")[1].Name,"floor");
+});
+
 RunTest("equality_choice_preserves_both_branches", () =>
 {
     const string source="""

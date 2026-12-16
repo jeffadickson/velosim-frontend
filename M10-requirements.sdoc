@@ -1590,3 +1590,11 @@ TITLE: Preserve receiver equality choices and negative inline endpoints
 STATEMENT: >>>
 Retain the order and source locations of both field equality operations in a binary disjunction. Allow inherited operands to bind when the receiver lineage is known. Preserve the signed 32-bit pattern and original decimal value of inline unary minus bounds within the positive decimal magnitude range of int. Trace UhdmElaborator.Classes, ObjectGraph and Expressions to equality_choice_preserves_both_branches, Choice_PreservesOperands and VSIM-M10-QUAL-226.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-070
+STATUS: Draft
+TITLE: Retain unbounded queue axes and size relations
+STATEMENT: >>>
+Preserve both unbounded axes and nested positional singleton rows. Treat bare array.size as a size operation. Retain the live scalar and comparison direction for size lower bounds. Keep unsupported bounded nested queues diagnostic. Trace UhdmElaborator.Modules, Statements, Sequence and ObjectGraph to nested_queue_keeps_axes_and_singleton_rows, Sequence_RetainsEachAxis and VSIM-M10-QUAL-227.
+<<<

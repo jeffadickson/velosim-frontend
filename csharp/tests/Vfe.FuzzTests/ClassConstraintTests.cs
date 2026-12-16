@@ -191,6 +191,37 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Mix unbounded queue and dynamic axes. Bounded queues remain unsupported.</summary>
+    [Fact]
+    public void Sequence_RetainsEachAxis()
+    {
+        var gen=Gen.Select(Gen.Int[0,3],Gen.Bool,static (bits,bounded)=>(bits,bounded));
+        Check.Sample(gen,pair=>
+        {
+            var (bits,bounded)=pair;
+            string source="class D; rand int cells"+((bits&1)==0?"[]":"[$]")+
+                (bounded?"[$:5]":(bits&2)==0?"[]":"[$]")+"; endclass module t; D d; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bounded)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var axis=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Variables").Single();
+            for (int bit=1;bit<=2;bit*=2)
+            {
+                Assert.Equal(UhdmObjectType.ArrayVar,axis.ObjectType);
+                Assert.Equal((long)((bits&bit)==0?UhdmVpi.VpiDynamicArray:UhdmVpi.VpiQueueArray),
+                    axis.GetFieldInt("VpiArrayType"));
+                axis=axis.GetFieldList("Variables").Single();
+            }
+            Assert.Equal(UhdmObjectType.IntVar,axis.ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,345001).ToString(),threads:1);
+    }
+
     /// <summary>Both source orientations must survive packing, including negative pins.</summary>
     [Fact]
     public void Choice_PreservesOperands()

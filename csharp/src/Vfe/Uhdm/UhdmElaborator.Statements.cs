@@ -504,6 +504,22 @@ public sealed partial class UhdmElaborator
             return map;
         }
 
+        // A positional unpacked pattern owns one node per dimension.
+        // Even a row with one element is a row, not a scalar concat.
+        private UhdmNode RowPattern(AssignmentPatternExpressionSyntax pattern,ScopeContext scope,
+            UhdmNode owner,SourceManager sm)
+        {
+            var op=db.Create(UhdmObjectType.Operation);
+            op.Parent=owner;
+            SetLoc(op,pattern,sm);
+            op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            foreach (var value in ((SimpleAssignmentPatternSyntax)pattern.Pattern).Items.Nodes)
+                op.AddListRef("Operands",value is AssignmentPatternExpressionSyntax
+                    {Type:null,Pattern:SimpleAssignmentPatternSyntax} row ?
+                    RowPattern(row,scope,op,sm) : LowerExpr(value,scope,op,sm));
+            return op;
+        }
+
         // Unpacked singleton concatenation constructs one queue entry.
         // The ordinary scalar concatenation simplifier drops its braces.
         private UhdmNode QueueValues(ConcatenationExpressionSyntax values,ScopeContext scope,UhdmNode owner,SourceManager sm)
@@ -564,7 +580,11 @@ public sealed partial class UhdmElaborator
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
-                var rhs = bin.Right is ConcatenationExpressionSyntax values &&
+                var rhs = bin.Right is AssignmentPatternExpressionSyntax
+                    {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
+                    LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar ?
+                    RowPattern(rows,scope,asgn,sm) :
+                    bin.Right is ConcatenationExpressionSyntax values &&
                     LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ?
                     QueueValues(values,scope,asgn,sm) :
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&

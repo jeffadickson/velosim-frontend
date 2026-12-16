@@ -1903,3 +1903,9 @@ The new packed unit failed with VFE_UNSUPPORTED_RANDSEQUENCE before the change (
 The new packed test failed before implementation with VFE_UNSUPPORTED_CLASS_CONSTRAINT and VFE_UNSUPPORTED_INLINE_CONSTRAINT (172 passed). The vfe.equality_choice.1 representation preserves ordinary VpiLogOrOp and VpiEqOp operands. For example, a == c || c == b retains a,c,c,b. The typed comparison reader expects the raw signed pattern of -7 as INT:4294967289 with VpiSize 32. VpiDecompile retains -7.
 
 SDK 11.0.101 Release via INTERVAL-017/027 passed 173/173 units and all 52 ClassConstraintTests at 256 examples each (13,312 generated). New PCG stream 1 state 340001. Duplicating the first arm failed seed ePg_CuFTje01 with two shrinks to (116, True). Isolated mutation only. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 55.36/40.74 for Vfe, 95.95/76.53 for Classes, 83.23/69.95 for Expressions and 92.03/73.72 for ObjectGraph (main entries). Other ports tracked by #58.
+
+## INTERVAL-070 | Row identity and size relations
+
+The new test initially failed with VFE_UNSUPPORTED_ARRAY_SHAPE and VFE_UNSUPPORTED_CLASS_CONSTRAINT (173 passed). A directed row of length one also exposed scalar concatenation folding. Preserve each axis as an ArrayVar with its own kind, positional rows as VpiAssignmentPatternOp and the live minimum as the right operand of the size comparison. Recognize bare array.size before class hierarchy processing.
+
+SDK 11.0.101 Release via INTERVAL-017/027 passed 174/174 units and all 53 ClassConstraintTests at 256 examples each (13,568 generated). New PCG stream 1 state 345001. Substituting the outer axis for the inner one failed seed 000362iV6zU1 at (1, False) without shrinking. Isolated mutation only. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 55.38/40.79 for Vfe, 78.26/69.30 for Modules, 90.80/81.11 for Sequence, 92.07/73.35 for ObjectGraph and 87.52/71.93 for Statements (main entries). Other ports tracked by #58.
