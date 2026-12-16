@@ -3364,6 +3364,43 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("production_dispatch_join_and_local_return", () =>
+{
+    const string source="""
+        module t;
+          int x;
+          initial begin
+            randsequence(main)
+              main: case(x) default: skip; 1,2: joiner; endcase;
+              skip: {if (x) return; x++;};
+              joiner: rand join (0.25) a b;
+              a: {x=1;} {x=2;};
+              b: {x=3;} {x=4;};
+            endsequence
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "production dispatch");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cases=graph.GetFactory(UhdmObjectType.CaseStmt);
+    var dispatch=cases.Single(n=>n.GetFieldInt("VpiRandType")!=2);
+    var items=dispatch.GetFieldList("Case_items");
+    AssertEq(items.Count,2);
+    AssertEq(items[0].GetFieldList("VpiExprs").Count,2);
+    AssertEq(items[1].GetFieldList("VpiExprs").Count,0);
+    AssertEq(graph.GetFactory(UhdmObjectType.BreakStmt).Count(),1);
+    AssertEq(graph.GetFactory(UhdmObjectType.Repeat).Count(),1);
+    foreach (string bad in new[]{source.Replace("0.25","1.5"),source.Replace("0.25","x"),
+        source.Replace("a b;","a b a;"),source.Replace("1,2:","default:"),
+        source.Replace("x=1;","return;"),source.Replace("{x=1;}","{x=1;} {x++;} {x++;} {x++;} {x++;} {x++;}")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_RANDSEQUENCE"),
+            "unsupported join or ambiguous dispatch accepted");
+    }
+});
+
 RunTest("weighted_statement_and_production_bindings", () =>
 {
     const string source="""

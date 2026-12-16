@@ -173,6 +173,58 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void JoinedStreams_EnumerateAllOrderPreservingShuffles()
+    {
+        var gen=Gen.Select(Gen.Int[1,3],Gen.Int[1,3],Gen.Bool,static (a,b,hold)=>(a,b,hold));
+        Check.Sample(gen,sample=>
+        {
+            var (a,b,hold)=sample;
+            string source=$$"""
+                module t;
+                  int x;
+                  initial randsequence(main)
+                    main: rand join ({{(hold ? "1.0" : "0.0")}}) first second;
+                    first: {{string.Concat(Enumerable.Repeat("{x=1;} ",a))}};
+                    second: {{string.Concat(Enumerable.Repeat("{x=2;} ",b))}};
+                  endsequence
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var choices=graph.GetFactory(UhdmObjectType.CaseStmt);
+            var top=Assert.Single(choices,c=>c.Parent!.Parent?.ObjectType!=UhdmObjectType.CaseItem);
+            var seen=new List<string>();
+            void Paths(UhdmNode choice,string prefix)
+            {
+                foreach (var arm in choice.GetFieldList("Case_items"))
+                {
+                    var weight=Assert.Single(arm.GetFieldList("VpiExprs")).GetFieldString("VpiValue");
+                    if (weight.EndsWith(":0",StringComparison.Ordinal)) continue;
+                    var path=prefix;
+                    var items=arm.GetFieldRef("Stmt")!.GetFieldList("Stmts");
+                    foreach (var item in items)
+                    {
+                        if (item.ObjectType==UhdmObjectType.CaseStmt) Paths(item,path);
+                        else path+=item.GetFieldRef("Rhs")!.GetFieldString("VpiValue").Split(':')[1];
+                    }
+                    if (items.Last().ObjectType!=UhdmObjectType.CaseStmt) seen.Add(path);
+                }
+            }
+            Paths(top,"");
+            // Independent exhaustive bit masks give all placements of the first stream.
+            var expected=new List<string>();
+            for (int mask=0;mask<1<<(a+b);++mask)
+            {
+                string path=new(Enumerable.Range(0,a+b).Select(i=>(mask & (1<<i))!=0 ? '1' : '2').ToArray());
+                if (path.Count(c=>c=='1')!=a) continue;
+                if (!hold || !path.Contains("12") || !path.Contains("21")) expected.Add(path);
+            }
+            Assert.Equal(expected.Order().ToArray(),seen.Order().ToArray());
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,288001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void WeightedFunction_IsNotFoldedPastRuntimeChoice()
     {
         var gen=Gen.Select(Gen.Int[1,999],Gen.Bool,Gen.Int[1,16],static (value,swap,weight)=>(value,swap,weight));
