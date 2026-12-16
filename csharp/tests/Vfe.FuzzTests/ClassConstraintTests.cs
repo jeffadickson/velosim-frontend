@@ -191,6 +191,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Explicit unique lists retain both order and aliases across serialization.</summary>
+    [Fact]
+    public void UniqueGroups_PreserveIndices()
+    {
+        var gen=Gen.Select(Gen.Int[0,15],Gen.Int[0,15],static (a,b)=>(a,b));
+        Check.Sample(gen,pair=>
+        {
+            var (a,b)=pair;
+            string source="class C; rand int x[16]; constraint rule {unique {x["+a+"],x["+b+"]};} endclass "+
+                "module t; C c; initial begin c=new; if (!c.randomize()) $stop; end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var block=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Constraints").Single();
+            Assert.Equal("vfe.unique_elements.1",block.GetFieldList("Attributes").Single().Name);
+            var group=block.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+            Assert.Equal(2,group.Count);
+            Assert.EndsWith(":"+a,group[0].GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+            Assert.EndsWith(":"+b,group[1].GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,307001).ToString(),threads:1);
+    }
+
     /// <summary>Only an argument-free call is allowed to encode the empty tuple.</summary>
     [Fact]
     public void ScopeDraws_PreserveArity()

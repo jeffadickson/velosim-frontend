@@ -1781,3 +1781,9 @@ SDK 11.0.101 Release, INTERVAL-017/027 procedure. 147/147 units and 26 ClassCons
 The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (147 passed, one failed). Preserve inclusive member comparisons in vfe.member_bounds.1 and tag the null argument vfe.check_only.1 before constant folding can conflate it with integer zero. Bare calls require instance scope and no user-declared randomize. The consumer handles matching integral predicates only. C++ and Rust writers deferred under issue #58.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 148/148 units and 27 ClassConstraintTests with 256 examples each passed (6,912 examples, new PCG stream 1 state 306001). Marking integer literals as validation requests failed seed 9xSdt60M7ta1, reduced to zero after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.06/38.79 for Vfe, 95.52/75.84 for Classes and 82.95/69.57 for Expressions primary implementations.
+
+## INTERVAL-049 | Explicit unique elements
+
+The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (148 passed, one failed). Reuse the ordered factor emitter for a standalone explicit unique list. The separate vfe.unique_elements.1 tag avoids implying a weighted solve. Retain every selected operand even for an alias. Native validation handles array shape, bounds and feasibility. C++ and Rust producers deferred under issue #58.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 149/149 units and 28 ClassConstraintTests with 256 examples each passed (7,168 examples, new PCG stream 1 state 307001). Substituting zero for every subscript failed seed 9uiiDS4zdHV1, reduced to (0,1) after three shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.07/38.81 for Vfe, 95.53/75.89 for Classes and 95.58/73.23 for Ordered primary implementations.

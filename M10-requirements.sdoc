@@ -1422,3 +1422,11 @@ TITLE: Preserve validation-only activation and member bounds
 STATEMENT: >>>
 The C# elaborator shall distinguish a null activation of object randomize from numeric zero, including an implicit instance call. Preserve the source location of the argument and both operands and direction of inclusive member bounds. Trace UhdmElaborator.Classes and Expressions to state_validation_preserves_null_and_relations, StateChecks_PreserveNull and VSIM-M10-QUAL-205.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-049
+STATUS: Draft
+TITLE: Explicit fixed element uniqueness
+STATEMENT: >>>
+The C# elaborator shall preserve a standalone unique group of explicit constant array selects as a list of bit selects, retaining member identity, order and repeated indices through packed serialization. No solve ordering is implied. Trace UhdmElaborator.Classes and Ordered to selected_unique_groups_preserve_membership, UniqueGroups_PreserveIndices and VSIM-M10-QUAL-206.
+<<<

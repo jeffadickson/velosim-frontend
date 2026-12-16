@@ -3364,6 +3364,28 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("selected_unique_groups_preserve_membership", () =>
+{
+    const string source="""
+        class C;
+          rand bit [1:0] a[7];
+          constraint selected {unique {a[6], a[0], a[3]};}
+        endclass
+        module t; C c; initial begin c=new; if (!c.randomize()) $stop; end endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "unique group");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Constraints").Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.unique_elements.1");
+    var group=block.GetFieldList("Constraint_items").Single();
+    AssertEq(group.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiListOp);
+    var indices=group.GetFieldList("Operands");
+    AssertEq(indices.Count,3);
+    AssertTrue(indices.All(i=>i.Name=="a" && i.ObjectType==UhdmObjectType.BitSelect));
+    AssertEq(string.Join(",",indices.Select(i=>i.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue").Split(':').Last())),"6,0,3");
+});
+
 RunTest("state_validation_preserves_null_and_relations", () =>
 {
     const string source="""

@@ -412,6 +412,7 @@ public sealed partial class UhdmElaborator
                 {
                     var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
                         ordered ? OrderedBlock(rule.Block,scope,cls,sm) :
+                        UniqueBlock(rule.Block,scope,cls,sm) ??
                         DistributionBlock(rule.Block,cls,sm) ??
                         // Resolve enum declarations before a bare name can
                         // be treated as a numeric or state-variable bound.

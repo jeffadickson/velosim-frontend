@@ -12,6 +12,19 @@ public sealed partial class UhdmElaborator
         // Do not assign a flat weight per assignment of dependent fields.
         private readonly HashSet<UhdmNode> orderedClasses=new(ReferenceEqualityComparer.Instance);
 
+        // An independent all-different group shares the select/list representation
+        // with solve-before but does not imply an ordering or distribution.
+        private UhdmNode? UniqueBlock(ConstraintBlockSyntax body, ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (body.Items.Count!=1 || body.Items[0] is not UniquenessConstraintSyntax unique ||
+                !unique.Ranges.ValueRanges.Nodes.Any()) return null;
+            var block=OrderedBlock(body,scope,parent,sm);
+            if (block!=null)
+                block.GetFieldList("Attributes").Single().SetString("VpiName","vfe.unique_elements.1");
+            return block;
+        }
+
         private UhdmNode? OrderedBlock(ConstraintBlockSyntax body, ScopeContext scope,
             UhdmNode parent,SourceManager sm,bool inline=false)
         {
