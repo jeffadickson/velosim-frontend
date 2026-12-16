@@ -191,6 +191,36 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>A nested foreach projection must use the declaring record and both lexical indices.</summary>
+    [Fact]
+    public void RecordColumns_BindOuterAndInner()
+    {
+        var gen=Gen.Select(Gen.Int[2,32],Gen.Bool,static (count,other)=>(count,other));
+        Check.Sample(gen,pair=>
+        {
+            var (count,other)=pair;
+            var name=other?"b":"a";
+            var source="class C; typedef struct { rand int row["+count+"]; bit keep; } item_t; "+
+                "rand item_t a[3],b[3]; constraint c { foreach(a[i]) foreach("+name+"[i].row[j]) "+
+                name+"[i].row[j] inside {17,29}; } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (other)
+            {
+                Assert.False(result.TryGetValue(out _,out var diagnostic));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",diagnostic!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var items=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            var args=items.Single().GetFieldList("Operands");
+            var projection=args[0].GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")!;
+            Assert.Equal("a.row",projection.Name);
+            Assert.Equal("0:"+(count-1),projection.GetFieldList("Attributes").Where(attr=>attr.Name=="vfe.fixed_axis.1")
+                .Last().GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,401001).ToString(),threads:1);
+    }
+
     /// <summary>Resizing one sequence must never authorize projections onto another.</summary>
     [Fact]
     public void HandleMembers_RequireSameDeclaration()

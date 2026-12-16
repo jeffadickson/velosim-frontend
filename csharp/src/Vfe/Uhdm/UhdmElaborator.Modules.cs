@@ -1799,7 +1799,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode,(long Outer,long Inner)> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false)
         {
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
@@ -1815,7 +1815,10 @@ public sealed partial class UhdmElaborator
                 // Preserve both sequence axes for native class storage.
                 // Fixed axes must be explicit, ascending and zero-based.
                 // Runtime axes use live lengths, never singleton ranges.
-                bool rows=owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
+                bool mapRow=owner.ObjectType==UhdmObjectType.ClassDefn && recordColumn &&
+                    decl.Dimensions.Count==2 && EvalDimRange(decl.Dimensions[1],scope,false) is {Left:0,Right:>=0 and <4096} &&
+                    BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
+                bool rows=mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     (ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar ||
                      ti.VarKind==UhdmObjectType.StructVar && ti.Typespec!=null && scalarLayouts.Contains(ti.Typespec)) &&
@@ -1825,17 +1828,17 @@ public sealed partial class UhdmElaborator
                         axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} ||
                         axis.Specifier is RangeDimensionSpecifierSyntax &&
                         EvalDimRange(axis,scope,false) is {Left:0,Right:>=0 and <65536}) &&
-                    // Fixed rows have been qualified under a queue only.
-                    // Dynamic outer allocation of a fixed row remains unsupported.
+                    // A projected fixed row is allocated in lockstep with
+                    // every scalar field in its enclosing record.
                     (decl.Dimensions[1].Specifier is not RangeDimensionSpecifierSyntax ||
-                        decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax) &&
+                        decl.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax || recordColumn && decl.Dimensions[0].Specifier==null) &&
                     (decl.Dimensions[0].Specifier is not RangeDimensionSpecifierSyntax ||
-                        decl.Dimensions[1].Specifier is QueueDimensionSpecifierSyntax);
+                        decl.Dimensions[1].Specifier is null or QueueDimensionSpecifierSyntax);
                 foreach (var axis in decl.Dimensions.Items)
                 {
                     if (rows)
                     {
-                        shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray :
+                        shape=mapRow ? UhdmVpi.VpiAssocArray : axis.Specifier==null ? UhdmVpi.VpiDynamicArray :
                             axis.Specifier is RangeDimensionSpecifierSyntax ? UhdmVpi.VpiStaticArray : UhdmVpi.VpiQueueArray;
                         break;
                     }
@@ -1843,7 +1846,7 @@ public sealed partial class UhdmElaborator
                     if (decl.Dimensions.Items.Length!=1 ||
                         axis.Specifier is QueueDimensionSpecifierSyntax { MaxSizeClause: not null })
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} bounded or nested dynamic dimension {name}");
-                    shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
+                    shape=mapRow ? UhdmVpi.VpiAssocArray : axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
                 }
                 if (!rows && shape==UhdmVpi.VpiStaticArray &&
                     (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||

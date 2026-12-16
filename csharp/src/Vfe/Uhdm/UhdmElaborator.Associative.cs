@@ -137,7 +137,8 @@ public sealed partial class UhdmElaborator
                 call.Parent=assign;
                 SetLoc(call,fe,sm);
                 call.SetString("VpiName",method);
-                var prefix=LowerExpr(fe.LoopList.ArrayName,outer,call,sm);
+                var prefix=columns.ContainsKey(map) && fieldAxes[map].Outer==1 ?
+                    MakeRefObj(map.Name,map,call) : LowerExpr(fe.LoopList.ArrayName,outer,call,sm);
                 call.SetRef("Prefix",prefix);
                 if (rank>1) completePairAccess.Add(prefix);
                 foreach (var key in keys) call.AddListRef("Tf_call_args",MakeRefObj(key.Name,key,call));

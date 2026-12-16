@@ -468,6 +468,27 @@ public sealed partial class UhdmElaborator
                         else complete=false;
                     continue;
                 }
+                if (member is TypedefDeclarationSyntax alias && alias.Dimensions.Count==1 &&
+                    alias.Type is IntegerTypeSyntax && EvalDimRange(alias.Dimensions[0],scope,false) is {Left:0,Right:>=0 and <4096} extent)
+                {
+                    var elem=ResolveDataType(alias.Type,scope,cls,sm);
+                    elem.AliasKind=UhdmVpi.VpiStaticArray;
+                    elem.AliasRange=extent;
+                    if (!scope.Typedefs.TryAdd(alias.Name.ValueText,elem)) complete=false;
+                    continue;
+                }
+                if (member is TypedefDeclarationSyntax {Dimensions.Count:0,Type:StructUnionTypeSyntax
+                    {Kind:SyntaxKind.StructType} columnLayout} columnAlias && columnLayout.Packed.IsEmpty && columnLayout.TaggedOrSoft.IsEmpty &&
+                    !SingleArrayRecord(columnLayout,scope) && columnLayout.Members.Items.Any(m=>m.Declarators.Nodes.Any(d=>d.Dimensions.Count!=0)))
+                {
+                    var ts=db.Create(UhdmObjectType.StructTypespec);
+                    ts.Parent=cls;
+                    SetLoc(ts,columnAlias,sm);
+                    ts.SetString("VpiName",columnAlias.Name.ValueText);
+                    columnTypes[ts]=columnLayout;
+                    if (!scope.Typedefs.TryAdd(columnAlias.Name.ValueText,new TypeInfo {Typespec=ts,VarKind=UhdmObjectType.StructVar})) complete=false;
+                    continue;
+                }
                 if (member is TypedefDeclarationSyntax td && td.Dimensions.Count==0 &&
                     (td.Type is IntegerTypeSyntax or EnumTypeSyntax ||
                      td.Type is StructUnionTypeSyntax {Kind:SyntaxKind.StructType} layoutSyntax &&
@@ -649,6 +670,7 @@ public sealed partial class UhdmElaborator
                         UnsignedRelations(null,rule.Block,scope,cls,ruleSource,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,ruleSource,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
+                        ColumnBlock(rule.Block,scope,cls,ruleSource) ??
                         HandleBlock(rule.Block,scope,cls,ruleSource) ??
                         FixedObjects(rule.Block,scope,cls,ruleSource) ??
                         MemberDomains(rule.Block,scope,cls,ruleSource) ??
@@ -710,6 +732,11 @@ public sealed partial class UhdmElaborator
                 var type=ResolveDataType(data.Type,scope,cls,sm);
                 foreach (var decl in data.Declarators.Nodes)
                 {
+                    if (type.Typespec!=null && columnTypes.TryGetValue(type.Typespec,out var columnsSyntax))
+                    {
+                        if (kind!=2 || shared || immutable || !EmitColumns(columnsSyntax,decl,type,scope,cls,sm)) complete=false;
+                        continue;
+                    }
                     if (type.Typespec!=null && arrayRecords.TryGetValue(type.Typespec,out var leaf))
                     {
                         if (kind!=2 || shared || immutable || leaf.Type.Width is <1 or >64 || decl.Dimensions.Count!=0 || decl.Initializer!=null)

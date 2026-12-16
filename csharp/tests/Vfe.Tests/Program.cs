@@ -3364,6 +3364,80 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("record_column_constructors_and_sparse_owners_survive_reload", () =>
+{
+    const string source="""
+        class C;
+          typedef struct { rand int keys[string]; rand int queue[$]; bit flag; } row_t;
+          typedef struct { rand int data[3]; bit flag; } entry_t;
+          rand row_t rows[3];
+          rand entry_t fifo[$], buffer[];
+          constraint c { foreach(rows[i]) { rows[i].keys["a"] inside {7}; } }
+          function new();
+            buffer=new[2];
+            fifo.push_back('{data:'{3,2,1},flag:1});
+            foreach(rows[i]) begin
+              rows[i].keys='{"a":0};
+              rows[i].keys["a"]=i;
+              rows[i].queue={4,5};
+              if (!rows[i].keys.exists("a") || rows[i].keys["a"]!=i) $stop;
+            end
+          endfunction
+        endclass
+        module t; C inst; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "constructors");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rows=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items")
+        .Select(op=>op.GetFieldList("Operands")[0].GetFieldList("Tf_call_args")[0].GetFieldRef("Actual_group")!.Name);
+    AssertEq(string.Join(",",rows),"rows[0].keys,rows[1].keys,rows[2].keys");
+    var pushes=graph.GetFactory(UhdmObjectType.MethodTaskCall).Where(c=>c.Name=="push_back")
+        .Select(c=>c.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
+    AssertEq(string.Join(",",pushes),"fifo.data,fifo.flag");
+    AssertEq(graph.GetFactory(UhdmObjectType.FuncCall).Count(c=>c.Name=="__new_array__"),2);
+    AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="exists"),3);
+    foreach (var invalid in new[]{source.Replace("rows[i].keys[\"a\"]=i","rows[i++].keys[\"a\"]=i"),
+        source.Replace(",flag:1",""),source.Replace("buffer=new[2]","buffer[0]=1")})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out _),"malformed or unsupported record update accepted");
+    }
+});
+
+RunTest("record_columns_preserve_member_and_outer_axis_identity", () =>
+{
+    const string source="""
+        class C;
+          typedef struct { rand int row[3]; rand int id; bit keep; } rec_t;
+          rand rec_t data[string], other[string];
+          constraint c {
+            foreach(data[i]) foreach(data[i].row[j]) data[i].row[j] inside {[17:45]};
+            foreach(other[i]) other[i].id inside {9,15};
+          }
+        endclass
+        module t; C inst; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "columns");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    var fields=block.GetFieldList("Constraint_items").Select(op=>op.GetFieldList("Operands")[0]
+        .GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")!).ToArray();
+    AssertEq(fields[0].Name,"data.row");
+    AssertEq(fields[1].Name,"other.id");
+    AssertEq(fields[0].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+    AssertEq(fields[0].GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiStaticArray);
+    AssertTrue(!fields[0].Parent!.GetFieldList("Variables").Single(f=>f.Name=="data.keep").GetFieldBool("VpiIsRandomized"),
+        "non-rand member must retain state");
+    foreach (var bad in new[]{"data[j].row[i]","other[i].row[j]","data[i].row[k]","data[i].keep"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("data[i].row[j] inside",bad+" inside"))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),
+            "wrong binding "+bad);
+    }
+});
+
 RunTest("declared_member_loop_binds_size_and_projection_to_one_sequence", () =>
 {
     const string source="""

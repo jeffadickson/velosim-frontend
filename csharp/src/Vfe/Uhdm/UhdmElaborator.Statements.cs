@@ -301,6 +301,9 @@ public sealed partial class UhdmElaborator
                     var axes=fe.LoopList.LoopVariables.Nodes.ToArray();
                     if (RecordPath(fe.LoopList.ArrayName,scope) is { } view) arrName=view.Name;
                     var storage=scope.LookupDecl(arrName);
+                    if (storage!=null && columns.ContainsKey(storage) && arrName!=storage.Name &&
+                        fieldAxes[storage].Outer!=axes.Length)
+                        AddError($"VFE_UNSUPPORTED_FOREACH {storage.File}:{storage.LineNo} expected complete record axes");
                     (long Outer,long Inner) lengths=default;
                     bool nested=axes.Length==2 && storage!=null && sequenceAxes.TryGetValue(storage,out lengths);
                     bool allAxes=axes.Length>1 && arrName.Length>0 &&
@@ -327,7 +330,13 @@ public sealed partial class UhdmElaborator
                         bool runtimeBound=arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
-                        if (axes.Length==1 && fe.LoopList.ArrayName is IdentifierSelectNameSyntax slice &&
+                        if (axes.Length==1 && ColumnPath(fe.LoopList.ArrayName,context) is {Outer.Length:>0,Inner.Length:0} selectedMember &&
+                            fieldAxes[selectedMember.Field].InnerExtent is long count)
+                        {
+                            runtimeBound=false;
+                            rightB=count-1;
+                        }
+                        else if (axes.Length==1 && fe.LoopList.ArrayName is IdentifierSelectNameSyntax slice &&
                             context.LookupArrayDims(slice.Identifier.ValueText) is ArrayDimInfo fixedShape &&
                             slice.Selectors.Count<fixedShape.Dims.Length)
                         {
@@ -416,6 +425,8 @@ public sealed partial class UhdmElaborator
                                 row.SetRef("VpiIndex",LowerExpr(axes[0],context,row,sm));
                                 boundC.SetRef("Prefix",row);
                             }
+                            else if (storage!=null && columns.ContainsKey(storage))
+                                boundC.SetRef("Prefix",MakeRefObj(storage.Name,storage,boundC));
                             else boundC.SetRef("Prefix",LowerExpr(fe.LoopList.ArrayName,context,boundC,sm));
                         }
                         boundC.Parent = cond;
@@ -550,6 +561,7 @@ public sealed partial class UhdmElaborator
         // and foreach. The receiver is evaluated once in the emitted access.
         private UhdmNode? LookupContainer(ExpressionSyntax expression,ScopeContext outer)
         {
+            if (RecordPath(expression,outer) is { } member) return member;
             List<string> parts=[];
             if (!CollectDottedParts(expression,parts) || parts.Count==0) return null;
             var map=outer.LookupDecl(parts[0]);
@@ -575,6 +587,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode? RecordPath(ExpressionSyntax expr,ScopeContext scope)
         {
+            if (ColumnPath(expr,scope) is {Outer.Length:0,Inner.Length:0} column) return column.Field;
             if (expr is not ScopedNameSyntax {Left:IdentifierNameSyntax name,Separator.Kind:TokenKind.Dot} sc ||
                 scope.LookupDecl(name.Identifier.ValueText) is not { } field || !recordArrays.Contains(field)) return null;
             var part=sc.Right switch { IdentifierNameSyntax id=>id.Identifier.ValueText,IdentifierSelectNameSyntax sel=>sel.Identifier.ValueText,_=>"" };
@@ -585,8 +598,9 @@ public sealed partial class UhdmElaborator
         // one unpacked dimension before defaults replicate packed lanes.
         private UhdmNode? FixedDefaults(BinaryExpressionSyntax bin,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
-            if (bin.Left is not IdentifierNameSyntax id || bin.Right is not AssignmentPatternExpressionSyntax top ||
-                scope.LookupDeclType(id.Identifier.ValueText) is not TypeInfo info) return null;
+            var target=bin.Left is IdentifierNameSyntax id ? id.Identifier.ValueText : RecordPath(bin.Left,scope)?.Name;
+            if (target==null || bin.Right is not AssignmentPatternExpressionSyntax top ||
+                scope.LookupDeclType(target) is not TypeInfo info) return null;
             ExpressionSyntax? Default(ExpressionSyntax expr) =>
                 expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax st}
                     && st.Items.Count==1 && st.Items.FirstNode?.Key.Kind==SyntaxKind.DefaultPatternKeyExpression ?
@@ -606,7 +620,7 @@ public sealed partial class UhdmElaborator
                 }
                 return null;
             }
-            if (scope.LookupArrayDims(id.Identifier.ValueText) is not ArrayDimInfo shape)
+            if (scope.LookupArrayDims(target) is not ArrayDimInfo shape)
                 return info.Width is >0 and <=4096 && Packed(top,info.Width) is { } word ?
                     MakeWideOrIntConst(word,top,parent,sm) : null;
             if (shape.Dims.Length==1 && info.Typespec?.ObjectType==UhdmObjectType.StructTypespec &&
@@ -632,8 +646,10 @@ public sealed partial class UhdmElaborator
             List<ConstBits> words=[];
             foreach (var row in list.Items.Nodes)
             {
-                if (Default(row) is not { } inner || Packed(inner,info.Width) is not { } bits) return null;
-                words.Add(bits);
+                if (Default(row) is not { } inner) return null;
+                if (Packed(inner,info.Width) is { } bits) words.Add(bits);
+                else if (DecimalArgument(inner) is int literal) words.Add(ConstBits.FromI64(literal,(uint)info.Width,info.IsSigned));
+                else return null;
             }
             var result=db.Create(UhdmObjectType.Operation);
             result.Parent=parent;
@@ -676,6 +692,8 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (BankAccess(expr,scope,parent,sm,true) is { } bankWrite) return bankWrite;
+            if (ColumnChange(expr,scope,parent,sm) is { } change) return change;
             // The parser represents super.new as a scoped construction,
             // but its receiver already exists. Retain it as the first
             // method task for the base-before-derived constructor prologue.
@@ -737,6 +755,9 @@ public sealed partial class UhdmElaborator
                     RowPattern(rows,scope,asgn,sm) :
                     bin.Right is ConcatenationExpressionSyntax values &&
                     (LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
+                     ColumnPath(bin.Left,scope) is {Outer.Length:1,Inner.Length:0} member &&
+                     sequenceAxes.ContainsKey(member.Field) &&
+                     member.Field.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
                      bin.Left is IdentifierSelectNameSyntax selected && selected.Selectors.Count==1 &&
                      scope.LookupDecl(selected.Identifier.ValueText) is { } container &&
                      sequenceAxes.ContainsKey(container) &&

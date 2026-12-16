@@ -818,6 +818,15 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
+            if (BankAccess(expr,scope,parent,sm,false) is { } bankRead) return bankRead;
+            if (ColumnPath(expr,scope) is { } column)
+            {
+                var axes=fieldAxes[column.Field];
+                if (column.Outer.Length!=axes.Outer || column.Inner.Length>axes.Inner)
+                    AddError($"VFE_UNSUPPORTED_RECORD_ACCESS {column.Field.File}:{column.Field.LineNo} {column.Field.Name}");
+                if (column.Outer.Length+column.Inner.Length==0) return MakeRefObj(column.Field.Name,column.Field,parent);
+                return LowerSelectorsOnDecl(column.Field.Name,column.Field,column.Outer.Concat(column.Inner).ToArray(),expr,scope,parent,sm);
+            }
             if (expr.Kind is SyntaxKind.ThisHandle or SyntaxKind.SuperHandle)
             {
                 var handle=MakeRefObj(expr.Kind==SyntaxKind.ThisHandle ? "this" : "super",null,parent);
@@ -919,7 +928,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (scope.LookupDecl(name) is { } actual)
                     {
-                        if (recordArrays.Contains(actual))
+                        if (recordArrays.Contains(actual) || columns.ContainsKey(actual))
                             AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {actual.File}:{actual.LineNo} use the declared array member of {name}");
                         var rDecl = MakeRefObj(name, actual, parent);
                         SetLoc(rDecl, id, sm);
@@ -975,6 +984,8 @@ public sealed partial class UhdmElaborator
                         return LowerSelectorsOnDecl(bname, bactual, isn.Selectors.Items, isn, scope, parent, sm);
                     }
                     var declNode = scope.LookupDecl(baseName);
+                    if (declNode!=null && columns.ContainsKey(declNode))
+                        AddError($"VFE_UNSUPPORTED_RECORD_ACCESS {declNode.File}:{declNode.LineNo} expected member of {baseName}");
                     return LowerSelectorsOnDecl(baseName, declNode, isn.Selectors.Items, isn, scope, parent, sm);
                 }
                 case ScopedNameSyntax sc:

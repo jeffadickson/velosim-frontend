@@ -1670,3 +1670,11 @@ TITLE: Bind declared handle sequence projections and retained lengths
 STATEMENT: >>>
 A supported dynamic handle array or queue foreach constraint must bind the selected declaration and its actual randomized member. A companion size equality in the same block must refer to the same sequence. Reject foreign subscripts and missing members. Trace UhdmElaborator.Classes and Expressions to declared_member_loop_binds_size_and_projection_to_one_sequence, HandleMembers_RequireSameDeclaration and VSIM-M10-QUAL-237.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-080
+STATUS: Draft
+TITLE: Preserve projected record ownership and nested foreach axes
+STATEMENT: >>>
+For supported class-local unpacked bit/int records with array fields, preserve each field's storage, axes, rand qualifier and key type. Match foreach receiver and all indices before lowering inside domains. Reject mismatched bindings, unsupported map selectors and incomplete queue records. Trace UhdmElaborator.Columns, Classes, Modules, Associative, Expressions and Statements to record_columns_preserve_member_and_outer_axis_identity, record_column_constructors_and_sparse_owners_survive_reload, RecordColumns_BindOuterAndInner and VSIM-M10-QUAL-238.
+<<<
