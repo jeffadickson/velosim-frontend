@@ -1793,3 +1793,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 149/149 units and 28 Class
 The first unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT for all three clauses (149 passed, one failed). Use vfe.array.size_div, when_index and index_product selectors under the sequence contract. Conditional iteration does not create an element or imply a minimum size. C++ and Rust writers remain deferred under issue #58.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 150/150 units and 29 ClassConstraintTests with 256 examples each passed (7,424 examples, new PCG stream 1 state 308001). Replacing the divisor with one failed seed 3_kUa5ugnnb1 reduced to (2, False) after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.11/38.93 for Vfe and 89.47/77.55 for the primary Sequence implementation.
+
+## INTERVAL-051 | Preserve X fills for two-state reset
+
+The existing C# literal lowering already distinguished unbased X from zero. Add packed regression coverage for the fill and destination type and width. The missing reset behavior was in the two-state consumer. No change to the production C# emitter, C++ or Rust.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 151/151 units and 30 ClassConstraintTests with 256 examples each passed (7,680 examples, new PCG stream 1 state 309001). Replacing a fill with zero failed seed ao83GRpySO11 reduced to (1, False) after four shrinks. No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.11/38.93 for Vfe and 82.95/69.57 for the primary Expressions implementation.

@@ -191,6 +191,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Keep X fill constants distinguishable from explicit bit values across widths.</summary>
+    [Fact]
+    public void ResetValues_PreserveUnknown()
+    {
+        var gen=Gen.Select(Gen.Int[1,64],Gen.Bool,static (width,upper)=>(width,upper));
+        Check.Sample(gen,pair=>
+        {
+            var (width,upper)=pair;
+            string source="module t; logic ["+(width-1)+":0] data='"+(upper?"X":"x")+"; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var x=Assert.Single(graph.GetFactory(UhdmObjectType.Constant),n=>n.GetFieldString("VpiValue")=="BIN:x");
+            Assert.Equal(-1,x.GetFieldInt("VpiSize"));
+            var data=Assert.Single(graph.GetFactory(UhdmObjectType.LogicVar),n=>n.Name=="data");
+            Assert.Equal(width,data.GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,309001).ToString(),threads:1);
+    }
+
     /// <summary>Zero divisors and mismatched binders must never become solved queue dimensions.</summary>
     [Fact]
     public void InheritedShapes_PreserveDivisors()

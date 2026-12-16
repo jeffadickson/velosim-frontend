@@ -3364,6 +3364,19 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("reset_unknown_preserves_fill_width", () =>
+{
+    const string source="module t; logic [63:0] wide='x; reg flag='X; bit plain='x; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "X declaration");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var fills=graph.GetFactory(UhdmObjectType.Constant).Where(n=>n.GetFieldString("VpiValue")=="BIN:x").ToArray();
+    AssertEq(fills.Length,3);
+    AssertTrue(fills.All(n=>n.GetFieldInt("VpiSize")==-1));
+    AssertTrue(graph.GetFactory(UhdmObjectType.LogicVar).Any(v=>v.Name=="wide" && v.GetFieldInt("VpiSize")==64));
+    AssertTrue(graph.GetFactory(UhdmObjectType.BitVar).Any(v=>v.Name=="plain"));
+});
+
 RunTest("sequence_quotient_and_guarded_elements", () =>
 {
     const string source="""

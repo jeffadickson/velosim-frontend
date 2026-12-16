@@ -1438,3 +1438,11 @@ TITLE: Preserve divided sizes and iteration guards
 STATEMENT: >>>
 For the supported class array subset, the C# elaborator shall retain a positive literal size divisor, a conditional zero assignment to an existing index and products of a loop index and a nonnegative decimal coefficient. Reject zero divisors and mismatched iteration variables. Trace UhdmElaborator.Sequence to sequence_quotient_and_guarded_elements, InheritedShapes_PreserveDivisors and VSIM-M10-QUAL-207.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-051
+STATUS: Draft
+TITLE: Retain unknown fill identity for reset policy
+STATEMENT: >>>
+The C# packed graph shall distinguish an unbased X fill from zero and retain its unsized marker and the declared target width and type. Trace the existing UhdmElaborator.Expressions literal path to reset_unknown_preserves_fill_width, ResetValues_PreserveUnknown and VSIM-M10-QUAL-208.
+<<<
