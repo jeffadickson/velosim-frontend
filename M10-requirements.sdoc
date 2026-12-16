@@ -1838,3 +1838,11 @@ TITLE: Interface array port slices
 STATEMENT: >>>
 C# shall evaluate fixed prefix indices and terminal simple or indexed ranges in the caller, preserve declaration direction and common parameters, and bind each formal position to the selected original instance. Reject a reversed explicit interval, a nonconstant term, invalid width, out-of-domain index or shape mismatch. Trace UhdmElaborator, Modules and Types to interface_slice_preserves_actual_storage_and_parameter_width and InterfaceSlice_MapsAscendingAndDescending. See VSIM-M10-QUAL-260.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-101
+STATUS: Draft
+TITLE: Typed casts and associative index conversions
+STATEMENT: >>>
+C# shall retain the declared scalar target type of type(variable) casts, including signedness, and distinguish a chandle from an integral variable. Reject unresolved type expressions outside the supported subset. Trace Types and ConstEval to cast_target_from_declared_variable and TypeReference_UsesTargetWidthAndSign. See VSIM-M10-QUAL-261.
+<<<

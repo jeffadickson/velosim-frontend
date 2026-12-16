@@ -3789,6 +3789,40 @@ RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
     }
 });
 
+RunTest("cast_target_from_declared_variable", () =>
+{
+    const string source="""
+        module t;
+          int x;
+          chandle opaque;
+          bit signed [12:0] target;
+          string msg;
+          initial begin
+            target=type(target)'(x);
+            msg=type(msg)'(x);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"casts.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "cast");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var handle=graph.GetFactory(UhdmObjectType.ChandleVar).Single();
+    AssertEq(handle.Name,"opaque");
+    AssertEq(handle.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.ChandleTypespec);
+    var casts=graph.GetFactory(UhdmObjectType.Operation).Where(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiCastOp).ToList();
+    AssertEq(casts.Count,2);
+    var vector=casts.Single(o=>o.GetFieldInt("VpiSize")==13);
+    AssertTrue(vector.GetFieldRef("Typespec")!.GetFieldBool("VpiSigned"),"lost signed target");
+    AssertEq(casts.Single(o=>o!=vector).GetFieldRef("Typespec")!.ObjectType,UhdmObjectType.StringTypespec);
+    foreach (string name in new[]{"notDeclared","x+1"})
+    {
+        var invalid=source.Replace("type(target)","type("+name+")");
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_TYPE_REFERENCE"),
+            "accepted unresolved expression type "+name);
+    }
+});
+
 RunTest("generic_interface_specializes_each_instance", () =>
 {
     const string source="""

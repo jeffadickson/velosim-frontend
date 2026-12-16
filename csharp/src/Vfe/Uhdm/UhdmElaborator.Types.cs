@@ -61,6 +61,31 @@ public sealed partial class UhdmElaborator
                 return info;
             }
 
+            // A chandle is opaque. Keep its identity distinct from packed
+            // integers even though the native runtime uses a 64-bit slot.
+            if (dt.Kind==SyntaxKind.CHandleType)
+            {
+                var handle=db.Create(UhdmObjectType.ChandleTypespec);
+                handle.Parent=owner;
+                SetLoc(handle,dt,sm);
+                return new TypeInfo {Typespec=handle,Width=64,IsTwoState=true,VarKind=UhdmObjectType.ChandleVar};
+            }
+            if (dt is TypeReferenceSyntax reference)
+            {
+                if (reference.Expr is IdentifierNameSyntax id)
+                {
+                    string name=id.Identifier.ValueText;
+                    if (scope.LookupDecl(name)?.ObjectType!=UhdmObjectType.ArrayVar &&
+                        (scope.LookupDeclType(name) ?? scope.LookupTypedef(name)) is {AliasKind:null,Typespec:not null} resolved)
+                        return resolved;
+                }
+                else if (reference.Expr is DataTypeSyntax type)
+                    return ResolveDataType(type,scope,owner,sm);
+                var at=reference.TypeKeyword.Location;
+                AddError($"VFE_UNSUPPORTED_TYPE_REFERENCE {sm.GetFileName(at)}:{sm.GetLineNumber(at)} expected a declared scalar or data type");
+                return info;
+            }
+
             // The two-state runtime stores binary64 by its bit pattern. A
             // shortreal requires its own binary32 conversions and storage.
             if (dt.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)

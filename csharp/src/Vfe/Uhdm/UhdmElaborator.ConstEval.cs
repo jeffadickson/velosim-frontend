@@ -1618,6 +1618,20 @@ public sealed partial class UhdmElaborator
                 case SyntaxKind.CastExpression:
                 {
                     var castE = Unsafe.As<CastExpressionSyntax>(expr);
+                    // A type reference can denote a handle or string. Leave
+                    // these to typed lowering rather than folding to 32 bits.
+                    if (castE.Left is TypeReferenceSyntax reference)
+                    {
+                        if (reference.Expr is not IdentifierNameSyntax id ||
+                            scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.ArrayVar ||
+                            (scope.LookupDeclType(id.Identifier.ValueText) ?? scope.LookupTypedef(id.Identifier.ValueText))
+                            is not {AliasKind:null,Width:>=1 and <=65536} target ||
+                            target.VarKind is UhdmObjectType.ChandleVar or UhdmObjectType.ClassVar or
+                                UhdmObjectType.StringVar or UhdmObjectType.RealVar ||
+                            !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value)) return false;
+                        result=value.Resize((uint)target.Width,target.IsSigned);
+                        return true;
+                    }
                     if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
                     if (TryEvalConstBits(castE.Left, scope, frame, depth + 1, out var wv) && wv.ToI64() > 0)
                     {
