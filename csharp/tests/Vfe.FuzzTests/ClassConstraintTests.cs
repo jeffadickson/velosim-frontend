@@ -191,6 +191,29 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Keep solve direction independent of field declaration order.</summary>
+    [Fact]
+    public void Solve_OrdersDeclarations()
+    {
+        var gen=Gen.Select(Gen.Int[1,7],Gen.Bool,static (n,rev)=>(n,rev));
+        Check.Sample(gen,pair=>
+        {
+            var (n,rev)=pair;
+            string source="class C; rand bit ["+n+":0] a,b; constraint r {solve "+
+                (rev?"b before a":"a before b")+"; a<b;} endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var terms=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            var operands=terms[1].GetFieldList("Operands");
+            var before=terms[0].GetFieldList("Solve_befores").Single().GetFieldRef("Actual_group");
+            Assert.NotNull(before);
+            Assert.Same(operands[rev?1:0].GetFieldRef("Actual_group"),before);
+            Assert.Equal(rev?"b":"a",before.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,316001).ToString(),threads:1);
+    }
+
     /// <summary>Keep nested comparisons and signed ranges together in either source order.</summary>
     [Fact]
     public void Graph_PreservesMixedIntervals()

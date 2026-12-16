@@ -26,7 +26,7 @@ public sealed partial class UhdmElaborator
         }
 
         private UhdmNode? OrderedBlock(ConstraintBlockSyntax body, ScopeContext scope,
-            UhdmNode parent,SourceManager sm,bool inline=false)
+            UhdmNode parent,SourceManager sm,bool inline=false,bool ranked=false)
         {
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=parent;
@@ -34,7 +34,7 @@ public sealed partial class UhdmElaborator
             block.SetBool("VpiIsConstraintEnabled",true);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName",inline ? "vfe.ordered_dist.2" : "vfe.ordered_dist.1");
+            attr.SetString("VpiName",ranked ? "vfe.solve_chain.1" : inline ? "vfe.ordered_dist.2" : "vfe.ordered_dist.1");
             block.AddListRef("Attributes",attr);
             UhdmNode New(UhdmObjectType type,SyntaxNode src,UhdmNode owner)
             {
@@ -45,12 +45,37 @@ public sealed partial class UhdmElaborator
             }
             UhdmNode? Value(ExpressionSyntax e,UhdmNode owner)
             {
-                if (e is IdentifierNameSyntax id) return MakeRefObj(id.Identifier.ValueText,null,owner);
+                if (e is IdentifierNameSyntax id)
+                {
+                    if (!ranked) return MakeRefObj(id.Identifier.ValueText,null,owner);
+                    var declNode=scope.LookupDecl(id.Identifier.ValueText);
+                    return declNode?.Parent==parent && declNode.ObjectType==UhdmObjectType.BitVar &&
+                        declNode.GetFieldInt("VpiRandType")==2
+                        ? MakeRefObj(id.Identifier.ValueText,declNode,owner) : null;
+                }
+                if (ranked && SizedBound(e)!=null) return LowerExpr(e,scope,owner,sm);
+                if (ranked && e is InsideExpressionSyntax inside && inside.Expr is IdentifierNameSyntax &&
+                    inside.Ranges.ValueRanges.Count==1 &&
+                    inside.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax span &&
+                    span.Op.Kind==TokenKind.Colon)
+                {
+                    var opNode=New(UhdmObjectType.Operation,e,owner);
+                    opNode.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+                    var bounds=New(UhdmObjectType.Range,span,opNode);
+                    if (Value(inside.Expr,opNode) is not { } field ||
+                        Value(span.Left,bounds) is not {ObjectType:UhdmObjectType.Constant} lo ||
+                        Value(span.Right,bounds) is not {ObjectType:UhdmObjectType.Constant} hi) return null;
+                    bounds.SetRef("Left_expr",lo);
+                    bounds.SetRef("Right_expr",hi);
+                    opNode.AddListRef("Operands",field);
+                    opNode.AddListRef("Operands",bounds);
+                    return opNode;
+                }
                 if (DecimalArgument(e)!=null) return LowerExpr(e,scope,owner,sm);
                 if (inline && e is ScopedNameSyntax { Left.Kind:SyntaxKind.LocalScope,Right:IdentifierNameSyntax capture } &&
                     scope.LookupDecl(capture.Identifier.ValueText) is { } decl)
                     return MakeRefObj(decl.Name,decl,owner);
-                if (e is LiteralExpressionSyntax {Kind:SyntaxKind.UnbasedUnsizedLiteralExpression} bit &&
+                if (!ranked && e is LiteralExpressionSyntax {Kind:SyntaxKind.UnbasedUnsizedLiteralExpression} bit &&
                     bit.Literal.RawText is "'0" or "'1")
                 {
                     var c=MakeUIntConst(bit.Literal.RawText=="'0" ? 0 : 1,1);
@@ -73,6 +98,26 @@ public sealed partial class UhdmElaborator
             {
                 if (row is ConstraintBlockSyntax set && set.Items.Count==1) row=set.Items[0];
                 return row is ExpressionConstraintSyntax term && term.Soft.IsEmpty ? term.Expr : null;
+            }
+            // Keep the else arm as a subtree. Flattening an else-if ladder
+            // into independent tests would activate the wrong default.
+            UhdmNode? RankedClause(ConstraintItemSyntax row,UhdmNode owner,int depth)
+            {
+                if (depth>16) return null;
+                if (row is ConstraintBlockSyntax set && set.Items.Count==1) row=set.Items[0];
+                if (Single(row) is { } term) return Value(term,owner);
+                if (row is not ConditionalConstraintSyntax branch) return null;
+                var node=New(branch.ElseClause==null ? UhdmObjectType.ConstrIf : UhdmObjectType.ConstrIfElse,row,owner);
+                if (Value(branch.Condition,node) is not { } test ||
+                    RankedClause(branch.Constraints,node,depth+1) is not { } yes) return null;
+                node.SetRef("Condition",test);
+                node.AddListRef("Constraint_exprs",yes);
+                if (branch.ElseClause!=null)
+                {
+                    if (RankedClause(branch.ElseClause.Constraints,node,depth+1) is not { } no) return null;
+                    node.AddListRef("Else_constraint_exprs",no);
+                }
+                return node;
             }
             static bool Slot(ExpressionSyntax e,out string name,out ExpressionSyntax? ix)
             {
@@ -107,8 +152,15 @@ public sealed partial class UhdmElaborator
                     if (order.BeforeExpr.Count!=1 || order.AfterExpr.Count!=1 ||
                         order.BeforeExpr.FirstNode is not IdentifierNameSyntax before ||
                         order.AfterExpr.FirstNode is not IdentifierNameSyntax after) return null;
-                    factor.AddListRef("Solve_befores",MakeRefObj(before.Identifier.ValueText,null,factor));
-                    factor.AddListRef("Solve_afters",MakeRefObj(after.Identifier.ValueText,null,factor));
+                    if (Value(before,factor) is not { } a || Value(after,factor) is not { } b ||
+                        (ranked && before.Identifier.ValueText==after.Identifier.ValueText)) return null;
+                    factor.AddListRef("Solve_befores",a);
+                    factor.AddListRef("Solve_afters",b);
+                }
+                else if (ranked)
+                {
+                    if (RankedClause(row,block,0) is not { } clause) return null;
+                    factor=clause;
                 }
                 else if (row is ExpressionConstraintSyntax soft && !soft.Soft.IsEmpty)
                 {

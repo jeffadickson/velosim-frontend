@@ -1833,3 +1833,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 156/156 units and 35 Class
 The initial packed round-trip failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (156 passed, one failed). Preserve the complete conjunction in vfe.object_graph.1, including a dotted membership destination, signed range endpoints and source order. Use the same decimal parser as bounded powers. Reject reversed, variable and multi-range endpoints in this contract. See issue #58 for deferred parity.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 157/157 units and 36 ClassConstraintTests passed with 256 examples each (9,216 examples, new PCG stream 1 state 315001). Reversing the endpoint comparison failed seed btrGt5si-KJ1 after four shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.48/39.37 for Vfe and 93.75/78.35 for ObjectGraph.
+
+## INTERVAL-058 | Unweighted solve order
+
+The initial unit failed on the conditional block (157 passed, one failed). The first implementation stole the queue projection contract, failing sequence_projection_and_shape. Limit this representation to scalar bit declarations. Keep weighted distributions and sequence projections separate. Bind every solve edge to both declarations and retain conditional subtrees under vfe.solve_chain.1. See issue #58 for deferred parity.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 158/158 units and 37 ClassConstraintTests passed with 256 examples each (9,472 examples, new PCG stream 1 state 316001). Replacing the before reference with the after reference failed seed 2coLfp4juHh1 after four shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.53/39.45 for Vfe, 96.13/76.29 for Classes and 96.57/73.70 for Ordered.

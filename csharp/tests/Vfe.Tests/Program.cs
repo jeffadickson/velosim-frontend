@@ -3364,6 +3364,42 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("solve_order_retains_identity_and_nested_conditions", () =>
+{
+    const string source="""
+        class C;
+          rand bit [2:0] data;
+          rand bit [1:0] mode;
+          constraint order_c { solve mode before data; }
+          constraint branch_c {
+            if (mode==0) data==1;
+            else if (mode==1) data inside {[3'd2:3'h5]};
+            else data>3;
+          }
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "solve order");
+    var rules=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint);
+    var edge=rules.Single(x=>x.Name=="order_c").GetFieldList("Constraint_items").Single();
+    AssertEq(edge.ObjectType,UhdmObjectType.ConstraintOrdering);
+    AssertEq(edge.GetFieldList("Solve_befores").Single().GetFieldRef("Actual_group")?.Name,"mode");
+    AssertEq(edge.GetFieldList("Solve_afters").Single().GetFieldRef("Actual_group")?.Name,"data");
+    var branch=rules.Single(x=>x.Name=="branch_c");
+    AssertEq(branch.GetFieldList("Attributes").Single().Name,"vfe.solve_chain.1");
+    var nested=branch.GetFieldList("Constraint_items").Single().GetFieldList("Else_constraint_exprs").Single();
+    AssertEq(nested.ObjectType,UhdmObjectType.ConstrIfElse);
+    var range=nested.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
+    AssertEq(range.GetFieldRef("Right_expr")?.GetFieldInt("VpiSize"),3L);
+    foreach (string changed in new[]{"mode before mode","absent before data","mode before data[0]"})
+    {
+        var malformed=SyntaxTree.FromText(source.Replace("mode before data",changed,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),changed);
+    }
+});
+
 RunTest("mixed_nested_intervals_preserve_paths_and_order", () =>
 {
     const string source="""

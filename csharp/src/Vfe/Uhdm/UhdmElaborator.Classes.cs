@@ -345,10 +345,16 @@ public sealed partial class UhdmElaborator
                     DeclareClass(nested,rootScope,rootScope.ScopeNode!,sm,qualified);
                     scope.Typedefs[local]=rootScope.Typedefs[qualified];
                 }
-            // Preserve factor boundaries only for ordered distributions.
+            // Keep every solve edge together with the factors that determine
+            // its feasible prefixes. Weighted and unweighted draws differ.
             var rules=syntax.Items.Items.OfType<ConstraintDeclarationSyntax>().ToArray();
-            bool ordered=rules.Any(r=>r.Block.Items.Items.Any(i=>i is SolveBeforeConstraintSyntax)) &&
-                rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax {Expr:ExpressionOrDistSyntax}));
+            bool hasOrder=rules.Any(r=>r.Block.Items.Items.Any(i=>i is SolveBeforeConstraintSyntax));
+            bool ordered=hasOrder && rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax {Expr:ExpressionOrDistSyntax}));
+            // Queue projections also have solve edges. Select the bounded
+            // scalar representation once, before visiting any clause.
+            bool ranked=hasOrder && !ordered && syntax.Items.Items.OfType<ClassPropertyDeclarationSyntax>()
+                .All(p=>p.Declaration is DataDeclarationSyntax {Type.Kind:SyntaxKind.BitType} d &&
+                    d.Declarators.Nodes.All(decl=>decl.Dimensions.Count==0));
             if (ordered) orderedClasses.Add(cls);
             // A plain prototype, a pure declaration and a body all
             // occupy the same local constraint name.
@@ -526,7 +532,7 @@ public sealed partial class UhdmElaborator
                     var block=(rule.Qualifiers.Tokens.Length==0 || sharedRule) && rule.Specifiers.Count==0 ?
                         // Ordered factors share one representation, including
                         // empty ones. A foreign tag breaks the joint solve.
-                        ordered ? OrderedBlock(rule.Block,scope,cls,ruleSource) :
+                        ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) :
                         rule.Block.Items.Count==0 ? EmptyRule() :
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
                         DistributionBlock(rule.Block,cls,ruleSource) ??

@@ -1494,3 +1494,11 @@ TITLE: Retain nested comparisons and membership in a single graph
 STATEMENT: >>>
 For a conjunction of supported hard path relations and single signed decimal ranges, preserve the order, scoped operands and signed endpoints in the packed object graph. Reject unsupported mixed ranges instead of dropping a clause. Trace UhdmElaborator.ObjectGraph to mixed_nested_intervals_preserve_paths_and_order, Graph_PreservesMixedIntervals and VSIM-M10-QUAL-214.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-058
+STATUS: Draft
+TITLE: Bind ordered scalar constraints to their declarations
+STATEMENT: >>>
+For an unweighted chain of unsigned rand bit fields, C# shall preserve solve direction, comparison and membership terms, sized constants and conditional nesting across companion rules. Reject self-edges and unresolved references. Keep the weighted representation separate. Trace UhdmElaborator.Classes and UhdmElaborator.Ordered to solve_order_retains_identity_and_nested_conditions, Solve_OrdersDeclarations and VSIM-M10-QUAL-215.
+<<<
