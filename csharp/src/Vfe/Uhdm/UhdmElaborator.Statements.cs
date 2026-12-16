@@ -400,6 +400,7 @@ public sealed partial class UhdmElaborator
                     intTs.Parent = modOwner;
                     intTs.SetBool("VpiSigned", true);
                     var intTi = new TypeInfo { Typespec = intTs, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+                    if (AssociativeLoop(fe,scope,loopScope,node,intTi,vname,sm)) return node;
                     // The native reader coalesces same-name module declarations
                     // for non-ANSI ports. Give each lowered loop private storage,
                     // while lookup inside its lexical body still uses the source name.

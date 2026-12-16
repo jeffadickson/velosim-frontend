@@ -3364,6 +3364,38 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("typed_associative_key_and_cursor", () =>
+{
+    const string source="""
+        typedef enum {RED,GREEN} color_t;
+        class Palette;
+          bit [7:0] colors[color_t];
+          function void walk(); foreach(colors[i]) colors[i]=4; endfunction
+        endclass
+        module t; Palette p; endmodule
+        """;
+    foreach (var (key,kind) in new[]{("color_t",UhdmObjectType.EnumTypespec),
+        ("int",UhdmObjectType.IntTypespec),("string",UhdmObjectType.StringTypespec)})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[color_t]","["+key+"]"))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? key);
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="colors");
+        AssertEq(map.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+        AssertEq(map.GetFieldList("Ranges").Count,0);
+        var ts=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(ts.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,kind);
+        AssertEq(ts.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.BitTypespec);
+        var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall);
+        var first=calls.Single(c=>c.Name=="first").GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group");
+        var next=calls.Single(c=>c.Name=="next").GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group");
+        AssertTrue(first!=null && ReferenceEquals(first,next),"lost cursor identity");
+        AssertTrue(ReferenceEquals(first!.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),
+            ts.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")),"cursor type changed");
+    }
+});
+
 RunTest("reject_unresolved_array_dimensions", () =>
 {
     // A typedef in the subscript denotes an associative key, not [0:0].
@@ -3376,7 +3408,7 @@ RunTest("reject_unresolved_array_dimensions", () =>
         endclass
         module t; Colors v; endmodule
         """;
-    foreach (var key in new[]{"color_t","missing","0","int","string"})
+    foreach (var key in new[]{"missing","0","real","int][int","bit [unknown:0]"})
     {
         var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[color_t]","["+key+"]"))],
             new ElaborationOptions {TopModule="t"});

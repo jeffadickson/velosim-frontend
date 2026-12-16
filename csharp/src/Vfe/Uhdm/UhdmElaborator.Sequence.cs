@@ -171,7 +171,11 @@ public sealed partial class UhdmElaborator
                 if (clause==null) return null;
                 clauses.Add(clause);
             }
-            if (!clauses.Any(c=>c.Left.Kind!="")) return null;
+            // Multi-value scalar membership uses the same union of
+            // closed intervals as an element projection. Leave other
+            // scalar relations to the declaration-aware binding path.
+            if (!clauses.Any(c=>c.Left.Kind!="") &&
+                (clauses.Count==0 || clauses.Any(c=>c.Values==null))) return null;
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=owner;
             SetLoc(block,body,sm);

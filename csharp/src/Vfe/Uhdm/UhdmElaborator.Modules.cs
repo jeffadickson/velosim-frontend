@@ -1792,6 +1792,9 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} bounded or nested dynamic dimension {name}");
                     shape=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
                 }
+                if (shape==UhdmVpi.VpiStaticArray && decl.Dimensions.Count==1 &&
+                    BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm))
+                    shape=UhdmVpi.VpiAssocArray;
                 arr.SetInt("VpiArrayType",shape);
 
                 var evalRanges = new List<(long L, long R)>(decl.Dimensions.Items.Length);

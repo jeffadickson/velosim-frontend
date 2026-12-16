@@ -73,7 +73,7 @@ public sealed partial class UhdmElaborator
         // Bind bases before derived bodies even when a forward declaration
         // reverses source order. Walk iteratively so cycles cannot overflow
         // the stack. Inherited declarations retain their original owner.
-        private void BindClasses(ScopeContext root, UhdmNode design)
+        private Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> DeclareClasses(ScopeContext root, UhdmNode design)
         {
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var tree in trees)
@@ -92,7 +92,7 @@ public sealed partial class UhdmElaborator
                             if (cls.Parameters!=null) RegisterIntTemplate(cls,tree.SourceManager);
                         }
 
-            PopulateClasses(root,classes);
+            return classes;
         }
 
         // Class identity belongs to an elaborated instance. The short name

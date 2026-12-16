@@ -1246,3 +1246,11 @@ TITLE: Constraint projections on one-dimensional sequences
 STATEMENT: >>>
 The C# elaborator shall distinguish fixed arrays, dynamic arrays and unbounded queues, retain solver-visible length, fold, symbolic selection, ordering and element constraints, and preserve single-item assignment replication separately from packed replication. Unsupported associative keys and unresolved unpacked storage dimensions shall produce source diagnostics instead of fabricated singleton storage.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-027
+STATUS: Draft
+TITLE: Typed associative arrays and membership sets
+STATEMENT: >>>
+The C# elaborator shall distinguish supported integral, packed, enum and string keys from fixed extents, preserve key and element types separately through packed UHDM, and advance a typed procedural foreach cursor over present keys. It shall diagnose unresolved dimensions. A scalar inside set of supported decimal literals shall retain every alternative. Trace UhdmElaborator.Associative, Classes, Modules, Statements and Sequence to typed_associative_key_and_cursor, reject_unresolved_array_dimensions, AssociativeKey_DistinguishesSignedKeyFromElementAndUnknownBounds and VSIM-M10-QUAL-179.
+<<<

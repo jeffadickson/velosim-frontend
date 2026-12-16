@@ -395,7 +395,7 @@ public sealed partial class UhdmElaborator
             rootScope.ScopeNode = design;
             // Allocate canonical class identities first, including forward
             // references to bases that appear later in the same unit.
-            BindClasses(rootScope,design);
+            var declaredClasses=DeclareClasses(rootScope,design);
             List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> cuFuncs = [];
             foreach (var tree in trees)
             {
@@ -480,6 +480,9 @@ public sealed partial class UhdmElaborator
                     }
                 }
             }
+            // Class identities are visible in unit declarations. Resolve their
+            // fields only after the unit typedefs (including map keys) exist.
+            PopulateClasses(rootScope,declaredClasses);
             unitBound=true;
             foreach (var (method,environment,source) in classBodies)
                 ElaborateFunctionBody(method,environment,source);

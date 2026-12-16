@@ -173,6 +173,42 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void AssociativeKey_DistinguishesSignedKeyFromElementAndUnknownBounds()
+    {
+        var gen=Gen.Select(Gen.Int[2,63],Gen.Int[1,31],Gen.Bool,Gen.Bool,
+            static (bits,element,signed,bad)=>(bits,element,signed,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (bits,element,signed,bad)=sample;
+            string sign=signed ? "signed" : "unsigned";
+            string high=bad ? "missing" : (bits-1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string source=$$"""
+                class C; bit [{{element-1}}:0] table_data[bit {{sign}} [{{high}}:0]]; endclass
+                module t; C caller; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],
+                new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var packed=UhdmDatabase.Load(db!.ToPackedBytes());
+            var map=Assert.Single(packed.GetFactory(UhdmObjectType.ArrayVar));
+            Assert.Equal((long)UhdmVpi.VpiAssocArray,map.GetFieldInt("VpiArrayType"));
+            var ts=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            var key=ts.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal(signed,key.GetFieldBool("VpiSigned"));
+            Assert.Equal((long)element,Assert.Single(map.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+            var left=Assert.Single(key.GetFieldList("Ranges")).GetFieldRef("Left_expr")!;
+            Assert.EndsWith(":"+(bits-1),left.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,280001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void FilteredOrder_RetainsDeclarationIdentityAndRejectsMalformedFilters()
     {
         var gen = Gen.Select(Gen.Int[1, 500], Gen.Int[0, 3], Gen.Bool,
