@@ -191,6 +191,36 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Repeated local spellings in sibling processes must retain distinct identities.</summary>
+    [Fact]
+    public void ForkSiblings_BindLocally()
+    {
+        var gen=Gen.Select(Gen.Int[2,7],Gen.Int[0,9],static (count,index)=>(count,index));
+        Check.Sample(gen,pair=>
+        {
+            var (count,index)=pair;
+            string name="child"+index;
+            string children=string.Concat(Enumerable.Range(0,count).Select(i=>
+                $"begin process {name}; {name}=process::self(); {name}.srandom({i}); end "));
+            string source="module t; initial begin fork "+children+"join end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var blocks=graph.GetFactory(UhdmObjectType.ForkStmt).Single().GetFieldList("Stmts");
+            Assert.Equal(count,blocks.Count);
+            var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+            foreach (var block in blocks)
+            {
+                var local=block.GetFieldList("Variables").Single();
+                Assert.True(seen.Add(local));
+                Assert.Equal(name,local.Name);
+                var statements=block.GetFieldList("Stmts");
+                Assert.Same(local,statements.First().GetFieldRef("Lhs")?.GetFieldRef("Actual_group"));
+                Assert.Same(local,statements.Last().GetFieldRef("Prefix")?.GetFieldRef("Actual_group"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,312001).ToString(),threads:1);
+    }
+
     /// <summary>Static activation is a per-declaration property independent of declaration order.</summary>
     [Fact]
     public void ClassModes_RoundTrip()

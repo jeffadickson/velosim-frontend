@@ -1462,3 +1462,11 @@ TITLE: Preserve class mode ownership and ordered neutral factors
 STATEMENT: >>>
 C# packed constraint declarations shall distinguish static activation from instance-local activation independently of field storage. An empty block in a solve-before distribution shall retain the ordered family tag and impose no restriction. Trace UhdmElaborator.Classes to ordered_empty_and_static_constraint_ownership, ClassModes_RoundTrip and VSIM-M10-QUAL-210.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-054
+STATUS: Draft
+TITLE: Preserve sibling fork declarations in C# graphs
+STATEMENT: >>>
+The C# producer shall retain distinct declaration identities for equal local spellings in sibling branches, bind assignment targets and method receivers to the correct branch, and distinguish join from join_none. Trace UhdmElaborator.Statements to sibling_process_handles_and_detached_join_roundtrip, ForkSiblings_BindLocally and VSIM-M10-QUAL-211.
+<<<

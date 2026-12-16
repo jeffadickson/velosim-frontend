@@ -3364,6 +3364,39 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("sibling_process_handles_and_detached_join_roundtrip", () =>
+{
+    const string source="""
+        module t;
+          int seen;
+          initial begin
+            fork
+              begin process p; p=process::self(); p.srandom(3); end
+              begin process p; p=process::self(); p.srandom(9); end
+            join
+            fork randcase 1: seen++; endcase join_none
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "fork handles");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var forks=graph.GetFactory(UhdmObjectType.ForkStmt);
+    var pair=forks.Single(n=>n.GetFieldInt("VpiJoinType")==UhdmVpi.VpiJoin).GetFieldList("Stmts");
+    AssertEq(pair.Count,2);
+    var left=pair[0].GetFieldList("Variables").Single();
+    var right=pair[1].GetFieldList("Variables").Single();
+    AssertTrue(left!=right && left.Name=="p" && right.Name=="p");
+    foreach (var block in pair)
+    {
+        var variable=block.GetFieldList("Variables").Single();
+        var assign=block.GetFieldList("Stmts").First();
+        AssertTrue(ReferenceEquals(variable,assign.GetFieldRef("Lhs")?.GetFieldRef("Actual_group")));
+    }
+    var weighted=forks.Single(n=>n.GetFieldInt("VpiJoinType")==UhdmVpi.VpiJoinNone).GetFieldList("Stmts").Single();
+    AssertEq(weighted.GetFieldInt("VpiRandType"),2L);
+});
+
 RunTest("ordered_empty_and_static_constraint_ownership", () =>
 {
     const string source="""
