@@ -21,7 +21,7 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record TypeTemplate(ClassDeclarationSyntax Syntax, ScopeContext Parent,
-            SourceManager Sm, TypeAssignmentSyntax Formal, IntegerTypeSyntax Default, ParameterDeclarationSyntax? Extent, int Initial);
+            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax Default, ParameterDeclarationSyntax? Extent, int Initial);
         private readonly Dictionary<UhdmNode,TypeTemplate> typeTemplates=new(ReferenceEqualityComparer.Instance);
 
         private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
@@ -29,8 +29,12 @@ public sealed partial class UhdmElaborator
             if (cls.Parameters?.Declarations is not { } list || list.Nodes.Count() is not (1 or 2) ||
                 list.FirstNode is not TypeParameterDeclarationSyntax {TypeRestriction:null} p ||
                 p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal ||
-                formal.Assignment?.Type is not IntegerTypeSyntax {Kind:SyntaxKind.IntType} initial ||
-                initial.Signing.Kind==TokenKind.UnsignedKeyword || initial.Dimensions.Count!=0) return false;
+                formal.Assignment?.Type is not { } initial) return false;
+            // Class defaults resolve in the definition scope. An explicit
+            // override must instead be resolved in the caller's scope.
+            if (initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
+                !(initial is NamedTypeSyntax {Name:IdentifierNameSyntax id} &&
+                  parent.LookupTypedef(id.Identifier.ValueText) is {VarKind:UhdmObjectType.ClassVar,AliasKind:null})) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
             ParameterDeclarationSyntax? width=null;
             int initialWidth=0;
@@ -92,13 +96,36 @@ public sealed partial class UhdmElaborator
                 type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0))
             {
                 if (arg is not IdentifierNameSyntax id || scope.LookupTypedef(id.Identifier.ValueText) is not { } resolved ||
-                    resolved.AliasRange!=null || resolved.AliasKind!=null) return null;
+                    resolved.AliasRange!=null) return null;
                 if (resolved.Typespec?.GetFieldRef("Class_defn") is { } item)
                 {
                     actual=resolved;
-                    typeName=item.Name;
+                    // The queue and the dictionary of a handle type are
+                    // distinct specializations, even with identical elements.
+                    if (resolved.AliasKind==null) typeName=item.Name;
+                    else if (resolved.AliasKind==UhdmVpi.VpiQueueArray) typeName=item.Name+"[$]";
+                    else if (resolved.AliasKind==UhdmVpi.VpiAssocArray &&
+                             resolved.MapAlias?.Key.VarKind==UhdmObjectType.StringVar) typeName=item.Name+"[string]";
+                    else return null;
                 }
-                else if (resolved.VarKind!=UhdmObjectType.IntVar || resolved.Width!=32 || !resolved.IsSigned) return null;
+                else if (resolved.AliasKind!=null || resolved.VarKind!=UhdmObjectType.IntVar || resolved.Width!=32 || !resolved.IsSigned) return null;
+            }
+            if (template.Default is NamedTypeSyntax defaultType)
+            {
+                var original=template.Parent.LookupTypedef(ExtractNameText(defaultType.Name));
+                if (arg==null && original?.Typespec?.GetFieldRef("Class_defn") is { } defaultClass)
+                {
+                    actual=original;
+                    typeName=defaultClass.Name;
+                }
+                if (arg!=null && actual==null)
+                {
+                    var signedInt=db.Create(UhdmObjectType.IntTypespec);
+                    signedInt.SetBool("VpiSigned",true);
+                    signedInt.Parent=cls;
+                    actual=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar,Typespec=signedInt};
+                }
+                if (actual?.AliasKind==null && actual?.Typespec==original?.Typespec && width==template.Initial) return basic;
             }
             if (actual==null && width==template.Initial) return basic;
             if (template.Syntax.ExtendsClause!=null) return null;
@@ -487,6 +514,16 @@ public sealed partial class UhdmElaborator
                     ts.SetString("VpiName",columnAlias.Name.ValueText);
                     columnTypes[ts]=columnLayout;
                     if (!scope.Typedefs.TryAdd(columnAlias.Name.ValueText,new TypeInfo {Typespec=ts,VarKind=UhdmObjectType.StructVar})) complete=false;
+                    continue;
+                }
+                if (member is TypedefDeclarationSyntax localAlias &&
+                    (localAlias.Type is NamedTypeSyntax {Name:IdentifierNameSyntax targetName} &&
+                     scope.LookupTypedef(targetName.Identifier.ValueText)?.VarKind==UhdmObjectType.ClassVar ||
+                     localAlias.Type is IntegerTypeSyntax && localAlias.Dimensions.Count==1 &&
+                     localAlias.Dimensions[0].Specifier is RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax {Expr.Kind:SyntaxKind.StringType}}))
+                {
+                    var aliasType=ResolveAlias(localAlias,scope,cls,sm);
+                    if (aliasType.Typespec==null || !scope.Typedefs.TryAdd(localAlias.Name.ValueText,aliasType)) complete=false;
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax td && td.Dimensions.Count==0 &&

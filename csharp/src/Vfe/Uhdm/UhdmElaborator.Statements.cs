@@ -749,6 +749,8 @@ public sealed partial class UhdmElaborator
                 }
                 var lhs = LowerExpr(bin.Left, scope, asgn, sm);
                 CheckModportWrite(lhs);
+                // A constructor argument pattern is typed by the destination.
+                asgn.SetRef("Lhs",lhs);
                 var rhs = FixedDefaults(bin,scope,asgn,sm) ??
                     (bin.Right is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
@@ -783,7 +785,6 @@ public sealed partial class UhdmElaborator
                     op.AddListRef("Operands", rhs);
                     rhs = op;
                 }
-                asgn.SetRef("Lhs", lhs);
                 asgn.SetRef("Rhs", rhs);
                 return WithFixedRow(asgn,lhs,parent,sm,expr);
             }

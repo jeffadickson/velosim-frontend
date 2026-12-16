@@ -258,7 +258,9 @@ public sealed partial class UhdmElaborator
             }
             else if (right!=null) return null;
             else if (type.VarKind==UhdmObjectType.StringVar)
-                return left.Kind==SyntaxKind.StringLiteralExpression ? LowerExpr(left,scope,parent,sm) : null;
+                return left.Kind==SyntaxKind.StringLiteralExpression ||
+                    left is IdentifierNameSyntax parameter && scope.LookupDecl(parameter.Identifier.ValueText)==null &&
+                    scope.LookupStringParam(parameter.Identifier.ValueText)!=null ? LowerExpr(left,scope,parent,sm) : null;
             else if (type.VarKind==UhdmObjectType.EnumVar)
             {
                 // Compare declaration identity before extracting the bits. A

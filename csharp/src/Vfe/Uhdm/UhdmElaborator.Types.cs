@@ -675,7 +675,20 @@ public sealed partial class UhdmElaborator
             tp.SetString("VpiName", pname);
             tp.SetString("VpiFullName", scope.HierPath + "." + pname);
             tp.SetBool("VpiLocalParam", isLocal);
-            if (ti.Typespec is not null) tp.SetRef("Typespec", WrapRefTypespec(ti.Typespec, tp));
+            // A handle collection argument must retain its shape on the
+            // type parameter as well as every instantiated property.
+            if (ti.VarKind==UhdmObjectType.ClassVar && ti.AliasKind==UhdmVpi.VpiAssocArray &&
+                ti.MapAlias?.Key is {VarKind:UhdmObjectType.StringVar} index)
+                WriteMapType(tp,ti,"string",index.Typespec);
+            else if (ti.VarKind==UhdmObjectType.ClassVar && ti.AliasKind==UhdmVpi.VpiQueueArray)
+            {
+                var sequence=db.Create(UhdmObjectType.ArrayTypespec);
+                sequence.Parent=tp;
+                sequence.SetInt("VpiArrayType",UhdmVpi.VpiQueueArray);
+                sequence.SetRef("Elem_typespec",WrapRefTypespec(ti.Typespec,sequence));
+                tp.SetRef("Typespec",WrapRefTypespec(sequence,tp));
+            }
+            else if (ti.Typespec is not null) tp.SetRef("Typespec", WrapRefTypespec(ti.Typespec, tp));
             owner.AddListRef("Parameters", tp);
         }
 

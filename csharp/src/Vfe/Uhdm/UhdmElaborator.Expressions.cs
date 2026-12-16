@@ -917,7 +917,24 @@ public sealed partial class UhdmElaborator
                     if (create.ArgList!=null)
                         foreach (var a in create.ArgList.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
+                            {
+                                if (val is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries})
+                                {
+                                    var dest=parent.ObjectType==UhdmObjectType.ClassVar ? parent :
+                                        parent.ObjectType==UhdmObjectType.Assignment &&
+                                        parent.GetFieldRef("Lhs") is {ObjectType:UhdmObjectType.RefObj} lhs ?
+                                            lhs.GetFieldRef("Actual_group") : null;
+                                    var formal=dest?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn")?
+                                        .GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name=="new")?
+                                        .GetFieldList("Io_decls").ElementAtOrDefault(ctor.GetFieldList("Tf_call_args").Count);
+                                    if (formal!=null && associativeKeys.ContainsKey(formal))
+                                    {
+                                        ctor.AddListRef("Tf_call_args",MapPattern(formal,null,entries,scope,ctor,sm));
+                                        continue;
+                                    }
+                                }
                                 ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
+                            }
                             else AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} named constructor argument");
                     return ctor;
                 }

@@ -598,6 +598,40 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
     }
 
+    /// <summary>Default and explicit handle specializations must not share a field declaration.</summary>
+    [Fact]
+    public void HandleMap_BindsDefaultsAndOverrides()
+    {
+        var gen=Gen.Select(Gen.Int[1,999],Gen.Bool,Gen.Bool,static (n,reverse,bad)=>(n,reverse,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (n,reverse,bad)=sample;
+            string a="A"+n,b="B"+n;
+            var plain="Registry plain;";
+            var specific="Registry #("+(bad ? "missing_t" : b)+") specific;";
+            string source="class "+a+"; endclass class "+b+"; endclass class Registry #(type T="+a+"); "+
+                "T slots[int]; endclass module t; "+(reverse ? specific+plain : plain+specific)+" endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT",error!.Message);
+                return;
+            }
+            Assert.True(ok,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var slots=graph.GetFactory(UhdmObjectType.ArrayVar).Where(x=>x.Name=="slots").ToList();
+            Assert.Equal(2,slots.Count);
+            foreach (var map in slots)
+            {
+                var item=Assert.Single(map.GetFieldList("Variables"));
+                var target=item.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+                Assert.Equal(map.Parent!.Name=="Registry" ? a : b,target.Name);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,424001).ToString(),threads:1);
+    }
+
     /// <summary>Each projection owns its record and signed field slice, including a shadowed iterator.</summary>
     [Fact]
     public void MapIterator_BindsFieldByDeclaration()

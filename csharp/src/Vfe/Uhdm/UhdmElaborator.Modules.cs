@@ -181,7 +181,9 @@ public sealed partial class UhdmElaborator
                 {
                     string tname = td.Name.ValueText;
                     var ti = ResolveAlias(td, scope, inst, sm);
-                    if (ti.Typespec is not null)
+                    // A class typedef is an alias. Renaming its shared target
+                    // also changes all sibling aliases and parameter bindings.
+                    if (ti.Typespec is not null && ti.VarKind!=UhdmObjectType.ClassVar)
                     {
                         ti.Typespec.SetString("VpiName", tname);
                         inst.AddListRef("Typespecs", ti.Typespec);
@@ -945,7 +947,10 @@ public sealed partial class UhdmElaborator
                     io.SetInt("VpiDirection", dir);
                     io.SetInt("VpiSize", pti.Width);
                     io.SetBool("VpiSigned", pti.IsSigned);
-                    io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                    if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
+                        pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
+                        SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
+                    else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
                     // A missing formal default must remain distinguishable from explicit zero.
                     if (fp.Declarator.Initializer?.Expr is { } defaultExpr)
                         io.SetRef("Expr", LowerExpr(defaultExpr, fnScope, io, sm));
@@ -1010,7 +1015,10 @@ public sealed partial class UhdmElaborator
                         io.SetInt("VpiDirection", dir);
                         io.SetInt("VpiSize", pti.Width);
                         io.SetBool("VpiSigned", pti.IsSigned);
-                        io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                        if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
+                        pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
+                        SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
+                    else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
                         tf.AddListRef("Io_decls", io);
                         fnScope.Decls[pname] = io;
                         fnScope.DeclTypes[pname] = pti;

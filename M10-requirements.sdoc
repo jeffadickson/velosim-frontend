@@ -1806,3 +1806,11 @@ TITLE: Record projections, sparse indices and wide reductions
 STATEMENT: >>>
 C# shall bind the selected record field to its method iterator, retain membership as a single subject and preserve named one-argument int functions over the same record type. Wildcard methods may consume values but must reject index projections. Trace UhdmElaborator.ArrayMethods, Associative and MapEntries to record_projections_bind_the_iterator_and_forbid_wildcard_indices and MapIterator_BindsFieldByDeclaration. See VSIM-M10-QUAL-256.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-097
+STATUS: Draft
+TITLE: Class handles in typed associative arrays
+STATEMENT: >>>
+C# shall preserve the default class type in definition scope and resolve explicit class overrides in use scope. A queue and a string dictionary of the same handle type shall have distinct specializations. Input int maps indexed by string shall retain their index type on the formal and on keyed constructor values. Trace UhdmElaborator.Classes, Modules, Types, Expressions, MapEntries, Statements and Associative to class_handle_tables_preserve_specializations_and_map_formals and HandleMap_BindsDefaultsAndOverrides. See VSIM-M10-QUAL-257.
+<<<

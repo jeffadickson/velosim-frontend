@@ -3422,6 +3422,56 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("class_handle_tables_preserve_specializations_and_map_formals", () =>
+{
+    const string source="""
+        class A; int tag=1; endclass
+        class B; int tag=2; endclass
+        class Dict #(type H=A);
+          H slots[int];
+        endclass
+        class Box #(type T=int); T payload; endclass
+        class Snapshot;
+          typedef int entries_t[string];
+          entries_t stored;
+          function new(entries_t input_map);
+            stored=input_map;
+          endfunction
+        endclass
+        module t;
+          typedef A table_t[string];
+          typedef A queue_t[$];
+          Dict x;
+          Dict #(B) y;
+          Box #(table_t) one;
+          Box #(queue_t) two;
+          Snapshot s;
+          initial s=new('{"key":42});
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"handles.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "handles");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var arrays=graph.GetFactory(UhdmObjectType.ArrayVar);
+    var targets=arrays.Where(n=>n.Name=="slots").Select(n=>n.GetFieldList("Variables").Single()
+        .GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!.Name).Order();
+    AssertEq(string.Join(",",targets),"A,B");
+    var boxes=arrays.Where(n=>n.Name=="payload").Select(n=>n.GetFieldInt("VpiArrayType")).Order();
+    AssertEq(string.Join(",",boxes),string.Join(",",new[]{UhdmVpi.VpiAssocArray,UhdmVpi.VpiQueueArray}.Order()));
+    var arguments=graph.GetFactory(UhdmObjectType.TypeParameter).Select(n=>n.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!)
+        .Where(n=>n.ObjectType==UhdmObjectType.ArrayTypespec).Select(n=>n.GetFieldInt("VpiArrayType")).Order();
+    AssertEq(string.Join(",",arguments),string.Join(",",boxes));
+    var broken=source.Replace("\"key\":42","\"key\":42,\"key\":5");
+    var negative=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(broken)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!negative.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_MAP_PATTERN"),"duplicate constructor keys");
+    var formal=graph.GetFactory(UhdmObjectType.IoDecl).Single(n=>n.Name=="input_map");
+    AssertEq(formal.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.Name,"assoc_string");
+    var ctor=graph.GetFactory(UhdmObjectType.FuncCall).Single(n=>n.Name=="new");
+    var items=ctor.GetFieldList("Tf_call_args").Single().GetFieldList("Operands");
+    AssertEq(items.Count,2);
+    AssertEq(items[0].GetFieldString("VpiValue"),"STRING:key");
+});
+
 RunTest("record_projections_bind_the_iterator_and_forbid_wildcard_indices", () =>
 {
     const string source="""

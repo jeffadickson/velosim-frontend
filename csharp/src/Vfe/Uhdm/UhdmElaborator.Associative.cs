@@ -175,7 +175,9 @@ public sealed partial class UhdmElaborator
 
         private void WriteMapType(UhdmNode array,TypeInfo element,string category,UhdmNode? index)
         {
-            array.SetString("VpiDecompile",category);
+            // IoDecl carries its domain on ArrayTypespec. Only ArrayVar
+            // exposes the additional VpiDecompile compatibility field.
+            if (array.ObjectType==UhdmObjectType.ArrayVar) array.SetString("VpiDecompile",category);
             var tspec=db.Create(UhdmObjectType.ArrayTypespec);
             tspec.Parent=array;
             tspec.SetString("VpiName","assoc_"+category);
