@@ -520,9 +520,13 @@ public sealed partial class UhdmElaborator
                 }
                 if (rule!=null)
                 {
-                    var block=rule.Qualifiers.Tokens.Length==0 && rule.Specifiers.Count==0 ?
-                        rule.Block.Items.Count==0 ? EmptyRule() :
+                    bool sharedRule=rule.Qualifiers.Tokens.Length==1 &&
+                        rule.Qualifiers.Tokens[0].Kind==TokenKind.StaticKeyword;
+                    var block=(rule.Qualifiers.Tokens.Length==0 || sharedRule) && rule.Specifiers.Count==0 ?
+                        // Ordered factors share one representation, including
+                        // empty ones. A foreign tag breaks the joint solve.
                         ordered ? OrderedBlock(rule.Block,scope,cls,ruleSource) :
+                        rule.Block.Items.Count==0 ? EmptyRule() :
                         UniqueBlock(rule.Block,scope,cls,ruleSource) ??
                         DistributionBlock(rule.Block,cls,ruleSource) ??
                         // Resolve enum declarations before a bare name can
@@ -543,6 +547,10 @@ public sealed partial class UhdmElaborator
                         complete=false;
                         continue;
                     }
+                    // vpiDynamicScheme denotes one mode per object. For static
+                    // declarations use vpiOtherScheme with VpiAutomatic clear.
+                    // Zero stays reserved for older, unannotated graphs.
+                    block.SetInt("VpiAllocScheme",sharedRule ? 3 : 2);
                     SetLoc(block,rule,ruleSource);
                     block.SetString("VpiName",externalKey ?? ExtractNameText(rule.Name));
                     block.GetFieldList("Attributes")[0].SetString("VpiValue",ruleSource.GetLineText(rule.Keyword.Location) ?? string.Empty);

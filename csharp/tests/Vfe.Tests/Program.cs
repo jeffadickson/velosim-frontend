@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("ordered_empty_and_static_constraint_ownership", () =>
+{
+    const string source="""
+        class Packet;
+          rand int a, b;
+          constraint empty {}
+          constraint weights {a dist {1,2};}
+          constraint priority_rule {solve a before b;}
+        endclass
+        class Settings;
+          static rand bit [3:0] a;
+          rand bit [3:0] b;
+          static constraint mask {a>5;}
+          constraint other {b<4;}
+        endclass
+        module t; Packet p; Settings s; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "mode ownership");
+    var classes=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn);
+    var blocks=classes.Single(n=>n.Name=="Packet").GetFieldList("Constraints");
+    AssertEq(blocks.Count,3);
+    foreach (var block in blocks)
+        AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.ordered_dist.1");
+    var settings=classes.Single(n=>n.Name=="Settings");
+    foreach (var rule in settings.GetFieldList("Constraints"))
+        AssertEq((int)rule.GetFieldInt("VpiAllocScheme"),rule.Name=="mask" ? 3 : 2);
+    foreach (var field in settings.GetFieldList("Variables"))
+        AssertTrue(field.GetFieldBool("VpiAutomatic")==(field.Name=="b"));
+});
+
 RunTest("class_constraint_contracts_and_external_bodies", () =>
 {
     const string source="""

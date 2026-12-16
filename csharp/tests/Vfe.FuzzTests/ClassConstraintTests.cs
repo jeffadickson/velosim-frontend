@@ -191,6 +191,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Static activation is a per-declaration property independent of declaration order.</summary>
+    [Fact]
+    public void ClassModes_RoundTrip()
+    {
+        var gen=Gen.Select(Gen.Int[0,15],Gen.Int[1,10],static (mask,bound)=>(mask,bound));
+        Check.Sample(gen,pair=>
+        {
+            var (mask,bound)=pair;
+            string rules=string.Concat(Enumerable.Range(0,4).Select(i=>
+                ((mask & (1<<i))!=0 ? "static " : "")+"constraint c"+i+" {x>"+(bound+i)+";} "));
+            string source="class C; rand int x; "+rules+"endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var blocks=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="C").GetFieldList("Constraints");
+            Assert.Equal(4,blocks.Count);
+            for (int i=0;i<4;++i)
+            {
+                Assert.Equal("c"+i,blocks[i].Name);
+                Assert.Equal((mask & (1<<i))!=0 ? 3 : 2,(int)blocks[i].GetFieldInt("VpiAllocScheme"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,311001).ToString(),threads:1);
+    }
+
     /// <summary>Only a matching definition may discharge an inherited pure prototype.</summary>
     [Fact]
     public void ClassContracts_CheckImplementation()

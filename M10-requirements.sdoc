@@ -1454,3 +1454,11 @@ TITLE: Class constraint prototypes and external definitions
 STATEMENT: >>>
 The C# elaborator shall propagate named pure constraint obligations through virtual ancestors and require matching bodies in concrete descendants. Keep an empty conjunction distinct from an implicit prototype with no body. Bind supported compilation-unit out-of-class constraint bodies and no-argument void methods to the declared class, retaining definition locations and rejecting missing explicit definitions, duplicates and mismatches. Trace UhdmElaborator, Classes and Modules to class_constraint_contracts_and_external_bodies, ClassContracts_CheckImplementation and VSIM-M10-QUAL-209.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-053
+STATUS: Draft
+TITLE: Preserve class mode ownership and ordered neutral factors
+STATEMENT: >>>
+C# packed constraint declarations shall distinguish static activation from instance-local activation independently of field storage. An empty block in a solve-before distribution shall retain the ordered family tag and impose no restriction. Trace UhdmElaborator.Classes to ordered_empty_and_static_constraint_ownership, ClassModes_RoundTrip and VSIM-M10-QUAL-210.
+<<<
