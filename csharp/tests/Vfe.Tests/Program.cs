@@ -3395,6 +3395,42 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("method_projection_binds_values_and_indices_to_each_call", () =>
+{
+    const string source="""
+        module t;
+          int a[], outq[$], limit, x;
+          initial begin
+            a.sort with (item < limit);
+            outq=a.find_index(x) with (x.index == x);
+          end
+        endmodule
+        """;
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"projection.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "projection");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var sort=graph.GetFactory(UhdmObjectType.MethodTaskCall).Single(v=>v.Name=="sort");
+    var find=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(v=>v.Name=="find_index");
+    foreach (var call in new[]{sort,find})
+    {
+        AssertEq(call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name,"a");
+        AssertEq(call.GetFieldList("Tf_call_args").Count,0);
+        var args=call.GetFieldRef("With")!.GetFieldList("Operands");
+        var left=args[0].GetFieldRef("Actual_group")!;
+        var right=args[1].GetFieldRef("Actual_group")!;
+        AssertEq(left.Name,call==sort ? "item" : "x.index");
+        AssertEq(right.Name,call==sort ? "limit" : "x");
+        AssertTrue(left.Parent==call && left.GetFieldBool("VpiAutomatic"),"wrong iterator owner");
+        AssertEq(right.Parent==call,call==find);
+    }
+    foreach (var invalid in new[]{"a.sort(x,y) with (x)","a.sort with (item++)","a.sort with (item.index)"})
+    {
+        var bad=source.Replace("a.sort with (item < limit)",invalid);
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),"ignored "+invalid);
+    }
+});
+
 RunTest("fixed_initializer_tracks_each_declared_direction", () =>
 {
     const string source="""

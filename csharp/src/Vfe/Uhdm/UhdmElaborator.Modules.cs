@@ -1943,6 +1943,16 @@ public sealed partial class UhdmElaborator
                         UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
                     decl.Initializer?.Expr is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax)
                     BindFixedInitializer(arr,decl.Initializer.Expr,dimensions,scope,sm);
+                // Preserve each string as a sequence element, including a singleton.
+                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
+                    shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
+                    ti.VarKind==UhdmObjectType.StringVar && decl.Dimensions.Count==1 &&
+                    decl.Initializer?.Expr is ConcatenationExpressionSyntax words)
+                {
+                    if (words.Expressions.Nodes.All(word=>word.Kind==SyntaxKind.StringLiteralExpression))
+                        arr.SetRef("Expr",QueueValues(words,scope,arr,sm));
+                    else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
+                }
                 return arr;
             }
 

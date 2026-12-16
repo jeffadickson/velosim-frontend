@@ -1734,3 +1734,11 @@ TITLE: Preserve complete positional initialization of fixed module arrays
 STATEMENT: >>>
 For fixed unpacked module variables of integral element type, the C# frontend shall preserve supported positional literal patterns and unpacked concatenations, including singleton and nested dimensions. Verify every extent before publishing the initializer. Translate each flattened axis independently and leave rank-one ordering to the reader. Trace UhdmElaborator.Modules to fixed_initializer_tracks_each_declared_direction, FixedInitializer_PreservesMixedDirections and VSIM-M10-QUAL-245.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-088
+STATUS: Draft
+TITLE: Own array projections at the method call
+STATEMENT: >>>
+For supported one-dimensional array methods the C# writer shall serialize the with expression separately from the arguments, bind each iterator and its index to the owning call by identity, and retain outer scalar captures. Preserve string literal sequence initialization used by index searches. Reject unsupported iterator syntax and side effects with a located diagnostic. Trace UhdmElaborator.ArrayMethods, Expressions, Statements and Modules to method_projection_binds_values_and_indices_to_each_call, ArrayMethod_IteratorOwnership and VSIM-M10-QUAL-247.
+<<<

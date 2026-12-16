@@ -213,6 +213,42 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Projection binders shadow scalars but cannot capture an unrelated index.</summary>
+    [Fact]
+    public void ArrayMethod_IteratorOwnership()
+    {
+        var gen=Gen.Select(Gen.Int[1,99],Gen.Bool,Gen.Bool,Gen.Bool,Gen.Bool,
+            static (n,explicitName,dynamicSize,bad,call)=>(n,explicitName,dynamicSize,bad,call));
+        Check.Sample(gen,sample=>
+        {
+            var (n,explicitName,dynamicSize,bad,call)=sample;
+            string name=explicitName ? $"value{n}" : "item";
+            string arg=explicitName ? $"({name})" : "";
+            string index=(bad ? "other" : name)+".index"+(call ? "()" : "");
+            string dim=dynamicSize ? "[]" : $"[{n}]";
+            string source=$"module t; int a{dim}, {name}, other, q[$]; initial q=a.find_index{arg} with ({index} < {name}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_METHOD",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var method=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            var operands=method.GetFieldRef("With")!.GetFieldList("Operands");
+            Assert.Equal(2,operands.Count);
+            for (int i=0;i<2;i++)
+            {
+                var target=operands[i].GetFieldRef("Actual_group")!;
+                Assert.Same(method,target.Parent);
+                Assert.Equal(i==0 ? name+".index" : name,target.Name);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,412001).ToString(),threads:1);
+    }
+
     /// <summary>Map declaration positions back from every physical cell, independently on each axis.</summary>
     [Fact]
     public void FixedInitializer_PreservesMixedDirections()

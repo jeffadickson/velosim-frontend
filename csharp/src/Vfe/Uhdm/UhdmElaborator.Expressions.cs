@@ -878,7 +878,7 @@ public sealed partial class UhdmElaborator
             if (expr is InvocationExpressionSyntax method &&
                 MethodCall(method.Left,method.Arguments,scope,parent,sm,false) is { } result) return result;
             if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
-                SelectedDraw(aw,scope,parent,sm,false) is { } draw) return draw;
+                (ProjectedMethod(aw,scope,parent,sm,false) ?? SelectedDraw(aw,scope,parent,sm,false)) is { } draw) return draw;
             switch (expr)
             {
                 case NewArrayExpressionSyntax allocation:
