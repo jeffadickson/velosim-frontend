@@ -172,6 +172,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Bound projection calls preserve the positional order of every input.</summary>
+    [Fact]
+    public void ConstraintMethods_PreserveArgumentOrder()
+    {
+        var gen=Gen.Select(Gen.Int[1,6],Gen.Int[0,40],static (count,start)=>(count,start));
+        Check.Sample(gen,sample=>
+        {
+            var (count,start)=sample;
+            var fields=Enumerable.Range(start,count).Select(i=>"arg"+i).ToArray();
+            var parameters=Enumerable.Range(0,count).Select(i=>"input int p"+i);
+            var actual=fields.Reverse().ToArray();
+            string source="class C; rand int target,"+string.Join(",",fields)+"; function int pick("+
+                string.Join(",",parameters)+"); return p"+(start%count)+"; endfunction "+
+                "constraint rule { target==pick("+string.Join(",",actual)+"); } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
+            var constraint=Assert.Single(cls.GetFieldList("Constraints"));
+            var call=Assert.Single(constraint.GetFieldList("Constraint_items")).GetFieldList("Operands")[1];
+            Assert.Same(Assert.Single(cls.GetFieldList("Task_funcs")),call.GetFieldRef("Function"));
+            var inputs=call.GetFieldList("Tf_call_args");
+            Assert.Equal(count,inputs.Count);
+            for(int i=0;i<count;i++)
+                Assert.Same(Assert.Single(cls.GetFieldList("Variables"),v=>v.Name==actual[i]),inputs[i].GetFieldRef("Actual_group"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,302001).ToString(),threads:1);
+    }
+
     /// <summary>Set endpoints and operand identity survive packing alongside a comparison.</summary>
     [Fact]
     public void ScopeSets_PreserveBoundsAndIdentity()

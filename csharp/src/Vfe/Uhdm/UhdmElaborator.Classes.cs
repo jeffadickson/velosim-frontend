@@ -293,7 +293,7 @@ public sealed partial class UhdmElaborator
                         EnumPins(null,rule.Block,scope,cls,sm,false) ??
                         UnsignedRelations(null,rule.Block,scope,cls,sm,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,sm,false,declaration:true) ??
-                        DeclaredRange(rule.Block,cls,sm) ??
+                        DeclaredRange(rule.Block,cls,sm,scope,methods) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
                         Alignment(rule.Block,scope,cls,sm) ??
                         MapPins(rule.Block,scope,cls,sm) ??
@@ -566,7 +566,49 @@ public sealed partial class UhdmElaborator
 
         // Preserve both the unsigned size and the literal bits. Unknown
         // digits, oversized endpoints and reversed ranges fail closed.
-        private UhdmNode? DeclaredRange(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
+        // Only direct, side-effect-free projections may enter a constraint
+        // draw. Preserve the method and every argument (including unused
+        // inputs), so candidate evaluation never reads old member storage.
+        private bool ProjectionCall(BinaryExpressionSyntax relation,ScopeContext scope,UhdmNode cls,
+            List<FunctionDeclarationSyntax> methods)
+        {
+            if (relation.Attributes.Count!=0 || relation.Kind is not (SyntaxKind.EqualityExpression or
+                SyntaxKind.GreaterThanEqualExpression or SyntaxKind.LessThanEqualExpression) ||
+                relation.Left is not IdentifierNameSyntax left ||
+                relation.Right is not InvocationExpressionSyntax {Left:IdentifierNameSyntax fn, Arguments:{ } args} inv ||
+                inv.Attributes.Count!=0 || scope.LookupFunction(fn.Identifier.ValueText) is not { } func ||
+                func.Parent!=cls || func.GetFieldBool("VpiVirtual") || !func.GetFieldBool("VpiAutomatic")) return false;
+            var candidates=methods.Where(m=>ExtractNameText(m.Prototype.Name)==fn.Identifier.ValueText).ToArray();
+            if (candidates.Length!=1 || candidates[0] is not { Kind:SyntaxKind.FunctionDeclaration } method ||
+                method.Items.Count!=1 || method.Prototype.PortList is not { } ports ||
+                ports.Ports.Count==0 || ports.Ports.Count!=args.Parameters.Count) return false;
+            var target=scope.LookupDecl(left.Identifier.ValueText);
+            if (target==null || target.Parent!=cls || target.GetFieldInt("VpiRandType")!=2) return false;
+            static bool Scalar(DataTypeSyntax? type)=>type is IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.BitType};
+            if (!Scalar(method.Prototype.ReturnType)) return false;
+            HashSet<string> formals=new(StringComparer.Ordinal);
+            foreach (var p in ports.Ports.Nodes)
+                if (p is not FunctionPortSyntax fp || !(fp.Direction.IsEmpty || fp.Direction.Kind==TokenKind.InputKeyword) ||
+                    !Scalar(fp.DataType) || fp.Declarator.Initializer!=null || fp.Declarator.Dimensions.Count!=0 ||
+                    !formals.Add(fp.Declarator.Name.ValueText)) return false;
+            foreach (var p in args.Parameters.Nodes)
+                if (p is not OrderedArgumentSyntax arg || UnwrapPropExpr(arg.Expr) is not IdentifierNameSyntax actual ||
+                    scope.LookupDecl(actual.Identifier.ValueText) is not { } field || field.Parent!=cls ||
+                    field==target || field.GetFieldInt("VpiRandType") is not (1 or 2)) return false;
+            ExpressionSyntax? expr=method.Items[0] switch
+            {
+                ReturnStatementSyntax ret=>ret.ReturnValue,
+                ExpressionStatementSyntax {Expr:BinaryExpressionSyntax { Kind:SyntaxKind.AssignmentExpression,
+                    Left:IdentifierNameSyntax result } assign} when result.Identifier.ValueText==fn.Identifier.ValueText=>assign.Right,
+                _=>null
+            };
+            if (expr is BinaryExpressionSyntax { Kind:SyntaxKind.BinaryAndExpression or SyntaxKind.BinaryOrExpression } mask &&
+                mask.Attributes.Count==0 && SizedBound(mask.Right)!=null) expr=mask.Left;
+            return expr is IdentifierNameSyntax id && formals.Contains(id.Identifier.ValueText);
+        }
+
+        private UhdmNode? DeclaredRange(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm,
+            ScopeContext? scope=null,List<FunctionDeclarationSyntax>? methods=null)
         {
             if (body.Items.Count==0) return null;
             static (uint Value,int Width)? Endpoint(ExpressionSyntax expr)
@@ -581,8 +623,15 @@ public sealed partial class UhdmElaborator
             // Preserve each conjunction as a separate membership. Validate
             // the entire block before publishing any of its constraints.
             List<(InsideExpressionSyntax Inside,string Field,uint Lo,uint Hi,int Width)> terms=[];
+            List<BinaryExpressionSyntax> calls=[];
             foreach (var row in body.Items.Items)
             {
+                if (row is ExpressionConstraintSyntax { Expr:BinaryExpressionSyntax b } predicate &&
+                    predicate.Soft.IsEmpty && scope!=null && methods!=null && ProjectionCall(b,scope,cls,methods))
+                {
+                    calls.Add(b);
+                    continue;
+                }
                 if (row is not ExpressionConstraintSyntax { Expr: InsideExpressionSyntax inside } term ||
                     (!term.Soft.IsEmpty && !preference) || inside.Expr is not IdentifierNameSyntax field ||
                     inside.Ranges.ValueRanges.Count!=1 ||
@@ -597,8 +646,19 @@ public sealed partial class UhdmElaborator
             block.SetBool("VpiIsConstraintEnabled",true);
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
-            attr.SetString("VpiName",preference ? "vfe.soft_intervals.4" : "vfe.hard_intervals.4");
+            attr.SetString("VpiName",calls.Count!=0 ? "vfe.function_bounds.1" :
+                preference ? "vfe.soft_intervals.4" : "vfe.hard_intervals.4");
             block.AddListRef("Attributes",attr);
+            foreach (var relation in calls)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,relation,sm);
+                op.SetInt("VpiOpType",BinaryVpiOp(relation.Kind));
+                op.AddListRef("Operands",LowerExpr(relation.Left,scope!,op,sm));
+                op.AddListRef("Operands",LowerExpr(relation.Right,scope!,op,sm));
+                block.AddListRef("Constraint_items",op);
+            }
             foreach (var (inside,field,lo,hi,width) in terms)
             {
                 var op=db.Create(UhdmObjectType.Operation);

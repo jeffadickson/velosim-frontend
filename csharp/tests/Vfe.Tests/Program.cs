@@ -3364,6 +3364,36 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("constraint_call_binds_method_and_all_inputs", () =>
+{
+    const string source="""
+        class Pick;
+          rand int a,b,c;
+          function int project(input int x, input int y); return y; endfunction
+          constraint rule { c == project(a,b); }
+        endclass
+        module t; Pick p; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "projection");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var block=cls.GetFieldList("Constraints").Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.function_bounds.1");
+    var call=block.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
+    AssertTrue(ReferenceEquals(call.GetFieldRef("Function"),cls.GetFieldList("Task_funcs").Single()),"method identity");
+    AssertEq(string.Join(",",call.GetFieldList("Tf_call_args").Select(n=>n.GetFieldRef("Actual_group")!.Name)),"a,b");
+    foreach (var (before,after) in new[]{("return y;","a++; return y;"),("return y;","return b;"),
+        ("input int y","output int y"),("project(a,b)","project(a,c)"),("project(a,b)","project(a)"),
+        ("project(a,b)","project(a,$urandom())"),("function int","virtual function int")})
+    {
+        var tree=SyntaxTree.FromText(source.Replace(before,after,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) &&
+            why?.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",StringComparison.Ordinal)==true,"accepted "+after);
+    }
+});
+
 RunTest("scope_set_intersection_has_one_declaration", () =>
 {
     const string source="""

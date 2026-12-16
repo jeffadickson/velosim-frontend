@@ -1382,3 +1382,11 @@ TITLE: Scoped hard membership conjunctions
 STATEMENT: >>>
 For a single scalar std::randomize target, the C# writer shall retain every supported decimal set element, range and comparison as a constraint on the same declaration. Reject another variable, malformed range, effectful endpoint or soft clause in this path. Trace UhdmElaborator.ScopeTuple and Sequence to scope_set_intersection_has_one_declaration, ScopeSets_PreserveBoundsAndIdentity and VSIM-M10-QUAL-200.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-044
+STATUS: Draft
+TITLE: Pure method dependencies in scalar constraints
+STATEMENT: >>>
+Preserve declaration identity and all positional inputs of a supported pure class method call in an equality or inclusive comparison. Reject hidden state, procedural side effects, non-input arguments and self-dependencies. Trace UhdmElaborator.Classes to constraint_call_binds_method_and_all_inputs, ConstraintMethods_PreserveArgumentOrder and VSIM-M10-QUAL-201.
+<<<
