@@ -62,10 +62,10 @@ public sealed partial class UhdmElaborator
                     };
                     foreach (var item in blk.Items.Items)
                     {
-                        if (item is TypedefDeclarationSyntax alias && alias.Dimensions.Count==0)
+                        if (item is TypedefDeclarationSyntax alias)
                         {
                             // Keep a class alias attached to its canonical typespec.
-                            var resolved=ResolveDataType(alias.Type,blkScope,b,sm);
+                            var resolved=ResolveAlias(alias,blkScope,b,sm);
                             if (resolved.Typespec==null || !blkScope.Typedefs.TryAdd(alias.Name.ValueText,resolved))
                                 AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {b.File}:{b.LineNo} {alias.Name.ValueText}");
                         }
@@ -766,6 +766,9 @@ public sealed partial class UhdmElaborator
                     bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
                     associativeKeys.ContainsKey(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
+                    bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
+                    lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
+                    associativeKeys.ContainsKey(target) ? EmptyMap(empty,asgn,sm) :
                     LowerExpr(bin.Right, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)

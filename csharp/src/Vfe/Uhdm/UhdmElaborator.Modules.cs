@@ -179,7 +179,7 @@ public sealed partial class UhdmElaborator
                 else if (m is TypedefDeclarationSyntax td)
                 {
                     string tname = td.Name.ValueText;
-                    var ti = ResolveDataType(td.Type, scope, inst, sm);
+                    var ti = ResolveAlias(td, scope, inst, sm);
                     if (ti.Typespec is not null)
                     {
                         ti.Typespec.SetString("VpiName", tname);
@@ -1049,7 +1049,7 @@ public sealed partial class UhdmElaborator
                     if (m is TypedefDeclarationSyntax td)
                     {
                         string tname = td.Name.ValueText;
-                        var ti = ResolveDataType(td.Type, scope, gs, sm);
+                        var ti = ResolveAlias(td, scope, gs, sm);
                         if (ti.Typespec is not null)
                         {
                             ti.Typespec.SetString("VpiName", tname);
@@ -1106,7 +1106,7 @@ public sealed partial class UhdmElaborator
             else if (mem is TypedefDeclarationSyntax td)
             {
                 string tname = td.Name.ValueText;
-                var ti = ResolveDataType(td.Type, scope, gs, sm);
+                var ti = ResolveAlias(td, scope, gs, sm);
                 if (ti.Typespec is not null)
                 {
                     ti.Typespec.SetString("VpiName", tname);
@@ -1812,6 +1812,11 @@ public sealed partial class UhdmElaborator
                 int shape=ti.AliasKind ?? UhdmVpi.VpiStaticArray;
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
+                if (ti.MapAlias is { } alias)
+                {
+                    ti.MapAlias=null;
+                    SetAssociativeType(arr,ti,alias.Key,alias.Key.Typespec!);
+                }
                 // Preserve both sequence axes for native class storage.
                 // Fixed axes must be explicit, ascending and zero-based.
                 // Runtime axes use live lengths, never singleton ranges.

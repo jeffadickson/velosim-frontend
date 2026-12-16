@@ -213,6 +213,49 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Alias width comes from its defining scope. The default cannot collide with an explicit key.</summary>
+    [Fact]
+    public void MapAlias_DefinitionScopeAndDefaults()
+    {
+        var gen=Gen.Select(Gen.Int[1,15],Gen.Int[0,65535],Gen.Bool,Gen.Bool,
+            static (bits,key,first,bad)=>(bits,key,first,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (bits,key,first,bad)=sample;
+            var entry=$"{key}:7";
+            var fallback="default:4";
+            var pairs=first ? fallback+","+entry : entry+","+fallback;
+            if (bad) pairs+=",default:3";
+            var source=$$"""
+                module t;
+                  typedef bit [{{bits-1}}:0] key_t;
+                  typedef int alias_t[key_t];
+                  initial begin
+                    typedef bit [30:0] key_t;
+                    alias_t data;
+                    data='{ {{pairs}} };
+                  end
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var accepted=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(accepted);
+                Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",error!.Message);
+                return;
+            }
+            Assert.True(accepted,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var args=Assert.Single(graph.GetFactory(UhdmObjectType.Operation)).GetFieldList("Operands");
+            Assert.Equal(3,args.Count);
+            Assert.Equal((long)bits,args[0].GetFieldInt("VpiSize"));
+            Assert.Equal(key%(1<<bits),Convert.ToInt32(args[0].GetFieldString("VpiValue")[4..],16));
+            Assert.Equal("default",args[2].Name);
+            Assert.Equal("INT:4",args[2].GetFieldRef("Pattern")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,410001).ToString(),threads:1);
+    }
+
     /// <summary>Check the full serialized tuple against independent integer arithmetic, including malformed rows.</summary>
     [Fact]
     public void TypedMap_SeparateAxesAndCursorEffects()

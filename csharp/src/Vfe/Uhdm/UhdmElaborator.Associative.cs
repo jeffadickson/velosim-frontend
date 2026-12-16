@@ -56,43 +56,80 @@ public sealed partial class UhdmElaborator
             return key;
         }
 
-        private bool BindAssociativeKey(VariableDimensionSyntax dim,ScopeContext scope,UhdmNode array,
-            TypeInfo element,SourceManager sm)
+        // Capture the domain in the defining scope. Resolving the key
+        // spelling at each use would let a nested typedef change its width.
+        private TypeInfo ResolveAlias(TypedefDeclarationSyntax alias,ScopeContext scope,UhdmNode owner,SourceManager sm)
         {
-            if (dim.Specifier is not RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax bit}) return false;
+            var element=ResolveDataType(alias.Type,scope,owner,sm);
+            if (alias.Dimensions.Count==0) return element;
+            if (element.AliasKind==null && alias.Dimensions.Count==1)
+            {
+                var axis=alias.Dimensions[0];
+                if (AssociativeDomain(axis,scope,owner,sm) is { } key)
+                {
+                    element.AliasKind=UhdmVpi.VpiAssocArray;
+                    element.MapAlias=new AssociativeAlias(key);
+                    return element;
+                }
+                if (EvalDimRange(axis,scope,false) is { } bounds)
+                {
+                    element.AliasKind=UhdmVpi.VpiStaticArray;
+                    element.AliasRange=bounds;
+                    return element;
+                }
+                if (axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null})
+                {
+                    element.AliasKind=axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
+                    return element;
+                }
+            }
+            AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {owner.File}:{sm.GetLineNumber(alias.Name.Location)} invalid alias {alias.Name.ValueText}");
+            return element;
+        }
+
+        private TypeInfo? AssociativeDomain(VariableDimensionSyntax dim,ScopeContext scope,UhdmNode array,SourceManager sm)
+        {
+            if (dim.Specifier is not RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax bit}) return null;
             TypeInfo? key=null;
             if (bit.Expr is DataTypeSyntax {Kind:SyntaxKind.StringType} text)
                 key=ResolveDataType(text,scope,array,sm);
             else if (bit.Expr is IntegerTypeSyntax integral)
             {
-                if (integral.Dimensions.Items.Any(d=>EvalDimRange(d,scope,false)==null)) return false;
+                if (integral.Dimensions.Items.Any(d=>EvalDimRange(d,scope,false)==null)) return null;
                 key=ResolveDataType(integral,scope,array,sm);
             }
             else if (bit.Expr is IdentifierNameSyntax id)
             {
                 // A constant declaration shadows an outer type alias.
-                if (EvalConst(id,scope)!=null) return false;
+                if (EvalConst(id,scope)!=null) return null;
                 key=scope.LookupTypedef(id.Identifier.ValueText);
             }
             else if (bit.Expr is NamedTypeSyntax named)
                 key=scope.LookupTypedef(ExtractNameText(named.Name));
-            if (key is not {Typespec:{ } index} k || k.Width<1) return false;
+            if (key is not {Typespec:{ } index} k || k.Width<1 || k.AliasKind!=null) return null;
             // Retain the declared class, including through typedefs. Its
             // handle width is not a numeric key representation.
             if (k.VarKind==UhdmObjectType.ClassVar)
             {
                 if (index.ObjectType!=UhdmObjectType.ClassTypespec ||
-                    index.GetFieldRef("Class_defn")==null) return false;
+                    index.GetFieldRef("Class_defn")==null) return null;
             }
             else if (k.VarKind is UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
             {
-                if (!index.GetFieldBool("VpiPacked") || k.IsSigned) return false;
+                if (!index.GetFieldBool("VpiPacked") || k.IsSigned) return null;
             }
             else if (k.VarKind is not (UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or
                 UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.ByteVar or
                 UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.EnumVar or
-                UhdmObjectType.StringVar)) return false;
-            SetAssociativeType(array,element,k,index);
+                UhdmObjectType.StringVar)) return null;
+            return k;
+        }
+
+        private bool BindAssociativeKey(VariableDimensionSyntax dim,ScopeContext scope,UhdmNode array,
+            TypeInfo element,SourceManager sm)
+        {
+            if (AssociativeDomain(dim,scope,array,sm) is not { } key) return false;
+            SetAssociativeType(array,element,key,key.Typespec!);
             return true;
         }
 

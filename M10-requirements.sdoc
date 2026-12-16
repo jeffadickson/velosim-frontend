@@ -1718,3 +1718,11 @@ TITLE: Preserve class keys, paired integral keys and update expressions
 STATEMENT: >>>
 The C# frontend shall serialize class key declaration identity, encode complete known unsigned bit or logic key pairs without truncating either axis, and reject partial or unknown tuples. Prefix and postfix updates in expressions shall preserve store identity and distinguish the new and old result. Trace UhdmElaborator.Associative, MapPins, Expressions and Statements to typed_map_retains_handle_and_tuple_identity, TypedMap_SeparateAxesAndCursorEffects and VSIM-M10-QUAL-243.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-086
+STATUS: Draft
+TITLE: Retain scoped map aliases and distinguish defaults from entries
+STATEMENT: >>>
+The C# frontend shall bind a single supported associative dimension on a block, module or generate typedef at its declaration. Its variables shall retain the same key domain under shadowing. Serialize the sole default of a scalar map assignment as a terminal TaggedPattern and reject duplicate defaults and duplicate normalized keys. In Verilator compatibility usage preserve empty replacement as a zero-operand pattern. Trace UhdmElaborator, Associative, Modules, Statements and MapEntries to map_alias_default_is_not_an_entry, MapAlias_DefinitionScopeAndDefaults and VSIM-M10-QUAL-244.
+<<<

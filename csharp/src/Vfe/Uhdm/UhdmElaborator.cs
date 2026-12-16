@@ -75,6 +75,8 @@ public sealed partial class UhdmElaborator
     public static Result<UhdmDatabase, VfeError> ElaborateResult(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
         Elaborate(trees, options).ToResult();
 
+    private sealed record AssociativeAlias(TypeInfo Key);
+
     private struct TypeInfo
     {
         public UhdmNode? Typespec;
@@ -90,6 +92,7 @@ public sealed partial class UhdmElaborator
         // Unpacked extent belongs to the alias, not to the class identity.
         public (long L,long R)? AliasRange;
         public int? AliasKind;
+        public AssociativeAlias? MapAlias;
 
         public static TypeInfo Default => new() { Width = 1, VarKind = UhdmObjectType.LogicVar };
     }

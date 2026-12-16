@@ -3395,6 +3395,39 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("map_alias_default_is_not_an_entry", () =>
+{
+    const string source="""
+        module t;
+          initial begin
+            typedef bit [3:0] nibble_t;
+            typedef string dict_t[nibble_t];
+            dict_t a;
+            a='{default:"missing", 4'd3:"present"};
+            a='{};
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"alias.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var err),err?.Message ?? "alias");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var array=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
+    AssertEq(array.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+    var patterns=graph.GetFactory(UhdmObjectType.Operation)
+        .Where(v=>v.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).ToArray();
+    AssertEq(patterns.Length,2);
+    var operands=patterns.Single(v=>v.GetFieldList("Operands").Count>0).GetFieldList("Operands");
+    AssertEq(operands.Count,3);
+    AssertEq(operands[2].ObjectType,UhdmObjectType.TaggedPattern);
+    AssertEq(operands[2].Name,"default");
+    AssertEq(operands[2].GetFieldRef("Pattern")!.GetFieldString("VpiValue"),"STRING:missing");
+    foreach (var bad in new[]{source.Replace("4'd3","default"),source.Replace("4'd3","3:\"other\",19")})
+    {
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_MAP_PATTERN"),"duplicate alias key");
+    }
+});
+
 RunTest("typed_map_retains_handle_and_tuple_identity", () =>
 {
     const string source="""

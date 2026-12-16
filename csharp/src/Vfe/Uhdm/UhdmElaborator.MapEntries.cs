@@ -232,6 +232,17 @@ public sealed partial class UhdmElaborator
             return result;
         }
 
+        // Verilator accepts '{} for clearing a map. A zero-width scalar
+        // would lose the replacement operation and retain stale defaults.
+        private UhdmNode EmptyMap(ExpressionSyntax syntax,UhdmNode parent,SourceManager sm)
+        {
+            var op=db.Create(UhdmObjectType.Operation);
+            op.Parent=parent;
+            SetLoc(op,syntax,sm);
+            op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            return op;
+        }
+
         // Stage every key and value in an assignment-pattern operation.
         // The consumer builds a fresh map before replacing old storage.
         private UhdmNode MapPattern(UhdmNode map,UhdmNode lhs,StructuredAssignmentPatternSyntax pattern,
@@ -252,8 +263,26 @@ public sealed partial class UhdmElaborator
                 op.AddListRef("Operands",LowerExpr(value,scope,op,sm));
                 return true;
             }
+            UhdmNode? fallback=null;
             foreach (var item in pattern.Items.Nodes)
             {
+                if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
+                {
+                    // A default is a missing-key value. The reader expects a
+                    // terminal tag, never a synthetic key or an extra row.
+                    if (fallback!=null || pairedKeys.ContainsKey(map) || stringAxes.ContainsKey(map) ||
+                        item.Expr is AssignmentPatternExpressionSyntax)
+                    {
+                        AddError($"VFE_UNSUPPORTED_MAP_PATTERN {op.File}:{op.LineNo} duplicate or unsupported default for {map.Name}");
+                        continue;
+                    }
+                    fallback=db.Create(UhdmObjectType.TaggedPattern);
+                    fallback.Parent=op;
+                    SetLoc(fallback,item.Key,sm);
+                    fallback.SetString("VpiName","default");
+                    fallback.SetRef("Pattern",LowerExpr(item.Expr,scope,fallback,sm));
+                    continue;
+                }
                 if (item.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax nested})
                 {
                     if (nested.Items.Nodes.All(child=>Emit(item.Key,child.Key,child.Expr))) continue;
@@ -261,6 +290,7 @@ public sealed partial class UhdmElaborator
                 else if (Emit(item.Key,null,item.Expr)) continue;
                 AddError($"VFE_UNSUPPORTED_MAP_PATTERN {op.File}:{op.LineNo} invalid or duplicate key for {map.Name}");
             }
+            if (fallback!=null) op.AddListRef("Operands",fallback);
             return op;
         }
     }
