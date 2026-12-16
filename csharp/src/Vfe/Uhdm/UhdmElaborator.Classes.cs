@@ -666,13 +666,16 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // Only accept representable decimal magnitudes with an optional
+        // unary minus. Do not fold arbitrary expressions into graph bounds.
+        private static int? SignedDecimalArgument(ExpressionSyntax expr) =>
+            expr is PrefixUnaryExpressionSyntax { Kind:SyntaxKind.UnaryMinusExpression } minus
+                ? -DecimalArgument(minus.Operand) : DecimalArgument(expr);
+
         // Keep the power operation explicit until the exponent's signedness
         // and the sized result's truncation have both been checked.
         private UhdmNode? PowerRelation(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
         {
-            static int? Endpoint(ExpressionSyntax expr) =>
-                expr is PrefixUnaryExpressionSyntax { Kind:SyntaxKind.UnaryMinusExpression } minus
-                    ? -DecimalArgument(minus.Operand) : DecimalArgument(expr);
             if (body.Items.Count!=2 ||
                 body.Items[0] is not ExpressionConstraintSyntax a || !a.Soft.IsEmpty ||
                 body.Items[1] is not ExpressionConstraintSyntax b || !b.Soft.IsEmpty) return null;
@@ -680,8 +683,8 @@ public sealed partial class UhdmElaborator
             if (a.Expr is not InsideExpressionSyntax {Expr:IdentifierNameSyntax name} inside ||
                 inside.Ranges.ValueRanges.Count!=1 ||
                 inside.Ranges.ValueRanges.FirstNode is not ValueRangeExpressionSyntax range ||
-                range.Op.Kind!=TokenKind.Colon || Endpoint(range.Left) is not { } lo ||
-                Endpoint(range.Right) is not { } hi || lo>hi ||
+                range.Op.Kind!=TokenKind.Colon || SignedDecimalArgument(range.Left) is not { } lo ||
+                SignedDecimalArgument(range.Right) is not { } hi || lo>hi ||
                 b.Expr is not BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression,
                     Left:IdentifierNameSyntax result,Right:CastExpressionSyntax cast} eq || eq.Attributes.Count!=0 ||
                 DecimalArgument(cast.Left) is not int width || width is <1 or >32 ||

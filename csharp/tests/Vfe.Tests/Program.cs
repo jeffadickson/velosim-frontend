@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("mixed_nested_intervals_preserve_paths_and_order", () =>
+{
+    const string source="""
+        class C; rand int x; endclass
+        class D;
+          rand C child;
+          rand int bound;
+          constraint linked { bound>child.x; child.x inside {[-7:4]}; }
+        endclass
+        module t; D d; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "nested interval");
+    var block=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.object_graph.1");
+    var terms=block.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,2);
+    AssertEq(terms[0].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiGtOp);
+    AssertEq(terms[1].GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiInsideOp);
+    var args=terms[1].GetFieldList("Operands");
+    AssertEq(string.Join(".",args[0].GetFieldList("Path_elems").Select(x=>x.Name)),"child.x");
+    AssertEq(args[1].GetFieldRef("Left_expr")?.GetFieldString("VpiValue"),"INT:-7");
+    AssertEq(args[1].GetFieldRef("Right_expr")?.GetFieldString("VpiValue"),"INT:4");
+    foreach (string change in new[]{"[5:4]","[-7:4],9","[bound:4]"})
+    {
+        var malformed=SyntaxTree.FromText(source.Replace("[-7:4]",change,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
+    }
+});
+
 RunTest("bounded_power_keeps_signed_exponent_and_cast", () =>
 {
     const string source="""

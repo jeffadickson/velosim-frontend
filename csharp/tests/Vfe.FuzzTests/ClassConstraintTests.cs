@@ -191,6 +191,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Keep nested comparisons and signed ranges together in either source order.</summary>
+    [Fact]
+    public void Graph_PreservesMixedIntervals()
+    {
+        var gen=Gen.Select(Gen.Int[1,99],Gen.Bool,static (n,first)=>(n,first));
+        Check.Sample(gen,pair=>
+        {
+            var (n,first)=pair;
+            string interval="bound inside {[-"+n+":3]};";
+            const string link="bound>child.x;";
+            string source="class C; rand int x; endclass class D; rand C child; rand int bound; constraint r {"+
+                (first?interval+link:link+interval)+"} endclass module t; D d; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var terms=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items");
+            Assert.Equal(2,terms.Count);
+            var range=terms[first?0:1].GetFieldList("Operands")[1];
+            Assert.Equal("INT:-"+n,range.GetFieldRef("Left_expr")?.GetFieldString("VpiValue"));
+            var path=terms[first?1:0].GetFieldList("Operands")[1];
+            Assert.Equal("child.x",string.Join(".",path.GetFieldList("Path_elems").Select(x=>x.Name)));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,315001).ToString(),threads:1);
+    }
+
     /// <summary>The exponent in a bounded power must be the range declaration.</summary>
     [Fact]
     public void Power_RejectCrossFieldExponent()

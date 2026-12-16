@@ -1827,3 +1827,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 155/155 units and 34 Class
 The initial unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (155 passed, one failed). The relation carries an inside interval followed by an equality to an explicit sized VpiPowerOp in vfe.bounded_power.1. Check both declaration identities before lowering. Preserve signed decimal endpoints and keep the cast separate from exponentiation. This avoids losing a signed exponent in a shift rewrite. Positive unsized decimal bases only. See issue #58 for deferred parity.
 
 SDK 11.0.101 Release with INTERVAL-017/027 procedure. 156/156 units and 35 ClassConstraintTests passed with 256 examples each (8,960 examples, new PCG stream 1 state 314001). Removing the exponent-name check failed seed 6yzGDorsgvB1 after three shrinks to (2, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.46/39.33 for Vfe and 96.12/76.03 for Classes.
+
+## INTERVAL-057 | Nested comparison and interval in one constraint
+
+The initial packed round-trip failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (156 passed, one failed). Preserve the complete conjunction in vfe.object_graph.1, including a dotted membership destination, signed range endpoints and source order. Use the same decimal parser as bounded powers. Reject reversed, variable and multi-range endpoints in this contract. See issue #58 for deferred parity.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 157/157 units and 36 ClassConstraintTests passed with 256 examples each (9,216 examples, new PCG stream 1 state 315001). Reversing the endpoint comparison failed seed btrGt5si-KJ1 after four shrinks to (1, False). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.48/39.37 for Vfe and 93.75/78.35 for ObjectGraph.

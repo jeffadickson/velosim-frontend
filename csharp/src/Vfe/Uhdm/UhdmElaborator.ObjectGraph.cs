@@ -1,4 +1,5 @@
 using System.Globalization;
+using Vfe.Parsing;
 using Vfe.Syntax;
 using Vfe.Text;
 
@@ -39,16 +40,27 @@ public sealed partial class UhdmElaborator
             }
             static int? Endpoint(ExpressionSyntax e)
             {
-                if (DecimalArgument(e) is int dec) return dec;
+                if (SignedDecimalArgument(e) is int dec) return dec;
                 if (e is IntegerVectorExpressionSyntax v && v.Size.RawText=="32" &&
                     v.Base.RawText.Equals("'h",StringComparison.OrdinalIgnoreCase) &&
                     uint.TryParse(v.Value.RawText,NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out var n) &&
                     n<=int.MaxValue) return (int)n;
                 return null;
             }
-            List<BinaryExpressionSyntax> terms=[];
+            List<ExpressionSyntax> terms=[];
             foreach (var item in body.Items.Items)
             {
+                // Preserve interval bounds alongside hierarchy edges. A
+                // separate scalar solve would ignore the nested dependency.
+                if (item is ExpressionConstraintSyntax {Expr:InsideExpressionSyntax inside} membership &&
+                    membership.Soft.IsEmpty && inside.Ranges.ValueRanges.Count==1 &&
+                    inside.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax range &&
+                    range.Op.Kind==TokenKind.Colon && SignedDecimalArgument(range.Left) is int lo &&
+                    SignedDecimalArgument(range.Right) is int hi && lo<=hi && Path(inside.Expr))
+                {
+                    terms.Add(inside);
+                    continue;
+                }
                 if (item is not ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax b } term ||
                     !term.Soft.IsEmpty || b.Attributes.Count!=0 ||
                     b.Kind is not (SyntaxKind.EqualityExpression or SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression))
@@ -63,7 +75,7 @@ public sealed partial class UhdmElaborator
                 terms.Add(b);
             }
             if (terms.Count==0 || (!nested && (receiver!=null ||
-                !terms.Any(t=>t.Kind==SyntaxKind.EqualityExpression && t.Right is IdentifierNameSyntax)))) return null;
+                !terms.Any(t=>t is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression,Right:IdentifierNameSyntax})))) return null;
 
             UhdmNode Operand(ExpressionSyntax expr,UhdmNode parent)
             {
@@ -110,11 +122,26 @@ public sealed partial class UhdmElaborator
             attr.Parent=block;
             attr.SetString("VpiName","vfe.object_graph.1");
             block.AddListRef("Attributes",attr);
-            foreach (var b in terms)
+            foreach (var expr in terms)
             {
                 var op=db.Create(UhdmObjectType.Operation);
                 op.Parent=block;
-                SetLoc(op,b,sm);
+                SetLoc(op,expr,sm);
+                if (expr is InsideExpressionSyntax inside)
+                {
+                    var range=(ValueRangeExpressionSyntax)inside.Ranges.ValueRanges.FirstNode!;
+                    op.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+                    op.AddListRef("Operands",Operand(inside.Expr,op));
+                    var span=db.Create(UhdmObjectType.Range);
+                    span.Parent=op;
+                    SetLoc(span,range,sm);
+                    span.SetRef("Left_expr",Operand(range.Left,span));
+                    span.SetRef("Right_expr",Operand(range.Right,span));
+                    op.AddListRef("Operands",span);
+                    block.AddListRef("Constraint_items",op);
+                    continue;
+                }
+                var b=(BinaryExpressionSyntax)expr;
                 op.SetInt("VpiOpType",BinaryVpiOp(b.Kind));
                 op.AddListRef("Operands",Operand(b.Left,op));
                 op.AddListRef("Operands",Operand(b.Right,op));
