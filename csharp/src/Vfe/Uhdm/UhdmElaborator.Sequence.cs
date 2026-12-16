@@ -47,6 +47,20 @@ public sealed partial class UhdmElaborator
             {
                 if (e is IdentifierNameSyntax id) return new(id.Identifier.ValueText);
                 if (SequenceMethod(e,out var field) is { } method) return new(field,method);
+                // Keep the row separate from the length predicate. A call
+                // with arguments is never a size query.
+                var path=e is InvocationExpressionSyntax call && call.Attributes.Count==0 &&
+                    call.Arguments?.Parameters.Count==0 ? call.Left : e;
+                var row=path switch
+                {
+                    MemberAccessExpressionSyntax member when member.Name.ValueText=="size"=>member.Left,
+                    ScopedNameSyntax {Right:IdentifierNameSyntax sub} qualified when
+                        qualified.Separator.Kind==TokenKind.Dot && sub.Identifier.ValueText=="size"=>qualified.Left,
+                    _=>null
+                };
+                if (row is IdentifierSelectNameSyntax or ElementSelectExpressionSyntax &&
+                    SequenceTarget(row) is { Kind:"at", Index: int slot } selected)
+                    return new(selected.Field,"row_size",slot);
             }
             ExpressionSyntax index;
             string name;
@@ -551,8 +565,29 @@ public sealed partial class UhdmElaborator
                 $"VFE_CONSTRAINT_ARRAY_LIMIT {detail.File}:{detail.Line}:{detail.Column} {detail.Method} extent {detail.Extent} exceeds {limit}");
         }
 
+        // A strict comparison against live receiver state is not a
+        // relation between two solver variables. Preserve the signed add
+        // and declaration identity so overflow is resolved at draw time.
+        private UhdmNode? StateOffset(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext scope)
+        {
+            if (body.Items.Count!=1 || body.Items[0] is not ExpressionConstraintSyntax
+                {Expr:BinaryExpressionSyntax {Left:IdentifierNameSyntax dst,
+                    Right:BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression,Left:IdentifierNameSyntax src} add} cmp} item ||
+                !item.Soft.IsEmpty || cmp.Kind is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression) ||
+                cmp.Attributes.Count!=0 || add.Attributes.Count!=0 || DecimalArgument(add.Right) is not int offset ||
+                scope.LookupDecl(dst.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} target ||
+                scope.LookupDecl(src.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} state ||
+                target.Parent!=owner || state.Parent!=owner || target.GetFieldInt("VpiRandType")!=2 ||
+                state.GetFieldInt("VpiRandType")!=1 || !state.GetFieldBool("VpiAutomatic") ||
+                !target.GetFieldBool("VpiAutomatic") || !target.GetFieldBool("VpiSigned") ||
+                !state.GetFieldBool("VpiSigned")) return null;
+            return EmitSequence(body,owner,sm,
+                [new(cmp,BinaryVpiOp(cmp.Kind),new(target.Name),new(state.Name),offset)],state,"vfe.field_order.3");
+        }
+
         private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext? scope=null)
         {
+            if (scope!=null && StateOffset(body,owner,sm,scope) is { } orderBlock) return orderBlock;
             List<SequenceClause> clauses=[];
             foreach (var row in body.Items.Items)
             {
@@ -653,7 +688,7 @@ public sealed partial class UhdmElaborator
         }
 
         private UhdmNode EmitSequence(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,
-            List<SequenceClause> clauses,UhdmNode? declaration)
+            List<SequenceClause> clauses,UhdmNode? declaration,string contract="vfe.hard_intervals.3")
         {
             var block=db.Create(UhdmObjectType.Constraint);
             block.Parent=owner;
@@ -661,7 +696,7 @@ public sealed partial class UhdmElaborator
             block.SetBool("VpiIsConstraintEnabled",true);
             var tag=db.Create(UhdmObjectType.Attribute);
             tag.Parent=block;
-            tag.SetString("VpiName","vfe.hard_intervals.3");
+            tag.SetString("VpiName",contract);
             block.AddListRef("Attributes",tag);
 
             UhdmNode Number(int number,UhdmNode parent)

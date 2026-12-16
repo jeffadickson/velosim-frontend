@@ -1694,3 +1694,11 @@ TITLE: Preserve wildcard index identity and real values in C# packed graphs
 STATEMENT: >>>
 For one-dimensional class int maps indexed by [*], retain the element type and the width of the index expression without inventing a declared index type. Reject untyped foreach cursors. Preserve finite real literals in invariant round-trip form and represent scalar real and realtime as binary64, with explicit errors on unsupported shortreal storage and nonfinite literals. Trace UhdmElaborator.Associative, Modules, Expressions and Types to wildcard_class_array_has_no_fabricated_index_type, real_members_and_literals_are_binary64_not_integer_fallbacks, WildcardMap_DistinguishesTypedNeighbors, Binary64_ExactFractionAndExponent and VSIM-M10-QUAL-240.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-083
+STATUS: Draft
+TITLE: Retain the selected dynamic row and signed receiver state expressions
+STATEMENT: >>>
+The C# frontend shall preserve the array, decimal row index, comparison, and bound for both forms of a selected row size query in a hard constraint. For a signed instance int random field strictly ordered against a non-random signed int instance field plus a nonnegative decimal int, retain the state declaration, addition, offset and strict comparison. Reject unsupported variable row selectors and arguments without dropping terms. Trace UhdmElaborator.Sequence to ragged_row_and_state_offset_constraints_keep_both_operands, RaggedSizes_PreserveSubscriptAndLimit and VSIM-M10-QUAL-241.
+<<<

@@ -213,6 +213,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Distinguish the selected row from its size limit across both call spellings.</summary>
+    [Fact]
+    public void RaggedSizes_PreserveSubscriptAndLimit()
+    {
+        var gen=Gen.Select(Gen.Int[0,127],Gen.Int[1,1024],Gen.Bool,Gen.Bool,static (i,n,call,bad)=>(i,n,call,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (i,n,call,bad)=sample;
+            var suffix=bad ? "(0)" : call ? "()" : "";
+            var source=$"class C; rand int a[][]; constraint b {{ a[{i}].size{suffix} < {n}; }} endclass module t; C obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var accepted=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(accepted);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(accepted,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rule=Assert.Single(graph.GetFactory(UhdmObjectType.Constraint));
+            var args=Assert.Single(rule.GetFieldList("Constraint_items")).GetFieldList("Operands");
+            Assert.Equal("vfe.array.row_size",args[0].Name);
+            Assert.Equal("INT:"+i,args[0].GetFieldList("Tf_call_args")[1].GetFieldString("VpiValue"));
+            Assert.Equal("INT:"+n,args[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,407001).ToString(),threads:1);
+    }
+
     /// <summary>Typed neighbors cannot supply a cursor or index type to a wildcard map.</summary>
     [Fact]
     public void WildcardMap_DistinguishesTypedNeighbors()

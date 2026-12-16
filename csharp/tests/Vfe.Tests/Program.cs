@@ -3395,6 +3395,47 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
     }
 });
 
+RunTest("ragged_row_and_state_offset_constraints_keep_both_operands", () =>
+{
+    const string source="""
+        class Bag;
+          rand int rows[][];
+          rand int x;
+          int st;
+          constraint shape { rows.size < 20; rows[1].size < 10; rows[3].size() == 2; }
+          constraint bound { x < st + 2; }
+        endclass
+        module t; Bag obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"rows.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rules=graph.GetFactory(UhdmObjectType.Constraint).ToDictionary(c=>c.Name);
+    var terms=rules["shape"].GetFieldList("Constraint_items");
+    AssertEq(terms.Count,3);
+    foreach (var (slot,index,bound) in new[]{(1,1,10),(2,3,2)})
+    {
+        var pair=terms[slot].GetFieldList("Operands");
+        AssertEq(pair[0].Name,"vfe.array.row_size");
+        var args=pair[0].GetFieldList("Tf_call_args");
+        AssertEq(args[0].Name,"rows");
+        AssertEq(args[1].GetFieldString("VpiValue"),"INT:"+index);
+        AssertEq(pair[1].GetFieldString("VpiValue"),"INT:"+bound);
+    }
+    var order=rules["bound"];
+    AssertEq(order.GetFieldList("Attributes").Single().Name,"vfe.field_order.3");
+    var sum=order.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
+    AssertEq(sum.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAddOp);
+    AssertEq(sum.GetFieldList("Operands")[0].GetFieldRef("Actual_group")!.Name,"st");
+    AssertEq(sum.GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:2");
+    foreach (var invalid in new[]{source.Replace("int st;","rand int st;"),
+        source.Replace("size()","size(7)"),source.Replace("rows[1]","rows[st]")})
+    {
+        var rejected=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!rejected.TryGetValue(out _,out var reason) && reason!.Message.Contains("VFE_UNSUPPORTED"),"invalid row or state");
+    }
+});
+
 RunTest("wildcard_class_array_has_no_fabricated_index_type", () =>
 {
     const string source="""
