@@ -7,6 +7,43 @@ namespace Vfe.FuzzTests;
 /// <summary>Exercise the serialized constraint contract through real source input.</summary>
 public sealed class ClassConstraintTests
 {
+    /// <summary>Vary widths and iterator names, including a shadowed module variable.</summary>
+    [Fact]
+    public void FixedScope_BindsOnlyTheDeclaredIterator()
+    {
+        var gen=Gen.Select(Gen.Int[3,128],Gen.Int[0,99],Gen.Bool,
+            static (width,key,invalid)=>(width,key,invalid));
+        Check.Sample(gen,sample=>
+        {
+            var (width,key,invalid)=sample;
+            var index=$"k{key}";
+            var use=invalid ? "other" : index;
+            string source=$$"""
+                module t; bit [{{width-1}}:0] data[3]; int ok,other,{{index}};
+                  initial ok=std::randomize(data) with {
+                    foreach(data[{{index}}]) data[{{use}}]<{{width}}'d5;
+                  };
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],
+                new ElaborationOptions { TopModule="t" });
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (invalid)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var packed=UhdmDatabase.Load(db!.ToPackedBytes());
+            var loop=Assert.Single(packed.GetFactory(UhdmObjectType.ConstrForeach));
+            var args=Assert.Single(loop.GetFieldList("Constraint_exprs")).GetFieldList("Operands");
+            Assert.Equal(width,args[1].GetFieldInt("VpiSize"));
+            Assert.Same(Assert.Single(loop.GetFieldList("VpiLoopVars")),
+                args[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,273001).ToString(),threads:1);
+    }
+
     // Walk through distinct inheritance depths to exercise lexical lookup
     // independently of the receiver instance.
     [Fact]

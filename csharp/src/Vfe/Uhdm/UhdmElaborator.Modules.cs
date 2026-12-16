@@ -1890,10 +1890,15 @@ public sealed partial class UhdmElaborator
             return port;
         }
 
+        private readonly HashSet<UhdmNode> foreachStorage = new(ReferenceEqualityComparer.Instance);
+
         private UhdmNode MakeRefObj(string name, UhdmNode? actual, UhdmNode parent)
         {
             var r = db.Create(UhdmObjectType.RefObj);
             r.Parent = parent;
+            // Follow the private storage name of a lowered foreach iterator.
+            if (actual!=null && foreachStorage.Contains(actual))
+                name=actual.Name;
             r.SetString("VpiName", name);
             if (actual is not null)
             {

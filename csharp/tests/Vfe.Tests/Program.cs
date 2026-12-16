@@ -3681,6 +3681,43 @@ RunTest("guarded_scope_draws", () =>
     AssertEq(path[0].GetFieldRef("Actual_group")!.GetFieldList("Path_elems")[1].Name,"q");
 });
 
+RunTest("fixed_and_tuple_scope_draws", () =>
+{
+    const string src="""
+        module t; bit [94:0] words[4]; int i,ok;
+          initial begin
+            ok=std::randomize(words) with { foreach (words[k]) { words[k] < 95'd4294967297; }};
+            foreach (words[i]) ok=std::randomize(words[i]) with { words[i] >= 95'd3; words[i] < 95'd6; };
+            foreach (words[i]) ok=std::randomize(words[i]) with { words[i] < 95'd10; };
+            ok=std::randomize(i);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "fixed draw");
+    var g=UhdmDatabase.Load(db!.ToPackedBytes());
+    var body=g.GetFactory(UhdmObjectType.ConstrForeach).Single();
+    var item=body.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands");
+    AssertEq(item[1].GetFieldInt("VpiSize"),95);
+    AssertEq(item[1].GetFieldString("VpiValue"),"DEC:4294967297");
+    AssertTrue(item[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group")==
+        body.GetFieldList("VpiLoopVars").Single(),"lost foreach iterator");
+    var calls=g.GetFactory(UhdmObjectType.MethodFuncCall);
+    var slots=calls.Where(c=>c.Name=="vfe.std.fixed.1").Select(c=>c.GetFieldRef("Prefix")!)
+        .Where(p=>p.ObjectType==UhdmObjectType.BitSelect).ToArray();
+    AssertEq(slots.Length,2);
+    var indices=slots.Select(n=>n.GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group")!.Name).ToArray();
+    AssertTrue(indices[0]!=indices[1] && !indices.Contains("i"),"iterator storage escaped loop");
+    AssertEq(calls.Single(c=>c.Name=="vfe.std.free.1").GetFieldRef("Prefix")!.Name,"i");
+    foreach (var edit in new[]{"words[j]","words[i]","words[k+1]","soft words[k]","words[0]"})
+    {
+        var bad=src.Replace("words[k] <",edit+" <");
+        var error=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!error.TryGetValue(out _,out var reason) &&
+            reason!.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE"),edit);
+    }
+});
+
 RunTest("joint_scope_draws", () =>
 {
     var tree = SyntaxTree.FromText("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");

@@ -1198,3 +1198,11 @@ TITLE: Packed alignment and enum guards
 STATEMENT: >>>
 The C# writer shall preserve class-local decimal int parameters and packed typedef widths used in addr % (1 << k) == 0, the shift operand and optional enum inside implication. A qualified enum equality must bind a label of the selected field. Reject unknown labels and unsupported arithmetic without dropping terms. See UhdmElaborator.Alignment.cs, Classes.cs, Expressions.cs and alignment_declarations_and_pins in Vfe.Tests.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-021
+STATUS: Draft
+TITLE: Fixed array and member scope draws
+STATEMENT: >>>
+For selected C# scope randomization preserve the complete target tuple, cast widths, fixed-array element indices and foreach iterator identity through packed serialization. Reject alternate-index predicates. Loop storage shall not alias same-named module or sibling iterators. See ScopeTuple, Statements, Expressions and Modules in UhdmElaborator, fixed_and_tuple_scope_draws and FixedScope_BindsOnlyTheDeclaredIterator.
+<<<

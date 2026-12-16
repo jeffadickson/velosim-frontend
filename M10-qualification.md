@@ -1627,3 +1627,7 @@ VeloSim csharp-graph.json records the two focused driver runs.
 ## INTERVAL-020 | Packed alignment and enum guards
 
 Class-local packed aliases and enum tags now survive serialization. Vfe.Tests Release on SDK 11.0.101 passed 116/116, including six rejected edits and identity, width and opcode checks in alignment_declarations_and_pins. Coverlet 10.1.0 measured 100% lines and 74.13% branches on UhdmElaborator.Alignment.cs, 50.78% and 34.39% on Vfe. Four of the 18 source entries still fail elaboration. Use the CLI and test commands from INTERVAL-019. The C# graph through the VeloSim reader passed the original t_constraint_shift_width driver. Other frontend ports deferred under issue 58.
+
+## INTERVAL-021 | Fixed array and member scope draws
+
+Run the INTERVAL-017 commands with SDK 11.0.101. Release passed 117/117, plus all three ClassConstraintTests at 256 samples each. New iterator property used PCG stream 1 state 273001 across widths 3..128 and valid or alternate index references. This tests packed identity and rejection, not simulation of every width. Coverlet 10.1.0 measured 50.93% line and 34.65% branch overall for Vfe, 95.04% and 73.93% for ScopeTuple. Fifteen source entries elaborate, three still reject. C++/Rust parity deferred under issue 58.

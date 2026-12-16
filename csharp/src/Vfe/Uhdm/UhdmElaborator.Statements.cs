@@ -393,7 +393,13 @@ public sealed partial class UhdmElaborator
                     intTs.Parent = modOwner;
                     intTs.SetBool("VpiSigned", true);
                     var intTi = new TypeInfo { Typespec = intTs, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+                    // The native reader coalesces same-name module declarations
+                    // for non-ANSI ports. Give each lowered loop private storage,
+                    // while lookup inside its lexical body still uses the source name.
                     var v = EmitSignalDecl(loopScope, modOwner, vname, intTi, false, null, true, sm);
+                    foreachStorage.Add(v);
+                    v.SetString("VpiName","$vfe$foreach$"+foreachStorage.Count+"$"+vname);
+                    SetLoc(v,firstVar,sm);
 
                     var initA = db.Create(UhdmObjectType.Assignment);
                     initA.Parent = node;
@@ -547,6 +553,8 @@ public sealed partial class UhdmElaborator
                 task.SetString("VpiName",system.SystemIdentifier.ValueText);
                 return task;
             }
+            if (expr is InvocationExpressionSyntax free &&
+                ScopeTuple(free,null,scope,parent,sm,true) is { } tuple) return tuple;
             if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
                 SelectedDraw(aw,scope,parent,sm,true) is { } draw) return draw;
             if (expr is BinaryExpressionSyntax bin && bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression

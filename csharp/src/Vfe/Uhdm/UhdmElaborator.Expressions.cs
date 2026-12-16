@@ -610,7 +610,8 @@ public sealed partial class UhdmElaborator
                 }
                 return CollectDottedParts(e,names);
             }
-            if (receiver == null && aw.Args == null && JointDraw(inv,body,scope,owner,sm,task) is { } joint)
+            if (receiver == null && aw.Args == null && (JointDraw(inv,body,scope,owner,sm,task) ??
+                ScopeTuple(inv,body,scope,owner,sm,task)) is { } joint)
                 return joint;
             if (aw.Args != null || inv.Attributes.Count != 0 || inv.Arguments?.Parameters.Count != 1 ||
                 inv.Arguments.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
@@ -716,6 +717,8 @@ public sealed partial class UhdmElaborator
                 SetLoc(handle,expr,sm);
                 return handle;
             }
+            if (expr is InvocationExpressionSyntax free &&
+                ScopeTuple(free,null,scope,parent,sm,false) is { } tuple) return tuple;
             if (expr is InvocationExpressionSyntax method &&
                 MethodCall(method.Left,method.Arguments,scope,parent,sm,false) is { } result) return result;
             if (expr is ArrayOrRandomizeMethodExpressionSyntax aw &&
