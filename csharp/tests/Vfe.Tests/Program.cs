@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("equality_choice_preserves_both_branches", () =>
+{
+    const string source="""
+        class Point; rand int a,b; endclass
+        class Vector extends Point;
+          rand int c;
+          constraint choose { a==c || c==b; }
+        endclass
+        module t;
+          initial begin
+            automatic Vector p=new;
+            if (!p.randomize() with { c == -7; }) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "choice");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var block=graph.GetFactory(UhdmObjectType.Constraint).Single(b=>b.Name=="choose");
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.equality_choice.1");
+    var logical=block.GetFieldList("Constraint_items").Single();
+    AssertEq(logical.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiLogOrOp);
+    var arms=logical.GetFieldList("Operands");
+    AssertEq(arms.Count,2);
+    AssertEq(string.Join(",",arms.SelectMany(x=>x.GetFieldList("Operands")).Select(x=>x.Name)),"a,c,c,b");
+    var pin=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="randomize")
+        .GetFieldRef("With")!.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
+    AssertEq(pin.GetFieldString("VpiValue"),"INT:4294967289");
+    AssertEq(pin.GetFieldString("VpiDecompile"),"-7");
+});
+
 RunTest("tail_exit_binds_enclosing_sequence", () =>
 {
     const string source="""

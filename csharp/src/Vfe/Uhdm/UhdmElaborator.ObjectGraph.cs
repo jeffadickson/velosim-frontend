@@ -365,6 +365,50 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // Preserve both disjuncts as ordinary UHDM operations. The receiver
+        // may inherit either source. Bind names against its full lineage
+        // when the storage for the concrete draw is available.
+        private UhdmNode? EqualityChoice(ConstraintBlockSyntax body,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1 ||
+                body.Items.Items[0] is not ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax
+                    {Kind:SyntaxKind.LogicalOrExpression,Left:BinaryExpressionSyntax left,
+                        Right:BinaryExpressionSyntax right} choice} item ||
+                !item.Soft.IsEmpty || choice.Attributes.Count!=0) return null;
+            static bool Pair(BinaryExpressionSyntax expr) =>
+                expr.Kind==SyntaxKind.EqualityExpression && expr.Attributes.Count==0 &&
+                expr.Left is IdentifierNameSyntax && expr.Right is IdentifierNameSyntax;
+            if (!Pair(left) || !Pair(right)) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.equality_choice.1");
+            block.AddListRef("Attributes",tag);
+            var either=db.Create(UhdmObjectType.Operation);
+            either.Parent=block;
+            SetLoc(either,choice,sm);
+            either.SetInt("VpiOpType",UhdmVpi.VpiLogOrOp);
+            block.AddListRef("Constraint_items",either);
+            foreach (var expr in new[]{left,right})
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=either;
+                SetLoc(op,expr,sm);
+                op.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                foreach (var side in new[]{expr.Left,expr.Right})
+                {
+                    var name=((IdentifierNameSyntax)side).Identifier.ValueText;
+                    var field=MakeRefObj(name,null,op);
+                    SetLoc(field,side,sm);
+                    op.AddListRef("Operands",field);
+                }
+                either.AddListRef("Operands",op);
+            }
+            return block;
+        }
+
         private UhdmNode? ObjectGraph(ConstraintBlockSyntax body, ScopeContext scope,
             UhdmNode owner, SourceManager sm, ExpressionSyntax? receiver=null, bool task=false)
         {

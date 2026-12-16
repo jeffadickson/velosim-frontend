@@ -355,6 +355,14 @@ public sealed partial class UhdmElaborator
                     terms.Add((b,selected,32,(uint)bound,null));
                     return true;
                 }
+                // Preserve a negative unsized decimal as the signed
+                // 32-bit pattern expected by the typed comparison reader.
+                if (!declaration && b.Left is IdentifierNameSyntax dest &&
+                    b.Right.Kind==SyntaxKind.UnaryMinusExpression && SignedDecimalArgument(b.Right) is int neg)
+                {
+                    terms.Add((b,dest.Identifier.ValueText,32,unchecked((uint)neg),null));
+                    return true;
+                }
                 // Decimal exclusions use the signed comparison path. Keep
                 // ordinary decimal intervals on their existing contract.
                 if (b.Left is IdentifierNameSyntax lhs &&
@@ -428,7 +436,7 @@ public sealed partial class UhdmElaborator
             var attr=db.Create(UhdmObjectType.Attribute);
             attr.Parent=block;
             bool typed=terms.Any(t => t.Expr.Kind==SyntaxKind.InequalityExpression ||
-                t.Expr.Right.Kind==SyntaxKind.IntegerVectorExpression);
+                t.Expr.Right.Kind is SyntaxKind.IntegerVectorExpression or SyntaxKind.UnaryMinusExpression);
             bool inclusive=order && terms.Any(t=>t.Expr.Kind is SyntaxKind.LessThanEqualExpression or SyntaxKind.GreaterThanEqualExpression);
             attr.SetString("VpiName",inclusive ? "vfe.member_bounds.1" :
                 preference ? "vfe.soft_intervals.4" : order ? "vfe.field_order.1" : selected!=null ? "vfe.object.field.1" :
@@ -440,7 +448,10 @@ public sealed partial class UhdmElaborator
                 op.Parent=block;
                 SetLoc(op,expr,sm);
                 op.SetInt("VpiOpType",BinaryVpiOp(expr.Kind));
-                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,expr.Right.Kind is SyntaxKind.IntegerLiteralExpression or SyntaxKind.IdentifierName);
+                var c=peer!=null ? MakeRefObj(peer,null,op) : MakeUIntConst(value,width,
+                    expr.Right.Kind is SyntaxKind.IntegerLiteralExpression or SyntaxKind.IdentifierName or SyntaxKind.UnaryMinusExpression);
+                if (expr.Right.Kind==SyntaxKind.UnaryMinusExpression)
+                    c.SetString("VpiDecompile",unchecked((int)value).ToString(CultureInfo.InvariantCulture));
                 c.Parent=op;
                 SetLoc(c,expr.Right,sm);
                 op.AddListRef("Operands",MakeRefObj(field,null,op));

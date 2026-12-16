@@ -1897,3 +1897,9 @@ SDK 11.0.101 Release via INTERVAL-017/027. 171/171 units passed. All 50 ClassCon
 ## INTERVAL-068 | Sequence exits and direct tail calls
 
 The new packed unit failed with VFE_UNSUPPORTED_RANDSEQUENCE before the change (171 passed). SDK 11.0.101 Release via INTERVAL-017/027 passed 172/172. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 55.31/40.69 for Vfe and 82.12/64.45 for Productions (main entry). ClassConstraintTests passed 51/51 at 256 examples each (13,056 generated). New PCG stream 1 state 336001. Dropping the final-position check failed seed 0s1vyV7Eqkn1 with four shrinks to (3, True). Isolated mutation only. No Stryker score. Direct tail calls reuse one loop, production return breaks that loop, sequence break targets its enclosing NamedBegin. See issue #58 and VSIM-M10-QUAL-225.
+
+## INTERVAL-069 | Field disjunctions and negative inline pins
+
+The new packed test failed before implementation with VFE_UNSUPPORTED_CLASS_CONSTRAINT and VFE_UNSUPPORTED_INLINE_CONSTRAINT (172 passed). The vfe.equality_choice.1 representation preserves ordinary VpiLogOrOp and VpiEqOp operands. For example, a == c || c == b retains a,c,c,b. The typed comparison reader expects the raw signed pattern of -7 as INT:4294967289 with VpiSize 32. VpiDecompile retains -7.
+
+SDK 11.0.101 Release via INTERVAL-017/027 passed 173/173 units and all 52 ClassConstraintTests at 256 examples each (13,312 generated). New PCG stream 1 state 340001. Duplicating the first arm failed seed ePg_CuFTje01 with two shrinks to (116, True). Isolated mutation only. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 55.36/40.74 for Vfe, 95.95/76.53 for Classes, 83.23/69.95 for Expressions and 92.03/73.72 for ObjectGraph (main entries). Other ports tracked by #58.

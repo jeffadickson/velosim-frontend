@@ -641,6 +641,7 @@ public sealed partial class UhdmElaborator
                         DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
                         FixedObjects(rule.Block,scope,cls,ruleSource) ??
                         MemberDomains(rule.Block,scope,cls,ruleSource) ??
+                        EqualityChoice(rule.Block,cls,ruleSource) ??
                         ObjectGraph(rule.Block,scope,cls,ruleSource) ??
                         Alignment(rule.Block,scope,cls,ruleSource) ??
                         MapPins(rule.Block,scope,cls,ruleSource) ??

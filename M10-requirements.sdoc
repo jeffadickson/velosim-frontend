@@ -1582,3 +1582,11 @@ TITLE: Distinguish production return from whole sequence break
 STATEMENT: >>>
 Lower a direct final self call in a single unweighted parameterless production with an exit to a loop. Preserve production-local return. Bind break to the exact enclosing sequence across production expansions and repeats. Reject duplicate definitions and non-tail recursive calls. Trace UhdmElaborator.Productions to tail_exit_binds_enclosing_sequence, Production_RejectsNonTail and VSIM-M10-QUAL-225.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-069
+STATUS: Draft
+TITLE: Preserve receiver equality choices and negative inline endpoints
+STATEMENT: >>>
+Retain the order and source locations of both field equality operations in a binary disjunction. Allow inherited operands to bind when the receiver lineage is known. Preserve the signed 32-bit pattern and original decimal value of inline unary minus bounds within the positive decimal magnitude range of int. Trace UhdmElaborator.Classes, ObjectGraph and Expressions to equality_choice_preserves_both_branches, Choice_PreservesOperands and VSIM-M10-QUAL-226.
+<<<

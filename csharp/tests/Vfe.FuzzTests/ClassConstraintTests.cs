@@ -191,6 +191,29 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Both source orientations must survive packing, including negative pins.</summary>
+    [Fact]
+    public void Choice_PreservesOperands()
+    {
+        var gen=Gen.Select(Gen.Int[1,10000],Gen.Bool,static (n,flip)=>(n,flip));
+        Check.Sample(gen,pair=>
+        {
+            var (n,flip)=pair;
+            string source="class D; rand int x,y,z; constraint c { "+
+                (flip?"x==z || z==y":"z==x || y==z")+"; } endclass module t; initial begin "+
+                "automatic D d=new; if (!d.randomize() with { z == -"+n+"; }) $stop; end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rule=graph.GetFactory(UhdmObjectType.Constraint).Single(b=>b.Name=="c");
+            var arms=rule.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+            Assert.Equal(flip?"xzzy":"zxyz",string.Concat(arms.SelectMany(op=>op.GetFieldList("Operands")).Select(r=>r.Name)));
+            var pin=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="randomize")
+                .GetFieldRef("With")!.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
+            Assert.Equal("INT:"+(4294967296L-n),pin.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,340001).ToString(),threads:1);
+    }
+
     /// <summary>Direct recursion must have no following continuation.</summary>
     [Fact]
     public void Production_RejectsNonTail()
