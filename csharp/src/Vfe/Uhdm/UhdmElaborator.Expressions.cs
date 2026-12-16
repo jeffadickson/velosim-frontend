@@ -1242,7 +1242,10 @@ public sealed partial class UhdmElaborator
                             else
                             {
                                 term = db.Create(UhdmObjectType.Operation);
-                                term.SetInt("VpiOpType", UhdmVpi.VpiWildEqOp);
+                                // An unpacked set means element membership,
+                                // not wildcard equality with the entire array.
+                                bool collection=IsSequence(LookupContainer(item,scope));
+                                term.SetInt("VpiOpType",collection ? UhdmVpi.VpiInsideOp : UhdmVpi.VpiWildEqOp);
                                 term.AddListRef("Operands", LowerExpr(ie.Expr, scope, term, sm));
                                 term.AddListRef("Operands", LowerExpr(item, scope, term, sm));
                             }

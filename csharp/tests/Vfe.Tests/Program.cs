@@ -3364,6 +3364,56 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("package_sequence_shapes_and_membership", () =>
+{
+    const string source="""
+        package defs;
+          typedef int Seq[$];
+          typedef Seq Alias;
+          typedef int Fixed[4];
+          typedef int Dynamic[];
+          class Packet;
+            Alias q;
+            Fixed f;
+            Dynamic d;
+          endclass
+        endpackage
+        module t;
+          import defs::*;
+          Packet p;
+          initial begin
+            automatic Alias a='{13,17};
+            int x;
+            if (x inside {p.q}) $stop;
+            if (x inside {a}) $stop;
+            if (x inside {p.f}) $stop;
+            if (x inside {p.d}) $stop;
+            if (x inside {13}) $stop;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "package sequence");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(graph.GetFactory(UhdmObjectType.ClassDefn).Single().Name,"defs::Packet");
+    var arrays=graph.GetFactory(UhdmObjectType.ArrayVar).ToDictionary(a=>a.Name);
+    AssertEq(arrays.Count,4);
+    AssertEq(arrays["q"].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    AssertEq(arrays["a"].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    AssertEq(arrays["d"].GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+    AssertEq(arrays["f"].GetFieldList("Ranges").Count,1);
+    var ops=graph.GetFactory(UhdmObjectType.Operation);
+    AssertEq(ops.Count(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiInsideOp),4);
+    AssertEq(ops.Count(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiWildEqOp),1);
+    foreach (string bad in new[]{"[$:5]","[0]","[missing]","[2][2]"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Seq[$]","Seq"+bad))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),
+            "missing package array shape diagnostic");
+    }
+});
+
 RunTest("string_state_and_implicit_call", () =>
 {
     const string source="""

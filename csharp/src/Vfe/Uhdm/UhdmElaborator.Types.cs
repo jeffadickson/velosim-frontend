@@ -449,6 +449,23 @@ public sealed partial class UhdmElaborator
                     {
                         string tname = td.Name.ValueText;
                         var ti = ResolveDataType(td.Type, pscope, pnode, def.Sm);
+                        // Evaluate dimensions in the defining package. Imported
+                        // aliases carry their shape even if bounds are shadowed.
+                        if (td.Dimensions.Count!=0)
+                        {
+                            if (ti.AliasKind!=null || td.Dimensions.Count!=1)
+                                AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {pnode.File}:{def.Sm.GetLineNumber(td.Name.Location)} nested alias {tname}");
+                            else if (td.Dimensions[0].Specifier==null)
+                                ti.AliasKind=UhdmVpi.VpiDynamicArray;
+                            else if (td.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null})
+                                ti.AliasKind=UhdmVpi.VpiQueueArray;
+                            else if (EvalDimRange(td.Dimensions[0],pscope,false) is { } bounds)
+                            {
+                                ti.AliasKind=UhdmVpi.VpiStaticArray;
+                                ti.AliasRange=bounds;
+                            }
+                            else AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {pnode.File}:{def.Sm.GetLineNumber(td.Name.Location)} invalid alias {tname}");
+                        }
                         if (ti.Typespec is not null)
                         {
                             // Adding an alias must not rename the shared typespec.
@@ -505,6 +522,9 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            // Register the classes in the package's type namespace before
+            // importing it. They share the design class index with module types.
+            BindScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
             foreach (var fd in funcDeclList)
                 ElaborateFunctionBody(fd, pscope, def.Sm);
 

@@ -76,9 +76,10 @@ public sealed partial class UhdmElaborator
                             {
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
                                 MarkConstant(variable,dd);
-                                if (variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray &&
-                                    d.Initializer?.Expr is ConcatenationExpressionSyntax init &&
-                                    dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
+                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) &&
+                                    IsSequence(variable) &&
+                                    d.Initializer?.Expr is { } init &&
+                                    init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax })
                                 {
                                     // Automatic block initializers follow prior
                                     // handle declarations at each activation.
@@ -87,7 +88,8 @@ public sealed partial class UhdmElaborator
                                     SetLoc(assign,d,sm);
                                     assign.SetBool("VpiBlocking",true);
                                     assign.SetRef("Lhs",MakeRefObj(variable.Name,variable,assign));
-                                    assign.SetRef("Rhs",QueueValues(init,blkScope,assign,sm));
+                                    assign.SetRef("Rhs",init is ConcatenationExpressionSyntax values
+                                        ? QueueValues(values,blkScope,assign,sm) : LowerExpr(init,blkScope,assign,sm));
                                     b.AddListRef("Stmts",assign);
                                 }
                                 if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
@@ -562,6 +564,12 @@ public sealed partial class UhdmElaborator
                 }
             }
         }
+
+        // A typed map's domain is its keys, not its element sequence.
+        private static bool IsSequence(UhdmNode? declaration) =>
+            declaration?.ObjectType==UhdmObjectType.ArrayVar &&
+            declaration.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or
+                UhdmVpi.VpiDynamicArray or UhdmVpi.VpiStaticArray;
 
         // Use the same class declaration walk for container assignments
         // and foreach. The receiver is evaluated once in the emitted access.

@@ -95,10 +95,10 @@ public sealed partial class UhdmElaborator
             return classes;
         }
 
-        // Class identity belongs to an elaborated instance. The short name
-        // lives only in that instance's type namespace, while the design
+        // The short name lives in the enclosing module or package
+        // type namespace, while the design
         // indexes all declarations for the packed model consumer.
-        private void BindModuleClasses(IEnumerable<MemberSyntax> members,ScopeContext scope,UhdmNode inst,SourceManager sm)
+        private void BindScopedClasses(IEnumerable<MemberSyntax> members,ScopeContext scope,UhdmNode inst,SourceManager sm)
         {
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var member in members)
@@ -111,7 +111,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (cls.Parameters!=null || intTemplates.ContainsKey(local))
-                    AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {inst.File}:{sm.GetLineNumber(cls.Name.Location)} module class {local}");
+                    AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {inst.File}:{sm.GetLineNumber(cls.Name.Location)} scoped class {local}");
                 DeclareClass(cls,scope,rootScope.ScopeNode!,sm);
             }
             if (classes.Count!=0) PopulateClasses(scope,classes);

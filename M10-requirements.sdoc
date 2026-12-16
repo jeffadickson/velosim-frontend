@@ -1294,3 +1294,11 @@ TITLE: String random state and bare procedure calls
 STATEMENT: >>>
 The C# frontend shall preserve string variables, including aliases and automatic method locals, as StringVar with StringTypespec in packed graphs. Resolve bare procedural calls like empty-argument calls and diagnose unresolved bare names. Preserve scalar wildcard comparison behavior. Trace UhdmElaborator.Types, Associative and Statements to string_state_and_implicit_call, StringStorage_AndImplicitCallsSurvivePacking and VSIM-M10-QUAL-184.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-033
+STATUS: Draft
+TITLE: Package collection aliases and membership
+STATEMENT: >>>
+C# shall retain a package class in its enclosing namespace and preserve single-dimensional fixed, unbounded queue and dynamic array typedefs through imports and alias chains. Lower supported whole-sequence inside operands to VpiInsideOp and scalar elements to VpiWildEqOp. Trace UhdmElaborator, Types, Classes, Statements, Modules and Expressions to package_sequence_shapes_and_membership, PackageSet_ResolvesAliasAndElementMembership and VSIM-M10-QUAL-185.
+<<<

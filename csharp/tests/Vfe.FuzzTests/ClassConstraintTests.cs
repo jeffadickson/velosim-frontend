@@ -173,6 +173,43 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void PackageSet_ResolvesAliasAndElementMembership()
+    {
+        var gen=Gen.Select(Gen.Int[0,2],Gen.Bool,Gen.Int[1,255],static (kind,chain,size)=>(kind,chain,size));
+        Check.Sample(gen,sample=>
+        {
+            var (kind,chain,size)=sample;
+            string shape=kind switch {0=>"[$]",1=>"[]",_=>"["+size.ToString(System.Globalization.CultureInfo.InvariantCulture)+"]"};
+            int expected=kind switch {0=>UhdmVpi.VpiQueueArray,1=>UhdmVpi.VpiDynamicArray,_=>UhdmVpi.VpiStaticArray};
+            string source=$$"""
+                package defs;
+                  typedef int Base{{shape}};
+                  typedef Base Chain;
+                  class Packet; {{(chain ? "Chain" : "Base")}} values; endclass
+                endpackage
+                module t;
+                  import defs::*;
+                  Packet p;
+                  int x;
+                  initial if (x inside {p.values}) $stop;
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var array=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar));
+            Assert.Equal(expected,array.GetFieldInt("VpiArrayType"));
+            if (kind==2)
+            {
+                var axis=Assert.Single(array.GetFieldList("Ranges"));
+                Assert.EndsWith(":"+(size-1),axis.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+            }
+            else Assert.Empty(array.GetFieldList("Ranges"));
+            Assert.Single(graph.GetFactory(UhdmObjectType.Operation),op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiInsideOp);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,286001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void StringStorage_AndImplicitCallsSurvivePacking()
     {
         var gen=Gen.Select(Gen.Bool,Gen.Bool,Gen.Int[0,999],static (alias,explicitCall,id)=>(alias,explicitCall,id));

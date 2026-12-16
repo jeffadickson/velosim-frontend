@@ -199,7 +199,7 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            BindModuleClasses(flatMembers,scope,inst,sm);
+            BindScopedClasses(flatMembers,scope,inst,sm);
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
             var nonAnsiPortNames = new List<string>();
@@ -1784,7 +1784,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
             bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm)
         {
-            if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.ClassArrayRange!=null))
+            if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
                 var arr = db.Create(UhdmObjectType.ArrayVar);
                 arr.Parent = owner;
@@ -1792,7 +1792,9 @@ public sealed partial class UhdmElaborator
                 arr.SetString("VpiName", name);
                 arr.SetString("VpiFullName", scope.HierPath + "." + name);
                 // A runtime-sized dimension has no fixed [0:0] range.
-                int shape=UhdmVpi.VpiStaticArray;
+                int shape=ti.AliasKind ?? UhdmVpi.VpiStaticArray;
+                if (ti.AliasKind!=null && decl.Dimensions.Count!=0)
+                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
                 foreach (var axis in decl.Dimensions.Items)
                 {
                     if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
@@ -1824,13 +1826,10 @@ public sealed partial class UhdmElaborator
                     evalRanges.Add(range);
                 }
 
-                if (ti.ClassArrayRange is { } inherited)
-                {
-                    if (decl.Dimensions.Count!=0)
-                        AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional class alias {name}");
-                    evalRanges.Add(inherited);
-                    ti.ClassArrayRange=null;
-                }
+                if (ti.AliasRange is { } inherited) evalRanges.Add(inherited);
+                // Only the array binding owns the dimension, never its element.
+                ti.AliasRange=null;
+                ti.AliasKind=null;
                 if (evalRanges.Count > 0)
                 {
                     var dims = new ArrayDim[evalRanges.Count];
