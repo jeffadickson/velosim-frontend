@@ -2314,6 +2314,16 @@ public sealed partial class UhdmElaborator
             long width = !vec.Size.IsEmpty && ParseIntText(vec.Size.RawText) is long sv ? sv : 32;
             c.SetInt("VpiSize", width);
 
+            // The radix alone cannot communicate a signed exponent or
+            // determine extension at a wider arithmetic use site.
+            if (vec.Base.RawText.IndexOfAny(['s','S'])>=0)
+            {
+                var signedType=db.Create(UhdmObjectType.LogicTypespec);
+                signedType.Parent=c;
+                signedType.SetBool("VpiSigned",true);
+                signedType.AddListRef("Ranges",MakeRange(width-1,0,signedType));
+                c.SetRef("Typespec",WrapRefTypespec(signedType,c));
+            }
             char fmt = 'd';
             foreach (char ch in vec.Base.RawText)
             {

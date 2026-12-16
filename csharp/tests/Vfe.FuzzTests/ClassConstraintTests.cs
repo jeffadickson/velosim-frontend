@@ -191,6 +191,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Identical radix digits must preserve the declared signedness on disk.</summary>
+    [Fact]
+    public void WordPredicate_ExponentSignedness()
+    {
+        var gen=Gen.Select(Gen.Int[2,32],Gen.Bool,Gen.Bool,static (width,signed,upper)=>(width,signed,upper));
+        Check.Sample(gen,pair=>
+        {
+            var (width,signed,upper)=pair;
+            var digits=new string('1',width);
+            var exponent=width+"'"+(signed?(upper?"S":"s"):"")+"b"+digits;
+            var source="class C; rand int x; constraint c { x**"+exponent+"==0; } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var power=graph.GetFactory(UhdmObjectType.Operation).Single(op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp);
+            var arg=power.GetFieldList("Operands")[1];
+            Assert.Equal("BIN:"+digits,arg.GetFieldString("VpiValue"));
+            Assert.Equal((long)width,arg.GetFieldInt("VpiSize"));
+            Assert.Equal(signed,arg.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned") ?? false);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,387001).ToString(),threads:1);
+    }
+
     /// <summary>Every sparse key component survives serialization. Partial selections cannot alias a leaf.</summary>
     [Fact]
     public void StringAxes_RejectsMissingComponent()

@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("word_predicates_preserve_signed_exponents_and_both_branches", () =>
+{
+    const string source="""
+        class C;
+          rand int v;
+          rand bit flag;
+          constraint c { v**4'shf==0; v**4'hf!=0; }
+          constraint d { if (flag) v>0; else v<0; }
+        endclass
+        module t; C inst; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "predicate");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var terms=graph.GetFactory(UhdmObjectType.Constraint).ToArray();
+    AssertEq(terms.Length,2);
+    AssertTrue(terms.All(t=>t.GetFieldList("Attributes").Single().Name=="vfe.word_predicates.1"),"one representation");
+    var branch=graph.GetFactory(UhdmObjectType.ConstrIfElse).Single();
+    AssertEq(branch.GetFieldList("Constraint_exprs").Count,1);
+    AssertEq(branch.GetFieldList("Else_constraint_exprs").Count,1);
+    var powers=graph.GetFactory(UhdmObjectType.Operation).Where(t=>t.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp).ToArray();
+    AssertEq(powers.Length,2);
+    var exponents=powers.Select(p=>p.GetFieldList("Operands")[1]).ToArray();
+    AssertTrue(exponents.All(e=>e.GetFieldInt("VpiSize")==4 && e.GetFieldString("VpiValue")=="HEX:f"),"same raw bits");
+    AssertTrue(exponents[0].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldBool("VpiSigned"),"signed");
+    AssertTrue(exponents[1].GetFieldRef("Typespec")==null,"unsigned");
+    foreach (var bad in new[]{"soft v>0", "v==$urandom()", "v==4'hx"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("v>0",bad))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),
+            "unsupported companion");
+    }
+});
+
 RunTest("associative_string_path_keeps_distinct_cursors", () =>
 {
     const string source="""

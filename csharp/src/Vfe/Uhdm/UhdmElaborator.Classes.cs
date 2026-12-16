@@ -416,6 +416,9 @@ public sealed partial class UhdmElaborator
             // Keep every solve edge together with the factors that determine
             // its feasible prefixes. Weighted and unweighted draws differ.
             var rules=syntax.Items.Items.OfType<ConstraintDeclarationSyntax>().ToArray();
+            bool wordPredicates=rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax
+                {Expr:BinaryExpressionSyntax {Left:BinaryExpressionSyntax {Kind:SyntaxKind.PowerExpression,
+                    Left:IdentifierNameSyntax} p}} && (DecimalArgument(p.Right)!=null || p.Right is IntegerVectorExpressionSyntax)));
             bool hasOrder=rules.Any(r=>r.Block.Items.Items.Any(i=>i is SolveBeforeConstraintSyntax));
             bool ordered=hasOrder && rules.Any(r=>r.Block.Items.Items.Any(i=>i is ExpressionConstraintSyntax {Expr:ExpressionOrDistSyntax}));
             // Queue projections also have solve edges. Select the bounded
@@ -632,6 +635,7 @@ public sealed partial class UhdmElaborator
                     var block=(rule.Qualifiers.Tokens.Length==0 || sharedRule) && rule.Specifiers.Count==0 ?
                         // Ordered factors share one representation, including
                         // empty ones. A foreign tag breaks the joint solve.
+                        wordPredicates ? WordPredicates(rule.Block,scope,cls,ruleSource) :
                         ordered || ranked ? OrderedBlock(rule.Block,scope,cls,ruleSource,ranked:ranked) :
                         rule.Block.Items.Count==0 ? EmptyRule() :
                         WholeUnique(rule.Block,scope,cls,ruleSource) ??
@@ -1204,6 +1208,80 @@ public sealed partial class UhdmElaborator
             block.AddListRef("Attributes",tag);
             block.AddListRef("Constraint_items",LowerExpr(eq,scope,block,sm));
             return block;
+        }
+
+        // An integral expression with a constant exponent can share the
+        // normal expression emitter. Keep all companion predicates under
+        // the same contract, including implication and both conditional arms.
+        private UhdmNode? WordPredicates(ConstraintBlockSyntax body, ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            int budget=512;
+            bool Pure(ExpressionSyntax value,int depth)
+            {
+                if (depth>24 || --budget<0) return false;
+                bool Child(ExpressionSyntax item)=>Pure(item,depth+1);
+                switch (value)
+                {
+                    case ParenthesizedExpressionSyntax p: return Child(p.Expression);
+                    case IdentifierNameSyntax id:
+                        return scope.LookupDecl(id.Identifier.ValueText) is { } f && f.Parent==cls &&
+                            f.ObjectType is UhdmObjectType.IntVar or UhdmObjectType.BitVar &&
+                            f.GetFieldBool("VpiAutomatic") && f.GetFieldInt("VpiSize") is >0 and <=32;
+                    case BinaryExpressionSyntax b:
+                        return b.Attributes.Count==0 && BinaryVpiOp(b.Kind)!=0 &&
+                            (b.Kind!=SyntaxKind.PowerExpression || b.Right is IntegerVectorExpressionSyntax ||
+                                DecimalArgument(b.Right)!=null) && Child(b.Left) && Child(b.Right);
+                    case PrefixUnaryExpressionSyntax unary:
+                        return unary.Attributes.Count==0 && unary.Kind is SyntaxKind.UnaryMinusExpression or
+                            SyntaxKind.UnaryBitwiseNotExpression or SyntaxKind.UnaryLogicalNotExpression && Child(unary.Operand);
+                    case ConditionalExpressionSyntax choice:
+                        return choice.Predicate.Conditions.Count==1 && Child(choice.Predicate.Conditions.FirstNode!.Expr) &&
+                            Child(choice.Left) && Child(choice.Right);
+                    case ConcatenationExpressionSyntax concat:
+                        return concat.Expressions.Nodes.All(Child);
+                    case IdentifierSelectNameSyntax sel:
+                        return sel.Selectors.Count==1 && sel.Selectors[0].Selector is RangeSelectSyntax
+                            {Kind:SyntaxKind.SimpleRangeSelect} part && DecimalArgument(part.Left)!=null &&
+                            DecimalArgument(part.Right)!=null && scope.LookupDecl(sel.Identifier.ValueText)?.Parent==cls;
+                    case CastExpressionSyntax cast:
+                        return TryResolveTypeExpr(cast.Left,scope,cls,sm) is TypeInfo ti &&
+                            ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.BitVar &&
+                            ti.Width is >0 and <=64 && Child(cast.Right.Expression);
+                    case IntegerVectorExpressionSyntax literal:
+                        return literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])<0;
+                    default: return DecimalArgument(value)!=null;
+                }
+            }
+            bool Visit(ConstraintItemSyntax item,UhdmNode parent,string list,int depth)
+            {
+                if (depth>12 || --budget<0) return false;
+                if (item is ConstraintBlockSyntax group)
+                    return group.Items.Count!=0 && group.Items.Items.All(i=>Visit(i,parent,list,depth+1));
+                if (item is ExpressionConstraintSyntax term && term.Soft.IsEmpty && Pure(term.Expr,0))
+                {
+                    parent.AddListRef(list,LowerExpr(term.Expr,scope,parent,sm));
+                    return true;
+                }
+                var branch=item as ConditionalConstraintSyntax;
+                var arrow=item as ImplicationConstraintSyntax;
+                var test=branch?.Condition ?? arrow?.Left;
+                if (test==null || !Pure(test,0)) return false;
+                var node=db.Create(branch?.ElseClause==null ? UhdmObjectType.ConstrIf:UhdmObjectType.ConstrIfElse);
+                node.Parent=parent;
+                SetLoc(node,item,sm);
+                parent.AddListRef(list,node);
+                node.SetRef("Condition",LowerExpr(test,scope,node,sm));
+                return Visit(branch?.Constraints ?? arrow!.Constraints,node,"Constraint_exprs",depth+1) &&
+                    (branch?.ElseClause==null || Visit(branch.ElseClause.Constraints,node,"Else_constraint_exprs",depth+1));
+            }
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.word_predicates.1");
+            block.AddListRef("Attributes",tag);
+            return Visit(body,block,"Constraint_items",0) ? block:null;
         }
 
         private UhdmNode? BitPredicate(ConstraintBlockSyntax body, ScopeContext scope,UhdmNode cls,SourceManager sm)

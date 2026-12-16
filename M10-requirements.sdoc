@@ -1654,3 +1654,11 @@ TITLE: Retain full associative keys and array member shapes
 STATEMENT: >>>
 Keep every string component and cursor of a supported rank 2 through 8 sparse int map in source order. Reject missing components, wrong types and repeated cursors. Preserve supported fixed member extents, rand record qualifiers and literal defaults at every represented dimension. Trace UhdmElaborator.Associative, MapPins, Modules, Types, Classes, Expressions and Statements to associative_string_path_keeps_distinct_cursors, StringAxes_RejectsMissingComponent and VSIM-M10-QUAL-235.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-078
+STATUS: Draft
+TITLE: Preserve signed based literals and pure word predicates
+STATEMENT: >>>
+A based literal marked s or S must retain its width, radix, digits and signed typespec through packed serialization. Bind supported constant-exponent scalar predicate classes consistently, retaining operand order, implication and both conditional arms. Reject unknown digits and unsupported or impure companions. Trace UhdmElaborator.Expressions and Classes to word_predicates_preserve_signed_exponents_and_both_branches, WordPredicate_ExponentSignedness and VSIM-M10-QUAL-236.
+<<<
