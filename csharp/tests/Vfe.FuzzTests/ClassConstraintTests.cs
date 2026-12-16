@@ -191,6 +191,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Union arms must resolve to the same active field regardless of declaration order.</summary>
+    [Fact]
+    public void PackedUnion_BindsOneTarget()
+    {
+        var gen=Gen.Select(Gen.Int[1,100],Gen.Bool,Gen.Bool,static (point,early,mixed)=>(point,early,mixed));
+        Check.Sample(gen,pair=>
+        {
+            var (point,early,mixed)=pair;
+            string fields="rand logic [47:0] a,b; ";
+            string rule="constraint valid { a inside {2,"+point+"} || "+(mixed?"b":"a")+" inside {3,8}; } ";
+            string source="class C; "+(early?rule+fields:fields+rule)+"endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (mixed)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var op=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
+            var values=op.GetFieldList("Operands");
+            Assert.Equal(5,values.Count);
+            Assert.Equal("a",values[0].GetFieldRef("Actual_group")!.Name);
+            Assert.Equal("UINT:"+point,values[2].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,358001).ToString(),threads:1);
+    }
+
     /// <summary>Vary direction and offset independently from the element count.</summary>
     [Fact]
     public void ReductionLimit_UsesElementCount()

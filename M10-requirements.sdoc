@@ -1614,3 +1614,11 @@ TITLE: Resolve fixed array reduction limits before publication
 STATEMENT: >>>
 The C# elaborator shall compare the resolved extent of supported fixed one-dimensional projected reductions against the optional nonnegative limit. Over-limit inputs shall return VFE_CONSTRAINT_ARRAY_LIMIT with the method location. The CLI compatibility formatter shall emit fatal CONSTRAINTIGN diagnostics, bypass unrestricted cache hits and preserve previous output. Trace ElaborationOptions, UhdmElaborator.Sequence and Vfe.Cli to projected_reduction_limit_tracks_declared_extent, ReductionLimit_UsesElementCount and VSIM-M10-QUAL-230.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-073
+STATUS: Draft
+TITLE: Bind class constraints after member declarations
+STATEMENT: >>>
+Bind constraints to declared fields and enum constants regardless of property order. Preserve rule order and set union on a single unsigned target. Reject cross-field disjunctions that cannot be represented as a union. Normalize upper zero slices and nonzero reductions only for supported forms. Trace UhdmElaborator.Classes to packed_constraints_bind_later_properties_and_enum_declarations, PackedUnion_BindsOneTarget and VSIM-M10-QUAL-231.
+<<<

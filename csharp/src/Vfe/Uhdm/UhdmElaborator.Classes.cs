@@ -439,7 +439,11 @@ public sealed partial class UhdmElaborator
                 return empty;
             }
             List<FunctionDeclarationSyntax> methods=[];
-            foreach (var member in syntax.Items.Items)
+            // Constraint bodies have class scope. Resolve them once every
+            // property and method signature is available. Keep the original
+            // ordering within both groups for modes and soft preferences.
+            foreach (var member in syntax.Items.Items.OrderBy(item=>
+                item is ConstraintDeclarationSyntax or ConstraintPrototypeSyntax))
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
                 if (member is ClassDeclarationSyntax nested)
@@ -656,7 +660,8 @@ public sealed partial class UhdmElaborator
                         ObjectPins(rule.Block,cls,ruleSource) ??
                         // Queue lowering allocates loop-local nodes. Try it only after
                         // scalar forms are excluded so they never inherit orphan rules.
-                        QueueBounds(rule.Block,scope,cls,ruleSource) : null;
+                        QueueBounds(rule.Block,scope,cls,ruleSource) ??
+                        PackedPredicates(rule.Block,scope,cls,ruleSource) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");
@@ -1025,6 +1030,111 @@ public sealed partial class UhdmElaborator
         // predicates. Never admit an arbitrary call into a search loop.
         // Keep each reduction as an operator on the actual declaration,
         // including wide operands. A one-bit result does not size its input.
+        // Normalize only unsigned predicates that have an exact finite
+        // support or a width-independent nonzero test. Retain references
+        // to enum constants so the reader can check the defining type.
+        private UhdmNode? PackedPredicates(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            static int? Endpoint(ExpressionSyntax e,int depth=0)
+            {
+                if (DecimalArgument(e) is int n) return n;
+                if (depth>=12 || e is not BinaryExpressionSyntax b || b.Attributes.Count!=0 ||
+                    b.Kind is not (SyntaxKind.AddExpression or SyntaxKind.MultiplyExpression) ||
+                    Endpoint(b.Left,depth+1) is not int left || Endpoint(b.Right,depth+1) is not int right) return null;
+                // Width and signedness do not affect positive intermediates
+                // representable as signed int. Reject a potential wrap.
+                long value=b.Kind==SyntaxKind.AddExpression ? (long)left+right : (long)left*right;
+                return value<=int.MaxValue ? (int)value : null;
+            }
+            UhdmNode? Target(string name)
+            {
+                var v=scope.LookupDecl(name);
+                return v?.Parent==cls && v.GetFieldInt("VpiRandType")==2 && v.GetFieldBool("VpiAutomatic") &&
+                    !v.GetFieldBool("VpiSigned") &&
+                    v.ObjectType is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.EnumVar ? v:null;
+            }
+            List<(SyntaxNode Source,UhdmNode Field,long Code,List<(int Value,UhdmNode? Label)> Values)> rows=[];
+            foreach (var item in body.Items.Items)
+            {
+                if (item is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+                if (term.Expr is InsideExpressionSyntax || term.Expr.Kind==SyntaxKind.LogicalOrExpression)
+                {
+                    List<(int,UhdmNode?)> values=[];
+                    UhdmNode? target=null;
+                    bool Union(ExpressionSyntax arm,int depth=0)
+                    {
+                        if (depth>16) return false;
+                        if (arm is BinaryExpressionSyntax {Kind:SyntaxKind.LogicalOrExpression} either)
+                            return either.Attributes.Count==0 && Union(either.Left,depth+1) && Union(either.Right,depth+1);
+                        if (arm is not InsideExpressionSyntax {Expr:IdentifierNameSyntax name} set ||
+                            Target(name.Identifier.ValueText) is not { } field ||
+                            target!=null && target!=field || set.Ranges.ValueRanges.Count==0) return false;
+                        target=field;
+                        foreach (var entry in set.Ranges.ValueRanges.Nodes)
+                        {
+                            if (field.ObjectType==UhdmObjectType.EnumVar && entry is IdentifierNameSyntax id &&
+                                scope.LookupDecl(id.Identifier.ValueText)==null &&
+                                scope.LookupEnum(id.Identifier.ValueText) is { } label &&
+                                field.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?
+                                    .GetFieldList("Enum_consts").Contains(label.Node)==true)
+                                values.Add((0,label.Node));
+                            else if (field.ObjectType!=UhdmObjectType.EnumVar && Endpoint(entry) is int value)
+                                values.Add((value,null));
+                            else return false;
+                        }
+                        return true;
+                    }
+                    if (!Union(term.Expr) || target==null || values.Count==0) return null;
+                    rows.Add((term.Expr,target,UhdmVpi.VpiInsideOp,values));
+                    continue;
+                }
+                if (term.Expr is not BinaryExpressionSyntax b || b.Attributes.Count!=0) return null;
+                if (b.Left is IdentifierNameSyntax key && Target(key.Identifier.ValueText) is { } scalar &&
+                    scalar.ObjectType!=UhdmObjectType.EnumVar && Endpoint(b.Right) is int bound &&
+                    b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or SyntaxKind.EqualityExpression)
+                    rows.Add((b,scalar,BinaryVpiOp(b.Kind),[(bound,null)]));
+                else if (b.Kind==SyntaxKind.EqualityExpression && b.Left is PrefixUnaryExpressionSyntax
+                    {Kind:SyntaxKind.UnaryBitwiseOrExpression,Operand:IdentifierNameSyntax operand} reduction &&
+                    reduction.Attributes.Count==0 && Target(operand.Identifier.ValueText) is { } bits &&
+                    bits.ObjectType!=UhdmObjectType.EnumVar && SizedBound(b.Right) is {Value:1,Width:1})
+                    rows.Add((b,bits,UhdmVpi.VpiGtOp,[(0,null)]));
+                else if (b.Kind==SyntaxKind.EqualityExpression && b.Left is IdentifierSelectNameSyntax selected &&
+                    selected.Selectors.Count==1 && selected.Selectors[0].Selector is RangeSelectSyntax
+                        {Kind:SyntaxKind.SimpleRangeSelect} slice &&
+                    Target(selected.Identifier.ValueText) is { } vector &&
+                    scope.LookupDeclType(vector.Name) is {HasExplicitRange:true,Right:0} type &&
+                    DecimalArgument(slice.Left)==type.Left && DecimalArgument(slice.Right) is int lo && lo<31 &&
+                    SizedBound(b.Right) is {Value:0} zero && zero.Width==type.Left-lo+1 &&
+                    vector.ObjectType!=UhdmObjectType.EnumVar)
+                    rows.Add((b,vector,UhdmVpi.VpiLtOp,[(1<<lo,null)]));
+                else return null;
+            }
+            if (rows.Count==0) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.packed_set.1");
+            block.AddListRef("Attributes",tag);
+            foreach (var row in rows)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,row.Source,sm);
+                op.SetInt("VpiOpType",row.Code);
+                op.AddListRef("Operands",MakeRefObj(row.Field.Name,row.Field,op));
+                foreach (var (value,label) in row.Values)
+                {
+                    var entry=label==null ? MakeUIntConst(value,32,false) : MakeRefObj(label.Name,label,op);
+                    entry.Parent=op;
+                    op.AddListRef("Operands",entry);
+                }
+                block.AddListRef("Constraint_items",op);
+            }
+            return block;
+        }
+
         private UhdmNode? ReductionPin(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
         {
             if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||

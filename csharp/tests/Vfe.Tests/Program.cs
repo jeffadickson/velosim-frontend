@@ -3364,6 +3364,36 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("packed_constraints_bind_later_properties_and_enum_declarations", () =>
+{
+    const string source="""
+        typedef enum bit [7:0] { Idle=3, Busy=7, Error=12 } State;
+        class Packet;
+          constraint valid { state inside {Idle,Busy}; }
+          constraint payload { code inside {1,4} || code inside {4,8}; id > 0; }
+          rand State state;
+          rand logic [47:0] code;
+          rand logic [79:0] id;
+        endclass
+        module t; Packet p; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "forward declarations");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var rules=cls.GetFieldList("Constraints");
+    AssertEq(rules.Count,2);
+    AssertEq(rules[0].Name,"valid");
+    var member=rules[0].GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+    var state=cls.GetFieldList("Variables").Single(f=>f.Name=="state");
+    AssertTrue(ReferenceEquals(state,member[0].GetFieldRef("Actual_group")),"enum storage");
+    var labels=state.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts");
+    AssertTrue(ReferenceEquals(labels.Single(v=>v.Name=="Busy"),member[2].GetFieldRef("Actual_group")),"enum label");
+    var union=rules[1].GetFieldList("Constraint_items")[0];
+    AssertEq(union.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiInsideOp);
+    AssertEq(union.GetFieldList("Operands").Count,5);
+});
+
 RunTest("projected_reduction_limit_tracks_declared_extent", () =>
 {
     const string source="""
