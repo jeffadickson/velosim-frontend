@@ -1630,3 +1630,11 @@ TITLE: Bind signed integer row constraints to ordered axes
 STATEMENT: >>>
 Preserve empty queue values, queue and dynamic lengths and supported ascending zero-based fixed axes. Lower complete two-index foreach loops against the current row length and advance runtime indices from zero. For signed int elements bind exact in-order selectors to affine coefficients and literal coordinates to their cell restrictions. Reject swapped selectors. Trace UhdmElaborator.Modules, Classes, Expressions, Sequence and Statements to mixed_row_constraints_preserve_rank_and_index_coefficients, RowDomain_RequiresBoundSelectors and VSIM-M10-QUAL-232.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-075
+STATUS: Draft
+TITLE: Preserve guarded constraints and conditional cancellation of soft predicates
+STATEMENT: >>>
+Retain both branches of supported conditional constraints, nested implications, enum declaration identity and iterator binding. Preserve the target path and nonrandom selector of conditional disable soft through serialization. Reject unsupported selectors and malformed predicates. Trace UhdmElaborator.Alignment, Classes and ObjectGraph to guard_tree_keeps_both_arms_and_conditional_soft_disable, GuardTree_BindsArrayIndex and VSIM-M10-QUAL-233.
+<<<

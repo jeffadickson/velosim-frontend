@@ -270,6 +270,92 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // State selectors are sampled from the receiver, never from the
+        // candidate. Keep disable soft in source order, even when a hard
+        // equality in the same branch would mask the preference anyway.
+        private UhdmNode? StatePins(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            List<(BinaryExpressionSyntax Test,UhdmNode State,bool Invert,ExpressionSyntax Target,
+                List<string> Names,ExpressionSyntax? Value)> rows=[];
+            foreach (var item in body.Items.Items)
+            {
+                var branch=item as ConditionalConstraintSyntax;
+                var arrow=item as ImplicationConstraintSyntax;
+                var expr=branch?.Condition ?? arrow?.Left;
+                while (expr is ParenthesizedExpressionSyntax paren) expr=paren.Expression;
+                if (expr is not BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression,
+                    Left:IdentifierNameSyntax id} condition || condition.Attributes.Count!=0 ||
+                    scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.BitVar} state ||
+                    state.Parent!=cls || state.GetFieldInt("VpiRandType")!=1 ||
+                    state.GetFieldBool("VpiSigned") || !state.GetFieldBool("VpiAutomatic") ||
+                    SizedBound(condition.Right) is not { } bound || bound.Width!=state.GetFieldInt("VpiSize"))
+                    return null;
+                bool Arm(ConstraintItemSyntax row,bool invert)
+                {
+                    if (row is ConstraintBlockSyntax group)
+                        return group.Items.Count!=0 && group.Items.Items.All(child=>Arm(child,invert));
+                    ExpressionSyntax target;
+                    ExpressionSyntax? value=null;
+                    if (row is DisableConstraintSyntax disable) target=disable.Name;
+                    else if (row is ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax
+                        {Kind:SyntaxKind.EqualityExpression} eq} term && term.Soft.IsEmpty &&
+                        eq.Attributes.Count==0 && SizedBound(eq.Right)!=null)
+                    {
+                        target=eq.Left;
+                        value=eq.Right;
+                    }
+                    else return false;
+                    List<string> path=[];
+                    if (!CollectDottedParts(target,path) || path.Count is <1 or >16 || path.Contains("$root"))
+                        return false;
+                    rows.Add((condition,state,invert,target,path,value));
+                    return true;
+                }
+                if (!Arm(branch?.Constraints ?? arrow!.Constraints,false) ||
+                    branch?.ElseClause!=null && !Arm(branch.ElseClause.Constraints,true)) return null;
+            }
+            if (!rows.Any(row=>row.Value==null)) return null;
+            UhdmNode New(UhdmObjectType kind,UhdmNode parent,SyntaxNode site)
+            {
+                var node=db.Create(kind);
+                node.Parent=parent;
+                SetLoc(node,site,sm);
+                return node;
+            }
+            var block=New(UhdmObjectType.Constraint,cls,body);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=New(UhdmObjectType.Attribute,block,body);
+            tag.SetString("VpiName","vfe.state_pins.1");
+            block.AddListRef("Attributes",tag);
+            foreach (var (test,state,invert,site,path,value) in rows)
+            {
+                var branch=New(UhdmObjectType.ConstrIf,block,test);
+                block.AddListRef("Constraint_items",branch);
+                var guard=New(UhdmObjectType.Operation,branch,test);
+                branch.SetRef("Condition",guard);
+                guard.SetInt("VpiOpType",invert ? UhdmVpi.VpiNeqOp : UhdmVpi.VpiEqOp);
+                guard.AddListRef("Operands",MakeRefObj(state.Name,state,guard));
+                guard.AddListRef("Operands",LowerExpr(test.Right,scope,guard,sm));
+                var action=New(value==null ? UhdmObjectType.SoftDisable : UhdmObjectType.Operation,branch,site);
+                branch.AddListRef("Constraint_exprs",action);
+                UhdmNode dest;
+                if (path.Count==1) dest=MakeRefObj(path[0],null,action);
+                else
+                {
+                    dest=New(UhdmObjectType.HierPath,action,site);
+                    foreach (var name in path) dest.AddListRef("Path_elems",MakeRefObj(name,null,dest));
+                }
+                if (value==null) action.SetRef("Expr",dest);
+                else
+                {
+                    action.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                    action.AddListRef("Operands",dest);
+                    action.AddListRef("Operands",LowerExpr(value,scope,action,sm));
+                }
+            }
+            return block;
+        }
+
         // Validate a complete conjunction before allocating its graph. Bare
         // paths are relative to the randomized object, never the caller.
         // Accept homogeneous groups only. The native graph solver orders

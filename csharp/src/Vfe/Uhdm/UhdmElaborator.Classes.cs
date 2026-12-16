@@ -658,10 +658,12 @@ public sealed partial class UhdmElaborator
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
                         ReductionPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) ??
+                        StatePins(rule.Block,scope,cls,ruleSource) ??
                         ObjectPins(rule.Block,cls,ruleSource) ??
                         // Queue lowering allocates loop-local nodes. Try it only after
                         // scalar forms are excluded so they never inherit orphan rules.
                         QueueBounds(rule.Block,scope,cls,ruleSource) ??
+                        GuardTree(rule.Block,scope,cls,ruleSource) ??
                         PackedPredicates(rule.Block,scope,cls,ruleSource) : null;
                     if (block==null)
                     {

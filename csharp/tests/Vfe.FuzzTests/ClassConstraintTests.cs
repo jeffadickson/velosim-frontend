@@ -191,6 +191,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Reject crossed loop variables even under a conditional consequence.</summary>
+    [Fact]
+    public void GuardTree_BindsArrayIndex()
+    {
+        var gen=Gen.Select(Gen.Int[1,100],Gen.Bool,Gen.Bool,static (limit,wrong,wrapped)=>(limit,wrong,wrapped));
+        Check.Sample(gen,pair=>
+        {
+            var (limit,wrong,wrapped)=pair;
+            string effect="foreach(data[i]) data["+(wrong?"j":"i")+"]<8'd"+limit+";";
+            string source="class C; rand bit [1:0] mode; rand bit [7:0] data[3]; constraint c { "+
+                "(mode==2'd2) -> "+(wrapped?"{ "+effect+" }":effect)+" } endclass module t; C c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (wrong)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var leaf=graph.GetFactory(UhdmObjectType.ConstrIf).Single().GetFieldList("Constraint_exprs").Single();
+            Assert.Equal("each_lt",leaf.Name);
+            var args=leaf.GetFieldList("Constraint_items").Single().GetFieldList("Operands");
+            Assert.Equal("data",args[0].GetFieldRef("Actual_group")!.Name);
+            Assert.Equal("UINT:"+limit,args[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,364001).ToString(),threads:1);
+    }
+
     /// <summary>Only selectors in the bound foreach order have affine row semantics.</summary>
     [Fact]
     public void RowDomain_RequiresBoundSelectors()

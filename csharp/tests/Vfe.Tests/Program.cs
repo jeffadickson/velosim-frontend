@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("guard_tree_keeps_both_arms_and_conditional_soft_disable", () =>
+{
+    const string source="""
+        class Gate;
+          rand bit [3:0] mode,a,b;
+          constraint cases {
+            (mode==4'd1) -> if (a==4'd2) b==4'd7; else b==4'd8;
+          }
+        endclass
+        class State;
+          bit toggle;
+          rand bit [3:0] value;
+          constraint pref { soft value==4'd7; }
+          constraint override_c { (toggle==1'b1) -> disable soft value; }
+        endclass
+        module t; Gate g; State s; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "guarded constraints");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var branch=graph.GetFactory(UhdmObjectType.ConstrIfElse).Single();
+    foreach (string key in new[]{"Constraint_exprs","Else_constraint_exprs"})
+    {
+        var op=branch.GetFieldList(key).Single().GetFieldList("Constraint_items").Single();
+        var args=op.GetFieldList("Operands");
+        AssertEq(args[0].GetFieldRef("Actual_group")!.Name,"b");
+        AssertEq(args[1].GetFieldString("VpiValue"),key=="Constraint_exprs"?"UINT:7":"UINT:8");
+    }
+    var disable=graph.GetFactory(UhdmObjectType.SoftDisable).Single();
+    AssertEq(disable.GetFieldRef("Expr")!.Name,"value");
+    var guard=disable.Parent!.GetFieldRef("Condition")!;
+    AssertEq(guard.GetFieldList("Operands")[0].GetFieldRef("Actual_group")!.Name,"toggle");
+});
+
 RunTest("mixed_row_constraints_preserve_rank_and_index_coefficients", () =>
 {
     const string source="""
