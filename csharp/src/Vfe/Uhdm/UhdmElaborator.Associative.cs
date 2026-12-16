@@ -64,6 +64,14 @@ public sealed partial class UhdmElaborator
         {
             var element=ResolveDataType(alias.Type,scope,owner,sm);
             if (alias.Dimensions.Count==0) return element;
+            if (element.AliasKind==UhdmVpi.VpiStaticArray && element.AliasRange is { } row &&
+                alias.Dimensions.Count==1 && alias.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null})
+            {
+                element.FixedRow=row;
+                element.AliasRange=null;
+                element.AliasKind=UhdmVpi.VpiQueueArray;
+                return element;
+            }
             if (element.AliasKind==null && alias.Dimensions.Count==1)
             {
                 var axis=alias.Dimensions[0];

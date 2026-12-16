@@ -649,6 +649,28 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Row typedefs retain their declared direction and the full packed width.</summary>
+    [Fact]
+    public void QueueRow_Domain()
+    {
+        Check.Sample(Gen.Select(Gen.Int[65,320],Gen.Int[1,31],Gen.Bool,static (w,n,desc)=>(w,n,desc)),sample=>
+        {
+            var (w,n,desc)=sample;
+            int left=desc ? n : 0, right=desc ? 0 : n;
+            string source=$"module t; typedef bit [{w-1}:0] W; typedef W R[{left}:{right}]; typedef R Q[$]; Q a; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var q=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name=="a");
+            Assert.Empty(q.GetFieldList("Ranges"));
+            var row=Assert.Single(q.GetFieldList("Variables"));
+            var range=Assert.Single(row.GetFieldList("Ranges"));
+            Assert.Equal("UINT:"+left,range.GetFieldRef("Left_expr")!.GetFieldString("VpiValue"));
+            Assert.Equal("UINT:"+right,range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"));
+            Assert.Equal((long)w,Assert.Single(row.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,447001).ToString(),threads:1);
+    }
+
     /// <summary>Reindexing a descending actual for a dynamic formal preserves declaration order.</summary>
     [Fact]
     public void ArrayCall_ValueOrder()

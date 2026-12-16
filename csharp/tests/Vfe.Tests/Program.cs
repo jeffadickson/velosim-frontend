@@ -3816,6 +3816,35 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("fixed_queue_rows_keep_leaf_and_extent", () =>
+{
+    const string source="""
+        module t;
+          typedef string row[3:2];
+          typedef row messages[$];
+          messages q;
+          row a;
+          initial q.push_back(a);
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "fixed rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var q=graph.GetFactory(UhdmObjectType.ArrayVar).Single(n=>n.Name=="q");
+    AssertEq(q.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
+    AssertEq(q.GetFieldList("Ranges").Count,0);
+    var row=q.GetFieldList("Variables").Single();
+    AssertEq(row.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiStaticArray);
+    AssertEq(row.GetFieldList("Ranges").Count,1);
+    AssertTrue(row.GetFieldList("Variables").Single().ObjectType==UhdmObjectType.StringVar,"string");
+    foreach(var bad in new[]{source.Replace("[$]","[$:1]"),source.Replace("messages q;","messages q[$];"),
+                             source.Replace("string row","real row")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),"invalid row");
+    }
+});
+
 RunTest("constant_array_functions_preserve_declared_order", () =>
 {
     const string source="""

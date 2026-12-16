@@ -1958,3 +1958,11 @@ TITLE: Array values in constant function calls
 STATEMENT: >>>
 Fold supported fixed int array results with positional scalar and array inputs. Rebind a dynamic formal to zero in declaration order. Check shape and whole-element writes before publishing. Trace ConstEval and Modules to constant_array_functions_preserve_declared_order and ArrayCall_ValueOrder. See VSIM-M10-QUAL-275.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-116
+STATUS: Draft
+TITLE: Queue values with fixed unpacked rows
+STATEMENT: >>>
+Keep the row bounds and element type under a separate unbounded queue node. Reject additional or unsupported axes. Trace ResolveAlias and EmitSignalDecl to fixed_queue_rows_keep_leaf_and_extent and QueueRow_Domain. See VSIM-M10-QUAL-276.
+<<<

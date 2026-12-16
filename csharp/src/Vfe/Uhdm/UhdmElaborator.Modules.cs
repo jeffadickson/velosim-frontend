@@ -1916,7 +1916,20 @@ public sealed partial class UhdmElaborator
                 bool patternRows=decl.Initializer==null || (activationRows || owner.ObjectType==UhdmObjectType.ModuleInst) &&
                     decl.Initializer.Expr is AssignmentPatternExpressionSyntax
                         {Type:null,Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax};
-                int? aliasRow=rowElement && patternRows && decl.Dimensions.Count==1 &&
+                // A queue of fixed typedef rows has two distinct dimensions
+                // even when the declarator itself has no brackets.
+                var fixedAlias=ti.FixedRow;
+                if (fixedAlias!=null && (!rowScope || isPort || isNet || recordColumn || ti.AliasKind!=UhdmVpi.VpiQueueArray ||
+                    decl.Dimensions.Count!=0 || decl.Initializer!=null ||
+                    fixedAlias is not {Left:>=0 and <65536,Right:>=0 and <65536} ||
+                    !rowElement && ti.VarKind!=UhdmObjectType.StringVar &&
+                        !(ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar && ti.Width is >64 and <=65536)))
+                {
+                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unsupported fixed row queue {name}");
+                    fixedAlias=null;
+                }
+                ti.FixedRow=null;
+                int? aliasRow=fixedAlias==null && rowElement && patternRows && decl.Dimensions.Count==1 &&
                     decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
                     ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ? ti.AliasKind : null;
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null)
@@ -1956,7 +1969,7 @@ public sealed partial class UhdmElaborator
                         mapRow=true;
                     }
                 }
-                bool localRows = aliasRow!=null || fixedOuter || runtimeOuter && patternRows &&
+                bool localRows = fixedAlias!=null || aliasRow!=null || fixedOuter || runtimeOuter && patternRows &&
                     (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
@@ -2071,7 +2084,7 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    var inner=aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false);
+                    var inner=fixedAlias ?? (aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false));
                     if (inner is { } fixedRow)
                     {
                         container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);

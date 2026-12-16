@@ -91,6 +91,9 @@ public sealed partial class UhdmElaborator
         public (long Left, long Right)[]? PackedDims;
         // Unpacked extent belongs to the alias, not to the class identity.
         public (long L,long R)? AliasRange;
+        // A sequence typedef may wrap a fixed row. Keep its domain separate
+        // so the outer queue does not acquire a spurious capacity.
+        public (long Left,long Right)? FixedRow;
         public int? AliasKind;
         public AssociativeAlias? MapAlias;
 
