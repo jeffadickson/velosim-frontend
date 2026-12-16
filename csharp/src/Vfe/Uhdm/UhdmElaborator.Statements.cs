@@ -738,6 +738,31 @@ public sealed partial class UhdmElaborator
             op.Parent=owner;
             SetLoc(op,pattern,sm);
             op.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            if (pattern.Pattern is ReplicatedAssignmentPatternSyntax repeat)
+            {
+                // Keep the element shape intact. A packed multi-concat
+                // cannot represent the difference between {} and '{0}.
+                if (target==null || repeat.Items.Count!=1 ||
+                    EvalConst(repeat.CountExpr,scope) is not long count || count is <1 or >int.MaxValue)
+                {
+                    AddError($"VFE_UNSUPPORTED_ROW_REPEAT {op.File}:{op.LineNo} expected one row and a positive constant count");
+                    return op;
+                }
+                var value=SequenceRow(repeat.Items.FirstNode!,target,scope,op,sm,element);
+                if (count>1)
+                {
+                    op.SetInt("VpiOpType",UhdmVpi.VpiMultiConcatOp);
+                    var tag=db.Create(UhdmObjectType.Attribute);
+                    tag.Parent=op;
+                    tag.SetString("VpiName","vfe.pattern.repeat_one");
+                    op.AddListRef("Attributes",tag);
+                    var size=MakeUIntConst(count);
+                    size.Parent=op;
+                    op.AddListRef("Operands",size);
+                }
+                op.AddListRef("Operands",value);
+                return op;
+            }
             foreach (var value in ((SimpleAssignmentPatternSyntax)pattern.Pattern).Items.Nodes)
                 op.AddListRef("Operands",target!=null && sequenceAxes.ContainsKey(target) ?
                     SequenceRow(value,target,scope,op,sm,element) :
@@ -844,7 +869,10 @@ public sealed partial class UhdmElaborator
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
                 var rhs = FixedDefaults(bin,scope,asgn,sm) ??
-                    (bin.Right is AssignmentPatternExpressionSyntax
+                    (bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax} repeated &&
+                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } dest &&
+                     sequenceAxes.ContainsKey(dest) ? RowPattern(repeated,scope,asgn,sm,dest) :
+                    bin.Right is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
                     // A one-element or empty queue pattern is still a
                     // sequence. Do not collapse it into a scalar concat.

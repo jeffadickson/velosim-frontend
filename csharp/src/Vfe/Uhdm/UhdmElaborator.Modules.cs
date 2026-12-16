@@ -532,6 +532,18 @@ public sealed partial class UhdmElaborator
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
+                            // A dynamic member has independent storage. Flatten
+                            // only the member names, never its runtime extent.
+                            if (dd.Type is StructUnionTypeSyntax {Kind:SyntaxKind.StructType,Packed.IsEmpty:true} record &&
+                                decl.Dimensions.Count==0 &&
+                                record.Members.Items.Any(g=>g.Declarators.Nodes.Any(f=>
+                                    f.Dimensions.Count==1 && f.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax)))
+                            {
+                                if (dd.Modifiers.Tokens.Any() || dd.Attributes.Items.Any() ||
+                                    !EmitColumns(record,decl,ti,scope,inst,sm))
+                                    AddError($"VFE_UNSUPPORTED_RECORD {inst.File}:{sm.GetLineNumber(decl.Name.Location)} unsupported module record {decl.Name.ValueText}");
+                                continue;
+                            }
                             var v = EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
                             MarkConstant(v,dd);
                             AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
@@ -1902,7 +1914,8 @@ public sealed partial class UhdmElaborator
                     ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or
                         UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar;
                 bool patternRows=decl.Initializer==null || (activationRows || owner.ObjectType==UhdmObjectType.ModuleInst) &&
-                    decl.Initializer.Expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax};
+                    decl.Initializer.Expr is AssignmentPatternExpressionSyntax
+                        {Type:null,Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax};
                 int? aliasRow=rowElement && patternRows && decl.Dimensions.Count==1 &&
                     decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
                     ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ? ti.AliasKind : null;
@@ -1931,9 +1944,18 @@ public sealed partial class UhdmElaborator
                 // Bind only the outer key and preserve the row as its value.
                 bool fixedOuter = runtimeInner && decl.Initializer==null &&
                     EvalDimRange(decl.Dimensions[0],scope,false) is {Left:0,Right:>=0 and <65536};
-                if (runtimeInner && !fixedOuter && !runtimeOuter && decl.Initializer==null &&
-                    decl.Dimensions[1].Specifier is QueueDimensionSpecifierSyntax)
+                if (runtimeInner && !fixedOuter && !runtimeOuter && decl.Initializer==null)
+                {
                     mapRow=BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
+                    // A wildcard changes the outer key conversion only.
+                    // Never introduce a synthetic typed foreach cursor.
+                    if (!mapRow && decl.Dimensions[0].Specifier is WildcardDimensionSpecifierSyntax &&
+                        ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar)
+                    {
+                        WriteMapType(arr,ti,"wildcard",null);
+                        mapRow=true;
+                    }
+                }
                 bool localRows = aliasRow!=null || fixedOuter || runtimeOuter && patternRows &&
                     (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&

@@ -864,11 +864,20 @@ public sealed partial class UhdmElaborator
                 system.SystemIdentifier.ValueText is not ("$left" or "$low" or "$right" or "$high" or "$size" or
                     "$increment" or "$dimensions" or "$unpacked_dimensions") ||
                 inv.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
-                UnwrapPropExpr(arg.Expr) is not IdentifierNameSyntax id ||
-                scope.LookupDecl(id.Identifier.ValueText) is not { ObjectType:UhdmObjectType.ArrayVar } container ||
-                container.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray)) return null;
-
+                UnwrapPropExpr(arg.Expr) is not { } receiver) return null;
+            string symbol=receiver switch
+            {
+                IdentifierNameSyntax id=>id.Identifier.ValueText,
+                IdentifierSelectNameSyntax row when row.Selectors.Count==1=>row.Identifier.ValueText,
+                _=>string.Empty
+            };
+            if (scope.LookupDecl(symbol) is not {ObjectType:UhdmObjectType.ArrayVar} container) return null;
+            bool selected=receiver is IdentifierSelectNameSyntax;
+            bool nested=sequenceAxes.TryGetValue(container,out var axes);
             var name=system.SystemIdentifier.ValueText;
+            if (selected && (!nested || axes.Inner!=null)) return null;
+            if (!selected && container.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray) &&
+                !(nested && name is "$dimensions" or "$unpacked_dimensions")) return null;
             var args=inv.Arguments.Parameters.Nodes.ToArray();
             bool count=name is "$dimensions" or "$unpacked_dimensions";
             if (args.Length==1 || args.Length==2 && !count)
@@ -890,7 +899,10 @@ public sealed partial class UhdmElaborator
                     var size=db.Create(UhdmObjectType.MethodFuncCall);
                     SetLoc(size,inv,sm);
                     size.SetString("VpiName","size");
-                    size.SetRef("Prefix",MakeRefObj(container.Name,container,size));
+                    // Lower the selected receiver exactly once, including
+                    // side effects of the actual subscript expression.
+                    size.SetRef("Prefix",selected ? LowerExpr(receiver,scope,size,sm) :
+                        MakeRefObj(container.Name,container,size));
                     var result=size;
                     if (name!="$size")
                     {
@@ -1292,6 +1304,24 @@ public sealed partial class UhdmElaborator
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
+                    // A bare method on an indexed sequence must keep the
+                    // subscript. A dotted hierarchical name would discard it.
+                    if (mae.Name.ValueText is "sum" or "size")
+                    {
+                        string? baseId=mae.Left switch
+                        {
+                            IdentifierSelectNameSyntax selected when selected.Selectors.Count==1=>selected.Identifier.ValueText,
+                            ElementSelectExpressionSyntax {Left:IdentifierNameSyntax head}=>head.Identifier.ValueText,
+                            _=>null
+                        };
+                        if (baseId!=null && scope.LookupDecl(baseId) is { } rows && sequenceAxes.ContainsKey(rows))
+                            return MethodCall(mae,null,scope,parent,sm,false)!;
+                    }
+                    // Resolve the field before the optional parentheses.
+                    // The record itself has no array methods.
+                    if (mae.Name.ValueText=="size" && ColumnPath(mae.Left,scope) is {Inner.Length:0,Outer.Length:0} member &&
+                        member.Field.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray)
+                        return MethodCall(mae,null,scope,parent,sm,false)!;
                     // Array locators are functions even without parentheses.
                     // Keep a field of the same name on a class or record as a field.
                     if (mae.Name.ValueText is "min" or "max" && mae.Left is IdentifierNameSyntax receiverId &&

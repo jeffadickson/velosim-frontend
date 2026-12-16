@@ -8,7 +8,7 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
-        // Class-local unpacked records carry storage per member, including
+        // Unpacked records carry storage per member, including
         // the member's own array axes. Never size this as one packed word.
         private readonly Dictionary<UhdmNode,StructUnionTypeSyntax> columnTypes=new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode,Dictionary<string,UhdmNode>> columns=new(ReferenceEqualityComparer.Instance);
@@ -25,6 +25,7 @@ public sealed partial class UhdmElaborator
             string name=decl.Name.ValueText;
             Dictionary<string,UhdmNode> fields=new(StringComparer.Ordinal);
             int outer=decl.Dimensions.Count;
+            bool module=cls.ObjectType==UhdmObjectType.ModuleInst;
             UhdmNode? scalar=null;
             List<(UhdmNode Field,int Inner,long? InnerExtent)> members=[];
             foreach (var group in syntax.Members.Items)
@@ -32,11 +33,13 @@ public sealed partial class UhdmElaborator
                 if (!group.RandomQualifier.IsEmpty && group.RandomQualifier.Kind!=TokenKind.RandKeyword) return false;
                 bool draw=!group.RandomQualifier.IsEmpty;
                 var ti=ResolveDataType(group.Type,scope,cls,sm);
-                if (ti.VarKind is not (UhdmObjectType.BitVar or UhdmObjectType.IntVar) || ti.Width is <1 or >32) return false;
+                if (module && !group.RandomQualifier.IsEmpty) return false;
+                if (ti.Width is <1 or >32 || ti.VarKind is not (UhdmObjectType.BitVar or UhdmObjectType.IntVar) &&
+                    !(module && ti.VarKind==UhdmObjectType.IntegerVar)) return false;
                 foreach (var leaf in group.Declarators.Nodes)
                 {
                     int inner=leaf.Dimensions.Count+(ti.AliasKind!=null ? 1 : 0);
-                    if (leaf.Initializer!=null || outer+inner==0 || outer!=0 && (inner>1 || ti.AliasKind!=null)) return false;
+                    if (leaf.Initializer!=null || (!module && outer+inner==0) || module && inner>1 || outer!=0 && (inner>1 || ti.AliasKind!=null)) return false;
                     var storage=outer==0 ? leaf : new DeclaratorSyntax(leaf.Name,
                         new SyntaxList<VariableDimensionSyntax>(decl.Dimensions.Items.Concat(leaf.Dimensions.Items).ToArray()),null);
                     var id=leaf.Name.ValueText;
@@ -66,6 +69,7 @@ public sealed partial class UhdmElaborator
                             fixedAxis.Right+1 : null;
                     members.Add((field,inner,extent));
                     if (!fields.TryAdd(id,field)) return false;
+                    if (module) continue; // No class lifetime or random-field metadata.
                     field.SetBool("VpiAutomatic",true);
                     field.SetInt("VpiRandType",draw ? 2 : 1);
                     field.SetBool("VpiIsRandomized",draw);

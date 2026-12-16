@@ -649,6 +649,27 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Row repetition preserves an empty or singleton pattern and an explicit count.</summary>
+    [Fact]
+    public void ReplicatedRows_RetainCount()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,45],Gen.Int[0,5],static (n,len)=>(n,len)),sample=>
+        {
+            var (n,len)=sample;
+            var values=string.Join(",",Enumerable.Range(1,len));
+            string src="module t; int m[][]='{"+n+"{'{"+values+"}}}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var init=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name=="m").GetFieldRef("Expr")!;
+            Assert.Equal("vfe.pattern.repeat_one",Assert.Single(init.GetFieldList("Attributes")).Name);
+            var ops=init.GetFieldList("Operands");
+            Assert.Equal(2,ops.Count);
+            Assert.Equal("UINT:"+n,ops[0].GetFieldString("VpiValue"));
+            Assert.Equal(len,ops[1].GetFieldList("Operands").Count);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,443001).ToString(),threads:1);
+    }
+
     /// <summary>Adding an outer dimension to a runtime typedef preserves both axes and row arity.</summary>
     [Fact]
     public void AliasRows_PreserveRowArity()

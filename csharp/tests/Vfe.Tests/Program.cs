@@ -3816,6 +3816,61 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("selected_row_queries_retain_keys_and_replication", () =>
+{
+    const string source="""
+        module t;
+          integer m[string][];
+          integer w[*][];
+          integer a[][]='{3{'{1}}};
+          int i,n;
+          initial begin
+            n=$size(m["a"]);
+            n=$high(w[5]);
+            n=$right(a[i++]);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"rows.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var init=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a").GetFieldRef("Expr")!;
+    AssertEq(init.GetFieldList("Attributes").Single().Name,"vfe.pattern.repeat_one");
+    AssertEq(init.GetFieldList("Operands")[1].GetFieldList("Operands").Count,1);
+    var sizes=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="size").ToArray();
+    AssertEq(sizes.Length,3);
+    foreach (var size in sizes)
+        AssertEq(size.GetFieldRef("Prefix")!.ObjectType,UhdmObjectType.BitSelect);
+    const string records="""
+        module t;
+          struct {integer i; integer a[];} r,s;
+          initial begin
+            r.i=3;
+            r.a=new[4];
+            if(r.a.size!=4) $stop;
+            s.a.delete;
+          end
+        endmodule
+        """;
+    var members=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(records,"member.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(members.TryGetValue(out var store,out var problem),problem?.Message ?? "record");
+    var packed=UhdmDatabase.Load(store!.ToPackedBytes());
+    var field=packed.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="r.a");
+    AssertEq(field.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiDynamicArray);
+    AssertTrue(packed.GetFactory(UhdmObjectType.MethodFuncCall).Single(v=>v.Name=="size")
+        .GetFieldRef("Prefix")!.GetFieldRef("Actual_group")==field,"field identity");
+    var copy=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(records.Replace("r.i=3;","r=s;"),"member.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!copy.TryGetValue(out _,out var problem2) && problem2!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),
+        "unsupported whole record copy");
+    foreach (string bad in new[]{source.Replace("3{","0{"),source.Replace("3{","i{"),
+        source.Replace("$right(a[i++])","$right(a[i++],i)")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"rows.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_"),"invalid row query or count");
+    }
+});
+
 RunTest("runtime_alias_rows_and_activation_lifetime", () =>
 {
     const string source="""

@@ -184,7 +184,8 @@ public sealed partial class UhdmElaborator
                         // element. A bounded queue's range is a maximum and
                         // never provides its live size or final index.
                         if (scope.LookupDecl(nm) is { ObjectType:UhdmObjectType.ArrayVar } container &&
-                            container.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
+                            (container.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ||
+                             (fn is "$dimensions" or "$unpacked_dimensions") && sequenceAxes.ContainsKey(container)) &&
                             scope.LookupDeclType(nm) is TypeInfo element)
                         {
                             bool nested=sequenceAxes.TryGetValue(container,out var axes);

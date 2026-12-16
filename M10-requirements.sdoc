@@ -1934,3 +1934,11 @@ TITLE: Runtime row typedefs and per-call initializers
 STATEMENT: >>>
 A runtime dimension added to a queue or dynamic array typedef precedes the inherited dimension. Preserve singleton row concatenations, typed positional patterns and push arguments. An automatic task shall initialize its local runtime rows per invocation. Trace Modules, Classes and Statements to runtime_alias_rows_and_activation_lifetime and AliasRows_PreserveRowArity. See VSIM-M10-QUAL-272.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-113
+STATUS: Draft
+TITLE: Dynamic row values and keyed lifetimes
+STATEMENT: >>>
+Preserve row replication, row identity for live queries and bare methods, typed and wildcard outer domains, and independent members of supported scalar unpacked module records. Reject unsupported replication counts and whole projected records. Trace Columns, ConstEval, Expressions, Modules and Statements to selected_row_queries_retain_keys_and_replication and ReplicatedRows_RetainCount. See VSIM-M10-QUAL-273.
+<<<
