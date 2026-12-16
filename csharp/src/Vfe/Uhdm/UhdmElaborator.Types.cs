@@ -820,7 +820,8 @@ public sealed partial class UhdmElaborator
             UhdmNode modNode,
             ref long portIdx,
             SourceManager sm,
-            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null)
+            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null,
+            HashSet<string>? ancestors = null)
         {
             var ifaceScope = EvalIfaceScopeParams(ifaceDef, portParamOv);
             ifaceScope.ScopeNode = modNode;
@@ -836,7 +837,7 @@ public sealed partial class UhdmElaborator
             var indices = EvalUnpackedDimIndices(portDims, scope, modNode, pname);
             if (indices is not null) scope.IfaceArrays[pname] = (ifaceName, indices);
 
-            var expanded = new List<(int? Position, string MemberName, UhdmNode Port)>();
+            var expanded = new List<(int? Position, string[] MemberPath, UhdmNode Port)>();
             var prefixes = new List<(int? Position, string Prefix)>();
             if (indices is not null)
                 for (int i=0;i<indices.Suffixes.Length;i++)
@@ -860,7 +861,7 @@ public sealed partial class UhdmElaborator
                             var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
                             var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
                             if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
-                            expanded.Add((optIdx, mname, port));
+                            expanded.Add((optIdx, [mname], port));
                         }
                     }
                     else if (mem is NetDeclarationSyntax nd)
@@ -875,8 +876,35 @@ public sealed partial class UhdmElaborator
                             var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
                             var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
                             if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
-                            expanded.Add((optIdx, mname, port));
+                            expanded.Add((optIdx, [mname], port));
                         }
+                    }
+                    else if (modportName==null && mem is HierarchyInstantiationSyntax hi &&
+                        interfaces.TryGetValue(hi.Type.ValueText,out var childDef))
+                    {
+                        // The outer ordinal selects a cell. Keep each nested name
+                        // as a separate path component when wiring that cell.
+                        ancestors ??= new(StringComparer.Ordinal);
+                        if (ancestors.Count>=options.MaxDepth || !ancestors.Add(ifaceName))
+                        {
+                            AddError($"VFE_INTERFACE_SHAPE {modNode.File}:{modNode.LineNo} recursive interface expansion for {pfx}");
+                            continue;
+                        }
+                        var parameters=ResolveHiParamMap(hi,childDef,ifaceScope);
+                        foreach (var child in hi.Instances.Nodes)
+                        {
+                            if (child.Decl is not { } instance || instance.Dimensions.Count!=0)
+                            {
+                                AddError($"VFE_INTERFACE_SHAPE {modNode.File}:{modNode.LineNo} expected a scalar nested interface under {pfx}");
+                                continue;
+                            }
+                            string name=instance.Name.ValueText;
+                            var nested=ElaborateInterfaceAnsiPort(hi.Type.ValueText,childDef,null,pfx+"."+name,
+                                instance.Dimensions,locSyn,scope,modNode,ref portIdx,sm,parameters,ancestors);
+                            foreach (var (_,member,port) in nested.Expanded)
+                                expanded.Add((optIdx,[name,..member],port));
+                        }
+                        ancestors.Remove(ifaceName);
                     }
                 }
             }
@@ -939,15 +967,16 @@ public sealed partial class UhdmElaborator
                 allowedMpMembers = scope.LookupIfacePortMpMembers(baseRoot);
             }
 
-            foreach (var (optFidx, mname, pid) in ifinfo.Expanded)
+            foreach (var (optFidx, memberPath, pid) in ifinfo.Expanded)
             {
-                if (allowedMpMembers is not null && !allowedMpMembers.Contains(mname))
+                if (allowedMpMembers is not null && !allowedMpMembers.Contains(memberPath[0]))
                     continue;
                 var fullParts = new List<string>(baseParts.Count + 1);
                 fullParts.AddRange(baseParts);
                 if (optFidx is int position && actualShape!=null)
                     fullParts[^1]+=actualShape.Suffixes[position];
-                fullParts.Add(mname);
+                // Escaped identifiers can contain dots. Keep the original components.
+                fullParts.AddRange(memberPath);
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;
                 if (innerExpr is not null) SetLoc(hp, innerExpr, sm);

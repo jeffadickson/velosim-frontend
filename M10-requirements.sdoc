@@ -1774,3 +1774,11 @@ TITLE: Preserve integral enumeration labels in fixed array literal patterns
 STATEMENT: >>>
 The C# writer shall use the declared value and integral base type of a visible enumerator in supported positional module array initializers. Reject unknown identifiers, runtime variables and update expressions. Trace UhdmElaborator.Modules BindFixedInitializer to enum_initializer_preserves_values_and_rejects_storage, EnumInitializer_UsesDeclaredValue and VSIM-M10-QUAL-251.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-093
+STATUS: Draft
+TITLE: Preserve nested interface identities across module and port boundaries
+STATEMENT: >>>
+C# elaboration shall resolve supported constant interface array selections in the owning child scope and evaluate indices in caller scope. Scalar nested interfaces in unrestricted array ports shall retain parameter overrides, position and separate names in the connection path. Reject unsupported nested array expansion. Trace UhdmElaborator, Types and ConstEval to nested_interface_expands_cells_and_resolves_qualified_indices, NestedInterface_PreservesEachPath and VSIM-M10-QUAL-252.
+<<<

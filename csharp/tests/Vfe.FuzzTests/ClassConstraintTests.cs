@@ -213,6 +213,45 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Nested cells preserve parameter widths and separate connection path components.</summary>
+    [Fact]
+    public void NestedInterface_PreservesEachPath()
+    {
+        var gen=Gen.Select(Gen.Int[2,4],Gen.Int[2,4],Gen.Int[5,30],Gen.Bool,
+            static (m,n,width,bad)=>(m,n,width,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (m,n,width,bad)=sample;
+            string dims=bad ? "[2]" : "";
+            string source=$$"""
+                interface leaf #(parameter W=2); logic [W-1:0] data; endinterface
+                interface bus; leaf #({{width}}) nested{{dims}}(); endinterface
+                module sink(bus b[{{m}}][{{n}}]); endmodule
+                module t; bus x[{{m}}][{{n}}](); sink s(x); endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_INTERFACE_SHAPE",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var ports=graph.GetFactory(UhdmObjectType.Port).ToDictionary(p=>p.Name);
+            Assert.Equal(m*n,ports.Count);
+            for (int i=0;i<m;i++)
+            for (int j=0;j<n;j++)
+            {
+                var port=ports[$"b[{i}][{j}].nested.data"];
+                Assert.Equal((long)width,port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"));
+                var path=port.GetFieldRef("High_conn")!.GetFieldList("Path_elems");
+                Assert.Equal(new[]{$"x[{i}][{j}]","nested","data"},path.Select(v=>v.Name).ToArray());
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,418001).ToString(),threads:1);
+    }
+
     /// <summary>Implicit enumeration increments must survive initializer packing.</summary>
     [Fact]
     public void EnumInitializer_UsesDeclaredValue()

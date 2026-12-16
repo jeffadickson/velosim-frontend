@@ -482,6 +482,19 @@ public sealed partial class UhdmElaborator
             return acc;
         }
 
+        // Dotted interface selections use the receiver's declaration, but
+        // the subscripts themselves are constant expressions in the caller.
+        private static bool IsInterfaceArrayPath(ScopeContext scope,List<string> parts,int prefixLength,string name)
+        {
+            int bracket=name.IndexOf('[');
+            if (bracket>=0) name=name[..bracket];
+            if (prefixLength==0) return scope.LookupIfaceArray(name)!=null;
+            var receiver=scope.LookupChildScope(parts[0]);
+            for (int i=1;receiver!=null && i<prefixLength;i++)
+                receiver=receiver.ChildScopes.GetValueOrDefault(parts[i]);
+            return receiver!=null && receiver.IfaceArrays.ContainsKey(name);
+        }
+
         private bool CollectDottedPartsEval(ExpressionSyntax? expr, ScopeContext scope, List<string> parts)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
@@ -499,7 +512,7 @@ public sealed partial class UhdmElaborator
                 case IdentifierSelectNameSyntax isn:
                 {
                     string name = isn.Identifier.ValueText;
-                    if (scope.LookupIfaceArray(name) is null) return false;
+                    if (!IsInterfaceArrayPath(scope,parts,parts.Count,name)) return false;
                     foreach (var sel in isn.Selectors.Items)
                     {
                         if (sel.Selector is BitSelectSyntax bs && EvalConst(bs.Expr, scope) is long idx)
@@ -515,7 +528,7 @@ public sealed partial class UhdmElaborator
                 case ElementSelectExpressionSyntax es:
                 {
                     if (!CollectDottedPartsEval(es.Left, scope, parts) || parts.Count == 0) return false;
-                    if (scope.LookupIfaceArray(parts[^1]) is null) return false;
+                    if (!IsInterfaceArrayPath(scope,parts,parts.Count-1,parts[^1])) return false;
                     if (es.Select.Selector is BitSelectSyntax bs && EvalConst(bs.Expr, scope) is long idx)
                     {
                         parts[^1] += $"[{idx}]";

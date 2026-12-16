@@ -3422,6 +3422,32 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("nested_interface_expands_cells_and_resolves_qualified_indices", () =>
+{
+    const string source="""
+        interface sub #(parameter W=3); logic [W-1:0] data; endinterface
+        interface bundle; sub #(9) inner(); endinterface
+        module peer(bundle b[2][2]); endmodule
+        module holder; bundle cells[2][2](); peer u(cells); endmodule
+        module t;
+          holder h();
+          int x;
+          initial x=h.cells[1][0].inner.data;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"nested.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "nested");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var ports=graph.GetFactory(UhdmObjectType.Port).ToArray();
+    AssertEq(ports.Length,4);
+    var p=ports.Single(n=>n.Name=="b[1][0].inner.data");
+    AssertEq(p.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"),9L);
+    var path=p.GetFieldRef("High_conn")!.GetFieldList("Path_elems");
+    AssertEq(string.Join("/",path.Select(n=>n.Name)),"cells[1][0]/inner/data");
+    AssertTrue(graph.GetFactory(UhdmObjectType.HierPath).Any(n=>
+        string.Join("/",n.GetFieldList("Path_elems").Select(k=>k.Name))=="h/cells[1][0]/inner/data"),"qualified indices");
+});
+
 RunTest("enum_initializer_preserves_values_and_rejects_storage", () =>
 {
     const string source="""

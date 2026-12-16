@@ -283,11 +283,11 @@ public sealed partial class UhdmElaborator
     private sealed class IfacePortInfo(
         string ifaceName,
         InterfaceShape? shape,
-        List<(int? Position, string MemberName, UhdmNode Port)> expanded)
+        List<(int? Position, string[] MemberPath, UhdmNode Port)> expanded)
     {
         public string IfaceName { get; } = ifaceName;
         public InterfaceShape? Shape { get; } = shape;
-        public List<(int? Position, string MemberName, UhdmNode Port)> Expanded { get; } = expanded;
+        public List<(int? Position, string[] MemberPath, UhdmNode Port)> Expanded { get; } = expanded;
     }
 
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);
