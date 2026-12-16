@@ -11,7 +11,7 @@ public sealed partial class UhdmElaborator
     {
         // Keep a single canonical identity for the default and every
         // explicit spelling of the same integer specialization.
-        private sealed record IntTemplate(ClassDeclarationSyntax Syntax, SourceManager Sm, string Formal, int Default);
+        private sealed record IntTemplate(ClassDeclarationSyntax Syntax, SourceManager Sm, string Formal, int? Default);
         private readonly Dictionary<string,IntTemplate> intTemplates=[];
 
         private static int? DecimalArgument(ExpressionSyntax? e) =>
@@ -118,18 +118,22 @@ public sealed partial class UhdmElaborator
         {
             var name=syntax.Name.ValueText;
             var ports=syntax.Parameters!.Declarations;
-            if (ports.Count==1 && ports.FirstNode is ParameterDeclarationSyntax
-                { Type: IntegerTypeSyntax { Kind: SyntaxKind.IntType } type } p &&
-                type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0 &&
-                p.Declarators.Count==1 && p.Declarators.FirstNode is { } formal && formal.Dimensions.Count==0 &&
-                DecimalArgument(formal.Initializer?.Expr) is int initial && syntax.ExtendsClause==null &&
-                syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax ||
+            // A required parameter has no concrete default layout. Bind
+            // member dimensions and methods only at a specialized use.
+            if (ports.Count==1 && ports.FirstNode is ParameterDeclarationSyntax width &&
+                (width.Type is IntegerTypeSyntax { Kind:SyntaxKind.IntType } it &&
+                    it.Signing.Kind!=TokenKind.UnsignedKeyword && it.Dimensions.Count==0 ||
+                 width.Type is ImplicitTypeSyntax inferred && inferred.Signing.IsEmpty && inferred.Dimensions.Count==0) &&
+                width.Declarators.Count==1 && width.Declarators.FirstNode is { } param &&
+                param.Dimensions.Count==0 && syntax.ExtendsClause==null && syntax.ImplementsClause==null &&
+                (param.Initializer==null || DecimalArgument(param.Initializer.Expr)!=null) &&
+                syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
-                        { Type: IntegerTypeSyntax { Kind: SyntaxKind.IntType } } data } &&
-                        data.Declarators.Nodes.All(d=>d.Name.ValueText!=formal.Name.ValueText)))
+                        { Type: IntegerTypeSyntax } data } &&
+                        data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))
             {
-                intTemplates.Add(name,new(syntax,sm,formal.Name.ValueText,initial));
+                intTemplates.Add(name,new(syntax,sm,param.Name.ValueText,DecimalArgument(param.Initializer?.Expr)));
                 return;
             }
             var cls=rootScope.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
@@ -220,6 +224,8 @@ public sealed partial class UhdmElaborator
             foreach (var name in classes.Keys)
             {
                 if (scopes.ContainsKey(name)) continue;
+                if (root==rootScope && intTemplates.TryGetValue(name,out var unbound) && unbound.Default==null)
+                    continue;
                 Stack<string> chain=[];
                 HashSet<string> path=[];
                 string current=name;
@@ -287,7 +293,14 @@ public sealed partial class UhdmElaborator
             var name=cls.Name;
             var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
             if (intTemplates.TryGetValue(syntax.Name.ValueText,out var template))
-                scope.Params[template.Formal]=argument ?? template.Default;
+            {
+                if ((argument ?? template.Default) is not int actual)
+                {
+                    AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} missing required argument for {name}");
+                    return scope;
+                }
+                scope.Params[template.Formal]=actual;
+            }
             if (typeTemplates.TryGetValue(cls,out var typeTemplate))
             {
                 EmitTypeParameter(scope,cls,typeTemplate.Formal,typeTemplate.Formal.Name.ValueText,
@@ -634,6 +647,7 @@ public sealed partial class UhdmElaborator
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         ShiftLimit(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
+                        ReductionPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) ??
                         ObjectPins(rule.Block,cls,ruleSource) ??
                         // Queue lowering allocates loop-local nodes. Try it only after
@@ -985,6 +999,34 @@ public sealed partial class UhdmElaborator
 
         // Reuse the normal expression graph for side-effect-free bit
         // predicates. Never admit an arbitrary call into a search loop.
+        // Keep each reduction as an operator on the actual declaration,
+        // including wide operands. A one-bit result does not size its input.
+        private UhdmNode? ReductionPin(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||
+                !term.Soft.IsEmpty || term.Expr is not BinaryExpressionSyntax
+                { Kind:SyntaxKind.EqualityExpression, Left:IdentifierNameSyntax dest,
+                  Right:PrefixUnaryExpressionSyntax { Operand:IdentifierNameSyntax source } unary } eq ||
+                eq.Attributes.Count!=0 || unary.Attributes.Count!=0 || unary.Kind is not
+                    (SyntaxKind.UnaryBitwiseXorExpression or SyntaxKind.UnaryBitwiseAndExpression or
+                     SyntaxKind.UnaryBitwiseOrExpression)) return null;
+            UhdmNode? Field(IdentifierNameSyntax id) =>
+                cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==id.Identifier.ValueText &&
+                    v.ObjectType==UhdmObjectType.BitVar && v.GetFieldInt("VpiRandType")==2 &&
+                    !v.GetFieldBool("VpiSigned") && v.GetFieldBool("VpiAutomatic"));
+            if (Field(dest) is not { } output || output.GetFieldInt("VpiSize")!=1 ||
+                Field(source) is not { } input || input==output) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.reduction_pin.1");
+            block.AddListRef("Attributes",tag);
+            block.AddListRef("Constraint_items",LowerExpr(eq,scope,block,sm));
+            return block;
+        }
+
         private UhdmNode? BitPredicate(ConstraintBlockSyntax body, ScopeContext scope,UhdmNode cls,SourceManager sm)
         {
             if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||

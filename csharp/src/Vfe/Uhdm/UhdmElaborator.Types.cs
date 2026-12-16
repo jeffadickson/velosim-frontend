@@ -225,6 +225,13 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} expected int or class type");
                         return TypeInfo.Default;
                     }
+                    if (nt.Name is IdentifierNameSyntax bare && intTemplates.TryGetValue(bare.Identifier.ValueText,out var required) &&
+                        required.Default==null && scope.LookupTypedef(bare.Identifier.ValueText)?.Typespec==
+                            rootScope.LookupTypedef(bare.Identifier.ValueText)?.Typespec)
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(bare.Identifier.Location)}:{sm.GetLineNumber(bare.Identifier.Location)} missing required argument");
+                        return TypeInfo.Default;
+                    }
                     if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
                         return SpecializeClass(use,template,sm);
                     IdentifierSelectNameSyntax? selName = null;

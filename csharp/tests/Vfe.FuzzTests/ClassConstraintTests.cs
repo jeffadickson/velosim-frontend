@@ -191,6 +191,53 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Omitting a required actual must never select a fabricated default width.</summary>
+    [Fact]
+    public void RequiredClassWidth_RejectsOmission()
+    {
+        var gen=Gen.Select(Gen.Int[1,128],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="class C #(parameter int N); randc bit [N-1:0] a; endclass module t; C "+
+                (bad?"":"#("+n+")")+" h; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var field=graph.GetFactory(UhdmObjectType.ClassDefn).SelectMany(c=>c.GetFieldList("Variables")).Single();
+            Assert.Equal(n,field.GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,325001).ToString(),threads:1);
+    }
+
+    /// <summary>Every static foreach stops one step beyond the declared index range.</summary>
+    [Fact]
+    public void PackedIterations_StopAfterRightBound()
+    {
+        var gen=Gen.Select(Gen.Int[-32,32],Gen.Int[-32,32],static (left,right)=>(left,right));
+        Check.Sample(gen,pair=>
+        {
+            var (left,right)=pair;
+            string source="module t; bit ["+left+":"+right+"] data; int visits; "+
+                "initial foreach(data[i]) visits++; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var loop=graph.GetFactory(UhdmObjectType.ForStmt).Single();
+            var test=loop.GetFieldRef("VpiCondition")!;
+            Assert.Equal(UhdmVpi.VpiNeqOp,test.GetFieldInt("VpiOpType"));
+            var end=test.GetFieldList("Operands")[1].GetFieldString("VpiValue");
+            int stride=left>right ? -1 : 1;
+            int count=Math.Abs(right-left)+1;
+            Assert.Equal("INT:"+(left+stride*count),end);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,326001).ToString(),threads:1);
+    }
+
     /// <summary>Reject a predecessor selected by an unrelated identifier.</summary>
     [Fact]
     public void Previous_RequiresBoundIndex()

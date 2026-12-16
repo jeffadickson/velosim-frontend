@@ -3364,6 +3364,62 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("required_width_specializes_cycles", () =>
+{
+    const string template="""
+        class Draw #(parameter int W);
+          randc bit [W-1:0] value;
+          function int width(); return W; endfunction
+        endclass
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(template+" module t; Draw #(17) a; Draw #(.W(32)) b; endmodule")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "required width");
+    var classes=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn);
+    foreach (int width in new[]{17,32})
+    {
+        var cls=classes.Single(c=>c.Name=="Draw#("+width+")");
+        var field=cls.GetFieldList("Variables").Single();
+        AssertEq(field.GetFieldInt("VpiSize"),(long)width);
+        AssertEq(field.GetFieldInt("VpiRandType"),3L);
+        AssertEq(cls.GetFieldList("Task_funcs").Single().Name,"width");
+    }
+    foreach (string use in new[]{"Draw", "Draw #()", "Draw #(.X(4))"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(template+" module t; "+use+" a; endmodule")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var failure) &&
+            failure!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),use);
+    }
+});
+
+RunTest("packed_reduction_preserves_source_and_iteration", () =>
+{
+    const string source="""
+        class C #(N=65);
+          rand bit [N-1:0] word;
+          rand bit odd;
+          constraint c { odd==^word; }
+          function bit check();
+            bit result;
+            foreach(word[i]) result ^= word[i];
+            return result;
+          endfunction
+        endclass
+        module t; C obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "packed reduction");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rule=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.reduction_pin.1");
+    var unary=rule.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[1];
+    AssertEq(unary.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiUnaryXorOp);
+    AssertEq(unary.GetFieldList("Operands").Single().GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"),65L);
+    var loop=graph.GetFactory(UhdmObjectType.ForStmt).Single();
+    AssertEq(loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:-1");
+});
+
 RunTest("unguarded_previous_preserves_parameter_and_stride", () =>
 {
     const string source="""

@@ -1550,3 +1550,11 @@ TITLE: Preserve predecessor selectors and class construction contracts
 STATEMENT: >>>
 Keep the exact loop identity and positive subtraction distance together with signed int parameter bounds. Resolve distinct interface parents by identity and retain pure method signatures without bodies. Lower an explicit super.new statement to the base receiver with its original arguments. Trace UhdmElaborator.Classes, Modules, Statements and Sequence to unguarded_previous_preserves_parameter_and_stride, interface_prototype_and_base_constructor, Previous_RequiresBoundIndex, Interfaces_RejectRepeatedParent and VSIM-M10-QUAL-221.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-065
+STATUS: Draft
+TITLE: Bind required class widths and preserve packed reduction operands
+STATEMENT: >>>
+For a class with one int or implicit width parameter, bind positional and named decimal actuals before populating fields and methods. Reject omitted required arguments. Keep each unsigned reduction reference attached to the declaration with its full width. Visit fixed ranges in declared order through the final index. Trace UhdmElaborator.Classes, Types and Statements to required_width_specializes_cycles, packed_reduction_preserves_source_and_iteration, RequiredClassWidth_RejectsOmission, PackedIterations_StopAfterRightBound and VSIM-M10-QUAL-222.
+<<<

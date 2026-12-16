@@ -342,7 +342,7 @@ public sealed partial class UhdmElaborator
                     initA.Parent = node;
                     initA.SetBool("VpiBlocking", true);
                     initA.SetRef("Lhs", MakeRefObj(vname, v, initA));
-                    var initC = MakeUIntConst(leftB, 32, leftB < 0);
+                    var initC = MakeUIntConst(leftB, 32, true);
                     initC.Parent = initA;
                     initA.SetRef("Rhs", initC);
                     node.AddListRef("VpiForInitStmts", initA);
@@ -351,9 +351,13 @@ public sealed partial class UhdmElaborator
                     bool asc = leftB <= rightB;
                     var cond = db.Create(UhdmObjectType.Operation);
                     cond.Parent = node;
-                    cond.SetInt("VpiOpType", runtimeBound ? UhdmVpi.VpiLtOp : asc ? UhdmVpi.VpiLeOp : UhdmVpi.VpiGeOp);
+                    // A static foreach index is an int. Test the exclusive
+                    // sentinel by bit pattern so a descending loop through
+                    // zero terminates, including at signed range extrema.
+                    int stop=unchecked((int)(rightB+(asc ? 1 : -1)));
+                    cond.SetInt("VpiOpType", runtimeBound ? UhdmVpi.VpiLtOp : UhdmVpi.VpiNeqOp);
                     cond.AddListRef("Operands", MakeRefObj(vname, v, cond));
-                    var boundC = runtimeBound ? db.Create(UhdmObjectType.MethodFuncCall) : MakeUIntConst(rightB, 32, rightB < 0);
+                    var boundC = runtimeBound ? db.Create(UhdmObjectType.MethodFuncCall) : MakeUIntConst(stop, 32, true);
                     if (runtimeBound)
                     {
                         SetLoc(boundC,fe,sm);
