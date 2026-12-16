@@ -298,7 +298,8 @@ public sealed partial class UhdmElaborator
                         Alignment(rule.Block,scope,cls,sm) ??
                         MapPins(rule.Block,scope,cls,sm) ??
                         MapRelations(rule.Block,scope,cls,sm) ??
-                        SequenceBlock(rule.Block,cls,sm) : null;
+                        SequenceBlock(rule.Block,cls,sm) ??
+                        BitPredicate(rule.Block,scope,cls,sm) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {cls.File}:{sm.GetLineNumber(rule.Keyword.Location)} {name}.{ExtractNameText(rule.Name)}");
@@ -397,6 +398,55 @@ public sealed partial class UhdmElaborator
             if (!InClass(scope))
                 AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {ExtractNameText(sc)} requires an object");
             return null;
+        }
+
+        // Reuse the normal expression graph for side-effect-free bit
+        // predicates. Never admit an arbitrary call into a search loop.
+        private UhdmNode? BitPredicate(ConstraintBlockSyntax body, ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count!=1 || body.Items.Items.First() is not ExpressionConstraintSyntax term ||
+                !term.Soft.IsEmpty) return null;
+            bool hasBuiltin=false;
+            bool Valid(ExpressionSyntax expr,int depth=0)
+            {
+                if (depth>16) return false;
+                if (expr is IdentifierNameSyntax id)
+                    return cls.GetFieldList("Variables").Any(v=>v.Name==id.Identifier.ValueText &&
+                        v.GetFieldInt("VpiRandType")==2 && v.GetFieldBool("VpiAutomatic"));
+                if (expr is BinaryExpressionSyntax b)
+                    return b.Attributes.Count==0 && b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.AddExpression &&
+                        Valid(b.Left,depth+1) && Valid(b.Right,depth+1);
+                if (expr is CastExpressionSyntax cast)
+                    return DecimalArgument(cast.Left) is >=1 and <=64 && Valid(cast.Right.Expression,depth+1);
+                if (expr is InvocationExpressionSyntax { Left:SystemNameSyntax sys, Arguments:{ } args } inv &&
+                    inv.Attributes.Count==0 && sys.SystemIdentifier.ValueText is
+                        "$countones" or "$onehot" or "$onehot0" or "$countbits" or "$clog2")
+                {
+                    hasBuiltin=true;
+                    bool controls=sys.SystemIdentifier.ValueText=="$countbits";
+                    // Count argument nodes only. The syntax list also stores commas.
+                    int i=0;
+                    foreach (var arg in args.Parameters.Nodes)
+                    {
+                        if (arg is not OrderedArgumentSyntax ordered || UnwrapPropExpr(ordered.Expr) is not { } inner)
+                            return false;
+                        if (i++==0 ? !Valid(inner,depth+1) :
+                            inner is not LiteralExpressionSyntax {Literal.RawText:"'0" or "'1"}) return false;
+                    }
+                    return i==(controls ? 2 : 1);
+                }
+                return DecimalArgument(expr)!=null || SizedBound(expr)!=null;
+            }
+            if (!Valid(term.Expr) || !hasBuiltin) return null;
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.bit_predicate.1");
+            block.AddListRef("Attributes",tag);
+            block.AddListRef("Constraint_items",LowerExpr(term.Expr,scope,block,sm));
+            return block;
         }
 
         private static bool InClass(ScopeContext? scope)

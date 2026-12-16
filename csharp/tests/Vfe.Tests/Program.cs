@@ -3364,6 +3364,35 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("bit_constraints_preserve_controls_and_reject_impure_terms", () =>
+{
+    const string source="""
+        class C;
+          rand bit [7:0] x;
+          constraint c { $countbits(x,'0)==5; }
+        endclass
+        module t; C c; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "countbits control");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single();
+    var rule=cls.GetFieldList("Constraints").Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.bit_predicate.1");
+    var call=rule.GetFieldList("Constraint_items").Single().GetFieldList("Operands")[0];
+    AssertEq(call.Name,"$countbits");
+    var args=call.GetFieldList("Tf_call_args");
+    AssertEq(args.Count,2);
+    AssertEq(args[1].GetFieldString("VpiValue"),"BIN:0");
+    foreach (string invalid in new[]{"$countbits(x,'x)","$countbits(x)","$countones(x,x)","$countones($urandom())","$countones(missing)"})
+    {
+        var tree=SyntaxTree.FromText(source.Replace("$countbits(x,'0)",invalid,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) &&
+            why?.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",StringComparison.Ordinal)==true,"accepted "+invalid);
+    }
+});
+
 RunTest("scoped_static_members_keep_declaration_identity", () =>
 {
     const string source="""

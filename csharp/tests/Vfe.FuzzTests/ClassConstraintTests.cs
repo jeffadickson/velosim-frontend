@@ -172,6 +172,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>Preserve the control bit and the exact field across packed round trips.</summary>
+    [Fact]
+    public void CountBits_RetainsControl()
+    {
+        var gen=Gen.Select(Gen.Int[1,16],Gen.Int[0,1],static (width,control)=>(width,control));
+        Check.Sample(gen,sample=>
+        {
+            var (width,control)=sample;
+            string source=$"class C; rand bit [{width-1}:0] q; constraint c {{ $countbits(q,'{control})=={width}; }} endclass module t; C obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.SysFuncCall));
+            var args=call.GetFieldList("Tf_call_args");
+            Assert.Equal(2,args.Count);
+            Assert.Same(Assert.Single(cls.GetFieldList("Variables")),args[0].GetFieldRef("Actual_group"));
+            Assert.Equal("BIN:"+control,args[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,298001).ToString(),threads:1);
+    }
+
+
     /// <summary>Calls and writes must bind to the selected class even when member names collide.</summary>
     [Fact]
     public void StaticMembers_RetainOwner()

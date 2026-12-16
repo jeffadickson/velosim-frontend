@@ -1358,3 +1358,11 @@ TITLE: Declaration identity for class-qualified static access
 STATEMENT: >>>
 The C# packed writer shall preserve the selected declaration of directly scoped static fields and methods. Discarding a function result shall preserve function identity. Reject a module use of a class-qualified instance field without an object. Trace UhdmElaborator.Classes, Statements and Expressions to scoped_static_members_keep_declaration_identity, StaticMembers_RetainOwner and VSIM-M10-QUAL-196.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-041
+STATUS: Draft
+TITLE: Side-effect-free bit predicates
+STATEMENT: >>>
+The C# frontend shall preserve a single supported bit-system-function predicate as a typed expression tree with source location, field declaration references, call arguments and cast widths. Reject malformed calls, unknown controls and impure arguments. Trace UhdmElaborator.Classes to bit_constraints_preserve_controls_and_reject_impure_terms, CountBits_RetainsControl and VSIM-M10-QUAL-197.
+<<<
