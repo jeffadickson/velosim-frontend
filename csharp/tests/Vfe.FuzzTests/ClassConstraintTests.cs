@@ -2128,7 +2128,7 @@ public sealed class ClassConstraintTests
     [Fact]
     public void ScopeDraws_PreserveArity()
     {
-        Check.Sample(Gen.Int[0,4],count=>
+        Check.Sample(Gen.Int[0,8],count=>
         {
             var variables=Enumerable.Range(0,count).Select(i=>"v"+i).ToArray();
             var decl=variables.Length==0 ? "" : "int "+string.Join(",",variables)+"; ";

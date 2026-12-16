@@ -1974,3 +1974,11 @@ TITLE: Typed string records through class queues
 STATEMENT: >>>
 Bind eligible unbounded class queue elements to their unpacked string record declaration. Preserve positional method pattern identity separately from ordinary concatenation. Trace Types, Modules and Classes to string_record_queue_keeps_pattern_context and StringQueue_Members. See VSIM-M10-QUAL-277.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-118
+STATUS: Draft
+TITLE: Eight scope randomization targets
+STATEMENT: >>>
+Count ordered destinations without punctuation. Preserve order and all bindings for supported free calls. Diagnose a ninth scope target with location. Trace ScopeTuple to scope_randomization_counts_targets_without_separators and ScopeDraws_PreserveArity. See VSIM-M10-QUAL-278.
+<<<

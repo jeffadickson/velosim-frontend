@@ -2193,3 +2193,9 @@ SDK 11.0.101 Release passed 225/225 units and 100/100 ClassConstraintTests. Queu
 ## VFE-M10-INTERVAL-117 | Typed string records through class queues
 
 The first implementation counted separators as operands, failing one of 226 units. Count syntax nodes when matching positional fields. The corrected SDK 11.0.101 Release run passed 226/226 units and 101/101 ClassConstraintTests. PCG(1,448001) sampled 256 layouts. Removing the string type check was killed with seed 00WN0Es-xMi1 at (2,True,False) after three shrinks. Directed mutation only. Coverlet.Console Vfe line and branch coverage 57.58/44.47%, Classes Impl 93.23/76.68%, Modules Impl 80.97/74.56%. This subset covers untyped positional patterns with at least two scalar string fields and input-only class methods. No general mixed struct support. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-118 | Eight scope randomization targets
+
+The free scope path counted comma tokens against its eight-destination limit. The earlier eight-scalar reproducer reached reader exit 4 on std::randomize. JointDraw already used a list of destinations. ScopeTuple now checks the target list during enumeration, before any call is published. This remains a bounded subset.
+
+SDK 11.0.101 Release passed 227/227 units and 101/101 ClassConstraintTests. Expanded ScopeDraws_PreserveArity to zero through eight targets, PCG(1,305001) over 256 samples. Mutating the limit to four failed at five, seed 00000001atI1 with zero shrinks. Directed mutation only. Coverlet.Console Vfe lines and branches 57.59/44.48%, ScopeTuple Impl 95.34/79.91%. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

@@ -3816,6 +3816,33 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("scope_randomization_counts_targets_without_separators", () =>
+{
+    const string source="""
+        module t;
+          int a,b,c,d,e,f,g,h,ok;
+          int keys[string];
+          initial begin
+            ok=std::randomize(a,b,c,d,e,f,g,keys);
+            std::randomize(a,b,c,d,e);
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"scope.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "scope");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var free=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(n=>n.Name=="vfe.std.free.1");
+    var inputs=free.GetFieldList("Tf_call_args");
+    AssertEq(inputs.Count,7);
+    AssertEq(inputs[^1].GetFieldRef("Actual_group")!.Name,"keys");
+    var task=graph.GetFactory(UhdmObjectType.MethodTaskCall).Single(n=>n.Name=="vfe.std.free.1");
+    AssertEq(task.GetFieldList("Tf_call_args").Count,4);
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("g,keys","g,h,keys"),"scope.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE") &&
+        issue.Message.Contains("scope.sv:5"),"nine-target call must be diagnosed");
+});
+
 RunTest("string_record_queue_keeps_pattern_context", () =>
 {
     const string source="""

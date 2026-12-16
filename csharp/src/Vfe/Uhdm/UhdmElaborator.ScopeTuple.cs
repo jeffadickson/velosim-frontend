@@ -13,8 +13,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode? ScopeTuple(InvocationExpressionSyntax inv, ConstraintBlockSyntax? body,
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
         {
-            if (inv.Arguments==null || inv.Attributes.Count!=0 ||
-                inv.Arguments.Parameters.Count>8) return null;
+            if (inv.Arguments==null || inv.Attributes.Count!=0) return null;
             if (body==null && !(inv.Left is ScopedNameSyntax s && s.Separator.Kind==TokenKind.DoubleColon &&
                 ExtractNameText(s.Left)=="std" && ExtractNameText(s.Right)=="randomize") &&
                 !(inv.Left is IdentifierNameSyntax id && id.Identifier.ValueText=="randomize" &&
@@ -74,6 +73,16 @@ public sealed partial class UhdmElaborator
             HashSet<string> targets=[];
             foreach (var arg in inv.Arguments.Parameters.Nodes)
             {
+                // SeparatedSyntaxList.Count includes comma tokens. Bound the
+                // actual destinations consumed by both native draw paths.
+                if (args.Count==8)
+                {
+                    var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
+                    bad.Parent=owner;
+                    SetLoc(bad,inv,sm);
+                    AddError($"VFE_UNSUPPORTED_SCOPE_RANDOMIZE {bad.File}:{bad.LineNo} more than eight scope targets");
+                    return bad;
+                }
                 if (arg is not OrderedArgumentSyntax a || UnwrapPropExpr(a.Expr) is not { } value ||
                     Key(value,true) is not { } key || !targets.Add(key)) return null;
                 args.Add(value);
