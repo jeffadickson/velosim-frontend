@@ -3364,6 +3364,37 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("string_state_and_implicit_call", () =>
+{
+    const string source="""
+        typedef string State;
+        class Stream;
+          rand int x;
+          function void check();
+            automatic State checkpoint;
+            make;
+            checkpoint=get_randstate();
+            set_randstate(checkpoint);
+          endfunction
+          function void make(); x=1; endfunction
+        endclass
+        module t; string text; int ordinary; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "string state");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var name in new[]{"text","checkpoint"})
+    {
+        var variable=graph.GetFactory(UhdmObjectType.StringVar).Single(v=>v.Name==name);
+        AssertEq(variable.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.StringTypespec);
+    }
+    AssertTrue(graph.GetFactory(UhdmObjectType.TaskCall).Any(x=>x.Name=="make"),"dropped forward call");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("make;","absent;"))],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNRESOLVED_PROCEDURE"),
+        "unresolved bare procedure must not become a null statement");
+});
+
 RunTest("class_alias_array_and_queue_assignment", () =>
 {
     const string source="""

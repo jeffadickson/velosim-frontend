@@ -56,6 +56,17 @@ public sealed partial class UhdmElaborator
                 return info;
             }
 
+            // A SystemVerilog string owns a variable-length byte sequence.
+            // The nominal width is the graph's handle convention. Consumers
+            // must select string operations from the type, never that width.
+            if (dt.Kind==SyntaxKind.StringType)
+            {
+                var ts=db.Create(UhdmObjectType.StringTypespec);
+                ts.Parent=owner;
+                SetLoc(ts,dt,sm);
+                return new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
+            }
+
             switch (dt)
             {
                 case ImplicitTypeSyntax imp:

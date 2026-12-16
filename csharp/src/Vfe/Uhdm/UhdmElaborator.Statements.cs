@@ -663,6 +663,21 @@ public sealed partial class UhdmElaborator
                 asgn.SetRef("Rhs", op);
                 return asgn;
             }
+            // A bare procedure name is a call statement. Preserve the same
+            // task-call convention used for an explicit empty argument list.
+            if (expr is IdentifierNameSyntax bare)
+            {
+                string name=bare.Identifier.ValueText;
+                var call=db.Create(UhdmObjectType.TaskCall);
+                call.Parent=parent;
+                SetLoc(call,bare,sm);
+                call.SetString("VpiName",name);
+                var target=scope.LookupDecl(name) ?? scope.LookupFunction(name);
+                if (target?.ObjectType==UhdmObjectType.Task) call.SetRef("Task",target);
+                else if (target?.ObjectType!=UhdmObjectType.Function)
+                    AddError($"VFE_UNRESOLVED_PROCEDURE {call.File}:{call.LineNo} {name}");
+                return call;
+            }
             if (expr is MemberAccessExpressionSyntax &&
                 MethodCall(expr,null,scope,parent,sm,true) is { } shorthand) return shorthand;
             if (expr is InvocationExpressionSyntax inv)

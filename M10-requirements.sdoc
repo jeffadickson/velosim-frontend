@@ -1286,3 +1286,11 @@ TITLE: Class handle arrays and queue construction
 STATEMENT: >>>
 C# shall preserve the fixed unpacked extent of a compilation-unit class alias through alias chains without renaming the class. Reject unbound, zero-length or additional unsupported dimensions. Preserve singleton handle concatenations for automatic block queue initializers and direct or dotted queue assignment. Trace UhdmElaborator, Modules, Statements and Associative to class_alias_array_and_queue_assignment, ClassAlias_RetainsExtentAndCanonicalElement and VSIM-M10-QUAL-183.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-032
+STATUS: Draft
+TITLE: String random state and bare procedure calls
+STATEMENT: >>>
+The C# frontend shall preserve string variables, including aliases and automatic method locals, as StringVar with StringTypespec in packed graphs. Resolve bare procedural calls like empty-argument calls and diagnose unresolved bare names. Preserve scalar wildcard comparison behavior. Trace UhdmElaborator.Types, Associative and Statements to string_state_and_implicit_call, StringStorage_AndImplicitCallsSurvivePacking and VSIM-M10-QUAL-184.
+<<<

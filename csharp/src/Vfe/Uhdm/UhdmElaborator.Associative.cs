@@ -16,12 +16,8 @@ public sealed partial class UhdmElaborator
         {
             if (dim.Specifier is not RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax bit}) return false;
             TypeInfo? key=null;
-            if (bit.Expr.Kind==SyntaxKind.StringType)
-            {
-                var ts=db.Create(UhdmObjectType.StringTypespec);
-                ts.Parent=array;
-                key=new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
-            }
+            if (bit.Expr is DataTypeSyntax {Kind:SyntaxKind.StringType} text)
+                key=ResolveDataType(text,scope,array,sm);
             else if (bit.Expr is IntegerTypeSyntax integral)
             {
                 if (integral.Dimensions.Items.Any(d=>EvalDimRange(d,scope,false)==null)) return false;

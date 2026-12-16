@@ -173,6 +173,42 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void StringStorage_AndImplicitCallsSurvivePacking()
+    {
+        var gen=Gen.Select(Gen.Bool,Gen.Bool,Gen.Int[0,999],static (alias,explicitCall,id)=>(alias,explicitCall,id));
+        Check.Sample(gen,sample=>
+        {
+            var (alias,explicitCall,id)=sample;
+            string name="run_"+id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string type=alias ? "State" : "string";
+            string source=$$"""
+                typedef string State;
+                class C;
+                  function void {{name}}(); endfunction
+                  function void test();
+                    automatic {{type}} snap;
+                    int counter;
+                    {{name}}{{(explicitCall ? "()" : "")}};
+                  endfunction
+                endclass
+                module t; {{type}} storage; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var strings=graph.GetFactory(UhdmObjectType.StringVar);
+            foreach (string key in new[]{"snap","storage"})
+            {
+                var text=Assert.Single(strings,x=>x.Name==key);
+                Assert.Equal(UhdmObjectType.StringTypespec,
+                    text.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
+            }
+            Assert.DoesNotContain(strings,x=>x.Name=="counter");
+            Assert.Single(graph.GetFactory(UhdmObjectType.TaskCall),x=>x.Name==name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,285001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void ClassAlias_RetainsExtentAndCanonicalElement()
     {
         var gen=Gen.Select(Gen.Int[1,1024],Gen.Bool,Gen.Bool,static (size,chain,bad)=>(size,chain,bad));
