@@ -3364,6 +3364,71 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("fixed_handle_predecessor_binds_loop_and_storage", () =>
+{
+    const string source="""
+        class Item; rand bit [2:0] v; endclass
+        class Pool;
+          rand Item rows[3];
+          constraint chain { foreach (rows[k]) if (k!=0) rows[k].v>rows[k-1].v; }
+        endclass
+        module t; Pool p; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "handle array");
+    var rule=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.fixed_objects.1");
+    var loop=rule.GetFieldList("Constraint_items").Single();
+    var binder=loop.GetFieldList("VpiLoopVars").Single();
+    var field=loop.GetFieldRef("Variable")!.GetFieldRef("Actual_group")!;
+    var guard=loop.GetFieldList("Constraint_exprs").Single();
+    AssertEq(guard.ObjectType,UhdmObjectType.ConstrIf);
+    AssertTrue(guard.GetFieldRef("Condition")!.GetFieldList("Operands")[0].GetFieldRef("Actual_group")==binder);
+    var args=guard.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands");
+    var previous=args[0].GetFieldList("Path_elems")[0];
+    AssertTrue(previous.GetFieldRef("Actual_group")==field && field.Name=="rows");
+    AssertTrue(previous.GetFieldRef("VpiIndex")!.GetFieldList("Operands")[0].GetFieldRef("Actual_group")==binder);
+    AssertTrue(args[1].GetFieldList("Path_elems")[0].GetFieldRef("VpiIndex")!.GetFieldRef("Actual_group")==binder);
+    foreach (string change in new[]{"j-1","k-2","k+1"})
+    {
+        var unsupported=SyntaxTree.FromText(source.Replace("k-1",change,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([unsupported],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),change);
+    }
+});
+
+RunTest("state_queue_repeated_names_create_distinct_binders", () =>
+{
+    const string source="""
+        class Q;
+          int first[$];
+          int second[$];
+          rand int x;
+          constraint bounds {
+            foreach(first[i]) x>i;
+            foreach(second[i]) x<i;
+          }
+        endclass
+        module t; Q q; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "state queues");
+    var block=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(block.GetFieldList("Attributes").Single().Name,"vfe.queue_bounds.1");
+    var loops=block.GetFieldList("Constraint_items");
+    AssertEq(loops.Count,2);
+    AssertTrue(loops[0].GetFieldList("VpiLoopVars")[0]!=loops[1].GetFieldList("VpiLoopVars")[0]);
+    for (int i=0;i<2;i++)
+    {
+        var term=loops[i].GetFieldList("Constraint_exprs").Single();
+        AssertTrue(term.GetFieldList("Operands")[1].GetFieldRef("Actual_group")==loops[i].GetFieldList("VpiLoopVars")[0]);
+        AssertEq(loops[i].GetFieldRef("Variable")?.GetFieldRef("Actual_group")?.Name,i==0?"first":"second");
+    }
+    var malformed=SyntaxTree.FromText(source.Replace("x<i","x<j",StringComparison.Ordinal));
+    var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"));
+});
+
 RunTest("whole_array_unique_retains_declaration_and_bounds", () =>
 {
     const string source="""

@@ -543,6 +543,7 @@ public sealed partial class UhdmElaborator
                         UnsignedRelations(null,rule.Block,scope,cls,ruleSource,false) ??
                         ReceiverBounds(null,rule.Block,scope,cls,ruleSource,false,declaration:true) ??
                         DeclaredRange(rule.Block,cls,ruleSource,scope,methods) ??
+                        FixedObjects(rule.Block,scope,cls,ruleSource) ??
                         MemberDomains(rule.Block,scope,cls,ruleSource) ??
                         ObjectGraph(rule.Block,scope,cls,ruleSource) ??
                         Alignment(rule.Block,scope,cls,ruleSource) ??
@@ -551,7 +552,10 @@ public sealed partial class UhdmElaborator
                         SequenceBlock(rule.Block,cls,ruleSource) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??
-                        BitPredicate(rule.Block,scope,cls,ruleSource) : null;
+                        BitPredicate(rule.Block,scope,cls,ruleSource) ??
+                        // Queue lowering allocates loop-local nodes. Try it only after
+                        // scalar forms are excluded so they never inherit orphan rules.
+                        QueueBounds(rule.Block,scope,cls,ruleSource) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");

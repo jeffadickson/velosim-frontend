@@ -114,6 +114,162 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // Retain the loop binder and both array paths. Only the guarded
+        // predecessor idiom can cover the full chain without an index -1.
+        private UhdmNode? FixedObjects(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (body.Items.Count==0) return null;
+            static ConstraintItemSyntax Single(ConstraintItemSyntax row) =>
+                row is ConstraintBlockSyntax block && block.Items.Count==1 ? block.Items[0] : row;
+            static (string Array,string Field,ExpressionSyntax Index)? Member(ExpressionSyntax value)
+            {
+                ExpressionSyntax root;
+                string field;
+                if (value is ScopedNameSyntax {Right:IdentifierNameSyntax id} dot && dot.Separator.Kind==TokenKind.Dot)
+                    (root,field)=(dot.Left,id.Identifier.ValueText);
+                else if (value is MemberAccessExpressionSyntax ma) (root,field)=(ma.Left,ma.Name.ValueText);
+                else return null;
+                if (root is not IdentifierSelectNameSyntax sub || sub.Selectors.Count!=1 ||
+                    sub.Selectors[0].Selector is not BitSelectSyntax selected) return null;
+                return (sub.Identifier.ValueText,field,selected.Expr);
+            }
+            UhdmNode? ArrayDecl(string key)
+            {
+                var a=scope.LookupDecl(key);
+                return a?.Parent==cls && a.ObjectType==UhdmObjectType.ArrayVar &&
+                    a.GetFieldInt("VpiRandType")==2 && a.GetFieldList("Variables").Count==1 &&
+                    a.GetFieldList("Variables")[0].ObjectType==UhdmObjectType.ClassVar &&
+                    a.GetFieldList("Attributes").Any(t=>t.Name=="vfe.fixed_sequence.1") ? a : null;
+            }
+            List<(ExpressionSyntax Site,UhdmNode Array,string Field,int Left,int Right)> pairs=[];
+            ValueRangeExpressionSyntax? interval=null;
+            string? binder=null;
+            if (body.Items.Count==1 && body.Items[0] is LoopConstraintSyntax loop)
+            {
+                if (loop.LoopList.ArrayName is not IdentifierNameSyntax name ||
+                    loop.LoopList.LoopVariables.Count!=1 ||
+                    loop.LoopList.LoopVariables.FirstNode is not IdentifierNameSyntax index ||
+                    ArrayDecl(name.Identifier.ValueText) is not { } array) return null;
+                binder=index.Identifier.ValueText;
+                bool Bound(ExpressionSyntax e) => e is IdentifierNameSyntax id && id.Identifier.ValueText==binder;
+                if (binder==array.Name || binder.Length==0) return null;
+                var item=Single(loop.Constraints);
+                if (item is ExpressionConstraintSyntax {Expr:InsideExpressionSyntax inside} term &&
+                    term.Soft.IsEmpty && inside.Ranges.ValueRanges.Count==1 &&
+                    inside.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax range &&
+                    range.Op.Kind==TokenKind.Colon && DecimalArgument(range.Left) is int lo &&
+                    DecimalArgument(range.Right) is int hi && lo<=hi &&
+                    Member(inside.Expr) is { } dest && dest.Array==array.Name && Bound(dest.Index))
+                {
+                    interval=range;
+                    pairs.Add((inside,array,dest.Field,0,0));
+                }
+                else if (item is ConditionalConstraintSyntax {ElseClause:null,Condition:BinaryExpressionSyntax guard} branch &&
+                    guard.Attributes.Count==0 && guard.Kind==SyntaxKind.InequalityExpression &&
+                    Bound(guard.Left) && DecimalArgument(guard.Right)==0 &&
+                    Single(branch.Constraints) is ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax cmp} condition &&
+                    condition.Soft.IsEmpty && cmp.Attributes.Count==0 && cmp.Kind==SyntaxKind.GreaterThanExpression &&
+                    Member(cmp.Left) is { } later && later.Array==array.Name && Bound(later.Index) &&
+                    Member(cmp.Right) is { } prior && prior.Array==array.Name && prior.Field==later.Field &&
+                    prior.Index is BinaryExpressionSyntax {Kind:SyntaxKind.SubtractExpression} minus &&
+                    minus.Attributes.Count==0 && Bound(minus.Left) && DecimalArgument(minus.Right)==1)
+                    pairs.Add((cmp,array,later.Field,-1,0));
+                else return null;
+            }
+            else foreach (var row in body.Items.Items)
+            {
+                if (row is not ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax cmp} item ||
+                    !item.Soft.IsEmpty || cmp.Attributes.Count!=0 || cmp.Kind!=SyntaxKind.LessThanExpression ||
+                    Member(cmp.Left) is not { } left || Member(cmp.Right) is not { } right ||
+                    left.Array!=right.Array || left.Field!=right.Field || ArrayDecl(left.Array) is not { } array ||
+                    DecimalArgument(left.Index) is not int a || DecimalArgument(right.Index) is not int b || b!=a+1L)
+                    return null;
+                pairs.Add((cmp,array,left.Field,a,b));
+            }
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            SetLoc(block,body,sm);
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.fixed_objects.1");
+            block.AddListRef("Attributes",tag);
+            var owner=block;
+            UhdmNode? variable=null;
+            if (binder!=null)
+            {
+                var group=db.Create(UhdmObjectType.ConstrForeach);
+                group.Parent=block;
+                group.SetRef("Variable",MakeRefObj(pairs[0].Array.Name,pairs[0].Array,group));
+                variable=db.Create(UhdmObjectType.IntVar);
+                variable.Parent=group;
+                variable.SetString("VpiName",binder);
+                group.AddListRef("VpiLoopVars",variable);
+                block.AddListRef("Constraint_items",group);
+                owner=group;
+                if (interval==null)
+                {
+                    var branch=db.Create(UhdmObjectType.ConstrIf);
+                    branch.Parent=group;
+                    var cond=db.Create(UhdmObjectType.Operation);
+                    cond.Parent=branch;
+                    cond.SetInt("VpiOpType",UhdmVpi.VpiNeqOp);
+                    cond.AddListRef("Operands",MakeRefObj(binder,variable,cond));
+                    var zero=MakeUIntConst(0,32,true);
+                    zero.Parent=cond;
+                    cond.AddListRef("Operands",zero);
+                    branch.SetRef("Condition",cond);
+                    group.AddListRef("Constraint_exprs",branch);
+                    owner=branch;
+                }
+            }
+            foreach (var (site,array,field,a,b) in pairs)
+            {
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=owner;
+                SetLoc(op,site,sm);
+                op.SetInt("VpiOpType",interval==null ? UhdmVpi.VpiLtOp : UhdmVpi.VpiInsideOp);
+                UhdmNode Operand(int pos)
+                {
+                    var path=db.Create(UhdmObjectType.HierPath);
+                    path.Parent=op;
+                    var sub=db.Create(UhdmObjectType.BitSelect);
+                    sub.Parent=path;
+                    sub.SetString("VpiName",array.Name);
+                    sub.SetRef("Actual_group",array);
+                    UhdmNode index;
+                    if (variable==null) index=MakeUIntConst(pos,32,true);
+                    else if (pos==0) index=MakeRefObj(variable.Name,variable,sub);
+                    else
+                    {
+                        index=db.Create(UhdmObjectType.Operation);
+                        index.SetInt("VpiOpType",UhdmVpi.VpiSubOp);
+                        index.AddListRef("Operands",MakeRefObj(variable.Name,variable,index));
+                        var one=MakeUIntConst(1,32,true);
+                        one.Parent=index;
+                        index.AddListRef("Operands",one);
+                    }
+                    index.Parent=sub;
+                    sub.SetRef("VpiIndex",index);
+                    path.AddListRef("Path_elems",sub);
+                    path.AddListRef("Path_elems",MakeRefObj(field,null,path));
+                    return path;
+                }
+                op.AddListRef("Operands",Operand(a));
+                if (interval!=null)
+                {
+                    var span=db.Create(UhdmObjectType.Range);
+                    span.Parent=op;
+                    span.SetRef("Left_expr",LowerExpr(interval.Left,scope,span,sm));
+                    span.SetRef("Right_expr",LowerExpr(interval.Right,scope,span,sm));
+                    op.AddListRef("Operands",span);
+                }
+                else op.AddListRef("Operands",Operand(b));
+                owner.AddListRef(owner==block?"Constraint_items":"Constraint_exprs",op);
+            }
+            return block;
+        }
+
         // Validate a complete conjunction before allocating its graph. Bare
         // paths are relative to the randomized object, never the caller.
         private UhdmNode? ObjectGraph(ConstraintBlockSyntax body, ScopeContext scope,

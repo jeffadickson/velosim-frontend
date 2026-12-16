@@ -191,6 +191,57 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>The predecessor is legal only with an index-zero exclusion.</summary>
+    [Fact]
+    public void Objects_PreserveLoopGuard()
+    {
+        var gen=Gen.Select(Gen.Int[2,16],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string source="class I; rand bit [7:0] v; endclass class P; rand I items["+n+
+                "]; constraint c { foreach(items[i]) if(i!="+(bad?1:0)+") items[i].v>items[i-1].v; } endclass module t; P p; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var loop=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items").Single();
+            var condition=loop.GetFieldList("Constraint_exprs").Single().GetFieldRef("Condition")!;
+            Assert.Equal("INT:0",condition.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,319001).ToString(),threads:1);
+    }
+
+    /// <summary>Loop indices must be resolved locally when their names change.</summary>
+    [Fact]
+    public void Queue_BindOnlyTheDeclaredIndex()
+    {
+        var gen=Gen.Select(Gen.Int[0,31],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string name="iter"+n;
+            string source="class Q; int q[$]; rand int x; constraint c { foreach (q["+name+"]) x>"+
+                (bad?"other":name)+"; x<10; } endclass module t; Q p; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var loop=graph.GetFactory(UhdmObjectType.Constraint).Single().GetFieldList("Constraint_items")[0];
+            var index=loop.GetFieldList("Constraint_exprs").Single().GetFieldList("Operands")[1];
+            Assert.Equal(name,index.GetFieldRef("Actual_group")?.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,320001).ToString(),threads:1);
+    }
+
     /// <summary>Every selected comparison must refer to the array in the uniqueness group.</summary>
     [Fact]
     public void Unique_RejectForeignSelection()

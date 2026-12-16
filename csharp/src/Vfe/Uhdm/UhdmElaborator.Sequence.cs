@@ -208,6 +208,104 @@ public sealed partial class UhdmElaborator
             return call;
         }
 
+        // A foreach over a state queue constrains other fields. Its
+        // iterator belongs to this loop only, even if a sibling reuses
+        // the spelling. Never promote the queue to randomized storage.
+        private UhdmNode? QueueBounds(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            if (!body.Items.Items.Any(row=>row is LoopConstraintSyntax or ConditionalConstraintSyntax)) return null;
+            UhdmNode? Field(ExpressionSyntax expr,UhdmObjectType kind)
+            {
+                if (expr is not IdentifierNameSyntax id) return null;
+                var v=scope.LookupDecl(id.Identifier.ValueText);
+                return v?.Parent==cls && v.ObjectType==kind && v.GetFieldBool("VpiAutomatic") &&
+                    v.GetFieldInt("VpiRandType")==2 ? v:null;
+            }
+            UhdmNode New(UhdmObjectType kind,SyntaxNode site,UhdmNode owner)
+            {
+                var n=db.Create(kind);
+                SetLoc(n,site,sm);
+                n.Parent=owner;
+                return n;
+            }
+            bool hasLoop=false;
+            bool Add(ConstraintItemSyntax row,UhdmNode owner,string list,UhdmNode? array=null,UhdmNode? binder=null,int depth=0)
+            {
+                if (depth>8) return false;
+                if (row is ConstraintBlockSyntax block)
+                    return block.Items.Count>0 && block.Items.Items.All(r=>Add(r,owner,list,array,binder,depth+1));
+                if (binder==null && row is ConditionalConstraintSyntax branch &&
+                    branch.Condition is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} cond &&
+                    cond.Attributes.Count==0 && Field(cond.Left,UhdmObjectType.BitVar) is { } selector &&
+                    DecimalArgument(cond.Right) is 0 or 1)
+                {
+                    var node=New(branch.ElseClause==null ? UhdmObjectType.ConstrIf:UhdmObjectType.ConstrIfElse,row,owner);
+                    var guard=New(UhdmObjectType.Operation,cond,node);
+                    guard.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                    guard.AddListRef("Operands",MakeRefObj(selector.Name,selector,guard));
+                    guard.AddListRef("Operands",LowerExpr(cond.Right,scope,guard,sm));
+                    node.SetRef("Condition",guard);
+                    if (!Add(branch.Constraints,node,"Constraint_exprs",depth:depth+1) ||
+                        (branch.ElseClause!=null && !Add(branch.ElseClause.Constraints,node,"Else_constraint_exprs",depth:depth+1)))
+                        return false;
+                    owner.AddListRef(list,node);
+                    return true;
+                }
+                if (binder==null && row is LoopConstraintSyntax loop && loop.LoopList.ArrayName is IdentifierNameSyntax name &&
+                    loop.LoopList.LoopVariables.Count==1 && loop.LoopList.LoopVariables.FirstNode is IdentifierNameSyntax index &&
+                    scope.LookupDecl(name.Identifier.ValueText) is {ObjectType:UhdmObjectType.ArrayVar} q && q.Parent==cls &&
+                    q.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray && q.GetFieldInt("VpiRandType")==1 &&
+                    q.GetFieldBool("VpiAutomatic") && index.Identifier.ValueText!=q.Name)
+                {
+                    var node=New(UhdmObjectType.ConstrForeach,row,owner);
+                    node.SetRef("Variable",MakeRefObj(q.Name,q,node));
+                    var variable=New(UhdmObjectType.IntVar,index,node);
+                    variable.SetString("VpiName",index.Identifier.ValueText);
+                    node.AddListRef("VpiLoopVars",variable);
+                    if (!Add(loop.Constraints,node,"Constraint_exprs",q,variable,depth+1)) return false;
+                    owner.AddListRef(list,node);
+                    hasLoop=true;
+                    return true;
+                }
+                if (row is not ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax cmp} term || !term.Soft.IsEmpty ||
+                    cmp.Attributes.Count!=0 || cmp.Kind is not (SyntaxKind.GreaterThanExpression or SyntaxKind.LessThanExpression))
+                    return false;
+                bool Iterator(ExpressionSyntax e)=>binder!=null && e is IdentifierNameSyntax id && id.Identifier.ValueText==binder.Name;
+                var op=New(UhdmObjectType.Operation,cmp,owner);
+                op.SetInt("VpiOpType",BinaryVpiOp(cmp.Kind));
+                if (array!=null && binder!=null && cmp.Left is IdentifierSelectNameSyntax sel &&
+                    sel.Identifier.ValueText==array.Name && sel.Selectors.Count==1 &&
+                    sel.Selectors[0].Selector is BitSelectSyntax sub && Iterator(sub.Expr))
+                {
+                    var element=New(UhdmObjectType.BitSelect,sel,op);
+                    element.SetString("VpiName",array.Name);
+                    element.SetRef("Actual_group",array);
+                    element.SetRef("VpiIndex",MakeRefObj(binder.Name,binder,element));
+                    op.AddListRef("Operands",element);
+                }
+                else if (!Iterator(cmp.Left) && Field(cmp.Left,UhdmObjectType.IntVar) is { } value)
+                    op.AddListRef("Operands",MakeRefObj(value.Name,value,op));
+                else return false;
+                if (Iterator(cmp.Right)) op.AddListRef("Operands",MakeRefObj(binder!.Name,binder,op));
+                else if (SignedDecimalArgument(cmp.Right) is int literal)
+                {
+                    var rhs=MakeUIntConst(literal,32,true);
+                    rhs.Parent=op;
+                    op.AddListRef("Operands",rhs);
+                }
+                else return false;
+                owner.AddListRef(list,op);
+                return true;
+            }
+            var rule=New(UhdmObjectType.Constraint,body,cls);
+            if (!Add(body,rule,"Constraint_items") || !hasLoop) return null;
+            rule.SetBool("VpiIsConstraintEnabled",true);
+            var tag=New(UhdmObjectType.Attribute,body,rule);
+            tag.SetString("VpiName","vfe.queue_bounds.1");
+            rule.AddListRef("Attributes",tag);
+            return rule;
+        }
+
         private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm)
         {
             List<SequenceClause> clauses=[];
