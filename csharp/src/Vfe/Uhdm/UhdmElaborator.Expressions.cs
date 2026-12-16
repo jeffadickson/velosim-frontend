@@ -779,6 +779,19 @@ public sealed partial class UhdmElaborator
                         call.AddListRef("Tf_call_args",LowerExpr(allocation.Initializer,scope,call,sm));
                     return call;
                 }
+                case CopyClassExpressionSyntax copy:
+                {
+                    // A shallow copy preserves the dynamic class without
+                    // re-running the constructor or allocating child handles.
+                    var call=db.Create(UhdmObjectType.FuncCall);
+                    call.Parent=parent;
+                    SetLoc(call,copy,sm);
+                    if (copy.ScopedNew is ScopedNameSyntax)
+                        AddError($"VFE_CLASS_COPY {call.File}:{call.LineNo} scoped copy construction");
+                    call.SetString("VpiName","__copy_new__");
+                    call.AddListRef("Tf_call_args",LowerExpr(copy.Expr,scope,call,sm));
+                    return call;
+                }
                 case NewClassExpressionSyntax create:
                 {
                     var ctor=db.Create(UhdmObjectType.FuncCall);
@@ -1117,6 +1130,19 @@ public sealed partial class UhdmElaborator
                 }
                 case InvocationExpressionSyntax inv:
                 {
+                    if (inv.Left is ScopedNameSyntax { Left:IdentifierNameSyntax ownerType, Right:IdentifierNameSyntax name } self &&
+                        self.Separator.Kind==TokenKind.DoubleColon && ownerType.Identifier.ValueText=="process" &&
+                        name.Identifier.ValueText=="self" && scope.LookupTypedef("process")==null)
+                    {
+                        var current=db.Create(UhdmObjectType.SysFuncCall);
+                        current.Parent=parent;
+                        SetLoc(current,inv,sm);
+                        if (inv.Arguments?.Parameters.Count!=0 || inv.Attributes.Count!=0)
+                            AddError($"VFE_PROCESS_SELF {current.File}:{current.LineNo} expected process::self()");
+                        current.SetString("VpiName","vfe.process.self");
+                        current.SetRef("Typespec",WrapRefTypespec(ProcessType().Typespec!,current));
+                        return current;
+                    }
                     if (letDepth < 16)
                     {
                         string? letPkg = null;

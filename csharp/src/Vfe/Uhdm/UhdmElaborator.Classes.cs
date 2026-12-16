@@ -449,6 +449,34 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // A built-in process handle is a distinct class type per design.
+        // All variables and self() expressions share declaration identity.
+        private TypeInfo? processType;
+
+        private TypeInfo ProcessType()
+        {
+            if (processType is { } known) return known;
+            var design=rootScope.ScopeNode!;
+            var cls=db.Create(UhdmObjectType.ClassDefn);
+            cls.Parent=design;
+            cls.SetString("VpiName","std::process");
+            cls.SetString("VpiFullName","std::process");
+            design.AddListRef("AllClasses",cls);
+            var marker=db.Create(UhdmObjectType.Attribute);
+            marker.Parent=cls;
+            marker.SetString("VpiName","vfe.process.1");
+            marker.SetString("VpiValue","1");
+            cls.AddListRef("Attributes",marker);
+            var ts=db.Create(UhdmObjectType.ClassTypespec);
+            ts.Parent=cls;
+            ts.SetString("VpiName","std::process");
+            ts.SetRef("Class_defn",cls);
+            cls.AddListRef("Class_typespecs",ts);
+            var type=new TypeInfo {Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar};
+            processType=type;
+            return type;
+        }
+
         private static bool InClass(ScopeContext? scope)
         {
             for (;scope!=null;scope=scope.Parent)

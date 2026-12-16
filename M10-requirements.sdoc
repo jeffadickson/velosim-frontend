@@ -1366,3 +1366,11 @@ TITLE: Side-effect-free bit predicates
 STATEMENT: >>>
 The C# frontend shall preserve a single supported bit-system-function predicate as a typed expression tree with source location, field declaration references, call arguments and cast widths. Reject malformed calls, unknown controls and impure arguments. Trace UhdmElaborator.Classes to bit_constraints_preserve_controls_and_reject_impure_terms, CountBits_RetainsControl and VSIM-M10-QUAL-197.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-042
+STATUS: Draft
+TITLE: Process handle identity and shallow copy construction
+STATEMENT: >>>
+The C# writer shall bind built-in process variables to a single tagged class in each design, preserve process::self() with its source location, reject arguments to self and preserve the operand of shallow copy construction. Trace UhdmElaborator.Classes, Types and Expressions to process_and_copy_use_distinct_packed_nodes, ProcessHandles_PreserveIdentity and VSIM-M10-QUAL-198.
+<<<

@@ -3364,6 +3364,35 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("process_and_copy_use_distinct_packed_nodes", () =>
+{
+    const string source="""
+        class Item; int value; endclass
+        module t;
+          process p;
+          Item a,b;
+          initial begin
+            p=process::self();
+            a=new;
+            b=new a;
+          end
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "process handle");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var process=graph.GetFactory(UhdmObjectType.ClassDefn).Single(x=>x.Name=="std::process");
+    AssertEq(process.GetFieldList("Attributes").Single().Name,"vfe.process.1");
+    var call=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(x=>x.Name=="vfe.process.self");
+    AssertTrue(call.LineNo>0,"missing source");
+    var copy=graph.GetFactory(UhdmObjectType.FuncCall).Single(x=>x.Name=="__copy_new__");
+    AssertEq(copy.GetFieldList("Tf_call_args").Single().Name,"a");
+    var invalid=SyntaxTree.FromText(source.Replace("self()","self(1)",StringComparison.Ordinal));
+    var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var why) &&
+        why?.Message.Contains("VFE_PROCESS_SELF",StringComparison.Ordinal)==true,"accepted argument to self");
+});
+
 RunTest("bit_constraints_preserve_controls_and_reject_impure_terms", () =>
 {
     const string source="""

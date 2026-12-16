@@ -206,6 +206,8 @@ public sealed partial class UhdmElaborator
                 }
                 case NamedTypeSyntax nt:
                 {
+                    if (nt.Name is IdentifierNameSyntax builtin && builtin.Identifier.ValueText=="process" &&
+                        scope.LookupTypedef("process")==null) return ProcessType();
                     if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
                         return SpecializeClass(use,template,sm);
                     IdentifierSelectNameSyntax? selName = null;

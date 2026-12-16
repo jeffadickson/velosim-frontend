@@ -172,6 +172,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,268001).ToString(),threads:1);
     }
 
+    /// <summary>All process declarations refer to one built-in class, independent of source names.</summary>
+    [Fact]
+    public void ProcessHandles_PreserveIdentity()
+    {
+        var gen=Gen.Select(Gen.Int[1,8],Gen.Int[0,200],static (count,start)=>(count,start));
+        Check.Sample(gen,sample=>
+        {
+            var (count,start)=sample;
+            var names=Enumerable.Range(start,count).Select(i=>"p"+i).ToArray();
+            string source="module t; process "+string.Join(",",names)+"; initial begin "+
+                string.Join(" ",names.Select(n=>n+"=process::self();"))+" end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
+            Assert.Equal("std::process",cls.Name);
+            foreach (var name in names)
+            {
+                var decl=Assert.Single(graph.GetFactory(UhdmObjectType.ClassVar),v=>v.Name==name);
+                Assert.Same(cls,decl.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"));
+            }
+            Assert.Equal(count,graph.GetFactory(UhdmObjectType.SysFuncCall).Count(n=>n.Name=="vfe.process.self"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,299001).ToString(),threads:1);
+    }
+
     /// <summary>Preserve the control bit and the exact field across packed round trips.</summary>
     [Fact]
     public void CountBits_RetainsControl()
