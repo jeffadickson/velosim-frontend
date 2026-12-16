@@ -1766,3 +1766,11 @@ TITLE: Resolve fixed array selections across child instance boundaries
 STATEMENT: >>>
 For already elaborated module paths, the C# frontend shall attach full-rank fixed element selects to the exact child declaration and use its unpacked shape. Evaluate subscripts in the caller. Trace UhdmElaborator, Modules and Expressions to hierarchical_array_keeps_child_storage_identity, HierarchicalArray_BindsSelectedInstance and VSIM-M10-QUAL-250.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-092
+STATUS: Draft
+TITLE: Preserve integral enumeration labels in fixed array literal patterns
+STATEMENT: >>>
+The C# writer shall use the declared value and integral base type of a visible enumerator in supported positional module array initializers. Reject unknown identifiers, runtime variables and update expressions. Trace UhdmElaborator.Modules BindFixedInitializer to enum_initializer_preserves_values_and_rejects_storage, EnumInitializer_UsesDeclaredValue and VSIM-M10-QUAL-251.
+<<<

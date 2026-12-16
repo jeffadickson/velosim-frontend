@@ -3422,6 +3422,29 @@ RunTest("interface_view_binds_imports_and_member_width", () =>
     AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INTERFACE_CALL"),"hidden method");
 });
 
+RunTest("enum_initializer_preserves_values_and_rejects_storage", () =>
+{
+    const string source="""
+        module t;
+          typedef enum int {A=7,B,C=15} code_t;
+          int dynamicValue;
+          const int table_data[2][2]='{'{A,B},'{C,A}};
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"labels.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "labels");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var pattern=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="table_data").GetFieldRef("Expr")!;
+    var actual=pattern.GetFieldList("Operands").Select(n=>n.GetFieldString("VpiValue"));
+    AssertEq(string.Join(",",actual),"INT:7,INT:8,INT:15,INT:7");
+    foreach (var replacement in new[]{"unknownName","dynamicValue","dynamicValue++"})
+    {
+        var bad=source.Replace("C,A","C,"+replacement);
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),"accepted "+replacement);
+    }
+});
+
 RunTest("hierarchical_array_keeps_child_storage_identity", () =>
 {
     const string source="""

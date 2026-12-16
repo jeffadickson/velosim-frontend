@@ -2060,7 +2060,11 @@ public sealed partial class UhdmElaborator
             {
                 if (level==shape.Dims.Length)
                 {
-                    if (item is not (LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression or
+                    // A visible enumerator is an integral constant. Reuse scalar
+                    // lowering to retain the declared base width and signedness.
+                    bool label=item is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)==null &&
+                        scope.LookupEnum(id.Identifier.ValueText) is {Width:>=1 and <=64};
+                    if (!label && item is not (LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression or
                             SyntaxKind.UnbasedUnsizedLiteralExpression} or IntegerVectorExpressionSyntax or
                             PrefixUnaryExpressionSyntax {Kind:SyntaxKind.UnaryMinusExpression,
                                 Operand.Kind:SyntaxKind.IntegerLiteralExpression})) return false;
@@ -2084,7 +2088,7 @@ public sealed partial class UhdmElaborator
                 Visit(init,0) && pattern.GetFieldList("Operands").Count==shape.TotalDepth)
                 array.SetRef("Expr",pattern);
             else
-                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected complete positional integral literals for {array.Name}");
+                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected complete positional integral literals or enumerators for {array.Name}");
         }
 
         private UhdmNode CreatePort(UhdmNode inst, string name, long dir, UhdmNode sig, TypeInfo ti, long index, SyntaxNode syn, SourceManager sm)

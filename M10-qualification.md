@@ -2051,3 +2051,9 @@ Vfe.Tests 197/197 and ClassConstraintTests 74/74 passed at VFE_FUZZ_ITER=256 on 
 On f5209ae the packed probe found zero child array bindings instead of two. Each completed instance now contributes its own scope to its parent. Resolve the first name lexically and subsequent names only inside the selected instance. Pass its shape to the existing selector lowering while preserving caller lookup for subscript expressions. Forward instantiation order, partial slices and generate scopes still need work.
 
 Vfe.Tests passed 198/198 and ClassConstraintTests 75/75 with VFE_FUZZ_ITER=256. Coverlet.Console measured 56.66% lines and 42.78% branches for Vfe, 83.73% and 70.99% for Expressions Impl. CsCheck PCG(1,416001) varied extents, sibling and relay selection. Replacing nested lookup with null was killed after two shrinks to (2,False,True), seed 9tqLjt-UdZ21. Directed mutation only. See issue 58 and QUAL-250.
+
+## INTERVAL-092 | Integral enumeration labels
+
+Inventory B rejected the PADTYPE_GPIO enumerator at t_param_array.v line 49. The new packed test and directed simulation initially failed with VFE_UNSUPPORTED_ARRAY_INITIALIZER. Reuse scalar enum lowering after checking visibility and a supported base width. This retains the physical order handling introduced in INTERVAL-087. The negative controls reject storage reads and updates.
+
+Vfe.Tests passed 199/199. ClassConstraintTests passed 76/76 with VFE_FUZZ_ITER=256. Coverlet.Console measured Vfe at 56.67% lines and 42.81% branches, Modules Impl at 79.66% and 71.59%. CsCheck PCG(1,417001) varied the explicit base value and order. Removing the enumerator allowance was killed after four shrinks to (11,False,False), seed 1XgbT5cpifM1. Directed mutation only. The local-parameter typedef and constant function returning an unpacked array in t_param_array9 remain unresolved. See issue 58 and QUAL-251.

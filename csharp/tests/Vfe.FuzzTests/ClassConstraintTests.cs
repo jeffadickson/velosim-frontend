@@ -213,6 +213,38 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,406002).ToString(),threads:1);
     }
 
+    /// <summary>Implicit enumeration increments must survive initializer packing.</summary>
+    [Fact]
+    public void EnumInitializer_UsesDeclaredValue()
+    {
+        var gen=Gen.Select(Gen.Int[1,1000],Gen.Bool,Gen.Bool,static (n,reverse,bad)=>(n,reverse,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (n,reverse,bad)=sample;
+            string a=reverse ? "B" : "A", b=bad ? "v" : reverse ? "A" : "B";
+            var source=$$"""
+                module t;
+                  typedef enum int {A={{n}},B} tag_t;
+                  int v;
+                  const int labels[2]='{ {{a}}, {{b}} };
+                endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            var ok=result.TryGetValue(out var db,out var reason);
+            if (bad)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER",reason!.Message);
+                return;
+            }
+            Assert.True(ok,reason?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var values=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal("INT:"+(reverse ? n+1 : n),values[0].GetFieldString("VpiValue"));
+            Assert.Equal("INT:"+(reverse ? n : n+1),values[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,417001).ToString(),threads:1);
+    }
+
     /// <summary>Nested lookups must never substitute a same-named local or sibling array.</summary>
     [Fact]
     public void HierarchicalArray_BindsSelectedInstance()
