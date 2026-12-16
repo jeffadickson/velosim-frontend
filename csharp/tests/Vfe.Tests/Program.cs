@@ -3364,6 +3364,65 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("class_method_receiver_independent_local_lifetime", () =>
+{
+    const string source="""
+        class C;
+          static function void f();
+            int scratch[int];
+            static int saved;
+          endfunction
+          function void g();
+            static int tab[int];
+            int n=0;
+          endfunction
+        endclass
+        module t; C v; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "local lifetime");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var methods=graph.GetFactory(UhdmObjectType.ClassDefn).Single().GetFieldList("Task_funcs");
+    foreach (var (method,variable,fresh) in new[]{("f","scratch",true),("f","saved",false),
+        ("g","tab",false),("g","n",true)})
+    {
+        var function=methods.Single(m=>m.Name==method);
+        var local=function.GetFieldList("Variables").Single(v=>v.Name==variable);
+        AssertEq(function.GetFieldBool("VpiAutomatic"),method=="g");
+        AssertEq(local.GetFieldBool("VpiAutomatic"),fresh);
+    }
+});
+
+RunTest("iterator_fold_graph_and_negative_controls", () =>
+{
+    const string source="""
+        class C;
+          rand int data[4];
+          constraint c {
+            foreach(data[i]) data[i] inside {[0:i*3]};
+            data.sum() with (item.index + item) >= -6;
+          }
+        endclass
+        module t; C v; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "fold");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.SysFuncCall);
+    var op=calls.Single(c=>c.Name=="vfe.array.index.sum").GetFieldList("Tf_call_args")[1];
+    AssertEq(op.GetFieldInt("VpiOpType"),(long)UhdmVpi.VpiAddOp);
+    AssertEq(op.GetFieldList("Operands")[0].Name,"item.index");
+    AssertEq(op.GetFieldList("Operands")[1].Name,"item");
+    AssertEq(calls.Single(c=>c.Name=="vfe.array.each_scaled").GetFieldList("Tf_call_args")[0].Name,"data");
+    foreach (var wrong in new[]{"outer.index","item.unknown","other","item[0]"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("item.index",wrong))],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) &&
+            why!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),"accepted free iterator reference "+wrong);
+    }
+});
+
 RunTest("map_patterns_and_mixed_keys", () =>
 {
     const string source="""

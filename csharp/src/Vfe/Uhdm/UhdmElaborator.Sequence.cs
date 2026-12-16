@@ -11,7 +11,8 @@ public sealed partial class UhdmElaborator
     {
         // Selector identity survives serialization through the versioned
         // array operations. Never substitute the current value of a rand index.
-        private sealed record SequenceOperand(string Field,string Kind="",int? Index=null,string? Symbol=null);
+        private sealed record SequenceOperand(string Field,string Kind="",int? Index=null,string? Symbol=null,
+            IteratorTerm? Projection=null,int? Mask=null);
         private sealed record SequenceClause(SyntaxNode Source,long Code,SequenceOperand Left,
             SequenceOperand? Right=null,int? Number=null,List<(int Lo,int Hi)>? Values=null);
 
@@ -79,6 +80,13 @@ public sealed partial class UhdmElaborator
         {
             if (SequenceTarget(set.Expr,array,iterator) is not { } target ||
                 target.Kind is not ("" or "size" or "each")) return null;
+            // This domain is per index, not one broadcast upper bound.
+            if (target.Kind=="each" && set.Ranges.ValueRanges.Count==1 &&
+                set.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax {Right:BinaryExpressionSyntax
+                    {Kind:SyntaxKind.MultiplyExpression,Left:IdentifierNameSyntax id} scale} scaled &&
+                scaled.Op.Kind==TokenKind.Colon && scale.Attributes.Count==0 && id.Identifier.ValueText==iterator &&
+                DecimalArgument(scaled.Left)==0 && DecimalArgument(scale.Right) is int factor)
+                return new(set,UhdmVpi.VpiInsideOp,target with {Kind="each_scaled"},Values:[(0,factor)]);
             int? width=null;
             int? Bound(ExpressionSyntax e)
             {
@@ -161,11 +169,17 @@ public sealed partial class UhdmElaborator
                     current=loop.Constraints;
                     if (current is ConstraintBlockSyntax arm && arm.Items.Count==1) current=arm.Items[0];
                 }
+                if (current is ImplicationConstraintSyntax rule && array!=null && iterator!=null &&
+                    UniqueExcept(rule,array,iterator) is { } unique)
+                {
+                    clauses.Add(unique);
+                    continue;
+                }
                 if (current is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
                 var clause=term.Expr switch
                 {
                     InsideExpressionSyntax inside=>SequenceInside(inside,array,iterator),
-                    BinaryExpressionSyntax b=>SequenceRelation(b,array,iterator),
+                    BinaryExpressionSyntax b=>(array==null ? SpecializedFold(b) ?? FoldRelation(b) : null) ?? SequenceRelation(b,array,iterator),
                     _=>null
                 };
                 if (clause==null) return null;
@@ -198,7 +212,9 @@ public sealed partial class UhdmElaborator
                 selector.Parent=parent;
                 selector.SetString("VpiName","vfe.array."+target.Kind);
                 selector.AddListRef("Tf_call_args",MakeRefObj(target.Field,null,selector));
+                if (target.Projection!=null) selector.AddListRef("Tf_call_args",EmitIterator(target.Projection,selector));
                 if (target.Index is int index) selector.AddListRef("Tf_call_args",Number(index,selector));
+                if (target.Mask is int mask) selector.AddListRef("Tf_call_args",Number(mask,selector));
                 if (target.Symbol!=null) selector.AddListRef("Tf_call_args",MakeRefObj(target.Symbol,null,selector));
                 return selector;
             }
@@ -220,6 +236,9 @@ public sealed partial class UhdmElaborator
                         op.AddListRef("Operands",range);
                     }
                 }
+                else if (clause.Right==null && clause.Number is <0 && clause.Left.Projection!=null)
+                    op.AddListRef("Operands",EmitIterator(new(UhdmVpi.VpiSubOp,
+                        Children:[new(Number:0),new(Number:-clause.Number.Value)]),op));
                 else if (clause.Right==null) op.AddListRef("Operands",Number(clause.Number!.Value,op));
                 else if (clause.Number is int step)
                 {

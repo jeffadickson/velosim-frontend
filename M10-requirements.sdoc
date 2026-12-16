@@ -1270,3 +1270,11 @@ TITLE: Keyed assignment patterns and map entry relations
 STATEMENT: >>>
 For the supported C# map subset, keyed patterns shall preserve converted keys and element values, reject duplicate converted keys, and bind entries to the same declarations used in constraints. A fixed row created by an indexed write shall include the other elements with their two-state defaults. Trace UhdmElaborator.MapEntries, MapPins and Statements to map_patterns_and_mixed_keys, MapEntry_DetectsDuplicateConvertedKeys and VSIM-M10-QUAL-181.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-030
+STATUS: Draft
+TITLE: Projected reductions and class method lifetime
+STATEMENT: >>>
+The C# frontend shall preserve supported array reduction expressions, scoped item and item.index operands, comparison order, masks and accompanying per-element restrictions. It shall mark method-scope declarations automatic by default regardless of receiver kind while preserving explicit static locals. Trace UhdmElaborator.Iterator, Sequence and Modules to iterator_fold_graph_and_negative_controls, class_method_receiver_independent_local_lifetime, ProjectedFold_PreservesOperationOrderAndIteratorBinding and VSIM-M10-QUAL-182.
+<<<

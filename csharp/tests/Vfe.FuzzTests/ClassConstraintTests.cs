@@ -173,6 +173,46 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void ProjectedFold_PreservesOperationOrderAndIteratorBinding()
+    {
+        string[] methods=["sum","product","and","or","xor"];
+        var gen=Gen.Select(Gen.Int[0,4],Gen.Int[1,500],Gen.Bool,Gen.Bool,
+            static (method,limit,flip,bad)=>(method,limit,flip,bad));
+        Check.Sample(gen,sample=>
+        {
+            var (method,limit,flip,bad)=sample;
+            string index=bad ? "wrong.index" : "item.index";
+            string projection=flip ? $"item - {index}" : $"{index} - item";
+            string source=$$"""
+                class C;
+                  rand int data[5];
+                  constraint test_c { data.{{methods[method]}}() with ({{projection}}) >= -{{limit}}; }
+                endclass
+                module t; C v; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            bool valid=result.TryGetValue(out var db,out var error);
+            if (bad)
+            {
+                Assert.False(valid);
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(valid,error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.SysFuncCall));
+            Assert.Equal("vfe.array.index."+methods[method],call.Name);
+            var expr=call.GetFieldList("Tf_call_args")[1];
+            Assert.Equal((long)UhdmVpi.VpiSubOp,expr.GetFieldInt("VpiOpType"));
+            Assert.Equal(index,expr.GetFieldList("Operands")[flip ? 1 : 0].Name);
+            Assert.Equal("item",expr.GetFieldList("Operands")[flip ? 0 : 1].Name);
+            var rhs=call.Parent!.GetFieldList("Operands")[1];
+            Assert.Equal((long)UhdmVpi.VpiSubOp,rhs.GetFieldInt("VpiOpType"));
+            Assert.Equal("INT:"+limit,rhs.GetFieldList("Operands")[1].GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,283001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void MapEntry_DetectsDuplicateConvertedKeys()
     {
         // Numerically distinct decimal keys can name the same stored key.

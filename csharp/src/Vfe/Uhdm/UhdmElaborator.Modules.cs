@@ -935,7 +935,16 @@ public sealed partial class UhdmElaborator
                 {
                     var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
                     foreach (var decl in dd.Declarators.Nodes)
-                        MarkConstant(EmitSignalDecl(fnScope, tf, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm),dd);
+                    {
+                        var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm);
+                        MarkConstant(local,dd);
+                        // Static on the method controls the receiver. A local
+                        // has activation lifetime unless declared static.
+                        if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
+                            tf.Parent?.ObjectType==UhdmObjectType.ClassDefn &&
+                            !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword))
+                            local.SetBool("VpiAutomatic",true);
+                    }
                 }
                 else if (item is PortDeclarationSyntax pd)
                 {
