@@ -459,6 +459,10 @@ public sealed partial class UhdmElaborator
         {
             public readonly Dictionary<string, ConstBits> Vars = [];
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
+            // Array results are committed only after the complete function
+            // body terminates normally. A partial frame is never a value.
+            public bool ArrayComplete;
+            public bool[]? ResultWritten;
         }
 
         private (uint Width, bool IsSigned) ResolveTypeWidthConst(DataTypeSyntax? dt, ScopeContext scope) => dt switch
@@ -723,7 +727,56 @@ public sealed partial class UhdmElaborator
             return dims.Count > 0 ? (sts, ew, es, dims) : null;
         }
 
-        private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope)
+        // Bind unpacked arguments by declaration order. A dynamic formal
+        // receives the leftmost element at zero, regardless of actual range.
+        private bool FoldArrayCall(InvocationExpressionSyntax call, FunctionDeclarationSyntax function,
+            TypeInfo resultType, LocalConstArray result, ScopeContext scope)
+        {
+            if (resultType.AliasRange is not { } bounds || result.Dims.Length!=1 ||
+                resultType.VarKind!=UhdmObjectType.IntVar || resultType.Width!=result.ElemWidth ||
+                resultType.IsSigned!=result.IsSigned || result.ElemStructTs!=null ||
+                Math.Abs((decimal)bounds.L-bounds.R)+1!=result.Elems.Length ||
+                function.Prototype.PortList==null || call.Arguments==null ||
+                function.Prototype.PortList.Ports.Count!=call.Arguments.Parameters.Count) return false;
+            var frame=new ConstEvalFrame {ResultWritten=new bool[result.Elems.Length]};
+            var arguments=call.Arguments.Parameters.Nodes.ToArray();
+            string name=ExtractNameText(function.Prototype.Name);
+            frame.Arrays[name]=new LocalConstArray(result.ElemWidth,result.IsSigned,
+                [new ArrayDim(bounds.L,bounds.R,Math.Min(bounds.L,bounds.R),result.Elems.Length,1)],result.Elems);
+            int i=0;
+            foreach (var port in function.Prototype.PortList.Ports.Nodes)
+            {
+                if (port is not FunctionPortSyntax {Declarator:{ } decl,DataType:IntegerTypeSyntax {Kind:SyntaxKind.IntType}} fp ||
+                    fp.Direction.Kind is TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword ||
+                    arguments[i++] is not OrderedArgumentSyntax arg ||
+                    UnwrapPropExpr(arg.Expr) is not { } expr) return false;
+                var (width,signed)=ResolveTypeWidthConst(fp.DataType,scope);
+                string key=decl.Name.ValueText;
+                if (decl.Dimensions.Count==0)
+                {
+                    if (EvalConstBits(expr,scope,null,0) is not ConstBits bits) return false;
+                    frame.Vars[key]=bits.Resize(width,signed);
+                    continue;
+                }
+                if (decl.Dimensions.Count!=1 || expr is not IdentifierNameSyntax actual ||
+                    scope.LookupConstArray(actual.Identifier.ValueText) is not {Dims.Length:1} src ||
+                    src.ElemStructTs!=null || src.ElemWidth!=width || src.IsSigned!=signed) return false;
+                long left=0,right=src.Elems.Length-1;
+                if (decl.Dimensions[0].Specifier!=null)
+                {
+                    if (EvalDimRange(decl.Dimensions[0],scope,false) is not { } range ||
+                        Math.Abs((decimal)range.Left-range.Right)+1!=src.Elems.Length) return false;
+                    (left,right)=range;
+                }
+                frame.Arrays[key]=new LocalConstArray(width,signed,
+                    [new ArrayDim(left,right,Math.Min(left,right),src.Elems.Length,1)],(ConstBits[])src.Elems.Clone());
+            }
+            EvalConstFuncBits(function,[],scope,1,frame);
+            return frame.ArrayComplete;
+        }
+
+        private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope,
+            SourceManager? source=null)
         {
             if (decl.Initializer?.Expr is not { } initExpr) return null;
             uint ew;
@@ -765,6 +818,16 @@ public sealed partial class UhdmElaborator
             var elems = new ConstBits[stride];
             Array.Fill(elems, ConstBits.Zero(ew, es));
             var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs);
+            if (initExpr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
+                scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
+                function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
+                scope.LookupTypedef(alias.Identifier.ValueText) is {AliasRange:not null} result)
+            {
+                if (FoldArrayCall(call,function,result,arr,scope)) return arr;
+                long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
+                AddError($"VFE_CONST_ARRAY_CALL {scope.ScopeNode?.File}:{line} cannot evaluate {id.Identifier.ValueText} for {decl.Name.ValueText}");
+                return null;
+            }
             return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
 
@@ -1796,7 +1859,7 @@ public sealed partial class UhdmElaborator
             return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1);
         }
 
-        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth)
+        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
             string fname = ExtractNameText(fd.Prototype.Name);
@@ -1816,13 +1879,13 @@ public sealed partial class UhdmElaborator
                     fscope.DeclTypes[nm] = new TypeInfo { Typespec = ts };
                 }
             }
-            var frame = new ConstEvalFrame();
+            var frame = arrayCall ?? new ConstEvalFrame();
             var (retW, retS) = ResolveTypeWidthConst(fd.Prototype.ReturnType, fscope);
             BindStructType(fname, fd.Prototype.ReturnType);
             frame.Vars[fname] = ConstBits.Zero(retW, retS);
 
             int argIdx = 0;
-            if (fd.Prototype.PortList is not null)
+            if (arrayCall==null && fd.Prototype.PortList is not null)
             {
                 uint lastW = 32;
                 bool lastS = false;
@@ -1863,6 +1926,15 @@ public sealed partial class UhdmElaborator
             int steps = 0;
             ConstBits? retVal = null;
             bool aborted = false;
+
+            // Both index syntax forms have fast paths. Track the same
+            // destinations as the general selector writer.
+            void StoreElement(LocalConstArray array,string name,int index,ConstBits value,bool whole=true)
+            {
+                array.Elems[index]=value;
+                if (whole && frame.ResultWritten is { } written && name==fname &&
+                    ReferenceEquals(frame.Arrays[fname],array)) written[index]=true;
+            }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             static ConstBits ApplyCompound(SyntaxKind k, in ConstBits lv, in ConstBits rv) => k switch
@@ -1955,7 +2027,8 @@ public sealed partial class UhdmElaborator
                 }
                 else return false;
 
-                if (targetArr is not null) targetArr.Elems[targetArrIdx] = targetVal;
+                if (targetArr is not null)
+                    StoreElement(targetArr,bname,targetArrIdx,targetVal,selIdx==sels.Length);
                 else
                 {
                     ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
@@ -2165,7 +2238,7 @@ public sealed partial class UhdmElaborator
                                 var bs = Unsafe.As<BitSelectSyntax>(sel0);
                                 if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
                                 if (arr.LinearIndex1D(iv.ToI64()) is int li)
-                                    arr.Elems[li] = rv.Resize(arr.ElemWidth, arr.IsSigned);
+                                    StoreElement(arr,bname,li,rv.Resize(arr.ElemWidth, arr.IsSigned));
                                 return true;
                             }
                         }
@@ -2187,7 +2260,7 @@ public sealed partial class UhdmElaborator
                                 var bs = Unsafe.As<BitSelectSyntax>(sel0);
                                 if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
                                 if (arr.LinearIndex1D(iv.ToI64()) is int li)
-                                    arr.Elems[li] = rv.Resize(arr.ElemWidth, arr.IsSigned);
+                                    StoreElement(arr,bname,li,rv.Resize(arr.ElemWidth, arr.IsSigned));
                                 return true;
                             }
                         }
@@ -2474,6 +2547,13 @@ public sealed partial class UhdmElaborator
                 if (fl==ConstFlow.Return) break;
             }
             if (aborted) return null;
+            if (arrayCall!=null)
+            {
+                // This subset accepts whole-element writes to the named
+                // result. Never present an unwritten scratch lane as data.
+                frame.ArrayComplete=retVal==null && frame.ResultWritten!.All(w=>w);
+                return null;
+            }
             return retVal ?? frame.Vars[fname].Resize(retW, retS);
         }
 

@@ -3816,6 +3816,39 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("constant_array_functions_preserve_declared_order", () =>
+{
+    const string source="""
+        module t;
+          typedef int result_t[1:0];
+          localparam int INPUTS[1:0]='{7,2};
+          localparam int A[1:0]=collect(INPUTS,3);
+          localparam int B[1:0]=collect_dyn(INPUTS,3);
+          function automatic result_t collect(int s[1:0],int offset);
+            for(int i=0;i<2;i++) collect[i]=s[i]+offset;
+          endfunction
+          function automatic result_t collect_dyn(int s[],int offset);
+            for(int i=0;i<2;i++) collect_dyn[i]=s[i]+offset;
+          endfunction
+          localparam int RESULT=A[0]*100+B[0];
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"fold.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "fold");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var answer=graph.GetFactory(UhdmObjectType.ModuleInst).Single(v=>v.Name=="t")
+        .GetFieldList("Parameters").Single(v=>v.Name=="RESULT");
+    AssertEq(answer.GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:510");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("int s[1:0]","int s[2:0]"),"fold.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_CONST_ARRAY_CALL"),
+        "shape mismatch must not fall through to a zero parameter");
+    var partial=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("i<2","i<1"),"fold.sv")],
+        new ElaborationOptions {TopModule="t"});
+    AssertTrue(!partial.TryGetValue(out _,out var missing) && missing!.Message.Contains("VFE_CONST_ARRAY_CALL fold.sv:4"),
+        "partial constant result must be rejected at its call");
+});
+
 RunTest("new_array_initializers_are_never_silently_resized", () =>
 {
     const string source="""

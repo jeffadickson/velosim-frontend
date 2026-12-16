@@ -649,6 +649,27 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Reindexing a descending actual for a dynamic formal preserves declaration order.</summary>
+    [Fact]
+    public void ArrayCall_ValueOrder()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,8],Gen.Int[1,100],Gen.Bool,static (n,v,dyn)=>(n,v,dyn)),sample=>
+        {
+            var (n,v,dyn)=sample;
+            string dims="["+(n-1)+":0]";
+            string source="module t; typedef int T"+dims+"; localparam int A"+dims+"='{"+
+                string.Join(",",Enumerable.Range(v,n))+"}; function automatic T f(int x"+(dyn ? "[]" : dims)+
+                "); for (int i=0;i<"+n+";i++) f[i]=x[i]+1; endfunction localparam int B"+dims+
+                "=f(A); localparam int R=B[0]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="t");
+            var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
+            Assert.Equal("INT:"+(dyn ? v+1 : v+n),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,445001).ToString(),threads:1);
+    }
+
     /// <summary>Allocation extent and positional source count are independent, even at zero.</summary>
     [Fact]
     public void Allocation_SourceCardinality()

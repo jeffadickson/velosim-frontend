@@ -97,7 +97,7 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
-                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
                                 continue;
@@ -373,7 +373,7 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
-                            if (EvalConstArrayParam(pd, decl, scope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
                                 continue;
@@ -1066,7 +1066,7 @@ public sealed partial class UhdmElaborator
                     string pname = d.Name.ValueText;
                     if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                         scope.ParamPackedDims[pname] = eti2.PackedDims;
-                    if (EvalConstArrayParam(pd, d, scope) is { } carr)
+                    if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
                     {
                         scope.ConstArrays[pname] = carr;
                         continue;

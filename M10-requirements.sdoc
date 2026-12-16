@@ -1950,3 +1950,11 @@ TITLE: Fresh allocation and source preservation
 STATEMENT: >>>
 Carry the new array expression and the positional source cardinality separately. Preserve static module allocation and execute automatic block allocation on every activation. Reject unsupported initializer patterns with locations. Trace Expressions, Modules and Statements to new_array_initializers_are_never_silently_resized and Allocation_SourceCardinality. See VSIM-M10-QUAL-274.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-115
+STATUS: Draft
+TITLE: Array values in constant function calls
+STATEMENT: >>>
+Fold supported fixed int array results with positional scalar and array inputs. Rebind a dynamic formal to zero in declaration order. Check shape and whole-element writes before publishing. Trace ConstEval and Modules to constant_array_functions_preserve_declared_order and ArrayCall_ValueOrder. See VSIM-M10-QUAL-275.
+<<<
