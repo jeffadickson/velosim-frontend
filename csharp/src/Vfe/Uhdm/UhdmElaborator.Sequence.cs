@@ -306,7 +306,7 @@ public sealed partial class UhdmElaborator
             return rule;
         }
 
-        private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm)
+        private UhdmNode? SequenceBlock(ConstraintBlockSyntax body,UhdmNode owner,SourceManager sm,ScopeContext? scope=null)
         {
             List<SequenceClause> clauses=[];
             foreach (var row in body.Items.Items)
@@ -328,6 +328,36 @@ public sealed partial class UhdmElaborator
                     if (array==iterator) return null;
                     current=loop.Constraints;
                     if (current is ConstraintBlockSyntax arm && arm.Items.Count==1) current=arm.Items[0];
+                }
+                // Preserve both selectors. In an unguarded recurrence
+                // the first reads are outside the array. Only a consumer
+                // with the actual element type may resolve those reads.
+                if (array!=null && current is ExpressionConstraintSyntax {Expr:BinaryExpressionSyntax
+                    {Kind:SyntaxKind.EqualityExpression, Right:IdentifierSelectNameSyntax prior} eqPrev} previous &&
+                    previous.Soft.IsEmpty && eqPrev.Attributes.Count==0 &&
+                    SequenceTarget(eqPrev.Left,array,iterator) is {Kind:"each"} each &&
+                    prior.Identifier.ValueText==array && prior.Selectors.Count==1 &&
+                    prior.Selectors[0].Selector is BitSelectSyntax {Expr:BinaryExpressionSyntax
+                        {Kind:SyntaxKind.SubtractExpression,Left:IdentifierNameSyntax index} minus} &&
+                    minus.Attributes.Count==0 && index.Identifier.ValueText==iterator &&
+                    DecimalArgument(minus.Right) is int distance && distance>0)
+                {
+                    clauses.Add(new(eqPrev,UhdmVpi.VpiEqOp,each,new(array,"previous",distance)));
+                    continue;
+                }
+                // Resolve a signed int bound in the declaring scope. An
+                // instance field shadowing a parameter is live state.
+                if (array==null && scope!=null && current is ExpressionConstraintSyntax
+                    {Expr:BinaryExpressionSyntax {Left:IdentifierNameSyntax dest,Right:IdentifierNameSyntax param} cmp} bound &&
+                    bound.Soft.IsEmpty && cmp.Attributes.Count==0 &&
+                    cmp.Kind is SyntaxKind.GreaterThanEqualExpression or SyntaxKind.LessThanEqualExpression &&
+                    scope.LookupDecl(dest.Identifier.ValueText) is {ObjectType:UhdmObjectType.IntVar} variable &&
+                    variable.Parent==owner && variable.GetFieldBool("VpiSigned") &&
+                    scope.LookupDecl(param.Identifier.ValueText)==null &&
+                    scope.LookupWideParam(param.Identifier.ValueText) is {Width:32,IsSigned:true} limit)
+                {
+                    clauses.Add(new(cmp,BinaryVpiOp(cmp.Kind),new(dest.Identifier.ValueText),Number:(int)limit.ToI64()));
+                    continue;
                 }
                 // A conditional foreach applies only to existing elements.
                 // It never creates an implicit minimum size like a direct pin.

@@ -515,6 +515,24 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode LowerExprAsStmt(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            // The parser represents super.new as a scoped construction,
+            // but its receiver already exists. Retain it as the first
+            // method task for the base-before-derived constructor prologue.
+            if (expr is NewClassExpressionSyntax {ScopedNew:ScopedNameSyntax
+                {Left.Kind:SyntaxKind.SuperHandle,Separator.Kind:TokenKind.Dot} receiver} init)
+            {
+                var ctor=db.Create(UhdmObjectType.MethodTaskCall);
+                ctor.Parent=parent;
+                SetLoc(ctor,init,sm);
+                ctor.SetString("VpiName","new");
+                ctor.SetRef("Prefix",LowerExpr(receiver.Left,scope,ctor,sm));
+                if (init.ArgList!=null)
+                    foreach (var a in init.ArgList.Parameters.Nodes)
+                        if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
+                            ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
+                        else AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} named base constructor argument");
+                return ctor;
+            }
             // A zero-argument system task is legal without parentheses.
             // Dropping $stop here can turn a failed check into a success.
             if (expr is SystemNameSyntax system)

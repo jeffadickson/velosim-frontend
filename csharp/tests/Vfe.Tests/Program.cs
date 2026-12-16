@@ -3364,6 +3364,60 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("unguarded_previous_preserves_parameter_and_stride", () =>
+{
+    const string source="""
+        parameter int LIMIT=23;
+        class A;
+          rand int data[5];
+          rand int code;
+          constraint c { code<=LIMIT; foreach(data[i]) data[i]==data[i-2]; }
+        endclass
+        module t; A obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "predecessor");
+    var rule=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constraint).Single();
+    var rows=rule.GetFieldList("Constraint_items");
+    AssertEq(rows[0].GetFieldList("Operands")[1].GetFieldString("VpiValue"),"INT:23");
+    var previous=rows[1].GetFieldList("Operands")[1];
+    AssertEq(previous.Name,"vfe.array.previous");
+    var args=previous.GetFieldList("Tf_call_args");
+    AssertEq(args[0].Name,"data");
+    AssertEq(args[1].GetFieldString("VpiValue"),"INT:2");
+});
+
+RunTest("interface_prototype_and_base_constructor", () =>
+{
+    const string source="""
+        interface class R; pure virtual function int read(); endclass
+        interface class W extends R; pure virtual function void write(int x); endclass
+        class B; function new(int x); endfunction endclass
+        class C extends B implements W;
+          function new(); super.new(31); endfunction
+          virtual function int read(); return 5; endfunction
+          virtual function void write(int x); endfunction
+        endclass
+        module t; C obj; endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "interface");
+    var classes=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn);
+    var w=classes.Single(n=>n.Name=="W");
+    AssertTrue(w.GetFieldBool("VpiVirtual"));
+    AssertEq(w.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.Name,"R");
+    var proto=w.GetFieldList("Task_funcs").Single();
+    AssertTrue(proto.GetFieldBool("VpiVirtual") && proto.GetFieldRef("Stmt")==null);
+    AssertEq(proto.GetFieldList("Io_decls").Single().GetFieldInt("VpiSize"),32L);
+    var c=classes.Single(n=>n.Name=="C");
+    AssertTrue(c.GetFieldList("Class_typespecs").Any(n=>n.GetFieldRef("Class_defn")==w));
+    var ctor=c.GetFieldList("Task_funcs").Single(n=>n.Name=="new");
+    var first=ctor.GetFieldRef("Stmt")!.GetFieldList("Stmts")[0];
+    AssertEq(first.ObjectType,UhdmObjectType.MethodTaskCall);
+    AssertEq(first.GetFieldRef("Prefix")!.Name,"super");
+    AssertEq(first.GetFieldList("Tf_call_args").Single().GetFieldString("VpiValue"),"INT:31");
+});
+
 RunTest("object_pin_order_and_guard_survive_roundtrip", () =>
 {
     const string source="""

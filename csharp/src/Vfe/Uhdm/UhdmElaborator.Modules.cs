@@ -879,17 +879,15 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
+        // A pure interface method has a real signature, but no Begin
+        // node. Share return and formal type resolution with definitions.
+        private ScopeContext ElaborateSignature(FunctionPrototypeSyntax prototype,bool function,
+            UhdmNode tf,string fname,ScopeContext parentScope,SourceManager sm)
         {
-            string fname = parentScope.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn &&
-                fd.Prototype.Name is ScopedNameSyntax scoped ? ExtractNameText(scoped.Right) : ExtractNameText(fd.Prototype.Name);
-            var tf = parentScope.LookupFunction(fname);
-            if (tf is null) return;
-
             var fnScope = new ScopeContext { ScopeNode = tf, Parent = parentScope, HierPath = parentScope.HierPath + "." + fname };
-            if (fd.Kind == SyntaxKind.FunctionDeclaration)
+            if (function)
             {
-                var rti = ResolveDataType(fd.Prototype.ReturnType, fnScope, tf, sm);
+                var rti = ResolveDataType(prototype.ReturnType, fnScope, tf, sm);
                 tf.SetInt("VpiSize", rti.Width);
                 tf.SetBool("VpiSigned", rti.IsSigned);
                 var retVar = CreateVarNode(rti, fname, tf);
@@ -897,12 +895,12 @@ public sealed partial class UhdmElaborator
                 fnScope.Decls[fname] = retVar;
                 fnScope.DeclTypes[fname] = rti;
             }
-            if (fd.Prototype.PortList is not null)
+            if (prototype.PortList is not null)
             {
                 // IEEE 1800 §13.3/§13.5: a port with neither direction nor type inherits both from the previous port.
                 long lastDir = UhdmVpi.VpiInput;
                 DataTypeSyntax? lastDt = null;
-                foreach (var pb in fd.Prototype.PortList.Ports.Nodes)
+                foreach (var pb in prototype.PortList.Ports.Nodes)
                 {
                     if (pb is not FunctionPortSyntax fp) continue;
                     bool hasDir = !fp.Direction.IsEmpty;
@@ -930,6 +928,17 @@ public sealed partial class UhdmElaborator
                     fnScope.DeclTypes[pname] = pti;
                 }
             }
+            return fnScope;
+        }
+
+        private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
+        {
+            string fname = parentScope.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn &&
+                fd.Prototype.Name is ScopedNameSyntax scoped ? ExtractNameText(scoped.Right) : ExtractNameText(fd.Prototype.Name);
+            var tf = parentScope.LookupFunction(fname);
+            if (tf is null) return;
+
+            var fnScope=ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);

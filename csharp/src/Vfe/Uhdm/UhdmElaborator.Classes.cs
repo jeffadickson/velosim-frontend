@@ -258,6 +258,16 @@ public sealed partial class UhdmElaborator
             cls.SetString("VpiName",name);
             cls.SetString("VpiFullName",name);
             design.AddListRef("AllClasses",cls);
+            // Mark a contract when registering its name so references to
+            // a later declaration resolve without order-dependent lookup.
+            if (syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword)
+            {
+                var marker=db.Create(UhdmObjectType.Attribute);
+                marker.Parent=cls;
+                marker.SetString("VpiName","vfe.interface_class");
+                marker.SetString("VpiValue","1");
+                cls.AddListRef("Attributes",marker);
+            }
             var ts=db.Create(UhdmObjectType.ClassTypespec);
             ts.Parent=cls;
             ts.SetString("VpiName",name);
@@ -272,7 +282,7 @@ public sealed partial class UhdmElaborator
             var keyName=specialization ?? syntax.Name.ValueText;
             var cls=parent.Typedefs[keyName].Typespec!.GetFieldRef("Class_defn")!;
             bool abstractClass=syntax.VirtualOrInterface.Kind==TokenKind.VirtualKeyword;
-            cls.SetBool("VpiVirtual",abstractClass);
+            cls.SetBool("VpiVirtual",abstractClass || syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword);
             HashSet<string> obligations=new(StringComparer.Ordinal);
             var name=cls.Name;
             var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
@@ -286,13 +296,58 @@ public sealed partial class UhdmElaborator
                     EmitParameter(scope,cls,extent.Type,dimension,dimension.Name.ValueText,
                         argument ?? typeTemplate.Initial,false,argument.HasValue,sm);
             }
-            bool complete=(syntax.Parameters==null || template!=null || typeTemplate!=null) && syntax.ImplementsClause==null;
+            bool contract=syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword;
+            bool complete=syntax.Parameters==null || template!=null || typeTemplate!=null;
+            if (syntax.ImplementsClause is { } edges)
+            {
+                var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+                foreach (var edge in edges.Interfaces.Nodes)
+                {
+                    var link=parent.LookupTypedef(BaseKey(edge))?.Typespec;
+                    var target=link?.GetFieldRef("Class_defn");
+                    if (edge is not IdentifierNameSyntax || link?.ObjectType!=UhdmObjectType.ClassTypespec || target==null || !seen.Add(target) ||
+                        !target.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class") ||
+                        edges.Keyword.Kind!=(contract ? TokenKind.ExtendsKeyword:TokenKind.ImplementsKeyword) ||
+                        Reaches(target,cls))
+                    {
+                        AddError($"VFE_INVALID_INTERFACE {cls.File}:{cls.LineNo} {name} invalid parent {BaseKey(edge)}");
+                        complete=false;
+                        continue;
+                    }
+                    cls.AddListRef("Class_typespecs",link);
+                    // Older readers follow Extends to the first contract.
+                    // Keep every parent in Class_typespecs for diamonds.
+                    if (contract && seen.Count==1)
+                    {
+                        var first=db.Create(UhdmObjectType.Extends);
+                        first.Parent=cls;
+                        SetLoc(first,edge,sm);
+                        first.SetRef("Class_typespec",WrapRefTypespec(link,first));
+                        cls.SetRef("Extends",first);
+                    }
+                }
+            }
+            static bool Reaches(UhdmNode source,UhdmNode goal)
+            {
+                var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+                var work=new Stack<UhdmNode>();
+                work.Push(source);
+                while (work.TryPop(out var node))
+                {
+                    if (node==goal) return true;
+                    if (!seen.Add(node)) continue;
+                    foreach (var edge in node.GetFieldList("Class_typespecs"))
+                        if (edge.GetFieldRef("Class_defn") is { } next) work.Push(next);
+                }
+                return false;
+            }
             if (syntax.ExtendsClause is { } clause)
             {
                 var baseName=BaseKey(clause.BaseName);
                 var resolved=clause.BaseName is ClassNameSyntax use ? ResolveClassUse(use,scope) : parent.LookupTypedef(baseName);
                 if (intTemplates.ContainsKey(baseName) || clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
-                    resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType)
+                    resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
+                    baseType.GetFieldRef("Class_defn")?.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
                 {
                     AddError($"VFE_UNSUPPORTED_CLASS_BASE {cls.File}:{cls.LineNo} {name} extends {baseName}");
                     complete=false;
@@ -403,6 +458,32 @@ public sealed partial class UhdmElaborator
                         resolved.Typespec.SetString("VpiName",td.Name.ValueText);
                         cls.AddListRef("Typespecs",resolved.Typespec);
                     }
+                    continue;
+                }
+                if (contract)
+                {
+                    if (member is not ClassMethodPrototypeSyntax signature ||
+                        signature.Qualifiers.Tokens.Length!=2 ||
+                        signature.Qualifiers.Tokens[0].Kind!=TokenKind.PureKeyword ||
+                        signature.Qualifiers.Tokens[1].Kind!=TokenKind.VirtualKeyword ||
+                        signature.Prototype.Name is not IdentifierNameSyntax id ||
+                        !signature.Prototype.Lifetime.IsEmpty || signature.Prototype.Specifiers.Count!=0 ||
+                        scope.Functions.ContainsKey(id.Identifier.ValueText))
+                    {
+                        complete=false;
+                        continue;
+                    }
+                    bool function=signature.Prototype.Keyword.Kind==TokenKind.FunctionKeyword;
+                    var prototypeNode=db.Create(function ? UhdmObjectType.Function:UhdmObjectType.Task);
+                    prototypeNode.Parent=cls;
+                    SetLoc(prototypeNode,signature,sm);
+                    prototypeNode.SetString("VpiName",id.Identifier.ValueText);
+                    prototypeNode.SetString("VpiFullName",name+"::"+id.Identifier.ValueText);
+                    prototypeNode.SetBool("VpiAutomatic",true);
+                    prototypeNode.SetBool("VpiVirtual",true);
+                    cls.AddListRef("Task_funcs",prototypeNode);
+                    scope.Functions[id.Identifier.ValueText]=prototypeNode;
+                    ElaborateSignature(signature.Prototype,function,prototypeNode,id.Identifier.ValueText,scope,sm);
                     continue;
                 }
                 if (member is ClassMethodPrototypeSyntax proto && proto.Qualifiers.Tokens.Length==1 &&
@@ -549,7 +630,7 @@ public sealed partial class UhdmElaborator
                         Alignment(rule.Block,scope,cls,ruleSource) ??
                         MapPins(rule.Block,scope,cls,ruleSource) ??
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
-                        SequenceBlock(rule.Block,cls,ruleSource) ??
+                        SequenceBlock(rule.Block,cls,ruleSource,scope) ??
                         PowerRelation(rule.Block,scope,cls,ruleSource) ??
                         ShiftLimit(rule.Block,scope,cls,ruleSource) ??
                         GuardedPin(rule.Block,scope,cls,ruleSource) ??

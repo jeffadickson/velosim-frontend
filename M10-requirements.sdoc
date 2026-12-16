@@ -1542,3 +1542,11 @@ TITLE: Retain object pin priority and guard paths
 STATEMENT: >>>
 Keep hierarchical hard and soft equality pins distinct and in source order. Preserve the full path, literal width and any controlling bit condition. Reject mixed priority blocks when the representation cannot encode every term. Trace UhdmElaborator.Classes and ObjectGraph to object_pin_order_and_guard_survive_roundtrip, Pins_RejectMixedPriorities and VSIM-M10-QUAL-220.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-064
+STATUS: Draft
+TITLE: Preserve predecessor selectors and class construction contracts
+STATEMENT: >>>
+Keep the exact loop identity and positive subtraction distance together with signed int parameter bounds. Resolve distinct interface parents by identity and retain pure method signatures without bodies. Lower an explicit super.new statement to the base receiver with its original arguments. Trace UhdmElaborator.Classes, Modules, Statements and Sequence to unguarded_previous_preserves_parameter_and_stride, interface_prototype_and_base_constructor, Previous_RequiresBoundIndex, Interfaces_RejectRepeatedParent and VSIM-M10-QUAL-221.
+<<<
