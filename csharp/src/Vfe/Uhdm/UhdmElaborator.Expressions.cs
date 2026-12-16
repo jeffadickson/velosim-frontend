@@ -1924,6 +1924,19 @@ public sealed partial class UhdmElaborator
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
+                if (baseActual!=null && associativeKeys.ContainsKey(baseActual) &&
+                    LiteralKey(baseActual,sels,scope,parent,sm) is { } key)
+                {
+                    var access=db.Create(UhdmObjectType.BitSelect);
+                    access.Parent=parent;
+                    SetLoc(access,locSyn,sm);
+                    access.SetString("VpiName",baseName);
+                    access.SetRef("Actual_group",baseActual);
+                    key.Parent=access;
+                    access.SetRef("VpiIndex",key);
+                    completePairAccess.Add(access);
+                    return access;
+                }
                 if (scope.LookupParamPackedDims(baseName) is { Length: >= 2 } ppDims)
                 {
                     var selArr = sels as ElementSelectSyntax[] ?? [.. sels];

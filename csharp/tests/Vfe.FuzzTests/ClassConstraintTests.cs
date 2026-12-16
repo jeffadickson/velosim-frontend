@@ -173,6 +173,43 @@ public sealed class ClassConstraintTests
     }
 
     [Fact]
+    public void WideMapKey_RoundTripsBothAxesAgainstBigInteger()
+    {
+        // The independent oracle computes the numeric tuple, without
+        // using the elaborator's limb operations or hex formatting.
+        var gen=Gen.Select(Gen.Int[2,96],Gen.Int[65,160],Gen.Int[0,127],
+            static (outer,inner,low)=>(outer,inner,low));
+        Check.Sample(gen,sample=>
+        {
+            var (outer,inner,low)=sample;
+            var high=System.Numerics.BigInteger.One << (outer-1);
+            var suffix=(System.Numerics.BigInteger.One << (inner-1)) + low;
+            string source=$$"""
+                class C;
+                  rand bit [7:0] grid[bit [{{outer-1}}:0]][bit [{{inner-1}}:0]];
+                  constraint c { grid[{{outer}}'h{{high:X}}][{{inner}}'h{{suffix:X}}]==8'hff; }
+                  function void init(); grid[{{outer}}'h{{high:X}}][{{inner}}'h{{suffix:X}}]=0; endfunction
+                endclass
+                module t; C v; endmodule
+                """;
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var index=Assert.Single(graph.GetFactory(UhdmObjectType.BitSelect)).GetFieldRef("VpiIndex")!;
+            var pin=graph.GetFactory(UhdmObjectType.SysFuncCall).Single(x=>x.Name=="vfe.array.map_pin");
+            foreach (var key in new[]{index,pin.GetFieldList("Tf_call_args")[1]})
+            {
+                Assert.Equal((long)(outer+inner),key.GetFieldInt("VpiSize"));
+                string hex=key.GetFieldString("VpiValue");
+                Assert.StartsWith("HEX:",hex);
+                var value=System.Numerics.BigInteger.Parse("0"+hex[4..],
+                    System.Globalization.NumberStyles.HexNumber,System.Globalization.CultureInfo.InvariantCulture);
+                Assert.Equal((high << inner)+suffix,value);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,281001).ToString(),threads:1);
+    }
+
+    [Fact]
     public void AssociativeKey_DistinguishesSignedKeyFromElementAndUnknownBounds()
     {
         var gen=Gen.Select(Gen.Int[2,63],Gen.Int[1,31],Gen.Bool,Gen.Bool,

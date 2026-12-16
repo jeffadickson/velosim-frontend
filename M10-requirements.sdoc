@@ -1254,3 +1254,11 @@ TITLE: Typed associative arrays and membership sets
 STATEMENT: >>>
 The C# elaborator shall distinguish supported integral, packed, enum and string keys from fixed extents, preserve key and element types separately through packed UHDM, and advance a typed procedural foreach cursor over present keys. It shall diagnose unresolved dimensions. A scalar inside set of supported decimal literals shall retain every alternative. Trace UhdmElaborator.Associative, Classes, Modules, Statements and Sequence to typed_associative_key_and_cursor, reject_unresolved_array_dimensions, AssociativeKey_DistinguishesSignedKeyFromElementAndUnknownBounds and VSIM-M10-QUAL-179.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-028
+STATUS: Draft
+TITLE: Wide map selections and constrained entries
+STATEMENT: >>>
+For typed bit-vector indices on class maps, C# shall preserve complete known literal keys across procedural accesses and equality constraints. The supported two-axis subset requires complete selectors with matching unsigned bit widths and must reject escaped rows. Trace UhdmElaborator.MapPins, Expressions and Classes to wide_associative_reject_incomplete_or_unknown_keys, WideMapKey_RoundTripsBothAxesAgainstBigInteger and VSIM-M10-QUAL-180.
+<<<

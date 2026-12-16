@@ -283,6 +283,7 @@ public sealed partial class UhdmElaborator
                         DeclaredRange(rule.Block,cls,sm) ??
                         ObjectGraph(rule.Block,scope,cls,sm) ??
                         Alignment(rule.Block,scope,cls,sm) ??
+                        MapPins(rule.Block,scope,cls,sm) ??
                         SequenceBlock(rule.Block,cls,sm) : null;
                     if (block==null)
                     {

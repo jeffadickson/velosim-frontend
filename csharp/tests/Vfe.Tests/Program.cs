@@ -3364,6 +3364,31 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("wide_associative_reject_incomplete_or_unknown_keys", () =>
+{
+    // A flattened tuple cannot answer a query about an outer row.
+    const string source="""
+        class C;
+          rand bit [7:0] m[bit [64:0]][bit [128:0]];
+          constraint c { m[65'd1][129'd1]==8'd3; }
+          function void init(); m[65'd1][129'd1]=0; endfunction
+        endclass
+        module t; C v; endmodule
+        """;
+    foreach (string broken in new[]{
+        source.Replace("m[65'd1][129'd1]=0","m[65'd1]=0"),
+        source.Replace("m[65'd1][129'd1]=0","if (m.size()) $stop"),
+        source.Replace("m[65'd1][129'd1]=0","m[1][129'd1]=0"),
+        source.Replace("129'd1","129'hx"),
+        source.Replace("8'd3","8'hxz")})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(broken)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!result.TryGetValue(out _,out var error) &&
+            (error!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE") ||
+             error.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT")),"lost shape diagnostic for "+broken);
+    }
+});
+
 RunTest("typed_associative_key_and_cursor", () =>
 {
     const string source="""

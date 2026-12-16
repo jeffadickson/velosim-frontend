@@ -44,6 +44,12 @@ public sealed partial class UhdmElaborator
                 UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.ByteVar or
                 UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.EnumVar or
                 UhdmObjectType.StringVar)) return false;
+            SetAssociativeType(array,element,k,index);
+            return true;
+        }
+
+        private void SetAssociativeType(UhdmNode array,TypeInfo element,TypeInfo k,UhdmNode index)
+        {
             var category=k.VarKind==UhdmObjectType.StringVar ? "string" : "int";
             array.SetString("VpiDecompile",category);
             var tspec=db.Create(UhdmObjectType.ArrayTypespec);
@@ -55,7 +61,6 @@ public sealed partial class UhdmElaborator
                 tspec.SetRef("Elem_typespec",WrapRefTypespec(element.Typespec,tspec));
             array.SetRef("Typespec",WrapRefTypespec(tspec,array));
             associativeKeys.Add(array,k);
-            return true;
         }
 
         // Emit for(valid=map.first(key); valid; valid=map.next(key)).
