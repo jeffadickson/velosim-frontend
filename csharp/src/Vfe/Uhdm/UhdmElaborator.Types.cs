@@ -533,7 +533,8 @@ public sealed partial class UhdmElaborator
 
             // Register the classes in the package's type namespace before
             // importing it. They share the design class index with module types.
-            BindScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
+            var classes=DeclareScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
+            if (classes.Count!=0) PopulateClasses(pscope,classes);
             foreach (var fd in funcDeclList)
                 ElaborateFunctionBody(fd, pscope, def.Sm);
 

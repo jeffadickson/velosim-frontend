@@ -191,6 +191,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,306001).ToString(),threads:1);
     }
 
+    /// <summary>Guards may read live state, never invoke a mutating queue operation.</summary>
+    [Fact]
+    public void GuardedPin_QueueReadsOnly()
+    {
+        var gen=Gen.Select(Gen.Int[0,99],Gen.Bool,static (n,bad)=>(n,bad));
+        Check.Sample(gen,pair=>
+        {
+            var (n,bad)=pair;
+            string q="pending"+n;
+            string source="module t; int "+q+"[$]; class G; rand int x; constraint g {if ("+
+                q+(bad?".pop_back()":".size()")+"==0) {x=="+n+";} } endclass G obj; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+            if (bad)
+            {
+                Assert.False(result.TryGetValue(out _,out var error));
+                Assert.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT",error!.Message);
+                return;
+            }
+            Assert.True(result.TryGetValue(out var db,out var diagnostic),diagnostic?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var method=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+            Assert.Equal("size",method.Name);
+            var decl=method.GetFieldRef("Prefix")?.GetFieldRef("Actual_group");
+            Assert.Equal(q,decl?.Name);
+            Assert.Equal(UhdmObjectType.ModuleInst,decl?.Parent?.ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,313001).ToString(),threads:1);
+    }
+
     /// <summary>Repeated local spellings in sibling processes must retain distinct identities.</summary>
     [Fact]
     public void ForkSiblings_BindLocally()

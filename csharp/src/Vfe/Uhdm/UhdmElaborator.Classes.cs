@@ -194,7 +194,8 @@ public sealed partial class UhdmElaborator
         // The short name lives in the enclosing module or package
         // type namespace, while the design
         // indexes all declarations for the packed model consumer.
-        private void BindScopedClasses(IEnumerable<MemberSyntax> members,ScopeContext scope,UhdmNode inst,SourceManager sm)
+        private Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> DeclareScopedClasses(
+            IEnumerable<MemberSyntax> members,ScopeContext scope,UhdmNode inst,SourceManager sm)
         {
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var member in members)
@@ -210,7 +211,7 @@ public sealed partial class UhdmElaborator
                 if (cls.Parameters!=null && !RegisterTypeTemplate(cls,scope,sm) || intTemplates.ContainsKey(local))
                     AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {inst.File}:{sm.GetLineNumber(cls.Name.Location)} scoped class {local}");
             }
-            if (classes.Count!=0) PopulateClasses(scope,classes);
+            return classes;
         }
 
         private void PopulateClasses(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
@@ -540,6 +541,7 @@ public sealed partial class UhdmElaborator
                         MapPins(rule.Block,scope,cls,ruleSource) ??
                         MapRelations(rule.Block,scope,cls,ruleSource) ??
                         SequenceBlock(rule.Block,cls,ruleSource) ??
+                        GuardedPin(rule.Block,scope,cls,ruleSource) ??
                         BitPredicate(rule.Block,scope,cls,ruleSource) : null;
                     if (block==null)
                     {
@@ -661,6 +663,93 @@ public sealed partial class UhdmElaborator
             if (!InClass(scope))
                 AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {ExtractNameText(sc)} requires an object");
             return null;
+        }
+
+        // A guarded pin partitions the solution set by one-bit selectors
+        // and read-only state. Keep the declarations, including an external
+        // queue, so the consumer can re-evaluate guards on every invocation.
+        private UhdmNode? GuardedPin(ConstraintBlockSyntax body,ScopeContext scope,UhdmNode cls,SourceManager sm)
+        {
+            static ExpressionSyntax Strip(ExpressionSyntax e)
+            {
+                while (e is ParenthesizedExpressionSyntax p) e=p.Expression;
+                return e;
+            }
+            if (body.Items.Count!=1 || body.Items[0] is not ConditionalConstraintSyntax {ElseClause:null} branch)
+                return null;
+            var row=branch.Constraints;
+            while (row is ConstraintBlockSyntax group && group.Items.Count==1) row=group.Items[0];
+            if (row is not ExpressionConstraintSyntax term || !term.Soft.IsEmpty) return null;
+            ExpressionSyntax result=Strip(term.Expr);
+            List<ExpressionSyntax> guards=[Strip(branch.Condition)];
+            if (result is ConditionalExpressionSyntax conditional && conditional.Attributes.Count==0 &&
+                conditional.Predicate.Conditions.Count==1 &&
+                conditional.Predicate.Conditions.FirstNode is {MatchesClause:null} condition &&
+                Strip(conditional.Right) is IntegerVectorExpressionSyntax one &&
+                one.Size.RawText=="1" && one.Base.RawText=="'b" && one.Value.RawText=="1")
+            {
+                guards.Add(Strip(condition.Expr));
+                result=Strip(conditional.Left);
+            }
+            if (result is not BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression, Left:IdentifierNameSyntax id} eq ||
+                eq.Attributes.Count!=0 || DecimalArgument(eq.Right) is not (>=0 and <=int.MaxValue) ||
+                scope.LookupDecl(id.Identifier.ValueText) is not { } field || field.Parent!=cls ||
+                field.GetFieldInt("VpiRandType")!=2 || !field.GetFieldBool("VpiAutomatic")) return null;
+
+            List<(UhdmNode Source,bool Size,bool Zero)> inputs=[];
+            foreach (var guard in guards)
+            {
+                var expr=guard;
+                bool zero=false;
+                if (expr is BinaryExpressionSyntax {Kind:SyntaxKind.EqualityExpression} test &&
+                    test.Attributes.Count==0 && DecimalArgument(test.Right)==0)
+                {
+                    zero=true;
+                    expr=Strip(test.Left);
+                }
+                if (expr is IdentifierNameSyntax input && scope.LookupDecl(input.Identifier.ValueText) is { } source &&
+                    source.Parent==cls && source!=field && source.GetFieldBool("VpiAutomatic") &&
+                    (source.GetFieldInt("VpiRandType")==1 ||
+                     (source.GetFieldInt("VpiRandType")==2 && source.GetFieldInt("VpiSize")==1)))
+                    inputs.Add((source,false,zero));
+                else if (expr is InvocationExpressionSyntax {Left:MemberAccessExpressionSyntax { Left:IdentifierNameSyntax name,
+                    Name.ValueText:"size" }} call && call.Attributes.Count==0 && call.Arguments?.Parameters.Count==0 &&
+                    scope.LookupDecl(name.Identifier.ValueText) is { ObjectType:UhdmObjectType.ArrayVar } queue &&
+                    queue.Parent?.ObjectType==UhdmObjectType.ModuleInst && queue.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray)
+                    inputs.Add((queue,true,zero));
+                else return null;
+            }
+            var block=db.Create(UhdmObjectType.Constraint);
+            block.Parent=cls;
+            block.SetBool("VpiIsConstraintEnabled",true);
+            var tag=db.Create(UhdmObjectType.Attribute);
+            tag.Parent=block;
+            tag.SetString("VpiName","vfe.guarded_pin.1");
+            block.AddListRef("Attributes",tag);
+            for (int i=0;i<inputs.Count;++i)
+            {
+                var (source,size,zero)=inputs[i];
+                var op=db.Create(UhdmObjectType.Operation);
+                op.Parent=block;
+                SetLoc(op,guards[i],sm);
+                op.SetInt("VpiOpType",zero ? UhdmVpi.VpiEqOp : UhdmVpi.VpiNeqOp);
+                if (size)
+                {
+                    var read=db.Create(UhdmObjectType.MethodFuncCall);
+                    read.Parent=op;
+                    SetLoc(read,guards[i],sm);
+                    read.SetString("VpiName","size");
+                    read.SetRef("Prefix",MakeRefObj(source.Name,source,read));
+                    op.AddListRef("Operands",read);
+                }
+                else op.AddListRef("Operands",MakeRefObj(source.Name,source,op));
+                var literal=MakeUIntConst(0,32);
+                literal.Parent=op;
+                op.AddListRef("Operands",literal);
+                block.AddListRef("Constraint_items",op);
+            }
+            block.AddListRef("Constraint_items",LowerExpr(eq,scope,block,sm));
+            return block;
         }
 
         // Reuse the normal expression graph for side-effect-free bit

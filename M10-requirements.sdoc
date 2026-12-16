@@ -1470,3 +1470,11 @@ TITLE: Preserve sibling fork declarations in C# graphs
 STATEMENT: >>>
 The C# producer shall retain distinct declaration identities for equal local spellings in sibling branches, bind assignment targets and method receivers to the correct branch, and distinguish join from join_none. Trace UhdmElaborator.Statements to sibling_process_handles_and_detached_join_roundtrip, ForkSiblings_BindLocally and VSIM-M10-QUAL-211.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-055
+STATUS: Draft
+TITLE: Preserve guarded equalities and live module queue reads
+STATEMENT: >>>
+The C# frontend shall bind module class types before variable declarations and their bodies after module storage registration. For a supported conditional equality, serialize ordered zero comparisons and a final pin with declaration identity, preserving live queue size reads. Reject mutating calls and invalid arguments. Trace UhdmElaborator.Classes, Modules and Types to guarded_pin_retains_queue_and_selector_declarations, GuardedPin_QueueReadsOnly and VSIM-M10-QUAL-212.
+<<<

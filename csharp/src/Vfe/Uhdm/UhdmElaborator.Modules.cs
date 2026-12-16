@@ -199,7 +199,9 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            BindScopedClasses(flatMembers,scope,inst,sm);
+            // Declare types before module variables can refer to them.
+            // Bind class bodies once the module's storage identities exist.
+            var scopedClasses=DeclareScopedClasses(flatMembers,scope,inst,sm);
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
             var nonAnsiPortNames = new List<string>();
@@ -533,6 +535,7 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            if (scopedClasses.Count!=0) PopulateClasses(scope,scopedClasses);
             if (nonAnsiPortNames.Count > 0)
             {
                 var naLports = new List<LogicalPort>(nonAnsiPortNames.Count);

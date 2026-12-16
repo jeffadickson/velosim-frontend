@@ -1815,3 +1815,9 @@ SDK 11.0.101 Release with INTERVAL-017/027 procedure. 153/153 units and 32 Class
 ## INTERVAL-054 | Fork ownership verification
 
 No change to the C# producer. Sibling scopes and both join kinds survive serialization. The reader skipped fork locals during declaration collection. SDK 11.0.101 Release with INTERVAL-017/027 procedure. 154/154 units and 33 ClassConstraintTests passed with 256 examples each (8,448 examples, new PCG stream 1 state 312001, two through seven sibling blocks). Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.30/39.13 for Vfe and 86.89/69.89 for Statements. Parent-restoration mutation recorded in QUAL-211. No .NET mutation score.
+
+## INTERVAL-055 | Live guards
+
+The initial unit failed with VFE_UNSUPPORTED_CLASS_CONSTRAINT (154 passed, one failed). Module classes were populated before the queue existed. Separate declaration from binding, retaining package order. For a supported if and optional true-else conditional, vfe.guarded_pin.1 stores one or two guards as comparisons to zero, then the terminal equality. Use explicit references for state, random selectors and the prefix of size(). Reject pop_back, unresolved receivers and arguments to size. Further restrictions on widths and companion fields are checked by the consumer. See #58 for deferred parity.
+
+SDK 11.0.101 Release with INTERVAL-017/027 procedure. 155/155 units and 34 ClassConstraintTests with 256 examples each passed (8,704 examples, new PCG stream 1 state 313001). Substituting pop_back for the allowed name size failed seed 60EDqIcLaig1 after five shrinks to (0, True). No Stryker score. Coverlet.Console 10.1.0 Vfe.Tests line/branch percentages were 54.39/39.26 for Vfe, 95.71/76.42 for Classes, 78.17/69.10 for Modules and 87.63/77.72 for Types.

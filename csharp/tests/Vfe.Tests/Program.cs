@@ -3364,6 +3364,40 @@ RunTest("nested_constraint_bindings", () =>
     }
 });
 
+RunTest("guarded_pin_retains_queue_and_selector_declarations", () =>
+{
+    const string source="""
+        module t;
+          int fifo[$];
+          class G;
+            rand int x;
+            rand bit active;
+            constraint check_x {if (active) { ((fifo.size()==0) ? x==2 : 1'b1); }}
+          endclass
+          G g;
+        endmodule
+        """;
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var error),error?.Message ?? "guarded pin");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var rule=graph.GetFactory(UhdmObjectType.Constraint).Single();
+    AssertEq(rule.GetFieldList("Attributes").Single().Name,"vfe.guarded_pin.1");
+    var terms=rule.GetFieldList("Constraint_items");
+    AssertEq(terms.Count,3);
+    var flag=terms[0].GetFieldList("Operands")[0].GetFieldRef("Actual_group");
+    var prefix=terms[1].GetFieldList("Operands")[0].GetFieldRef("Prefix");
+    var queue=prefix?.GetFieldRef("Actual_group");
+    var target=terms[2].GetFieldList("Operands")[0].GetFieldRef("Actual_group");
+    AssertTrue(flag?.Name=="active" && target?.Name=="x" && flag.Parent==target.Parent);
+    AssertTrue(queue?.Name=="fifo" && queue.Parent?.ObjectType==UhdmObjectType.ModuleInst);
+    foreach (var changed in new[]{"fifo.pop_back()","missing.size()","fifo.size(3)"})
+    {
+        var malformed=SyntaxTree.FromText(source.Replace("fifo.size()",changed,StringComparison.Ordinal));
+        var bad=UhdmElaborator.ElaborateResult([malformed],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var diagnostic) && diagnostic!.Message.Contains("VFE_UNSUPPORTED_CLASS_CONSTRAINT"),changed);
+    }
+});
+
 RunTest("sibling_process_handles_and_detached_join_roundtrip", () =>
 {
     const string source="""
