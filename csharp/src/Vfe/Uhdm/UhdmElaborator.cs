@@ -277,8 +277,25 @@ public sealed partial class UhdmElaborator
             IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
     }
 
-    // Ordinals identify positions, while each suffix preserves all declared indices.
-    private sealed record InterfaceShape(int[] Lengths,string[] Suffixes);
+    // Ordinals identify positions. Keep each declaration direction so an
+    // indexed slice can find its first physical instance without parsing names.
+    private readonly record struct InterfaceAxis(long First,int Step,int Length)
+    {
+        public bool TryPosition(Int128 index,out int position)
+        {
+            Int128 distance=(index-First)*Step;
+            position=0;
+            if (distance<0 || distance>=Length) return false;
+            position=(int)distance;
+            return true;
+        }
+    }
+
+    private sealed record InterfaceShape(InterfaceAxis[] Axes,string[] Suffixes)
+    {
+        public bool Matches(InterfaceShape actual) =>
+            Axes.Select(x=>x.Length).SequenceEqual(actual.Axes.Select(x=>x.Length));
+    }
 
     private sealed class IfacePortInfo(
         string ifaceName,

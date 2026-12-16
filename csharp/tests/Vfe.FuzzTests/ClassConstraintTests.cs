@@ -622,6 +622,33 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,427001).ToString(),threads:1);
     }
 
+    /// <summary>Both indexed syntaxes describe an interval, ordered by the actual interface declaration.</summary>
+    [Fact]
+    public void InterfaceSlice_MapsAscendingAndDescending()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,4],Gen.Int[-5,5],Gen.Bool,Gen.Bool,static (n,start,down,minus)=>(n,start,down,minus)),
+            sample=>
+            {
+                var (n,start,down,minus)=sample;
+                int end=start+n-1;
+                string actual=down ? $"[{end+1}:{start-1}]" : $"[{start-1}:{end+1}]";
+                string part=minus ? $"{end}-:{n}" : $"{start}+:{n}";
+                string source=$"interface bus; int v; endinterface module peer(bus p[{n}]); endmodule "+
+                    $"module t; bus a{actual}(); peer u(a[{part}]); endmodule";
+                var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+                Assert.True(result.TryGetValue(out var db,out var error),error?.Message);
+                var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+                var ports=graph.GetFactory(UhdmObjectType.Port).ToDictionary(p=>p.Name);
+                Assert.Equal(n,ports.Count);
+                for (int i=0;i<n;i++)
+                {
+                    int expected=down ? end-i : start+i;
+                    var connection=ports[$"p[{i}].v"].GetFieldRef("High_conn")!;
+                    Assert.Equal($"a[{expected}].v",connection.GetFieldString("VpiFullName"));
+                }
+            },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
+    }
+
     /// <summary>Signed and hexadecimal spellings of an int key collide after conversion.</summary>
     [Fact]
     public void SparseKeys_NormalizeBeforeDuplicateCheck()

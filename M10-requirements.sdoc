@@ -1830,3 +1830,11 @@ TITLE: Interface call positional arity
 STATEMENT: >>>
 C# shall bind one positional argument per formal to a visible interface subroutine. Commas are separators, while an omitted argument cannot supply a required value. Preserve order and receiver identity. Trace UhdmElaborator.InterfaceCalls.cs to interface_positional_arity_counts_nodes and InterfaceCall_PositionalArity. See VSIM-M10-QUAL-259.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-100
+STATUS: Draft
+TITLE: Interface array port slices
+STATEMENT: >>>
+C# shall evaluate fixed prefix indices and terminal simple or indexed ranges in the caller, preserve declaration direction and common parameters, and bind each formal position to the selected original instance. Reject a reversed explicit interval, a nonconstant term, invalid width, out-of-domain index or shape mismatch. Trace UhdmElaborator, Modules and Types to interface_slice_preserves_actual_storage_and_parameter_width and InterfaceSlice_MapsAscendingAndDescending. See VSIM-M10-QUAL-260.
+<<<

@@ -3754,6 +3754,41 @@ RunTest("interface_positional_arity_counts_nodes", () =>
     }
 });
 
+RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
+{
+    const string source="""
+        interface Bus #(parameter W=1); logic [W-1:0] v; endinterface
+        module peer(interface p[1:2]); endmodule
+        module t;
+          Bus #(.W(7)) bus[5:2]();
+          int runtime_index;
+          peer child(bus[3+:2]);
+        endmodule
+        """;
+    var options=new ElaborationOptions {TopModule="t"};
+    foreach (var select in new[]{"3+:2","4-:2","4:3"})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("3+:2",select),"slice.sv")],options);
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "slice");
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var ports=graph.GetFactory(UhdmObjectType.Port).ToDictionary(p=>p.Name);
+        AssertEq(ports.Count,2);
+        for (int i=1;i<=2;i++)
+        {
+            var port=ports[$"p[{i}].v"];
+            AssertEq(port.GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),$"bus[{5-i}].v");
+            AssertEq(port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"),7L);
+        }
+    }
+    foreach (var select in new[]{"3:4","5+:2","2-:2","4:2","3+:0","runtime_index+:2","3+:runtime_index","3+:2147483647"})
+    {
+        var bad=source.Replace("3+:2",select);
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad_slice.sv")],options);
+        AssertTrue(!check.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_SHAPE") &&
+            error.Message.Contains("bad_slice.sv:6"),"accepted or misreported "+select);
+    }
+});
+
 RunTest("generic_interface_specializes_each_instance", () =>
 {
     const string source="""

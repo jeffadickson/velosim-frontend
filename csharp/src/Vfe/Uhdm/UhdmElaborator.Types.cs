@@ -750,7 +750,7 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_INTERFACE_SHAPE {owner.File}:{owner.LineNo} {name} requires constant dimensions with 1..{maxInstances} total instances");
                 return null;
             }
-            var lengths=new int[dims.Count];
+            var axes=new InterfaceAxis[dims.Count];
             string[] suffixes=[string.Empty];
             int axis=0;
             foreach (var dim in dims.Items)
@@ -777,14 +777,14 @@ public sealed partial class UhdmElaborator
                 }
                 else return Invalid();
                 if (length>maxInstances/suffixes.Length) return Invalid();
-                lengths[axis++]=length;
+                axes[axis++]=new(first,(int)step,length);
                 var expanded=new string[suffixes.Length*length];
                 int pos=0;
                 foreach (var prefix in suffixes)
                     for (int k=0;k<length;k++) expanded[pos++]=$"{prefix}[{first+k*step}]";
                 suffixes=expanded;
             }
-            return new(lengths,suffixes);
+            return new(axes,suffixes);
         }
 
         private ScopeContext EvalIfaceScopeParams(ModuleDef ifaceDef,
@@ -939,6 +939,65 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_MODPORT_INPUT_WRITE {lhs.File}:{lhs.LineNo} cannot drive {signal.Name}");
         }
 
+        // A range selects an array view, even when the requested width
+        // is one. A fully subscripted element still uses its own binding.
+        private static IdentifierSelectNameSyntax? InterfaceView(ExpressionSyntax? expr,ScopeContext scope)
+        {
+            while (expr is ParenthesizedExpressionSyntax group) expr=group.Expression;
+            if (expr is not IdentifierSelectNameSyntax selected ||
+                scope.LookupIfaceArray(selected.Identifier.ValueText) is not { } array) return null;
+            if (selected.Selectors.Count<array.Shape.Axes.Length) return selected;
+            foreach (var part in selected.Selectors.Items)
+                if (part.Selector is RangeSelectSyntax) return selected;
+            return null;
+        }
+
+        // Suffixes are stored in row-major declaration order. Fixed prefix
+        // subscripts followed by at most one interval name a contiguous view.
+        // Evaluate subscripts in the caller (including generate variables).
+        private InterfaceShape? SelectInterfaceView(IdentifierSelectNameSyntax view,
+            InterfaceShape actual,ScopeContext scope)
+        {
+            int offset=0,extent=actual.Suffixes.Length,axisIndex=0;
+            foreach (var selector in view.Selectors.Items)
+            {
+                if (axisIndex>=actual.Axes.Length) return null;
+                var axis=actual.Axes[axisIndex++];
+                extent/=axis.Length;
+                if (selector.Selector is BitSelectSyntax single)
+                {
+                    if (EvalConst(single.Expr,scope) is not long index || !axis.TryPosition(index,out int row))
+                        return null;
+                    offset+=row*extent;
+                    continue;
+                }
+                if (axisIndex!=view.Selectors.Count || selector.Selector is not RangeSelectSyntax range ||
+                    EvalConst(range.Left,scope) is not long left || EvalConst(range.Right,scope) is not long right)
+                    return null;
+
+                // The sign of +: or -: chooses the anchor, never the
+                // enumeration direction. Widen before computing the other end.
+                Int128 first=left,last=right;
+                if (range.Kind!=SyntaxKind.SimpleRangeSelect)
+                {
+                    if (right<=0 || right>axis.Length) return null;
+                    Int128 low=range.Kind==SyntaxKind.AscendingRangeSelect ? left : (Int128)left-right+1;
+                    Int128 high=low+right-1;
+                    first=axis.Step>0 ? low : high;
+                    last=axis.Step>0 ? high : low;
+                }
+                if (!axis.TryPosition(first,out int start) || !axis.TryPosition(last,out int end) || end<start)
+                    return null;
+                int length=end-start+1;
+                offset+=start*extent;
+                extent*=length;
+                var remaining=actual.Axes[(axisIndex-1)..];
+                remaining[0]=new((long)first,axis.Step,length);
+                return new(remaining,actual.Suffixes[offset..(offset+extent)]);
+            }
+            return new(actual.Axes[axisIndex..],actual.Suffixes[offset..(offset+extent)]);
+        }
+
         private void WireInterfacePortConn(
             IfacePortInfo ifinfo,
             PropertyExprSyntax? actualPropExpr,
@@ -948,7 +1007,9 @@ public sealed partial class UhdmElaborator
         {
             var baseParts = new List<string>();
             ExpressionSyntax? innerExpr = actualPropExpr is not null ? UnwrapPropExpr(actualPropExpr) : null;
-            if (innerExpr is not null)
+            var view=InterfaceView(innerExpr,scope);
+            if (view!=null) baseParts.Add(view.Identifier.ValueText);
+            else if (innerExpr is not null)
             {
                 if (!CollectDottedPartsEval(innerExpr, scope, baseParts) || baseParts.Count == 0)
                 {
@@ -971,8 +1032,18 @@ public sealed partial class UhdmElaborator
                     baseParts.RemoveAt(baseParts.Count - 1);
             }
             InterfaceShape? actualShape=baseParts.Count==1 ? scope.LookupIfaceArray(baseParts[0])?.Shape : null;
-            if (ifinfo.Shape is { } formal &&
-                (actualShape==null || !formal.Lengths.SequenceEqual(actualShape.Lengths)))
+            if (view!=null)
+            {
+                actualShape=SelectInterfaceView(view,actualShape!,scope);
+                if (actualShape==null || ifinfo.Shape==null || !ifinfo.Shape.Matches(actualShape))
+                {
+                    var location=view.Identifier.Location;
+                    AddError($"VFE_INTERFACE_SHAPE {sm.GetFileName(location)}:{sm.GetLineNumber(location)} invalid or incompatible interface slice for {baseParts[0]}");
+                    return;
+                }
+            }
+            else if (ifinfo.Shape is { } formal &&
+                (actualShape==null || !formal.Matches(actualShape)))
             {
                 var port=ifinfo.Expanded.FirstOrDefault().Port;
                 AddError($"VFE_INTERFACE_SHAPE {port?.File}:{port?.LineNo} incompatible dimensions for {baseParts[0]}");

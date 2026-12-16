@@ -1621,7 +1621,12 @@ public sealed partial class UhdmElaborator
                         if (type.Length==0) return;
                         var inner=expression==null ? null : UnwrapPropExpr(expression);
                         var parts=new List<string>();
-                        if (inner==null) parts.Add(port);
+                        // A view has its array's common interface parameters.
+                        // WireInterfacePortConn validates the selected shape
+                        // once the formal has been specialized.
+                        var view=InterfaceView(inner,parent);
+                        if (view!=null) parts.Add(view.Identifier.ValueText);
+                        else if (inner==null) parts.Add(port);
                         else if (!CollectDottedPartsEval(inner,parent,parts)) return;
                         var concrete=parent.LookupBinding(string.Join('.',parts));
                         // A qualified actual can narrow the interface even if the
@@ -1640,7 +1645,8 @@ public sealed partial class UhdmElaborator
                             bindings ??= new(StringComparer.Ordinal);
                             bindings[port]=concrete;
                         }
-                        var values=inner==null ? parent.LookupIfaceInstParams(port) :
+                        var values=view!=null ? parent.LookupIfaceInstParams(view.Identifier.ValueText) :
+                            inner==null ? parent.LookupIfaceInstParams(port) :
                             ResolveActualIfaceParams(inner,type,parentNode,parent.HierPath,parent);
                         if (values==null) return;
                         ifacePortParamOv ??= new(StringComparer.Ordinal);
