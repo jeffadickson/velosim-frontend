@@ -2358,3 +2358,11 @@ TITLE: Reachable class applications through helper typedefs
 STATEMENT: >>>
 Retain specialized class definitions in the packed database. Publish them to the executable design only when reached from design roots, including static calls and transitive helper references. A specialization built inside a default body shall not by itself activate that default. See VSIM-M10-QUAL-330.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-171
+STATUS: Draft
+TITLE: Qualified class application with independent actual scope
+STATEMENT: >>>
+Resolve package-qualified class type and integral vectors against their package declaration. Resolve supplied arguments in the caller, omitted arguments under the defining package and preceding bound formals. Reject missing packages, names, unknown values and invalid extents. See VSIM-M10-QUAL-331.
+<<<

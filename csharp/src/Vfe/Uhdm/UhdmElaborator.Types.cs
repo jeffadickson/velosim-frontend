@@ -354,7 +354,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (nt.Name is ClassNameSyntax use && ValueClass(scope,use.Identifier.ValueText) is { } template)
                         return SpecializeClass(use,template,sm,scope);
-                    if (nt.Name is ScopedNameSyntax packaged && PackageValueClass(packaged,scope,sm) is { } appliedPackage)
+                    if (nt.Name is ScopedNameSyntax packaged && PackageClassUse(packaged,scope,sm) is { } appliedPackage)
                         return appliedPackage;
                     if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
                         return nested;

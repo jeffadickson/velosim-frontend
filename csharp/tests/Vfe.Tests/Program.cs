@@ -3827,6 +3827,32 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("package_class_vector_uses_caller_and_lexical_defaults", () =>
+{
+    const string src="package bank; typedef bit [2:0] Word; "+
+        "class Cell #(type T=Word,int W=3); T data; bit [W-1:0] mask; endclass endpackage "+
+        "module t; typedef bit [12:0] Word; localparam int W=11; class Cell; int wrong; endclass "+
+        "bank::Cell#(.W(W),.T(Word)) a; bank::Cell#(Word,11) b; bank::Cell#() c; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"qualified.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "qualified class");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.ClassVar).ToDictionary(v=>v.Name);
+    UhdmNode Owner(string key)=>vars[key].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertTrue(Owner("a")==Owner("b") && Owner("a")!=Owner("c"),"package identity");
+    foreach(string key in new[]{"a","c"})
+    {
+        var fields=Owner(key).GetFieldList("Variables").ToDictionary(v=>v.Name);
+        AssertEq(fields["data"].GetFieldInt("VpiSize"),key=="a" ? 13L : 3L);
+        AssertEq(fields["mask"].GetFieldInt("VpiSize"),key=="a" ? 11L : 3L);
+    }
+    foreach(string bad in new[]{"missing::Cell#(Word,11)","bank::Cell#(.X(3))","bank::Cell#(Word,missing)","bank::Cell#(Word,0)"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bank::Cell#(Word,11)",bad),"qualified.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),bad);
+    }
+});
+
 RunTest("only_referenced_template_helpers_are_published", () =>
 {
     const string src="class Source; static int x=3; endclass "+

@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Qualified value vectors resolve actuals before entering their defining package.</summary>
+    [Fact]
+    public void PackageClass_FormalWidths()
+    {
+        Check.Sample(Gen.Int[2,64],n=>
+        {
+            string src="package p; localparam int N=1; class Pair #(int A=1, int B=A); "+
+                "bit [A-1:0] x; bit [B-1:0] y; endclass endpackage "+
+                $"module t; localparam int N={n}; p::Pair#(.A(N)) val; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var instance=Assert.Single(graph.GetFactory(UhdmObjectType.ClassVar));
+            var owner=instance.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            var fields=owner.GetFieldList("Variables");
+            Assert.Equal(2,fields.Count);
+            Assert.All(fields,f=>Assert.Equal((long)n,f.GetFieldInt("VpiSize")));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,521001).ToString(),threads:1);
+    }
+
     /// <summary>Only the applied class linked by a static call belongs in the executable graph.</summary>
     [Fact]
     public void TemplateReach_StaticCall()

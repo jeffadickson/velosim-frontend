@@ -164,18 +164,20 @@ public sealed partial class UhdmElaborator
         // A specialization may recursively require more specialized bases or
         // fields. A growing argument list never hits the identity cache.
         private int classUseDepth;
-        private TypeInfo? ResolveClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm)
+        private TypeInfo? ResolveClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm,TypeInfo? definition=null)
         {
             if (classUseDepth>=64) return null;
             ++classUseDepth;
-            try { return BindClassUse(use,scope,sm); }
+            try { return BindClassUse(use,scope,sm,definition); }
             finally { --classUseDepth; }
         }
 
-        private TypeInfo? BindClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm)
+        private TypeInfo? BindClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm,TypeInfo? definition)
         {
             var name=use.Identifier.ValueText;
-            if (scope.LookupTypedef(name) is not { } basic ||
+            // Qualification fixes only the declaration. Preserve the caller
+            // scope and source manager for explicit type and value actuals.
+            if ((definition ?? scope.LookupTypedef(name)) is not { } basic ||
                 basic.Typespec?.GetFieldRef("Class_defn") is not { } cls ||
                 !typeTemplates.TryGetValue(cls,out var template)) return null;
             if (template.Vector!=null) return BindTypeVector(use,scope,sm,basic,cls,template);
@@ -484,7 +486,7 @@ public sealed partial class UhdmElaborator
 
         // Qualified class uses select a definition in the package, but
         // actual parameter expressions still belong to the enclosing caller.
-        private TypeInfo? PackageValueClass(ScopedNameSyntax path,ScopeContext caller,SourceManager sm)
+        private TypeInfo? PackageClassUse(ScopedNameSyntax path,ScopeContext caller,SourceManager sm)
         {
             if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:ClassNameSyntax use})
                 return null;
@@ -492,9 +494,13 @@ public sealed partial class UhdmElaborator
             var name=use.Identifier.ValueText;
             EnsurePackageElaborated(source);
             if (pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var type) &&
-                type.Typespec?.GetFieldRef("Class_defn") is { } owner &&
-                valueTemplates.TryGetValue(owner,out var template))
-                return SpecializeClass(use,template,sm,caller);
+                type.Typespec?.GetFieldRef("Class_defn") is { } owner)
+            {
+                if (valueTemplates.TryGetValue(owner,out var template))
+                    return SpecializeClass(use,template,sm,caller);
+                if (typeTemplates.ContainsKey(owner) && ResolveClassUse(use,caller,sm,type) is { } applied)
+                    return applied;
+            }
             AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(use.Identifier.Location)}:{sm.GetLineNumber(use.Identifier.Location)} cannot bind {source}::{name}");
             return TypeInfo.Default;
         }
@@ -521,7 +527,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             else if (path.Left is ScopedNameSyntax {Right:ClassNameSyntax} packaged)
-                owner=PackageValueClass(packaged,scope,sm);
+                owner=PackageClassUse(packaged,scope,sm);
             else if (path.Left is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax child} outer)
             {
                 // Each :: after entering a package or class selects only
