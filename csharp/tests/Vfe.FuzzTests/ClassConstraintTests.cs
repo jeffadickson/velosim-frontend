@@ -695,6 +695,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Class actuals differing only in discarded high bits share exactly one specialization.</summary>
+    [Fact]
+    public void ScopedValueClass_TruncatesBeforeInterning()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,12],Gen.Int[1,4095],static (w,n)=>(w,n)),sample=>
+        {
+            var (width,number)=sample;
+            int modulus=1<<width;
+            int low=number%modulus;
+            string src=$"module t; class Box #(bit [{width-1}:0] P); int x; endclass "+
+                $"Box#({low}) a; Box#(.P({low+modulus})) b; Box#({low^1}) c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var vars=graph.GetFactory(UhdmObjectType.ClassVar).ToDictionary(v=>v.Name);
+            UhdmNode Owner(string key)=>vars[key].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            Assert.Same(Owner("a"),Owner("b"));
+            Assert.NotSame(Owner("a"),Owner("c"));
+            var parameter=Assert.Single(Owner("b").GetFieldList("Parameters"));
+            Assert.Equal((long)width,parameter.GetFieldInt("VpiSize"));
+            Assert.False(parameter.GetFieldBool("VpiSigned"));
+            Assert.EndsWith("#("+low+")",Owner("b").Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,510001).ToString(),threads:1);
+    }
+
     /// <summary>Forward and backward instance declarations resolve the same bank identities after reload.</summary>
     [Fact]
     public void GeneratedBanks_IndexIdentity()

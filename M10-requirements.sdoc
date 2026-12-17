@@ -2294,3 +2294,11 @@ TITLE: Bind generated memory banks before lowering their consumers
 STATEMENT: >>>
 Resolve each indexed generate iteration and nested named scope to a distinct child array even when the module instance follows the process. Preserve physical wrapper scopes. A bare unnamed single-loop wrapper may expose a unique short loop alias for Verilator compatibility without displacing declarations or creating duplicate storage. See VSIM-M10-QUAL-320.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-163
+STATUS: Draft
+TITLE: Scoped integral class specializations and factory returns
+STATEMENT: >>>
+Bind one supported integral class formal in its declaration scope. Convert actuals to that width and signedness before identity comparison. Preserve aliasing, shadowing and formal forwarding through static factory returns in packed UHDM. Reject unknown actuals. Trace UhdmElaborator.Classes.cs and Types.cs to value_class_identity_in_lexical_scope and ScopedValueClass_TruncatesBeforeInterning. See VSIM-M10-QUAL-323.
+<<<

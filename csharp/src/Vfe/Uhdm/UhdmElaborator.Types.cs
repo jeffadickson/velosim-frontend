@@ -347,14 +347,12 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} invalid or unsupported class type argument");
                         return TypeInfo.Default;
                     }
-                    if (nt.Name is IdentifierNameSyntax bare && valueTemplates.TryGetValue(bare.Identifier.ValueText,out var required) &&
-                        required.Default==null && scope.LookupTypedef(bare.Identifier.ValueText)?.Typespec==
-                            rootScope.LookupTypedef(bare.Identifier.ValueText)?.Typespec)
+                    if (nt.Name is IdentifierNameSyntax bare && ValueClass(scope,bare.Identifier.ValueText) is {Default:null})
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(bare.Identifier.Location)}:{sm.GetLineNumber(bare.Identifier.Location)} missing required argument");
                         return TypeInfo.Default;
                     }
-                    if (nt.Name is ClassNameSyntax use && valueTemplates.TryGetValue(use.Identifier.ValueText,out var template))
+                    if (nt.Name is ClassNameSyntax use && ValueClass(scope,use.Identifier.ValueText) is { } template)
                         return SpecializeClass(use,template,sm,scope);
                     if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
                         return nested;

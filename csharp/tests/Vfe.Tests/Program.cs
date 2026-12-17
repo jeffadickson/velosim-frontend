@@ -3827,6 +3827,28 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("value_class_identity_in_lexical_scope", () =>
+{
+    const string src="class Cell #(int P=2); bit [P-1:0] outer; endclass "+
+        "module t; class Cell #(logic [3:0] P=4'd1); bit [P-1:0] inner; endclass "+
+        "Cell#(6) a; Cell#(.P(8'h16)) b; Cell#(1) c; Cell d; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"cells.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "scoped class");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.ClassVar).ToDictionary(v=>v.Name);
+    UhdmNode Owner(string key)=>vars[key].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertTrue(Owner("a")==Owner("b") && Owner("c")==Owner("d") && Owner("a")!=Owner("c"),"canonical actual");
+    var field=Owner("a").GetFieldList("Variables").Single();
+    AssertEq(field.Name,"inner");
+    AssertEq(field.GetFieldInt("VpiSize"),6L);
+    foreach(string bad in new[]{"4'bx101","unknown",".Q(3)","2,4","1+2"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("Cell#(6)","Cell#("+bad+")"),"cells.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),bad);
+    }
+});
+
 RunTest("implicit_loop_aliases_are_optional", () =>
 {
     const string src="module S; int d[3]; endmodule module F; generate "+
