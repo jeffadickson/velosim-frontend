@@ -2086,3 +2086,11 @@ TITLE: Element and slice widths of unpacked record fields
 STATEMENT: >>>
 For a one-dimensional static integral member in a variable record, C# shall use the right endpoint to translate a constant subscript to its storage lane. Simple slices shall follow the declaration. Constant positional pattern writes shall preserve the field element width. Verify UhdmElaborator.RecordArrays, Expressions and Statements with record_field_slice_follows_declared_range and RecordArrays_Subscript. See VSIM-M10-QUAL-291.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-132
+STATUS: Draft
+TITLE: Size packed struct patterns before concatenation
+STATEMENT: >>>
+C# shall bind each explicit name to its declaration, fill missing integral fields from default and size positional, named and replicated values individually. Apply the same conversion to continuous, blocking and nonblocking assignments of a flat packed record. Reject missing or duplicate names and wrong cardinality. Trace UhdmElaborator.PackedFields, Modules and Statements to packed_record_patterns_have_per_member_context and PackedRecord_KeyOrder. See VSIM-M10-QUAL-292.
+<<<

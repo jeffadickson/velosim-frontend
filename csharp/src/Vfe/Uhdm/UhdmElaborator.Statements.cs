@@ -871,6 +871,7 @@ public sealed partial class UhdmElaborator
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
                 var rhs = RecordFieldPattern(bin,scope,asgn,sm) ??
+                    PackedRecord(bin,scope,asgn,sm) ??
                     PackedFields(bin,scope,asgn,sm) ?? FixedDefaults(bin,scope,asgn,sm) ??
                     (bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax} repeated &&
                      lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } dest &&

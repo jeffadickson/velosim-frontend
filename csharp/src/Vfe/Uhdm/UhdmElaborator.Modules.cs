@@ -840,7 +840,7 @@ public sealed partial class UhdmElaborator
                                 var target=LowerExpr(bin.Left, scope, ca, sm);
                                 CheckModportWrite(target);
                                 ca.SetRef("Lhs",target);
-                                ca.SetRef("Rhs", LowerExpr(bin.Right, scope, ca, sm));
+                                ca.SetRef("Rhs", PackedRecord(bin,scope,ca,sm) ?? LowerExpr(bin.Right,scope,ca,sm));
                                 scopeNode.AddListRef("Cont_assigns", ca);
                             }
                         }

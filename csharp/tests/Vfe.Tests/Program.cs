@@ -3827,6 +3827,22 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("packed_record_patterns_have_per_member_context", () =>
+{
+    const string src="module t; typedef struct packed {bit a; logic [5:0] b;} S; S s; assign s='{b:3,a:1}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"fields.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "fields");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var args=graph.GetFactory(UhdmObjectType.ContAssign).Single().GetFieldRef("Rhs")!.GetFieldList("Operands");
+    AssertEq(string.Join(",",args.Select(a=>a.GetFieldInt("VpiSize"))),"1,6");
+    AssertEq(args[0].GetFieldList("Operands").Single().GetFieldString("VpiValue"),"INT:1");
+    foreach (var bad in new[]{"a:1,a:2","a:1","a:1,b:2,c:3","default:1,default:2","1,2,3","3{1}"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("b:3,a:1",bad),"fields.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_PACKED_RECORD"),bad);
+    }
+});
+
 RunTest("record_field_slice_follows_declared_range", () =>
 {
     const string source="module t; typedef struct {logic [7:0] v[1:4]; bit tag;} S; S s; initial s.v[2:3]='{257,2}; endmodule";

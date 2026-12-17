@@ -649,6 +649,25 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Key order cannot alter the cast widths of heterogeneous fields.</summary>
+    [Fact]
+    public void PackedRecord_KeyOrder()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,48],Gen.Int[1,48],Gen.Bool,static (a,b,x)=>(a,b,x)),sample=>
+        {
+            var (a,b,reverse)=sample;
+            string items=reverse ? "b:8,a:3" : "a:3,b:8";
+            string source="module t; struct packed { bit ["+(a-1)+":0] a; bit ["+(b-1)+":0] b; } s; initial s='{"+items+"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var args=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!.GetFieldList("Operands");
+            Assert.Equal((long)a,args[0].GetFieldInt("VpiSize"));
+            Assert.Equal((long)b,args[1].GetFieldInt("VpiSize"));
+            Assert.Equal("INT:3",Assert.Single(args[0].GetFieldList("Operands")).GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,470001).ToString(),threads:1);
+    }
+
     /// <summary>A subscript counts whole elements from the declared right endpoint.</summary>
     [Fact]
     public void RecordArrays_Subscript()

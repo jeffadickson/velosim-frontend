@@ -7,6 +7,65 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Struct fields can have different widths. Bind named entries to
+        // their declared positions before sizing each expression individually.
+        private UhdmNode? PackedRecord(BinaryExpressionSyntax bin,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (bin.Right is not AssignmentPatternExpressionSyntax {Type:null} pattern ||
+                bin.Left is not IdentifierNameSyntax id ||
+                scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.ArrayVar ||
+                scope.LookupDeclType(id.Identifier.ValueText)?.Typespec is not
+                    {ObjectType:UhdmObjectType.StructTypespec} layout || !layout.GetFieldBool("VpiPacked")) return null;
+            var members=layout.GetFieldList("Members");
+            if (members.Count==0 || members.Any(m=>UnwrapRefTypespec(m.GetFieldRef("Typespec"))?.ObjectType
+                is not (UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec or
+                    UhdmObjectType.ByteTypespec or UhdmObjectType.ShortIntTypespec or
+                    UhdmObjectType.IntTypespec or UhdmObjectType.LongIntTypespec or UhdmObjectType.IntegerTypespec))) return null;
+            UhdmNode? Invalid(string detail)
+            {
+                AddError($"VFE_PACKED_RECORD {parent.File}:{parent.LineNo} {detail} for {id.Identifier.ValueText}");
+                return null;
+            }
+            var values=new List<ExpressionSyntax>(members.Count);
+            if (pattern.Pattern is StructuredAssignmentPatternSyntax named)
+            {
+                var fields=new Dictionary<string,ExpressionSyntax>(StringComparer.Ordinal);
+                ExpressionSyntax? fallback=null;
+                foreach (var item in named.Items.Nodes)
+                {
+                    if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
+                    {
+                        if (fallback!=null) return Invalid("duplicate default");
+                        fallback=item.Expr;
+                    }
+                    else if (item.Key is IdentifierNameSyntax key)
+                    {
+                        if (!fields.TryAdd(key.Identifier.ValueText,item.Expr)) return Invalid("duplicate field");
+                    }
+                    else return Invalid("unsupported field key");
+                }
+                foreach (var member in members)
+                {
+                    if (!fields.Remove(member.Name,out var value)) value=fallback;
+                    if (value==null) return Invalid("missing "+member.Name);
+                    values.Add(value);
+                }
+                if (fields.Count!=0) return Invalid("unknown "+fields.Keys.First());
+            }
+            else if (pattern.Pattern is SimpleAssignmentPatternSyntax positional)
+                values.AddRange(positional.Items.Nodes);
+            else if (pattern.Pattern is ReplicatedAssignmentPatternSyntax repeat &&
+                     EvalConst(repeat.CountExpr,scope) is long count && count>0 && count<=members.Count &&
+                     count*repeat.Items.Count==members.Count)
+                for (int i=0;i<count;i++) values.AddRange(repeat.Items.Nodes);
+            else return Invalid("unsupported replication");
+            if (values.Count!=members.Count) return Invalid("field count mismatch");
+            // A nested pattern needs the member's own aggregate type.
+            if (values.Any(x=>x is AssignmentPatternExpressionSyntax)) return null;
+            var entries=members.Select((m,i)=>(values[i],TypespecWidth(m.GetFieldRef("Typespec"))));
+            return PatternOperands(pattern,entries,false,scope,parent,sm);
+        }
+
         // The declaration supplies the context for an untyped assignment pattern.
         // A concat without per-lane casts would give each unsized number 32 bits.
         private UhdmNode? PackedFields(BinaryExpressionSyntax bin,ScopeContext scope,UhdmNode parent,SourceManager sm)
@@ -110,6 +169,14 @@ public sealed partial class UhdmElaborator
             }
 
             if (!Visit(root,start,width)) return null;
+            return PatternOperands(root,leaves,unpacked,scope,parent,sm);
+        }
+
+        // Use the same cast semantics for packed vectors and record fields.
+        private UhdmNode PatternOperands(AssignmentPatternExpressionSyntax root,
+            IEnumerable<(ExpressionSyntax Value,long Width)> leaves,bool unpacked,
+            ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
             var result=db.Create(UhdmObjectType.Operation);
             result.Parent=parent;
             SetLoc(result,root,sm);
