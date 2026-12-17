@@ -2478,3 +2478,11 @@ TITLE: Mixed declaration axes in procedural foreach
 STATEMENT: >>>
 The C# elaborator shall bind fixed identifier foreach iterators to declared unpacked and then packed axes. Preserve each bound and direction. Omitted indices shall not shift later dimensions. All omitted indices shall execute no iterations, with the inactive statement retained for diagnostics. Reject repeated iterator names and excess positions. See VSIM-M10-QUAL-348.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-190
+STATUS: Draft
+TITLE: Declared axes of nested packed members
+STATEMENT: >>>
+The C# elaborator shall preserve the declared bounds, rank and direction of a packed member selected through a fixed array of records when lowering procedural foreach. It shall not duplicate index side effects. See VSIM-M10-QUAL-350.
+<<<

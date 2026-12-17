@@ -183,6 +183,10 @@ public sealed partial class UhdmElaborator
                             tm.Parent = ts;
                             SetLoc(tm, decl, sm);
                             tm.SetString("VpiName", decl.Name.ValueText);
+                            // A field's packed dimensions are independent of
+                            // the flattened bit offsets in its enclosing record.
+                            if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && mti.HasExplicitRange)
+                                packedFieldAxes[tm]=mti.PackedDims ?? [(mti.Left,mti.Right)];
                             // Preserve qualifiers even if a future consumer
                             // must reject the full layout.
                             plain &= mem.RandomQualifier.IsEmpty && decl.Dimensions.Count==0 &&

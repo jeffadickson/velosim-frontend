@@ -15,6 +15,47 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        private readonly Dictionary<UhdmNode,(long Left,long Right)[]> packedFieldAxes=new(ReferenceEqualityComparer.Instance);
+
+        // Foreach parses dotted names as ScopedNameSyntax. Walk the same
+        // record typespec chain used for ordinary member reads. Static
+        // bounds must never erase a receiver expression with side effects.
+        private (long Left,long Right)[]? PackedForeachAxes(ExpressionSyntax path,ScopeContext scope,SourceManager sm)
+        {
+            Stack<string> fields=[];
+            while (path is ScopedNameSyntax {Separator.Kind:TokenKind.Dot,Right:IdentifierNameSyntax field} part)
+            {
+                fields.Push(field.Identifier.ValueText);
+                path=part.Left;
+            }
+            if (fields.Count==0 || path is not (IdentifierNameSyntax or IdentifierSelectNameSyntax)) return null;
+            var record=ResolveExprStructTypespec(path,scope);
+            while (fields.TryPop(out var name) && record!=null && record.GetFieldBool("VpiPacked"))
+            {
+                var member=record.GetFieldList("Members").FirstOrDefault(m=>m.Name==name);
+                if (member==null) return null;
+                if (fields.Count==0 && packedFieldAxes.TryGetValue(member,out var axes))
+                {
+                    string root=path is IdentifierSelectNameSyntax array ? array.Identifier.ValueText : ((IdentifierNameSyntax)path).Identifier.ValueText;
+                    int rank=scope.LookupArrayDims(root)?.Dims.Length ?? 0;
+                    bool valid=path is IdentifierSelectNameSyntax pick
+                        ? rank>0 && pick.Selectors.Count==rank && pick.Selectors.Items.All(s=>
+                            s.Selector is BitSelectSyntax bit && (bit.Expr is LiteralExpressionSyntax ||
+                            bit.Expr is IdentifierNameSyntax id && (scope.LookupDecl(id.Identifier.ValueText)!=null ||
+                                scope.LookupWideParam(id.Identifier.ValueText)!=null)))
+                        : rank==0;
+                    if (!valid)
+                    {
+                        var loc=path.FirstToken()!.Location;
+                        AddError($"VFE_UNSUPPORTED_FOREACH {sm.GetFileName(loc)}:{sm.GetLineNumber(loc)} expected simple fixed record selection");
+                    }
+                    return axes;
+                }
+                record=UnwrapToStructTypespec(member.GetFieldRef("Typespec"));
+            }
+            return null;
+        }
+
         private UhdmNode? LowerStmt(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (stmt is null) return null;
@@ -327,27 +368,29 @@ public sealed partial class UhdmElaborator
                     // omissions. Unpacked dimensions precede packed ones.
                     List<(long Left,long Right)>? ranges=null;
                     bool invalidSlots=false;
+                    ArrayDim[] unpacked=[];
+                    var packed=PackedForeachAxes(fe.LoopList.ArrayName,scope,sm) ?? [];
                     if (fe.LoopList.ArrayName is IdentifierNameSyntax && storage!=null &&
                         !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) &&
                         storage.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
                         scope.LookupDeclType(arrName) is TypeInfo element)
                     {
-                        var unpacked=scope.LookupArrayDims(arrName)?.Dims ?? [];
-                        var packed=element.PackedDims ?? (element.HasExplicitRange ? [(element.Left,element.Right)] : []);
-                        if (unpacked.Length+packed.Length>0)
-                        {
-                            invalidSlots=axes.Length>unpacked.Length+packed.Length;
-                            ranges=[];
-                            for (int slot=0;!invalidSlots && slot<axes.Length;slot++)
-                            {
-                                if (axes[slot] is EmptyIdentifierNameSyntax) continue;
-                                ranges.Add(slot<unpacked.Length ? (unpacked[slot].Left,unpacked[slot].Right)
-                                    : packed[slot-unpacked.Length]);
-                            }
-                            axes=axes.Where(v=>v is not EmptyIdentifierNameSyntax).ToArray();
-                        }
+                        unpacked=scope.LookupArrayDims(arrName)?.Dims ?? [];
+                        packed=element.PackedDims ?? (element.HasExplicitRange ? [(element.Left,element.Right)] : []);
                     }
-                    bool allAxes=axes.Length>1 && arrName.Length>0 &&
+                    if (unpacked.Length+packed.Length>0)
+                    {
+                        invalidSlots=axes.Length>unpacked.Length+packed.Length;
+                        ranges=[];
+                        for (int slot=0;!invalidSlots && slot<axes.Length;slot++)
+                        {
+                            if (axes[slot] is EmptyIdentifierNameSyntax) continue;
+                            ranges.Add(slot<unpacked.Length ? (unpacked[slot].Left,unpacked[slot].Right)
+                                : packed[slot-unpacked.Length]);
+                        }
+                        axes=axes.Where(v=>v is not EmptyIdentifierNameSyntax).ToArray();
+                    }
+                    bool allAxes=axes.Length>1 && (ranges!=null || arrName.Length>0) &&
                         (ranges!=null || nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
                          scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
                         axes.All(v=>v is IdentifierNameSyntax && ExtractNameText(v)!=arrName) &&
@@ -382,7 +425,7 @@ public sealed partial class UhdmElaborator
                         long leftB = 0, rightB = 0;
                         // A member path needs an evaluated receiver. Never turn
                         // an empty dynamic array into one unconditional iteration.
-                        bool runtimeBound=arrName.Length==0 ||
+                        bool runtimeBound=ranges==null && arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
                         if (ranges!=null)

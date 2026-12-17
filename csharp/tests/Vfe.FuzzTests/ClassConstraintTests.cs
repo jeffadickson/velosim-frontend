@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Iteration over a packed field uses its source range, not the owner width.</summary>
+    [Fact]
+    public void Foreach_MemberDirection()
+    {
+        Check.Sample(Gen.Int[3,63],n=>
+        {
+            string src=$"typedef struct packed {{ bit [{n}:{n+1}] bits; }} S; "+
+                "module t; S s; int v; initial foreach(s.bits[j]) v=j; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var loop=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt));
+            Assert.Equal($"{n}",loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"));
+            Assert.Equal($"{n+2}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,541001).ToString(),threads:1);
+    }
+
     /// <summary>Skipped unpacked axes leave the selected packed declaration bounds intact.</summary>
     [Fact]
     public void Foreach_DeclaredPosition()

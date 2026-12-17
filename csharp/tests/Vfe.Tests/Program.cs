@@ -3854,6 +3854,23 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("foreach_nested_record_preserves_member_axes", () =>
+{
+    const string src="typedef struct packed { bit [3:4][9:8] field; } S; typedef struct packed { S data; } R; "+
+        "module t; R rows[3]; int x; initial foreach(rows[0].data.field[i,j]) x=i+j; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "member");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var loops=graph.GetFactory(UhdmObjectType.ForStmt).ToArray();
+    AssertEq(loops.Length,2);
+    string Start(UhdmNode loop)=>loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile");
+    AssertEq(Start(loops[0]),"3");
+    AssertEq(Start(loops[0].GetFieldRef("VpiStmt")!),"9");
+    AssertTrue(!graph.GetFactory(UhdmObjectType.MethodFuncCall).Any(c=>c.Name=="size"),"runtime size");
+    foreach (var bad in new[]{src.Replace("[i,j]","[i,j,k]"),src.Replace("rows[0]","rows[x++]"),src.Replace("rows[0]","rows[missing]")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_FOREACH"),bad);
+});
+
 RunTest("foreach_skips_positions_without_flattening_packed_axes", () =>
 {
     const string src="module t; bit [2:1][4:3] a[5:6][8:7]; int n; initial foreach(a[,j,,m]) n=j+m; endmodule";
