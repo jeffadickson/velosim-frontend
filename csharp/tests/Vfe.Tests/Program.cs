@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("typed_allocation_selects_derived_constructor", () =>
+{
+    const string src="class A; function new(int x); endfunction endclass class B extends A(7); "+
+        "function new(int y); endfunction endclass module t; A a; initial a=B::new(13); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "typed constructor");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var owner=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="B");
+    var call=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single();
+    AssertTrue(owner==call.GetFieldRef("Prefix")!.GetFieldRef("Actual_group"),"upcast lost selected type");
+    AssertEq(owner.GetFieldRef("Extends")!.GetFieldList("Arguments").Single().GetFieldString("VpiDecompile"),"7");
+    AssertEq(call.GetFieldList("Tf_call_args").Single().GetFieldString("VpiDecompile"),"13");
+    foreach (var bad in new[]{src.Replace("B::new","Missing::new"),src.Replace("A(7)","A(.x(7))")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_NEW"),bad);
+});
+
 RunTest("package_external_is_owned_and_checked", () =>
 {
     const string src="package lib; class Base; int value; endclass endpackage "+

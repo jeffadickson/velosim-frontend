@@ -536,7 +536,8 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode? ClassReceiver(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
         {
-            if (path.Separator.Kind!=TokenKind.DoubleColon || path.Right is not IdentifierNameSyntax)
+            if (path.Separator.Kind!=TokenKind.DoubleColon ||
+                path.Right is not (IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName}))
                 return null;
             TypeInfo? owner;
             if (path.Left is ClassNameSyntax named &&
@@ -1158,7 +1159,7 @@ public sealed partial class UhdmElaborator
                     : clause.BaseName is ClassNameSyntax use
                     ? valueBase!=null ? SpecializeClass(use,valueBase,sm,scope) : ResolveClassUse(use,scope,sm)
                     : formalBase ?? parent.LookupTypedef(baseName);
-                if (clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
+                if (clause.DefaultedArg!=null || baseName==name ||
                     resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
                     baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
                     Reaches(ancestor,cls) || ancestor.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
@@ -1201,6 +1202,14 @@ public sealed partial class UhdmElaborator
                     ext.Parent=cls;
                     SetLoc(ext,clause,sm);
                     ext.SetRef("Class_typespec",WrapRefTypespec(baseType,ext));
+                    // Base constructor inputs live on the inheritance edge,
+                    // independently of each allocator's own argument list.
+                    if (clause.Arguments!=null)
+                        foreach (var item in clause.Arguments.Parameters.Nodes)
+                            if (item is OrderedArgumentSyntax baseArg && UnwrapPropExpr(baseArg.Expr) is { } value)
+                                ext.AddListRef("Arguments",LowerExpr(value,scope,ext,sm));
+                            else
+                                AddError($"VFE_UNSUPPORTED_CLASS_NEW {ext.File}:{ext.LineNo} positional base arguments required");
                     cls.SetRef("Extends",ext);
                 }
             }

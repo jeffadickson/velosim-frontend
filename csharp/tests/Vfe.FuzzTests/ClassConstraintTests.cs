@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>The base and allocator arguments must survive in separate packed lists.</summary>
+    [Fact]
+    public void Constructor_Edges()
+    {
+        Check.Sample(Gen.Int[1,999],n=>
+        {
+            string src=$"class A; function new(int x); endfunction endclass class B extends A({n}); "+
+                $"function new(int x); endfunction endclass module t; A a; initial a=B::new({n+1}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var ctor=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+            var edge=Assert.Single(graph.GetFactory(UhdmObjectType.Extends));
+            Assert.Equal($"{n}",Assert.Single(edge.GetFieldList("Arguments")).GetFieldString("VpiDecompile"));
+            Assert.Equal($"{n+1}",Assert.Single(ctor.GetFieldList("Tf_call_args")).GetFieldString("VpiDecompile"));
+            Assert.Equal("B",ctor.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,537001).ToString(),threads:1);
+    }
+
     /// <summary>Late package elaboration must validate every out-of-block definition.</summary>
     [Fact]
     public void PackageMethod_Orphan()

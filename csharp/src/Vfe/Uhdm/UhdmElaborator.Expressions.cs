@@ -1124,12 +1124,22 @@ public sealed partial class UhdmElaborator
                 }
                 case NewClassExpressionSyntax create:
                 {
-                    var ctor=db.Create(UhdmObjectType.FuncCall);
+                    var path=create.ScopedNew as ScopedNameSyntax;
+                    var ctor=db.Create(path==null ? UhdmObjectType.FuncCall : UhdmObjectType.MethodFuncCall);
                     ctor.Parent=parent;
                     SetLoc(ctor,create,sm);
                     ctor.SetString("VpiName","new");
-                    if (create.ScopedNew is ScopedNameSyntax)
-                        AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} scoped constructor");
+                    // A typed allocation selects the constructor, even when
+                    // its result is immediately upcast to a base handle.
+                    UhdmNode? selected=null;
+                    if (path!=null)
+                    {
+                        selected=ClassReceiver(path,scope,sm);
+                        if (selected==null)
+                            AddError($"VFE_UNSUPPORTED_CLASS_NEW {ctor.File}:{ctor.LineNo} unresolved constructor {ExtractNameText(path.Left)}");
+                        else
+                            ctor.SetRef("Prefix",MakeRefObj(selected.Name,selected,ctor));
+                    }
                     if (create.ArgList!=null)
                         foreach (var a in create.ArgList.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
@@ -1140,8 +1150,8 @@ public sealed partial class UhdmElaborator
                                         parent.ObjectType==UhdmObjectType.Assignment &&
                                         parent.GetFieldRef("Lhs") is {ObjectType:UhdmObjectType.RefObj} lhs ?
                                             lhs.GetFieldRef("Actual_group") : null;
-                                    var formal=dest?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn")?
-                                        .GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name=="new")?
+                                    var owner=selected ?? dest?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+                                    var formal=owner?.GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name=="new")?
                                         .GetFieldList("Io_decls").ElementAtOrDefault(ctor.GetFieldList("Tf_call_args").Count);
                                     if (formal!=null && associativeKeys.ContainsKey(formal))
                                     {

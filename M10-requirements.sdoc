@@ -2454,3 +2454,11 @@ TITLE: Package bases and external methods
 STATEMENT: >>>
 The C# elaborator shall resolve a directly declared package base and register package-scoped external method definitions against their qualified class. Preserve the method receiver, reject duplicate or unmatched definitions and check unloaded packages when they become reachable. See VSIM-M10-QUAL-344.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-185
+STATUS: Draft
+TITLE: Typed allocation and extends inputs
+STATEMENT: >>>
+The C# elaborator shall bind typed constructor allocations to the selected class before upcast. Preserve ordered base arguments independently on each extends edge, reject unknown constructor owners and unsupported named base inputs. See VSIM-M10-QUAL-345.
+<<<
