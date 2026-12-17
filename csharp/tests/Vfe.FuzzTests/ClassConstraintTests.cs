@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A seek must start at the given owner and include low key zero.</summary>
+    [Fact]
+    public void Foreach_SparseSeek()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int x; "+
+                $"initial foreach(a[{n}].d[j]) x+=j; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var ops=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation);
+            var seek=Assert.Single(ops,o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp).GetFieldList("Operands");
+            Assert.Equal($"{n}",seek[0].GetFieldString("VpiDecompile"));
+            Assert.Equal("0",seek[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,550001).ToString(),threads:1);
+    }
+
     /// <summary>Minimal decimal formatting must preserve a signed argument across string assignment.</summary>
     [Fact]
     public void ConstString_Signed()

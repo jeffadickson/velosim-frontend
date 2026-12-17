@@ -31,6 +31,25 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // Both ordinary selections and a row seek use the same key conversion.
+        // Never duplicate an expression with side effects in a loop header.
+        private UhdmNode? SparseWord(ElementSelectSyntax index,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (index.Selector is not BitSelectSyntax bit) return null;
+            if (bit.Expr is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.IntVar)
+                return LowerExpr(bit.Expr,scope,parent,sm);
+            if ((bit.Expr is LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression} ||
+                bit.Expr is IntegerVectorExpressionSyntax literal &&
+                literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])<0) &&
+                EvalConstBits(bit.Expr,scope,null) is { } value)
+            {
+                var part=MakeUIntConst(unchecked((uint)value.ToI64()),32,false);
+                part.Parent=parent;
+                return part;
+            }
+            return null;
+        }
+
         private UhdmNode? SparseKey(IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
             UhdmNode parent,SourceManager sm)
         {
@@ -40,19 +59,8 @@ public sealed partial class UhdmElaborator
             key.SetInt("VpiOpType",UhdmVpi.VpiConcatOp);
             foreach (var index in indices)
             {
-                if (index.Selector is not BitSelectSyntax bit) return null;
-                if (bit.Expr is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.IntVar)
-                    key.AddListRef("Operands",LowerExpr(bit.Expr,scope,key,sm));
-                else if ((bit.Expr is LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression} ||
-                    bit.Expr is IntegerVectorExpressionSyntax literal &&
-                    literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])<0) &&
-                    EvalConstBits(bit.Expr,scope,null) is { } value)
-                {
-                    var part=MakeUIntConst(unchecked((uint)value.ToI64()),32,false);
-                    part.Parent=key;
-                    key.AddListRef("Operands",part);
-                }
-                else return null;
+                if (SparseWord(index,scope,key,sm) is not { } part) return null;
+                key.AddListRef("Operands",part);
             }
             return key;
         }
@@ -70,11 +78,13 @@ public sealed partial class UhdmElaborator
                 outer.LookupDecl(owner.Identifier.ValueText) is { } variable &&
                 activeRows.TryGetValue(variable,out var row) && row.Map==map)
                 start=row.Cursor;
+            var selected=start==null && path is {Outer.Length:1,Inner.Length:0}
+                ? SparseWord(path.Outer[0],outer,node,sm) : null;
             if (fe.LoopList.LoopVariables.Nodes.Count()!=1 ||
                 fe.LoopList.LoopVariables.Nodes.First() is not IdentifierNameSyntax ||
-                (path==null ? fe.LoopList.ArrayName is not IdentifierNameSyntax : start==null))
+                (path==null ? fe.LoopList.ArrayName is not IdentifierNameSyntax : start==null && selected==null))
             {
-                AddError($"VFE_UNSUPPORTED_RECORD_MAP {node.File}:{node.LineNo} expected a single cursor and the active owner index");
+                AddError($"VFE_UNSUPPORTED_RECORD_MAP {node.File}:{node.LineNo} expected a single cursor and a simple int owner index");
                 return true;
             }
             var valid=EmitSignalDecl(loop,node,"$row_valid",intType,false,null,true,sm);
@@ -105,7 +115,7 @@ public sealed partial class UhdmElaborator
                 write.SetRef("Rhs",rhs);
                 return write;
             }
-            UhdmNode Advance(string method)
+            UhdmNode Query(string method)
             {
                 var call=db.Create(UhdmObjectType.MethodFuncCall);
                 SetLoc(call,fe,sm);
@@ -114,26 +124,45 @@ public sealed partial class UhdmElaborator
                 completePairAccess.Add(prefix);
                 call.SetRef("Prefix",prefix);
                 call.AddListRef("Tf_call_args",MakeRefObj(cursor.Name,cursor,call));
-                return Write(valid,call,node);
+                return call;
             }
 
             // Outer next seeks strictly past the largest possible low word.
             // Inner traversal starts from the enclosing row's first real key
             // and stops before exposing any key belonging to another owner.
-            var init=start==null ? Advance("first") : Write(cursor,Read(start),node);
-            node.AddListRef("VpiForInitStmts",init);
-            node.SetRef("VpiForInitStmt",init);
-            var condition=Read(valid);
-            if (start!=null)
+            void Init(UhdmNode assignment)
             {
-                node.AddListRef("VpiForInitStmts",Write(valid,MakeUIntConst(1),node));
+                if (node.GetFieldRef("VpiForInitStmt")==null) node.SetRef("VpiForInitStmt",assignment);
+                node.AddListRef("VpiForInitStmts",assignment);
+            }
+            var condition=Read(valid);
+            if (path!=null)
+            {
+                if (start!=null)
+                {
+                    Init(Write(cursor,Read(start),node));
+                    Init(Write(valid,MakeUIntConst(1),node));
+                }
+                else
+                {
+                    // Save the owner before binding the inner body. Seek to {owner,0}
+                    // inclusively. Logical OR must skip next when zero is present.
+                    start=EmitSignalDecl(loop,node,"$row_base",associativeKeys[map],false,null,true,sm);
+                    Init(Write(start,Op(UhdmVpi.VpiConcatOp,selected!,MakeUIntConst(0,32,false)),node));
+                    Init(Write(cursor,Read(start),node));
+                    Init(Write(valid,Op(UhdmVpi.VpiLogOrOp,Query("exists"),Query("next")),node));
+                }
                 condition=Op(UhdmVpi.VpiLogAndOp,condition,Op(UhdmVpi.VpiEqOp,High(cursor),High(start)));
             }
-            else node.AddListRef("VpiForIncStmts",Write(cursor,
-                Op(UhdmVpi.VpiBitOrOp,Read(cursor),MakeUIntConst(uint.MaxValue,64)),node));
+            else
+            {
+                Init(Write(valid,Query("first"),node));
+                node.AddListRef("VpiForIncStmts",Write(cursor,
+                    Op(UhdmVpi.VpiBitOrOp,Read(cursor),MakeUIntConst(uint.MaxValue,64)),node));
+            }
             condition.Parent=node;
             node.SetRef("VpiCondition",condition);
-            var advance=Advance("next");
+            var advance=Write(valid,Query("next"),node);
             node.AddListRef("VpiForIncStmts",advance);
             node.SetRef("VpiForIncStmt",advance);
             var body=db.Create(UhdmObjectType.Begin);

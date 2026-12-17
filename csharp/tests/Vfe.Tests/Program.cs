@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("sparse_seek_checks_zero_then_successor", () =>
+{
+    const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int s; "+
+        "initial begin a[1].d[2]=9; foreach(a[s].d[j]) s+=a[1].d[j]; end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "seek");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall);
+    AssertEq(calls.Count(c=>c.Name=="exists"),1);
+    AssertEq(calls.Count(c=>c.Name=="next"),2);
+    AssertEq(calls.Count(c=>c.Name=="first"),0);
+    foreach (string invalid in new[]{"s++","32'hx","s:0"})
+        AssertTrue(!compile(src.Replace("a[s]","a["+invalid+"]")).TryGetValue(out _,out var error)
+            && error!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),invalid);
+});
+
 RunTest("constant_string_result_is_published_only_on_success", () =>
 {
     const string src="module t; function automatic string f(input int n); string p=\"data\"; "+
@@ -3878,8 +3894,8 @@ RunTest("sparse_record_binds_nested_cursor", () =>
     var graph=UhdmDatabase.Load(db!.ToPackedBytes());
     AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="first"),1);
     AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="next"),2);
-    AssertTrue(!compile(src.Replace("a[i].d[j])","a[s].d[j])")).TryGetValue(out _,out var err)
-        && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),"unbound owner");
+    AssertTrue(!compile(src.Replace("a[i].d[j])","a[s++].d[j])")).TryGetValue(out _,out var err)
+        && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),"side-effecting owner");
     foreach (string invalid in new[]{"s=a[1];","s=a[1].d;","a[1].d[s++]=1;"})
         AssertTrue(!compile(src.Replace("a[1].d[2]=9;",invalid)).TryGetValue(out _,out var reason)
             && reason!.Message.Contains("VFE_UNSUPPORTED_"),invalid);

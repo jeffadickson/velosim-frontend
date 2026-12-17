@@ -2542,3 +2542,11 @@ TITLE: Named string results and constant formatting
 STATEMENT: >>>
 The C# interpreter shall maintain invocation-local string variables and named return values without conversion to 32-bit storage. Constant $sformatf shall evaluate %% and %s, %0s, %d and %0d with integral decimal operands up to 64 bits. Failed direct module string calls shall report VFE_CONST_STRING. See VSIM-M10-QUAL-358.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-199
+STATUS: Draft
+TITLE: Independent sparse record member traversal
+STATEMENT: >>>
+For one int-valued unsigned sparse map in a record keyed by unsigned int, foreach on a member shall capture a literal or int owner once, include low key zero, and stop before entering another owner. Reject effectful, ranged and X-bearing literal selectors. See VSIM-M10-QUAL-359.
+<<<
