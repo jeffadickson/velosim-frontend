@@ -4683,4 +4683,69 @@ public sealed class ClassConstraintTests
             Assert.Null(items[1].GetFieldList("Operands")[1].GetFieldRef("Actual_group"));
         },iter:FuzzConfig.IterCount,seed:new PCG(1,266005).ToString(),threads:1);
     }
+
+    [Fact]
+    public void ForceReleaseAndMinTypMax_LoweringAndHonestRejections()
+    {
+        var gen = Gen.Select(Gen.Int[1, 100], Gen.Int[101, 200], Gen.Int[201, 300], Gen.Int[0, 5],
+            static (lo, typ, hi, mode) => (lo, typ, hi, mode));
+        Check.Sample(gen, sample =>
+        {
+            var (lo, typ, hi, mode) = sample;
+            string unsupportedStmt = mode switch
+            {
+                0 => "assign x = y;",
+                1 => "deassign x;",
+                2 => "-> ev1;",
+                3 => "->> ev1;",
+                4 => "wait_order(ev1, ev2);",
+                _ => "force x;",
+            };
+            string expectedErr = mode switch
+            {
+                0 or 1 => "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN",
+                2 or 3 => "VFE_UNSUPPORTED_EVENT_TRIGGER",
+                4 => "VFE_UNSUPPORTED_WAIT_ORDER",
+                _ => "VFE_MALFORMED_FORCE",
+            };
+            string okSrc = $$"""
+                module t;
+                  parameter int P = ({{lo}}:{{typ}}:{{hi}});
+                  localparam logic [15:0] B = (16'd{{lo}}:16'd{{typ}}:16'd{{hi}});
+                  logic [15:0] x, y, z;
+                  initial begin
+                    force x = ({{lo}}:y + 16'd{{typ}}:{{hi}});
+                    force z[3:0] = 4'ha;
+                    release z[3:0];
+                    release x;
+                  end
+                endmodule
+                """;
+            var okRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(okSrc)],
+                new ElaborationOptions { TopModule = "t" });
+            Assert.True(okRes.TryGetValue(out var okDb, out var okErr), okErr?.Message);
+            var packed = UhdmDatabase.Load(okDb!.ToPackedBytes());
+            var param = Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "P");
+            Assert.Equal($"INT:{typ}", param.GetFieldString("VpiValue"));
+            var bParam = Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "B");
+            Assert.Equal($"HEX:{typ:x}", bParam.GetFieldString("VpiValue"));
+            var forces = packed.GetFactory(UhdmObjectType.Force).ToArray();
+            var releases = packed.GetFactory(UhdmObjectType.Release).ToArray();
+            Assert.Equal(2, forces.Length);
+            Assert.Equal(2, releases.Length);
+            Assert.All(forces, f =>
+            {
+                Assert.NotNull(f.GetFieldRef("Lhs"));
+                Assert.NotNull(f.GetFieldRef("Rhs"));
+            });
+            Assert.Equal(UhdmObjectType.Operation, forces[0].GetFieldRef("Rhs")!.ObjectType);
+            Assert.All(releases, rel => Assert.NotNull(rel.GetFieldRef("Lhs")));
+
+            string badSrc = $"module t; event ev1, ev2; logic x, y; initial begin {unsupportedStmt} end endmodule";
+            var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badSrc)],
+                new ElaborationOptions { TopModule = "t" });
+            Assert.False(badRes.TryGetValue(out _, out var err));
+            Assert.Contains(expectedErr, err!.Message);
+        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 574001).ToString(), threads: 1);
+    }
 }

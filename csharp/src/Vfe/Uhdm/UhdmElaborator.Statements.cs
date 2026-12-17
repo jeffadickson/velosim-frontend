@@ -792,6 +792,64 @@ public sealed partial class UhdmElaborator
                     return LowerExprAsStmt(ignored.Expr, scope, parent, sm);
                 case ExpressionStatementSyntax es:
                     return LowerExprAsStmt(es.Expr, scope, parent, sm);
+                case ProceduralAssignStatementSyntax pa:
+                {
+                    if (pa.Kind == SyntaxKind.ProceduralForceStatement)
+                    {
+                        if (pa.Expr is not BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
+                        {
+                            AddError($"VFE_MALFORMED_FORCE {sm.GetFileName(pa.Keyword.Location)}:{sm.GetLineNumber(pa.Keyword.Location)} expected assignment expression in force");
+                            var errNode = db.Create(UhdmObjectType.NullStmt);
+                            errNode.Parent = parent;
+                            SetLoc(errNode, pa, sm);
+                            return errNode;
+                        }
+                        var node = db.Create(UhdmObjectType.Force);
+                        node.Parent = parent;
+                        SetLoc(node, pa, sm);
+                        node.SetRef("Lhs", LowerExpr(bin.Left, scope, node, sm));
+                        node.SetRef("Rhs", LowerExpr(bin.Right, scope, node, sm));
+                        return node;
+                    }
+                    AddError($"VFE_UNSUPPORTED_PROCEDURAL_ASSIGN {sm.GetFileName(pa.Keyword.Location)}:{sm.GetLineNumber(pa.Keyword.Location)} procedural assign is unsupported");
+                    var nAssign = db.Create(UhdmObjectType.NullStmt);
+                    nAssign.Parent = parent;
+                    SetLoc(nAssign, pa, sm);
+                    return nAssign;
+                }
+                case ProceduralDeassignStatementSyntax pd:
+                {
+                    if (pd.Kind == SyntaxKind.ProceduralReleaseStatement)
+                    {
+                        var node = db.Create(UhdmObjectType.Release);
+                        node.Parent = parent;
+                        SetLoc(node, pd, sm);
+                        node.SetRef("Lhs", LowerExpr(pd.Variable, scope, node, sm));
+                        return node;
+                    }
+                    AddError($"VFE_UNSUPPORTED_PROCEDURAL_ASSIGN {sm.GetFileName(pd.Keyword.Location)}:{sm.GetLineNumber(pd.Keyword.Location)} procedural deassign is unsupported");
+                    var nDeassign = db.Create(UhdmObjectType.NullStmt);
+                    nDeassign.Parent = parent;
+                    SetLoc(nDeassign, pd, sm);
+                    return nDeassign;
+                }
+                case EventTriggerStatementSyntax ev:
+                {
+                    var node = db.Create(UhdmObjectType.EventStmt);
+                    node.Parent = parent;
+                    SetLoc(node, ev, sm);
+                    node.SetBool("VpiBlocking", ev.Kind == SyntaxKind.BlockingEventTriggerStatement);
+                    AddError($"VFE_UNSUPPORTED_EVENT_TRIGGER {sm.GetFileName(ev.Trigger.Location)}:{sm.GetLineNumber(ev.Trigger.Location)} event trigger is unsupported");
+                    return node;
+                }
+                case WaitOrderStatementSyntax wo:
+                {
+                    AddError($"VFE_UNSUPPORTED_WAIT_ORDER {sm.GetFileName(wo.WaitOrder.Location)}:{sm.GetLineNumber(wo.WaitOrder.Location)} wait_order is unsupported");
+                    var nWait = db.Create(UhdmObjectType.NullStmt);
+                    nWait.Parent = parent;
+                    SetLoc(nWait, wo, sm);
+                    return nWait;
+                }
                 default:
                 {
                     var n = db.Create(UhdmObjectType.NullStmt);

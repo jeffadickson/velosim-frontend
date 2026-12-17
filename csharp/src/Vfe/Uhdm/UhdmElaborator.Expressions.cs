@@ -1176,6 +1176,8 @@ public sealed partial class UhdmElaborator
                 }
                 case ParenthesizedExpressionSyntax pe:
                     return LowerExpr(pe.Expression, scope, parent, sm);
+                case MinTypMaxExpressionSyntax mtm:
+                    return LowerExpr(mtm.Typ, scope, parent, sm);
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.WildcardLiteralExpression:
                 {
                     // The nearest select owns '$'. Reuse the existing signed

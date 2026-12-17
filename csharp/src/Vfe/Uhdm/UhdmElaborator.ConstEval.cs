@@ -37,6 +37,8 @@ public sealed partial class UhdmElaborator
             {
                 case ParenthesizedExpressionSyntax pe:
                     return EvalConst(pe.Expression, scope);
+                case MinTypMaxExpressionSyntax mtm:
+                    return EvalConst(mtm.Typ, scope);
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:
                     if (lit.Literal.IntValue?.AsUInt64() is ulong u) return unchecked((long)u);
                     return ParseIntText(lit.Literal.RawText);
@@ -538,6 +540,8 @@ public sealed partial class UhdmElaborator
             {
                 case ParenthesizedExpressionSyntax p:
                     return EvalConstString(p.Expression,scope,frame,depth+1);
+                case MinTypMaxExpressionSyntax mtm:
+                    return EvalConstString(mtm.Typ,scope,frame,depth+1);
                 case LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} lit:
                     return lit.Literal.ValueText;
                 case IdentifierNameSyntax id:
@@ -1674,8 +1678,15 @@ public sealed partial class UhdmElaborator
 
         private bool TryEvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
         {
-            while (expr is not null && expr.Kind == SyntaxKind.ParenthesizedExpression)
-                expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
+            while (expr is not null)
+            {
+                if (expr.Kind == SyntaxKind.ParenthesizedExpression)
+                    expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
+                else if (expr.Kind == SyntaxKind.MinTypMaxExpression)
+                    expr = Unsafe.As<MinTypMaxExpressionSyntax>(expr).Typ;
+                else
+                    break;
+            }
             if (expr is null || depth > 64) { result = default; return false; }
             if (frame==null && scope.ParameterSource is { } sm &&
                 expr is ScopedNameSyntax or InvocationExpressionSyntax &&

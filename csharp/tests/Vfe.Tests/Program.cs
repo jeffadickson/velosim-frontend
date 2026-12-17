@@ -9631,5 +9631,92 @@ RunTest("uhdm_sva_throughout_intersect_within_first_match_and_accept_reject", ()
     CheckDb(rt, "capnp roundtrip");
 });
 
+RunTest("force_release_and_mintypmax_lowering", () =>
+{
+    const string src = """
+        module sub(input logic a, output logic y);
+          logic subvar;
+          assign y = a;
+        endmodule
+
+        module t;
+          parameter int MTM = (1:2:3);
+          localparam logic [7:0] W = (8'h11:8'h2a:8'hff);
+          localparam string S = ("lo":"mid":"hi");
+          logic a, b, d;
+          logic [3:0] busa, busb, slc;
+          logic [((1:4:8)-1):0] mtm_vec;
+          logic [7:0] rt;
+          string txt;
+          sub u0(.a(a), .y(b));
+          initial begin
+            force d = a;
+            force {busa, busb} = 8'h5a;
+            force slc[2:1] = 2'b10;
+            force u0.subvar = 1'b1;
+            release d;
+            release {busa, busb};
+            release slc[2:1];
+            release u0.subvar;
+            rt = (8'd1 : W + 8'd1 : 8'd99);
+            txt = S;
+            mtm_vec = 4'd3;
+          end
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(src);
+    AssertTrue(tree.Diagnostics.Count == 0, "expected clean parse");
+    var r = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(r.TryGetValue(out var db, out var err), $"elab failed: {err?.Message}");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var forces = rt.GetFactory(UhdmObjectType.Force).ToArray();
+    var releases = rt.GetFactory(UhdmObjectType.Release).ToArray();
+    AssertTrue(forces.Length == 4, $"expected 4 force nodes, got {forces.Length}");
+    AssertTrue(releases.Length == 4, $"expected 4 release nodes, got {releases.Length}");
+    AssertTrue(forces.All(f => f.GetFieldRef("Lhs") is not null && f.GetFieldRef("Rhs") is not null), "force Lhs/Rhs");
+    AssertTrue(forces[1].GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.Operation, "concat force Lhs");
+    AssertTrue(forces[2].GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.PartSelect, "slice force Lhs");
+    AssertTrue(forces[3].GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.HierPath, "hier force Lhs");
+    AssertTrue(releases.All(rel => rel.GetFieldRef("Lhs") is not null), "release Lhs");
+
+    var pMtm = rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "MTM");
+    AssertTrue(pMtm.GetFieldString("VpiValue") == "INT:2", $"MTM expected INT:2, got {pMtm.GetFieldString("VpiValue")}");
+    var pW = rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "W");
+    AssertTrue(pW.GetFieldString("VpiValue") == "HEX:2a", $"W expected HEX:2a, got {pW.GetFieldString("VpiValue")}");
+    var mtmVec = rt.GetFactory(UhdmObjectType.LogicVar).Single(v => v.Name == "mtm_vec");
+    AssertTrue(mtmVec.GetFieldInt("VpiSize") == 4, $"mtm_vec expected width 4, got {mtmVec.GetFieldInt("VpiSize")}");
+    var txtAsgn = rt.GetFactory(UhdmObjectType.Assignment).Single(a => a.GetFieldRef("Lhs")?.Name == "txt");
+    AssertTrue(txtAsgn.GetFieldRef("Rhs")?.GetFieldString("VpiValue") == "STRING:mid",
+        $"txt expected STRING:mid, got {txtAsgn.GetFieldRef("Rhs")?.GetFieldString("VpiValue")}");
+
+    var asgns = rt.GetFactory(UhdmObjectType.Assignment)
+        .Where(a => a.GetFieldRef("Lhs")?.Name == "rt").ToArray();
+    AssertTrue(asgns.Length == 1 && asgns[0].GetFieldRef("Rhs")?.ObjectType == UhdmObjectType.Operation,
+        "runtime MinTypMax lowered typ operation");
+});
+
+RunTest("unsupported_procedural_statements_fail_cleanly", () =>
+{
+    var cases = new (string Stmt, string ExpectedCode)[]
+    {
+        ("assign a = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("deassign a;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("-> ev1;", "VFE_UNSUPPORTED_EVENT_TRIGGER"),
+        ("->> ev1;", "VFE_UNSUPPORTED_EVENT_TRIGGER"),
+        ("wait_order(ev1, ev2);", "VFE_UNSUPPORTED_WAIT_ORDER"),
+        ("force a;", "VFE_MALFORMED_FORCE"),
+    };
+    foreach (var (stmt, expectedCode) in cases)
+    {
+        string src = $"module t; event ev1, ev2; logic a, b; initial begin {stmt} end endmodule";
+        var tree = SyntaxTree.FromText(src);
+        AssertTrue(tree.Diagnostics.Count == 0, $"parse failed for {stmt}");
+        var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!res.TryGetValue(out _, out var err), $"expected error for {stmt}");
+        AssertTrue(err!.Message.Contains(expectedCode), $"expected {expectedCode} for '{stmt}', got '{err.Message}'");
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

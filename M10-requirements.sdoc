@@ -2702,3 +2702,11 @@ TITLE: Explicit static function result identity
 STATEMENT: >>>
 Retain two calls to an explicitly static module function and mark the implicit scalar result with function-owned storage, keeping automatic results independent. Trace UhdmElaborator.Modules and ConstEval to static_result_identity and StaticResult_Identity. See VSIM-M10-QUAL-382.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-223
+STATUS: Draft
+TITLE: Force/release lowering, MinTypMax typical selection and procedural drop elimination
+STATEMENT: >>>
+Lower procedural force and release statements to UHDM Force and Release objects, evaluate MinTypMaxExpressionSyntax via its Typ expression in constant and runtime lowering, and diagnose procedural assign/deassign, event trigger (->/->>), wait_order and malformed force honestly instead of falling back to NullStmt or zero. Trace UhdmElaborator.Statements, Expressions and ConstEval to force_release_and_mintypmax_lowering, unsupported_procedural_statements_fail_cleanly and ForceReleaseAndMinTypMax_LoweringAndHonestRejections. See VSIM-M10-QUAL-384.
+<<<
