@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Changing the definition's parameter changes only the initialized lane.</summary>
+    [Fact]
+    public void RecordDefaults_Initializer()
+    {
+        Check.Sample(Gen.Int[1,2047],value=>
+        {
+            string source="module t; parameter int K="+value+"; typedef struct {bit [7:0] x=K;bit [7:0] y;} S; S v; localparam S p='{y:17}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var param=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),m=>m.Name=="p");
+            var variable=Assert.Single(graph.GetFactory(UhdmObjectType.StructVar),m=>m.Name=="v");
+            int high=(value%256)*256;
+            Assert.Equal(high,Convert.ToInt32(variable.GetFieldRef("Expr")!.GetFieldString("VpiValue")[4..],16));
+            Assert.Equal(high+17,Convert.ToInt32(param.GetFieldRef("Expr")!.GetFieldString("VpiValue")[4..],16));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,472001).ToString(),threads:1);
+    }
+
     /// <summary>Key order cannot alter the cast widths of heterogeneous fields.</summary>
     [Fact]
     public void PackedRecord_KeyOrder()

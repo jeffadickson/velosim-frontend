@@ -221,6 +221,7 @@ public sealed partial class UhdmElaborator
                     }
                     info.Typespec = ts;
                     if (strings && names is {Count:>0}) stringRecords.Add(ts);
+                    BindRecordDefaults(su,ts,scope,totalWidth);
                     if (plain && totalWidth>0) plainStructures.Add(ts);
                     if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);
                     info.Width = Math.Max(1, totalWidth);

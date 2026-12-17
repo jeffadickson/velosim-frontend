@@ -2094,3 +2094,11 @@ TITLE: Size packed struct patterns before concatenation
 STATEMENT: >>>
 C# shall bind each explicit name to its declaration, fill missing integral fields from default and size positional, named and replicated values individually. Apply the same conversion to continuous, blocking and nonblocking assignments of a flat packed record. Reject missing or duplicate names and wrong cardinality. Trace UhdmElaborator.PackedFields, Modules and Statements to packed_record_patterns_have_per_member_context and PackedRecord_KeyOrder. See VSIM-M10-QUAL-292.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-133
+STATUS: Draft
+TITLE: Bind integral unpacked struct defaults in the declaring instance
+STATEMENT: >>>
+C# shall size and bind constant integral field initializers at the declaration, retain the full width across 64 bits and apply them to uninitialized module variables in the two-state target. For compatibility with the pinned Verilator test, an omitted named constant field can use its declared value. Explicit default values shall override that fallback. Trace UhdmElaborator.RecordDefaults, Types, ConstEval and Modules to record_initializer_binds_in_definition_scope and RecordDefaults_Initializer. See VSIM-M10-QUAL-293.
+<<<

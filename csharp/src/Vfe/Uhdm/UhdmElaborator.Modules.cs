@@ -2208,7 +2208,9 @@ public sealed partial class UhdmElaborator
                 sig = CreateVarNode(ti, name, owner);
                 if (decl is not null) SetLoc(sig, decl, sm);
                 sig.SetString("VpiFullName", scope.HierPath + "." + name);
-                if (!isPort && decl?.Initializer?.Expr is { } ie)
+                if (!isPort && decl!=null && RecordInitialValue(ti,decl,scope,sig,sm) is { } initial)
+                    sig.SetRef("Expr",initial);
+                else if (!isPort && decl?.Initializer?.Expr is { } ie)
                     sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
                 owner.AddListRef("Variables", sig);
             }

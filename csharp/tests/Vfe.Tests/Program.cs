@@ -3827,6 +3827,27 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("record_initializer_binds_in_definition_scope", () =>
+{
+    const string source="module t; parameter int W=12; typedef struct {bit [7:0] x=W;bit [7:0] y;} S; S v; localparam S p='{y:7}; localparam S q='{y:7,default:1}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"initial.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "defaults");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var v=graph.GetFactory(UhdmObjectType.StructVar).Single(m=>m.Name=="v");
+    var parameters=graph.GetFactory(UhdmObjectType.Parameter).ToDictionary(n=>n.Name);
+    foreach (var (node,expected) in new[]{(v,0xc00),(parameters["p"],0xc07),(parameters["q"],0x107)})
+    {
+        var expr=node.GetFieldRef("Expr")!;
+        AssertEq(expr.GetFieldInt("VpiSize"),16L);
+        AssertEq(Convert.ToInt32(expr.GetFieldString("VpiValue")[4..],16),expected);
+    }
+    foreach (var missing in new[]{"x=absent","x=missing+1"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("x=W",missing),"initial.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_RECORD_DEFAULT"),missing);
+    }
+});
+
 RunTest("packed_record_patterns_have_per_member_context", () =>
 {
     const string src="module t; typedef struct packed {bit a; logic [5:0] b;} S; S s; assign s='{b:3,a:1}; endmodule";

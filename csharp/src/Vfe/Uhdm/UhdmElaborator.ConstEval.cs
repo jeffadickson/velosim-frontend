@@ -1181,6 +1181,12 @@ public sealed partial class UhdmElaborator
                     else if (exprOpt is not null)
                     {
                         var bv = EvalConstBits(exprOpt, scope, null, 0);
+                        if (bv==null && recordDefaults.ContainsKey(tsNode))
+                        {
+                            var field=members[idx];
+                            AddError($"VFE_RECORD_DEFAULT {field.File}:{field.LineNo} expected a constant value for {mname}");
+                            return null;
+                        }
                         if (bv==null && constantRecordLayouts.Contains(tsNode))
                         {
                             var field=members[idx];
@@ -1188,6 +1194,12 @@ public sealed partial class UhdmElaborator
                             return null;
                         }
                         mbits = CoerceParamBits(exprOpt, bv ?? ConstBits.Zero(mw,msg), (mw, msg));
+                    }
+                    else if (memberDefaults.TryGetValue(members[idx],out var initial))
+                    {
+                        // Verilator permits a partial named constant when a
+                        // field supplies its own default. Explicit keys win.
+                        mbits=initial;
                     }
                     else
                     {
