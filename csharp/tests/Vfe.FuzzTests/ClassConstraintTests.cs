@@ -649,6 +649,32 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Compare every returned element to its source subscript modulo the leaf width.</summary>
+    [Fact]
+    public void ArrayReturn_OrderedValues()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,10],Gen.Bool,Gen.Int[0,25],static (n,x,v)=>(n,x,v)),sample=>
+        {
+            var (n,x,v)=sample;
+            string axis=x ? $"[{n-1}:0]" : $"[0:{n-1}]";
+            string source="module t; typedef logic [3:0] T"+axis+"; function automatic T f(); for(int i=0;i<"+n+
+                ";i++) f[i]=i+"+v+"; endfunction T a; initial a=f(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var pattern=Assert.Single(graph.GetFactory(UhdmObjectType.Operation),
+                node=>node.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp);
+            var elems=pattern.GetFieldList("Operands");
+            Assert.Equal(n,elems.Count);
+            for (int i=0;i<n;i++)
+            {
+                string text=elems[i].GetFieldString("VpiValue");
+                Assert.StartsWith("HEX:",text);
+                Assert.Equal(((x ? n-1-i : i)+v)&15,Convert.ToInt32(text[4..],16));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,457001).ToString(),threads:1);
+    }
+
     /// <summary>Vary length and range direction without allowing a fixed-width suffix to replace a string.</summary>
     [Fact]
     public void ParameterStrings_KeepFullValue()

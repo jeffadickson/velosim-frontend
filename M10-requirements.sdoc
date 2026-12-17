@@ -2022,3 +2022,11 @@ TITLE: Typed constant array leaves across module parameters
 STATEMENT: >>>
 Preserve full-length strings separately from bit-vectors, bind packed struct arrays by nominal typespec and retain wide bit leaves. Check element count and reject unsupported conversions. Mark string values with an explicit string typespec. Trace UhdmElaborator.ArrayActuals.cs and TextArrays.cs to array_parameters_preserve_typed_text_and_reject_mismatches and ParameterStrings_KeepFullValue. See VSIM-M10-QUAL-283.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-124
+STATUS: Draft
+TITLE: Fixed-array function results in declaration order
+STATEMENT: >>>
+An argument-free pure fixed-array constructor used in a compatible blocking assignment shall return each established element in declaration order or diagnose the unsupported call with source location. UhdmElaborator.ArrayReturn.cs, ConstEval.cs and Expressions.cs, fixed_return_requires_all_lanes_and_no_external_writes and ArrayReturn_OrderedValues. See VSIM-M10-QUAL-284.
+<<<

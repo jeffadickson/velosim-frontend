@@ -3816,6 +3816,21 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("fixed_return_requires_all_lanes_and_no_external_writes", () =>
+{
+    const string source="module t; typedef logic [3:0] T[3]; int counter; function automatic T make(); for(int i=0;i<3;i++) make[i]=i+2; endfunction T a; initial a=make(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"table.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "return");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(graph.GetFactory(UhdmObjectType.Assignment).Any(a=>a.GetFieldRef("Rhs")?.GetFieldList("Operands").Count==3),"three terms");
+    foreach (var bad in new[]{source.Replace("i<3","i<2"),source.Replace("for(int","counter++; for(int"),
+             source.Replace("i=0","i=counter"),source.Replace("i+2","$urandom")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"table.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_RETURN"),"bad table "+bad);
+    }
+});
+
 RunTest("array_parameters_preserve_typed_text_and_reject_mismatches", () =>
 {
     const string source="module u #(parameter string labels[2]='{\"\",\"\"}); initial $display(labels[0]); endmodule module t; localparam string a[2]='{\"ordinary-long\",\"x\"}; u #(.labels(a)) x(); endmodule";

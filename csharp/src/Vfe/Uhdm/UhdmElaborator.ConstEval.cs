@@ -733,7 +733,8 @@ public sealed partial class UhdmElaborator
             TypeInfo resultType, LocalConstArray result, ScopeContext scope)
         {
             if (resultType.AliasRange is not { } bounds || result.Dims.Length!=1 ||
-                resultType.VarKind!=UhdmObjectType.IntVar || resultType.Width!=result.ElemWidth ||
+                resultType.VarKind is not (UhdmObjectType.IntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar) ||
+                resultType.Width!=result.ElemWidth ||
                 resultType.IsSigned!=result.IsSigned || result.ElemStructTs!=null ||
                 Math.Abs((decimal)bounds.L-bounds.R)+1!=result.Elems.Length ||
                 call.Arguments==null) return false;
@@ -812,6 +813,17 @@ public sealed partial class UhdmElaborator
                     if (EvalDimRange(dim, scope) is (long l, long r)) rngs.Add((l, r));
                     else return null;
                 }
+            }
+            else if (pd.Type is NamedTypeSyntax {Name:IdentifierNameSyntax aliasType} &&
+                scope.LookupTypedef(aliasType.Identifier.ValueText) is TypeInfo {AliasRange:{ } axis} arrayType &&
+                arrayType.VarKind is UhdmObjectType.IntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar &&
+                arrayType.Width is >0 and <=64 && arrayType.ElemStructTs==null &&
+                Math.Abs((decimal)axis.L-axis.R)<131072)
+            {
+                ew=(uint)arrayType.Width;
+                es=arrayType.IsSigned;
+                elemStructTs=null;
+                rngs=[axis];
             }
             else if (ResolvePackedStructArrayInfo(pd.Type, scope) is { } psa)
             {
@@ -1890,6 +1902,10 @@ public sealed partial class UhdmElaborator
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
+            // A fixed unpacked result cannot be interpreted as a single
+            // scalar slot, even when its first element happens to fit.
+            if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&
+                outerScope.LookupTypedef(arrayAlias.Identifier.ValueText) is {AliasRange:not null}) return null;
             string fname = ExtractNameText(fd.Prototype.Name);
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;
@@ -2313,6 +2329,7 @@ public sealed partial class UhdmElaborator
                 var v = ConstBits.Zero(vw, vs);
                 if (fvd.Declarator.Initializer?.Expr is { } ie && TryEvalConstBits(ie, fscope, frame, depth + 1, out var iv))
                     v = iv.Resize(vw, vs);
+                else if (arrayCall!=null && fvd.Declarator.Initializer!=null) aborted=true;
                 frame.Vars[fvd.Declarator.Name.ValueText] = v;
             }
 
@@ -2551,7 +2568,11 @@ public sealed partial class UhdmElaborator
                         var fl = Unsafe.As<ForLoopStatementSyntax>(item);
                         foreach (var initN in fl.Initializers.Nodes)
                         {
-                            if (initN is ForVariableDeclarationSyntax fvd) ExecForVarDecl(fvd);
+                            if (initN is ForVariableDeclarationSyntax fvd)
+                            {
+                                ExecForVarDecl(fvd);
+                                if (aborted) return ConstFlow.Abort;
+                            }
                             else if (initN is ExpressionSyntax ie && !ExecAssignExpr(ie)) { aborted = true; return ConstFlow.Abort; }
                         }
                         while (steps < MaxSteps)
@@ -2569,6 +2590,7 @@ public sealed partial class UhdmElaborator
                             foreach (var st in fl.Steps.Nodes)
                                 if (!ExecAssignExpr(st)) { aborted = true; return ConstFlow.Abort; }
                         }
+                        if (arrayCall!=null && steps>=MaxSteps) return ConstFlow.Abort;
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
                     }
                     case SyntaxKind.EmptyStatement:

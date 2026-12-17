@@ -1488,6 +1488,7 @@ public sealed partial class UhdmElaborator
                         }
                     }
                     if (SequenceQuery(inv,scope,parent,sm) is { } query) return query;
+                    if (FixedArrayCall(inv,scope,parent,sm) is { } arrayResult) return arrayResult;
                     if (TryFoldConstCall(inv, scope, null, 0) is ConstBits bv)
                     {
                         var c = MakeBitsConst(bv);
