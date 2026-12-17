@@ -2046,3 +2046,11 @@ TITLE: Shape-checked multidimensional parameter overrides
 STATEMENT: >>>
 Bind fixed integral parameter matrices using each formal axis in declaration order. Check each dimension and nested repetition, and reject malformed or oversized overrides rather than truncating or padding. Trace UhdmElaborator.ArrayActuals.cs and ConstEval.cs to array_actual_checks_axes_before_rebinding and ArrayActuals_MatrixOrdinals. See VSIM-M10-QUAL-286.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-127
+STATUS: Draft
+TITLE: Inherit interface headers and size concatenations
+STATEMENT: >>>
+The C# binder and port expander shall agree on inherited ANSI interface headers and terminate inheritance at an explicit direction or type. The width of a concatenation shall be the sum of its operand widths, even when operands are live data. See UhdmElaborator.InterfaceTypes.cs, Modules.cs and ConstEval.cs, elided_interface_headers_end_at_explicit_direction and InterfaceTypes_ConcatWidth. See VSIM-M10-QUAL-287.
+<<<

@@ -319,6 +319,19 @@ public sealed partial class UhdmElaborator
         private long? EvalBitsOfExpr(ExpressionSyntax? expr, ScopeContext scope)
         {
             if (expr is null) return null;
+            // Concatenation has self-determined operands. Width is independent
+            // of whether the selected interface data can be constant-folded.
+            if (expr is ConcatenationExpressionSyntax concat)
+            {
+                long sum=0;
+                foreach (var item in concat.Expressions.Nodes)
+                {
+                    if (EvalBitsOfExpr(item,scope) is not long width || width<1 || width>long.MaxValue-sum)
+                        return null;
+                    sum+=width;
+                }
+                return sum>0 ? sum : null;
+            }
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;

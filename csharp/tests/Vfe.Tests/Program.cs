@@ -3827,6 +3827,19 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("elided_interface_headers_end_at_explicit_direction", () =>
+{
+    const string source="interface bus #(parameter int W=1)(); logic [W-1:0] v; endinterface module u(bus a,b,input logic ready); localparam int n=$bits({a.v,b.v,ready}); endmodule module t; bus #(6) x(); bus #(9) y(); u p(x,y,1'b1); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"elided.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "elided");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var node=graph.GetFactory(UhdmObjectType.ModuleInst).Single(m=>m.Name=="p");
+    AssertEq(node.GetFieldList("Parameters").Single(p=>p.Name=="n").GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:16");
+    var invalid=source.Replace("module t;","interface other; logic x; endinterface module t;").Replace("bus #(9) y();","other y();");
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"elided.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_TYPE"),"unrelated second receiver");
+});
+
 RunTest("array_actual_checks_axes_before_rebinding", () =>
 {
     const string source="module u #(parameter int a[2][3]); localparam int r=a[1][2]; endmodule module t; localparam int b[2][3]='{'{1,2,3},'{4,5,6}}; u #(b) p(); endmodule";

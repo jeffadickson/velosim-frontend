@@ -8,12 +8,27 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Both the binding pass and port expansion must agree on elided
+        // ANSI headers. A new direction or explicit data type ends a group.
+        private (string Name,string? View)? InterfaceHeader(ImplicitAnsiPortSyntax port,
+            (string Name,string? View)? previous)
+        {
+            if (port.Header is InterfacePortHeaderSyntax header)
+                return (header.NameOrKeyword.ValueText,header.Modport?.Member.ValueText);
+            if (port.Header is not VariablePortHeaderSyntax variable ||
+                !variable.Direction.IsEmpty || !variable.VarKeyword.IsEmpty) return null;
+            if (variable.DataType is ImplicitTypeSyntax empty && empty.Signing.IsEmpty && empty.Dimensions.Count==0)
+                return previous;
+            return ExtractIfaceFromDataType(variable.DataType) is { } name ? (name,null) : null;
+        }
+
         // Type parameters can depend on instances before the behavior pass.
         // Materialize only the requested root using normal argument binding.
-        private void RequireInterface(ScopedNameSyntax path,List<MemberSyntax> members,
+        private void RequireInterface(ExpressionSyntax path,List<MemberSyntax> members,
             ScopeContext scope,UhdmNode owner,SourceManager sm,int depth)
         {
             ExpressionSyntax first=path;
+            while (first is MemberAccessExpressionSyntax member) first=member.Left;
             while (first is ScopedNameSyntax dotted) first=dotted.Left;
             string? root=first switch
             {

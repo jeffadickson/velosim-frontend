@@ -199,13 +199,14 @@ public sealed partial class UhdmElaborator
                 bool curIsNet = false;
                 var curTi = TypeInfo.Default;
                 long portIdx = 0;
+                (string Name,string? View)? currentInterface=null;
                 foreach (var pm in apl.Ports.Nodes)
                 {
-                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
-                    if (iap.Header is InterfacePortHeaderSyntax iph)
+                    if (pm is not ImplicitAnsiPortSyntax iap) { currentInterface=null; continue; }
+                    currentInterface=InterfaceHeader(iap,currentInterface);
+                    if (currentInterface is { } header)
                     {
-                        string ifaceName = iph.NameOrKeyword.ValueText;
-                        string? modportName = iph.Modport?.Member.ValueText;
+                        var (ifaceName,modportName)=header;
                         string ipname = iap.Declarator.Name.ValueText;
                         if (ifaceName=="interface")
                         {
@@ -226,22 +227,6 @@ public sealed partial class UhdmElaborator
                             Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
                             ifaceParamOverrides?.TryGetValue(ipname, out pov);
                             var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, ipname,
-                                iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
-                            if (!ifacePorts.TryGetValue(inst, out var ifMap))
-                                ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
-                            ifMap[ipname] = info;
-                            modLogicalPorts.Add(new LogicalPort(null, ipname));
-                            continue;
-                        }
-                    }
-                    else if (iap.Header is VariablePortHeaderSyntax vphIf && vphIf.Direction.IsEmpty && vphIf.VarKeyword.IsEmpty)
-                    {
-                        if (ExtractIfaceFromDataType(vphIf.DataType) is { } ifaceName && interfaces.TryGetValue(ifaceName, out var ifaceDef))
-                        {
-                            string ipname = iap.Declarator.Name.ValueText;
-                            Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
-                            ifaceParamOverrides?.TryGetValue(ipname, out pov);
-                            var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, null, ipname,
                                 iap.Declarator.Dimensions, iap, scope, inst, ref portIdx, sm, pov);
                             if (!ifacePorts.TryGetValue(inst, out var ifMap))
                                 ifacePorts[inst] = ifMap = new Dictionary<string, IfacePortInfo>(StringComparer.Ordinal);
@@ -334,6 +319,8 @@ public sealed partial class UhdmElaborator
                         foreach (var decl in pd.Declarators.Nodes)
                         {
                             string pname = decl.Name.ValueText;
+                            if (isLocal && decl.Initializer?.Expr is MemberAccessExpressionSyntax field)
+                                RequireInterface(field,flatMembers,scope,inst,sm,depth);
                             if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
@@ -1376,23 +1363,19 @@ public sealed partial class UhdmElaborator
             var res = new List<(string, string)>();
             if (targetDef.Syntax.Header.Ports is AnsiPortListSyntax apl)
             {
+                (string Name,string? View)? currentInterface=null;
                 foreach (var pm in apl.Ports.Nodes)
                 {
                     // Preserve every logical ordinal, including ordinary ports
                     // between interfaces. Expansion happens later in the child.
                     if (pm is not ImplicitAnsiPortSyntax iap)
                     {
+                        currentInterface=null;
                         res.Add((string.Empty,string.Empty));
                         continue;
                     }
-                    var type=iap.Header switch
-                    {
-                        InterfacePortHeaderSyntax iph => iph.NameOrKeyword.ValueText,
-                        VariablePortHeaderSyntax vph when vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty =>
-                            ExtractIfaceFromDataType(vph.DataType),
-                        _ => null
-                    };
-                    res.Add((iap.Declarator.Name.ValueText,type ?? string.Empty));
+                    currentInterface=InterfaceHeader(iap,currentInterface);
+                    res.Add((iap.Declarator.Name.ValueText,currentInterface?.Name ?? string.Empty));
                 }
             }
             else if (targetDef.Syntax.Header.Ports is NonAnsiPortListSyntax napl)

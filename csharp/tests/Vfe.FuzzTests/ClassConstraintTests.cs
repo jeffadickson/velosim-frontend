@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Nested concatenations sum the specialized signal widths without evaluating data.</summary>
+    [Fact]
+    public void InterfaceTypes_ConcatWidth()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,32],Gen.Int[2,32],static (x,y)=>(x,y)),sample=>
+        {
+            var (x,y)=sample;
+            string source="interface bus #(parameter int W=1)(); logic [W-1:0] v; endinterface module u(bus a,b); "+
+                "localparam int n=$bits({a.v,{b.v,a.v}}); endmodule module t; bus #("+x+") p(); bus #("+y+") q(); u r(.b(q),.a(p)); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var node=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="r");
+            var n=Assert.Single(node.GetFieldList("Parameters"),p=>p.Name=="n");
+            Assert.Equal("INT:"+(2*x+y),n.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,461001).ToString(),threads:1);
+    }
+
     /// <summary>Check nested row positions independently of target range direction.</summary>
     [Fact]
     public void ArrayActuals_MatrixOrdinals()
