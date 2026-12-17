@@ -100,7 +100,10 @@ public sealed partial class UhdmElaborator
         public static TypeInfo Default => new() { Width = 1, VarKind = UhdmObjectType.LogicVar };
     }
 
-    private readonly record struct EnumConstInfo(string Name, long Value, long Width, bool IsSigned, UhdmNode Node);
+    private readonly record struct EnumConstInfo(string Name, long Value, ConstBits Bits, UhdmNode Node, bool StandardRange)
+    {
+        public long Width => Bits.Width;
+    }
     private readonly record struct ArrayDim(long Left, long Right, long Low, long Length, long Stride);
     private readonly record struct ArrayDimInfo(ArrayDim[] Dims, long TotalDepth);
 
@@ -255,7 +258,7 @@ public sealed partial class UhdmElaborator
         public bool TryLookupWideParam(string name, out ConstBits val)
         {
             if (WideParams.TryGetValue(name, out val)) return true;
-            if (Enums.TryGetValue(name, out var ec)) { val = ConstBits.FromI64(ec.Value, (uint)Math.Max(1L, ec.Width), ec.IsSigned); return true; }
+            if (Enums.TryGetValue(name, out var ec)) { val = ec.Bits; return true; }
             if (Params.TryGetValue(name, out long v)) { val = ConstBits.FromI64(v, 32, true); return true; }
             if (Parent is not null) return Parent.TryLookupWideParam(name, out val);
             val = default;

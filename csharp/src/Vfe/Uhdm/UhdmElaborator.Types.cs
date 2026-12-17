@@ -263,6 +263,10 @@ public sealed partial class UhdmElaborator
                     }
                     ts.SetRef("Base_typespec", WrapRefTypespec(baseTi.Typespec, ts));
                     long nextVal = 0;
+                    // Only legacy scalar consumers use nextVal for a wide label.
+                    // Keep the declared bits through increments and serialization.
+                    bool wide=baseTi.Width>64;
+                    var wideNext=wide ? ConstBits.FromI64(0,(uint)baseTi.Width,baseTi.IsSigned) : default;
                     void AddEnumConst(string ename, DeclaratorSyntax decl)
                     {
                         var ec = db.Create(UhdmObjectType.EnumConst);
@@ -270,12 +274,16 @@ public sealed partial class UhdmElaborator
                         SetLoc(ec, decl, sm);
                         ec.SetString("VpiName", ename);
                         ec.SetInt("VpiSize", baseTi.Width);
-                        ec.SetString("VpiValue", "UINT:" + nextVal);
-                        ec.SetString("VpiDecompile", nextVal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        var value=wide ? wideNext : ConstBits.FromI64(nextVal,(uint)Math.Max(1L,baseTi.Width),baseTi.IsSigned);
+                        string digits=wide ? value.ToHexString() : nextVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        ec.SetString("VpiValue", (wide ? "HEX:" : "UINT:")+digits);
+                        ec.SetString("VpiDecompile", wide ? FormattableString.Invariant($"{baseTi.Width}'h{digits}") : digits);
                         ts.AddListRef("Enum_consts", ec);
-                        scope.Enums[ename] = new EnumConstInfo(ename, nextVal, baseTi.Width, baseTi.IsSigned, ec);
-                        scope.WideParams[ename] = ConstBits.FromI64(nextVal, (uint)Math.Max(1L, baseTi.Width), baseTi.IsSigned);
-                        nextVal++;
+                        scope.Enums[ename] = new EnumConstInfo(ename, wide ? value.ToI64() : nextVal, value, ec,
+                            baseTi.PackedDims==null && (!baseTi.HasExplicitRange || baseTi.Right==0 && baseTi.Left==baseTi.Width-1));
+                        scope.WideParams[ename] = value;
+                        if (wide) wideNext=ConstBits.Add(value,ConstBits.FromI64(1,value.Width,value.IsSigned));
+                        else nextVal++;
                     }
                     foreach (var decl in en.Members.Nodes)
                     {
@@ -285,7 +293,13 @@ public sealed partial class UhdmElaborator
                         {
                             // Preserve self-determined concatenation widths and
                             // expand unbased fills to the enum base width.
-                            if (baseTi.Width is >0 and <=64 &&
+                            if (wide)
+                            {
+                                if (EvalConstBits(ie,scope,null,0) is ConstBits raw)
+                                    wideNext=CoerceParamBits(ie,raw,((uint)baseTi.Width,baseTi.IsSigned));
+                                else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
+                            }
+                            else if (baseTi.Width is >0 and <=64 &&
                                 EvalConstBits(ie,scope,null,0) is ConstBits bits && bits.Width is >0 and <=64)
                                 nextVal=CoerceParamBits(ie,bits,((uint)baseTi.Width,baseTi.IsSigned)).ToI64();
                             else if (EvalConst(ie,scope) is long ev) nextVal=ev;
@@ -763,7 +777,7 @@ public sealed partial class UhdmElaborator
             foreach (var (ename, einfo) in pscope.Enums)
             {
                 pscope.Params[ename] = einfo.Value;
-                pscope.WideParams[ename] = ConstBits.FromI64(einfo.Value, (uint)Math.Max(1L, einfo.Width), einfo.IsSigned);
+                pscope.WideParams[ename] = einfo.Bits;
             }
 
             pkgParams[pkgName] = pscope.Params;

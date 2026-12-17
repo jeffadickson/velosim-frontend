@@ -1051,6 +1051,15 @@ public sealed partial class UhdmElaborator
             return ps;
         }
 
+        // A common enum requires declaration identity, not just equal widths
+        // and encodings. A plain numeric arm removes the nominal domain.
+        private static UhdmNode? EnumDomain(UhdmNode value)
+        {
+            var typed=value.ObjectType==UhdmObjectType.RefObj ? value.GetFieldRef("Actual_group") : value;
+            var type=UnwrapRefTypespec(typed?.GetFieldRef("Typespec"));
+            return type?.ObjectType==UhdmObjectType.EnumTypespec ? type : null;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
@@ -1284,7 +1293,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (scope.LookupEnum(name) is EnumConstInfo ec)
                     {
-                        var eb = ConstBits.FromI64(ec.Value, (uint)Math.Max(1L, ec.Width), ec.IsSigned);
+                        var eb = ec.Bits;
                         // Preserve the declaring enum for %p and %s. Identical
                         // bit patterns can have unrelated labels in other enums.
                         var literal=MakeWideOrIntConst(in eb,id,parent,sm);
@@ -1339,6 +1348,20 @@ public sealed partial class UhdmElaborator
                         return LowerSelectorsOnDecl(bname, bactual, isn.Selectors.Items, isn, scope, parent, sm);
                     }
                     var declNode = scope.LookupDecl(baseName);
+                    // Only fold canonical bit offsets. Nonzero and ascending
+                    // bases need an explicit declared-index translation.
+                    if (declNode==null && scope.LookupEnum(baseName) is {StandardRange:true} label &&
+                        isn.Selectors.Items is [var selector])
+                    {
+                        var bits=label.Bits;
+                        if (selector.Selector is BitSelectSyntax pick && EvalConst(pick.Expr,scope) is long index &&
+                            index>=0 && index<bits.Width)
+                            return MakeWideOrIntConst(bits.Slice((uint)index,(uint)index),isn,parent,sm);
+                        if (selector.Selector is RangeSelectSyntax {Kind:SyntaxKind.SimpleRangeSelect} range &&
+                            EvalConst(range.Left,scope) is long hi && EvalConst(range.Right,scope) is long lo &&
+                            lo>=0 && hi>=lo && hi<bits.Width)
+                            return MakeWideOrIntConst(bits.Slice((uint)hi,(uint)lo),isn,parent,sm);
+                    }
                     if (declNode!=null && columns.ContainsKey(declNode))
                         AddError($"VFE_UNSUPPORTED_RECORD_ACCESS {declNode.File}:{declNode.LineNo} expected member of {baseName}");
                     return LowerSelectorsOnDecl(baseName, declNode, isn.Selectors.Items, isn, scope, parent, sm);
@@ -1595,8 +1618,12 @@ public sealed partial class UhdmElaborator
                     op.SetInt("VpiOpType", UhdmVpi.VpiConditionOp);
                     if (ce.Predicate.Conditions.FirstNode is { } c0)
                         op.AddListRef("Operands", LowerExpr(c0.Expr, scope, op, sm));
-                    op.AddListRef("Operands", LowerExpr(ce.Left, scope, op, sm));
-                    op.AddListRef("Operands", LowerExpr(ce.Right, scope, op, sm));
+                    var left=LowerExpr(ce.Left,scope,op,sm);
+                    var right=LowerExpr(ce.Right,scope,op,sm);
+                    op.AddListRef("Operands",left);
+                    op.AddListRef("Operands",right);
+                    if (EnumDomain(left) is { } domain && ReferenceEquals(domain,EnumDomain(right)))
+                        op.SetRef("Typespec",WrapRefTypespec(domain,op));
                     return op;
                 }
                 case SystemNameSyntax sn:
@@ -1723,6 +1750,9 @@ public sealed partial class UhdmElaborator
                     {
                         var c = MakeBitsConst(in wb);
                         c.Parent = parent;
+                        if (ce.Left is IdentifierNameSyntax or ScopedNameSyntax &&
+                            TryResolveTypeExpr(ce.Left,scope,c,sm)?.Typespec is {ObjectType:UhdmObjectType.EnumTypespec} domain)
+                            c.SetRef("Typespec",WrapRefTypespec(domain,c));
                         SetLoc(c, ce, sm);
                         return c;
                     }
@@ -2744,6 +2774,13 @@ public sealed partial class UhdmElaborator
                 SetLoc(node, locSyn, sm);
                 node.SetString("VpiName", baseName);
                 if (baseActual is not null) node.SetRef("Actual_group", baseActual);
+                // The selected value inherits the element type, never the
+                // index domain (which may be another enum of the same size).
+                if (baseActual?.ObjectType==UhdmObjectType.ArrayVar &&
+                    baseActual.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray &&
+                    UnwrapRefTypespec(baseActual.GetFieldRef("Typespec")) is { } map &&
+                    UnwrapRefTypespec(map.GetFieldRef("Elem_typespec")) is {ObjectType:UhdmObjectType.EnumTypespec} element)
+                    node.SetRef("Typespec",WrapRefTypespec(element,node));
                 // A class path may resolve to a wildcard or a wide associative
                 // key only in the reader. Keep its self-determined width. A
                 // fixed slot still uses the normalized decimal storage index

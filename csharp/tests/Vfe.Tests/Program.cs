@@ -3854,6 +3854,35 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("enum_bits_keep_high_limbs_and_carry", () =>
+{
+    const string src="module t; typedef enum logic [95:0] {A=96'h1ffffffffffffffff,B} E; "+
+        "initial $display(B[95:64],A[0]); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "wide labels");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var label=graph.GetFactory(UhdmObjectType.EnumConst).Single(c=>c.Name=="B");
+    AssertTrue(label.GetFieldString("VpiValue").EndsWith("20000000000000000",StringComparison.Ordinal),"carry");
+    AssertEq(graph.GetFactory(UhdmObjectType.BitSelect).Count,0);
+    AssertTrue(!compile(src.Replace("96'h1ffffffffffffffff","undefined_label")).TryGetValue(out _,out var error)
+        && error!.Message.Contains("VFE_UNRESOLVED_ENUM_VALUE"),"undefined label");
+});
+
+RunTest("enum_map_choice_preserves_nominal_type", () =>
+{
+    const string src="module t; typedef enum logic [1:0] {A=0,B=2} E; typedef enum logic [1:0] {X=0,Y=2} F; "+
+        "E m[int]; F f; bit b; initial $display(b?m[0]:B,b?E'(3):A,b?B:f,b?A:2'd2); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "enum choices");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var choices=graph.GetFactory(UhdmObjectType.Operation).Where(x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiConditionOp).ToArray();
+    AssertEq(choices.Length,4);
+    var type=graph.GetFactory(UhdmObjectType.BitSelect).Single().GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(type?.ObjectType==UhdmObjectType.EnumTypespec,"selected enum");
+    for(int k=0;k<4;k++)
+        AssertTrue(ReferenceEquals(choices[k].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec"),k<2 ? type : null),"domain "+k);
+});
+
 RunTest("sparse_navigation_requires_writable_cursor", () =>
 {
     const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int unsigned i; "+

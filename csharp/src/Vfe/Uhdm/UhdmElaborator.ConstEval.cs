@@ -1993,7 +1993,7 @@ public sealed partial class UhdmElaborator
                         if (pkgWideParams.TryGetValue(pn, out var wm) && wm.TryGetValue(sname, out result)) return true;
                         if (pkgEnums.TryGetValue(pn, out var em) && em.TryGetValue(sname, out var ec))
                         {
-                            result = ConstBits.FromI64(ec.Value, (uint)Math.Max(1L, ec.Width), ec.IsSigned);
+                            result = ec.Bits;
                             return true;
                         }
                         if (pkgStringParams.TryGetValue(pn, out var sm2) && sm2.TryGetValue(sname, out var sv2))

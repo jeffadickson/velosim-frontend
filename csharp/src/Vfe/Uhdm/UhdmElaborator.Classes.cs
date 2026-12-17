@@ -408,7 +408,7 @@ public sealed partial class UhdmElaborator
                     if (body.WideParams.TryGetValue(name,out var bits)) return bits;
                     if (body.Params.TryGetValue(name,out var number)) return ConstBits.FromI64(number,32,true);
                     if (body.Enums.TryGetValue(name,out var label))
-                        return ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
+                        return label.Bits;
                 }
                 else if ((call.Arguments?.Parameters.Count ?? 0)==0 &&
                     body.Functions.TryGetValue(name,out var method) &&
@@ -632,7 +632,7 @@ public sealed partial class UhdmElaborator
                 }
                 if (env.Enums.TryGetValue(name,out var label))
                 {
-                    var bits=ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
+                    var bits=label.Bits;
                     return MakeWideOrIntConst(in bits,path,parent,sm);
                 }
                 if (env.Decls.ContainsKey(name) || env.Functions.ContainsKey(name) ||

@@ -2590,3 +2590,11 @@ TITLE: Sparse associative cursors and missing values
 STATEMENT: >>>
 The C# sparse record projection shall distinguish first, last, next and prev on owner and cell domains. Preserve an exact writable int unsigned cursor and reject effectful, const, wrong-width, wrong-arity and non-variable cursor forms with VFE_UNSUPPORTED_RECORD_MAP. Verify sparse_navigation_requires_writable_cursor and SparseStep_PreservesCursor. See VSIM-M10-QUAL-366.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-207
+STATUS: Draft
+TITLE: Nominal enum selections and full-width label values
+STATEMENT: >>>
+Preserve the declared enum element type on typed map selections and the common enum declaration on conditional arms. Retain wide label values, implicit carries and canonical constant selects across C# elaboration and packed reload. Reject unresolved explicit labels. Verify enum_map_choice_preserves_nominal_type, enum_bits_keep_high_limbs_and_carry, EnumChoice_Nominal and WideLabels_HighWord. See VSIM-M10-QUAL-367.
+<<<

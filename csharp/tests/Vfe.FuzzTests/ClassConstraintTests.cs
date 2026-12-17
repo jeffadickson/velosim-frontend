@@ -695,6 +695,38 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Vary the high limb independently of the low word of a 96-bit label.</summary>
+    [Fact]
+    public void WideLabels_HighWord()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            string src=$"module t; typedef enum logic [95:0] {{ A=96'h{n:x}0000000000000001,B }} E; initial $display(B); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var label=Assert.Single(graph.GetFactory(UhdmObjectType.EnumConst),c=>c.Name=="B");
+            Assert.EndsWith($"{n:x}0000000000000002",label.GetFieldString("VpiValue"),StringComparison.OrdinalIgnoreCase);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,560001).ToString(),threads:1);
+    }
+
+    /// <summary>Equal-width enum arms keep labels only when the declarations agree.</summary>
+    [Fact]
+    public void EnumChoice_Nominal()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            bool same=(n&1)==0;
+            string src=$"module t; typedef enum int {{L=0,H={n}}} E; typedef enum int {{X=0,Y={n}}} F; "+
+                "E m[int]; bit b; initial $display(b?m[0]:"+(same ? "H" : "Y")+"); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var choice=Assert.Single(graph.GetFactory(UhdmObjectType.Operation),x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiConditionOp);
+            Assert.Equal(same,choice.GetFieldRef("Typespec")!=null);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,559001).ToString(),threads:1);
+    }
+
     /// <summary>Navigation retains the declared cursor separately from the read-only owner key.</summary>
     [Fact]
     public void SparseStep_PreservesCursor()
