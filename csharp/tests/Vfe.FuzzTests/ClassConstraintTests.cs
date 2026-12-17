@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Position controls layout even when the same two actuals appear in reverse named order.</summary>
+    [Fact]
+    public void TypePair_Layout()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,32],Gen.Int[1,32],static (a,b)=>(a,b)),sample=>
+        {
+            var (a,b)=sample;
+            string src="class Duo #(type A,type B); A first; B second; endclass "+
+                $"module t; Duo#(.B(bit [{b-1}:0]),.A(logic [{a-1}:0])) x; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name.StartsWith("Duo#",StringComparison.Ordinal));
+            var fields=cls.GetFieldList("Variables").ToDictionary(f=>f.Name);
+            Assert.Equal((long)a,fields["first"].GetFieldInt("VpiSize"));
+            Assert.Equal((long)b,fields["second"].GetFieldInt("VpiSize"));
+            Assert.Equal(UhdmObjectType.LogicVar,fields["first"].ObjectType);
+            Assert.Equal(UhdmObjectType.BitVar,fields["second"].ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,514001).ToString(),threads:1);
+    }
+
     /// <summary>A later local constant controls a field specialization independently of the parent's default.</summary>
     [Fact]
     public void ClassForwarding_LateLocal()

@@ -78,12 +78,29 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record TypeTemplate(ClassDeclarationSyntax Syntax, ScopeContext Parent,
-            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax? Default, ParameterDeclarationSyntax? Extent, int Initial);
+            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax? Default, ParameterDeclarationSyntax? Extent, int Initial,
+            TypeAssignmentSyntax[]? Vector=null);
         private readonly Dictionary<UhdmNode,TypeTemplate> typeTemplates=new(ReferenceEqualityComparer.Instance);
 
         private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
         {
-            if (cls.Parameters?.Declarations is not { } list || list.Nodes.Count() is not (1 or 2) ||
+            if (cls.Parameters?.Declarations is not { } list) return false;
+            if (list.Nodes.All(d=>d is TypeParameterDeclarationSyntax {TypeRestriction:null} p &&
+                p.Keyword.Kind!=TokenKind.LocalParamKeyword))
+            {
+                var ports=list.Nodes.Cast<TypeParameterDeclarationSyntax>().SelectMany(d=>d.Declarators.Nodes).ToArray();
+                if (ports.Length>1 || ports.Length==1 && ports[0].Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax})
+                {
+                    if (ports.Select(x=>x.Name.ValueText).Distinct(StringComparer.Ordinal).Count()!=ports.Length)
+                        return false;
+                    var owner=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
+                    typeTemplates.Add(owner,new(cls,parent,sm,ports[0],ports[0].Assignment?.Type,null,0,ports));
+                    defaultTemplates.Add(owner);
+                    if (ports.Any(x=>x.Assignment==null)) requiredTemplates.Add(owner);
+                    return true;
+                }
+            }
+            if (list.Nodes.Count() is not (1 or 2) ||
                 list.FirstNode is not TypeParameterDeclarationSyntax {TypeRestriction:null} p ||
                 p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal) return false;
             var initial=formal.Assignment?.Type;
@@ -132,6 +149,7 @@ public sealed partial class UhdmElaborator
             if (scope.LookupTypedef(name) is not { } basic ||
                 basic.Typespec?.GetFieldRef("Class_defn") is not { } cls ||
                 !typeTemplates.TryGetValue(cls,out var template)) return null;
+            if (template.Vector!=null) return BindTypeVector(use,scope,sm,basic,cls,template);
             var args=use.Parameters.Parameters;
             if (args.Count==0) return template.Default==null ? null : basic;
             // Resolve forwarding at the use site, before switching back
@@ -166,9 +184,27 @@ public sealed partial class UhdmElaborator
             // admissible actuals. Resolve explicit types at the use site,
             // retaining the caller's source manager for literal vector bounds.
             if (arg==null && width==template.Initial) return basic;
-            TypeInfo? actual=arg switch
+            var actual=arg==null ? ResolveDataType(template.Default,template.Parent,template.Parent.ScopeNode,template.Sm)
+                : ResolveTypeArgument(arg,scope,sm);
+            if (actual==null || DescribeArgument(actual.Value,template) is not { } identity) return null;
+            var (typeName,matchesDefault)=identity;
+            if (matchesDefault && width==template.Initial) return basic;
+            string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
+            if (!template.Parent.Typedefs.TryGetValue(key,out var result))
             {
-                null=>ResolveDataType(template.Default,template.Parent,template.Parent.ScopeNode,template.Sm),
+                DeclareClass(template.Syntax,template.Parent,rootScope.ScopeNode!,template.Sm,key);
+                result=template.Parent.Typedefs[key];
+                var decl=result.Typespec!.GetFieldRef("Class_defn")!;
+                typeTemplates.Add(decl,template);
+                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,width,typeArgument:actual);
+            }
+            return result;
+        }
+
+        private TypeInfo? ResolveTypeArgument(ExpressionSyntax arg,ScopeContext scope,SourceManager sm) =>
+            arg switch
+            {
+                NamedTypeSyntax {Name:IdentifierNameSyntax plain}=>scope.LookupTypedef(plain.Identifier.ValueText),
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
@@ -179,6 +215,9 @@ public sealed partial class UhdmElaborator
                     =>ResolveDataType(word,scope,scope.ScopeNode,sm),
                 _=>null
             };
+
+        private (string Name,bool MatchesDefault)? DescribeArgument(TypeInfo actual,TypeTemplate template)
+        {
             if (actual is not {AliasRange:null,Typespec:{ } ts} resolved) return null;
             string typeName;
             bool matchesDefault;
@@ -221,15 +260,81 @@ public sealed partial class UhdmElaborator
                 matchesDefault=template.Default?.Kind==(fourState ? SyntaxKind.IntegerType : SyntaxKind.IntType);
             }
             else return null;
-            if (matchesDefault && width==template.Initial) return basic;
-            string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
-            if (!template.Parent.Typedefs.TryGetValue(key,out var result))
+            return (typeName,matchesDefault);
+        }
+
+        // Multiple type ports and applied defaults share the single-port
+        // type resolver. Supplied arguments use caller scope. Each omitted
+        // argument sees only the declaration and earlier resolved formals.
+        private sealed record TypeVector(TypeInfo[] Values,string Key);
+        private readonly Dictionary<UhdmNode,TypeVector> boundVectors=new(ReferenceEqualityComparer.Instance);
+
+        private TypeVector? TypeArguments(TypeTemplate template,ClassNameSyntax? use,ScopeContext caller,SourceManager sm)
+        {
+            var ports=template.Vector!;
+            var args=new ExpressionSyntax?[ports.Length];
+            if (use!=null)
             {
-                DeclareClass(template.Syntax,template.Parent,rootScope.ScopeNode!,template.Sm,key);
-                result=template.Parent.Typedefs[key];
+                var assignments=use.Parameters.Parameters;
+                bool ordered=assignments.FirstNode is OrderedParamAssignmentSyntax;
+                int next=0;
+                foreach (var item in assignments.Nodes)
+                {
+                    if (ordered && item is OrderedParamAssignmentSyntax pos && next<args.Length && pos.Expr!=null)
+                        args[next++]=pos.Expr;
+                    else if (!ordered && item is NamedParamAssignmentSyntax named && named.Expr!=null)
+                    {
+                        int index=Array.FindIndex(ports,p=>p.Name.ValueText==named.Name.ValueText);
+                        if (index<0 || args[index]!=null) return null;
+                        args[index]=named.Expr;
+                    }
+                    else return null;
+                }
+            }
+            var local=new ScopeContext {Parent=template.Parent,ScopeNode=template.Parent.ScopeNode};
+            var keys=new string[ports.Length];
+            var types=new TypeInfo[ports.Length];
+            for (int i=0;i<ports.Length;i++)
+            {
+                var supplied=args[i];
+                var arg=supplied ?? ports[i].Assignment?.Type;
+                if (arg==null) return null;
+                var site=supplied==null ? local : caller;
+                var source=supplied==null ? template.Sm : sm;
+                var type=ResolveTypeArgument(arg,site,source);
+                if (type==null || DescribeArgument(type.Value,template) is not { } identity) return null;
+                types[i]=type.Value;
+                keys[i]=identity.Name;
+                if (!local.Typedefs.TryAdd(ports[i].Name.ValueText,types[i])) return null;
+            }
+            return new(types,string.Join(",",keys));
+        }
+
+        private TypeInfo? BindTypeVector(ClassNameSyntax use,ScopeContext scope,SourceManager sm,
+            TypeInfo basic,UhdmNode cls,TypeTemplate template)
+        {
+            var actual=TypeArguments(template,use,scope,sm);
+            if (actual==null) return null;
+            if (!requiredTemplates.Contains(cls))
+            {
+                if (!boundVectors.TryGetValue(cls,out var initial))
+                {
+                    initial=TypeArguments(template,null,template.Parent,template.Sm);
+                    if (initial==null) return null;
+                    boundVectors.Add(cls,initial);
+                }
+                if (initial.Key==actual.Key) return basic;
+            }
+            string key=template.Syntax.Name.ValueText+"#("+actual.Key+")";
+            var parent=template.Parent;
+            if (!parent.Typedefs.TryGetValue(key,out var result))
+            {
+                DeclareClass(template.Syntax,parent,rootScope.ScopeNode!,template.Sm,key);
+                result=parent.Typedefs[key];
                 var decl=result.Typespec!.GetFieldRef("Class_defn")!;
                 typeTemplates.Add(decl,template);
-                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,width,typeArgument:actual);
+                boundVectors.Add(decl,actual);
+                PopulateClass(template.Syntax,parent,parent,template.Sm,key);
             }
             return result;
         }
@@ -761,7 +866,22 @@ public sealed partial class UhdmElaborator
                     EmitTypeParameter(scope,cls,derived,derived.Name.ValueText,
                         ResolveDataType(derived.Assignment!.Type,scope,cls,sm),true,sm);
             }
-            if (typeTemplates.TryGetValue(cls,out var typeTemplate))
+            if (typeTemplates.TryGetValue(cls,out var typeTemplate) && typeTemplate.Vector is { } formals)
+            {
+                if (!boundVectors.TryGetValue(cls,out var bound))
+                {
+                    bound=TypeArguments(typeTemplate,null,parent,sm);
+                    if (bound==null)
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid type defaults for {name}");
+                        return scope;
+                    }
+                    boundVectors.Add(cls,bound);
+                }
+                for (int i=0;i<formals.Length;i++)
+                    EmitTypeParameter(scope,cls,formals[i],formals[i].Name.ValueText,bound.Values[i],false,sm);
+            }
+            else if (typeTemplate!=null)
             {
                 // Module typedefs are bound after class registration. Validate
                 // nominal defaults here before the general named-type fallback.

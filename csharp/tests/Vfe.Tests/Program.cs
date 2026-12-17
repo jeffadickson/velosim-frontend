@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("class_type_pairs_are_ordered", () =>
+{
+    const string src="class X; endclass class Y; endclass "+
+        "class Duo #(type A=X,type B=A); A x; B y; endclass "+
+        "module t; Duo a; Duo#(X,X) b; Duo#(.B(Y),.A(X)) c; Duo#(X,Y) d; Duo#(Y,X) e; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"duo.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "two nominal types");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.ModuleInst).Single().GetFieldList("Variables").ToDictionary(v=>v.Name);
+    UhdmNode Owner(string key)=>vars[key].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertTrue(Owner("a")==Owner("b") && Owner("c")==Owner("d") && Owner("d")!=Owner("e") && Owner("d")!=Owner("a"),"type ordering");
+    foreach(string bad in new[]{".A(X),.A(Y)","X,missing","Y,3","X,Y,X",".Missing(X)"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("X,Y) d",bad+") d"),"duo.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),bad);
+    }
+});
+
 RunTest("package_class_actuals_see_caller", () =>
 {
     const string src="package bank; class Cell #(int W=1); bit [W-1:0] data; endclass "+

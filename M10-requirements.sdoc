@@ -2318,3 +2318,11 @@ TITLE: Forward class layouts and render the dynamic integral object
 STATEMENT: >>>
 Forward supported integral class actuals to bases, nested members, package typedefs and simple self aliases. Use the concrete owner for handle constants, preserve integer versus int and reject growing specialization chains. For Verilator compatibility bind local parameters before property layouts. Trace Classes.cs and Types.cs to class_forwarding_uses_applied_base, package_class_actuals_see_caller and ClassForwarding_LateLocal. See VSIM-M10-QUAL-325.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-166
+STATUS: Draft
+TITLE: Bind multiple class type ports in declaration order
+STATEMENT: >>>
+Class type argument lists shall preserve declaration order, distinguish nominal types and resolve dependent defaults against preceding bindings. Reject duplicate, unknown, missing or excessive arguments. Trace UhdmElaborator.Classes.cs to class_type_pairs_are_ordered and TypePair_Layout. See VSIM-M10-QUAL-326.
+<<<
