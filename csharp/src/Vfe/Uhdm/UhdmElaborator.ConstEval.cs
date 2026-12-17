@@ -97,7 +97,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                         {
-                            bool eq = string.Equals(ls, rs, StringComparison.Ordinal);
+                            bool eq = EqualConstantText(b,scope,ls,rs);
                             bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
                             return (isEq ? eq : !eq) ? 1L : 0L;
                         }
@@ -348,7 +348,7 @@ public sealed partial class UhdmElaborator
                 if (scope.LookupTypedef(nm) is TypeInfo tdi) return tdi.Width;
                 if (scope.LookupWideParam(nm) is ConstBits wb) return wb.Width;
                 if (scope.LookupParam(nm) is not null) return 32L;
-                return null;
+                return scope.TextParameterWidth(nm);
             }
             // A fixed field's width is a property of its declaration. No
             // handle dereference or constructed instance is required by $bits.
@@ -717,10 +717,27 @@ public sealed partial class UhdmElaborator
 
         private enum ConstFlow { Normal, Return, Break, Continue, Abort }
 
+        // A literal or implicit text parameter in an integral comparison
+        // is zero-extended on the left. A string operand instead converts
+        // both sides to dynamic strings, where zero bytes are discarded.
+        private bool EqualConstantText(BinaryExpressionSyntax expr,ScopeContext scope,string left,string right)
+        {
+            bool Packed(ExpressionSyntax operand) => operand switch
+            {
+                LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} => true,
+                IdentifierNameSyntax id => scope.IsPackedTextParameter(id.Identifier.ValueText),
+                ParenthesizedExpressionSyntax paren => Packed(paren.Expression),
+                _ => false
+            };
+            return Packed(expr.Left) && Packed(expr.Right)
+                ? left.AsSpan().TrimStart('\0').SequenceEqual(right.AsSpan().TrimStart('\0'))
+                : left.Replace("\0",string.Empty)==right.Replace("\0",string.Empty);
+        }
+
         private static ConstBits StringToConstBits(string s)
         {
             var bytes = Encoding.UTF8.GetBytes(s);
-            uint width = (uint)Math.Max(bytes.Length * 8, 1);
+            uint width = (uint)Math.Max(bytes.Length * 8, 8);
             var acc = ConstBits.Zero(width, false);
             foreach (byte b in bytes)
             {
@@ -2061,7 +2078,7 @@ public sealed partial class UhdmElaborator
                     if (b.Left.Kind != SyntaxKind.IntegerLiteralExpression && b.Right.Kind != SyntaxKind.IntegerLiteralExpression &&
                         EvalConstString(b.Left, scope, frame, depth+1) is string ls && EvalConstString(b.Right, scope, frame, depth+1) is string rs)
                     {
-                        bool eq = string.Equals(ls, rs, StringComparison.Ordinal);
+                        bool eq = EqualConstantText(b,scope,ls,rs);
                         result = ConstBits.FromU64((isEq ? eq : !eq) ? 1UL : 0UL, 1, false);
                         return true;
                     }

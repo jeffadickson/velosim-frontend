@@ -87,8 +87,8 @@ public sealed partial class UhdmElaborator
                             if (!isLocal)
                             {
                                 if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) continue;
-                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
-                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
+                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { BindTextParameter(scope,inst,pd.Type,decl,sov,isLocal,true,sm,explicitWs); continue; }
+                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { BindTextParameter(scope,inst,pd.Type,decl,osov,isLocal,true,sm,explicitWs); continue; }
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                                 {
                                     var cb = CoerceParamBits(null, bov, explicitWs);
@@ -121,7 +121,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
-                                if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); continue; }
                                 if (IsStringCall(ie,scope))
                                 {
                                     var location=decl.Name.Location;
@@ -350,8 +350,8 @@ public sealed partial class UhdmElaborator
                             if (!isLocal)
                             {
                                 if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) continue;
-                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
-                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
+                                if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { BindTextParameter(scope,inst,pd.Type,decl,sov,isLocal,true,sm,explicitWs); continue; }
+                                if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { BindTextParameter(scope,inst,pd.Type,decl,osov,isLocal,true,sm,explicitWs); continue; }
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                                 {
                                     var cb = CoerceParamBits(null, bov, explicitWs);
@@ -384,7 +384,7 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
-                                if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); continue; }
                                 if (IsStringCall(ie,scope))
                                 {
                                     var location=decl.Name.Location;
@@ -1148,7 +1148,7 @@ public sealed partial class UhdmElaborator
                     }
                     if (d.Initializer?.Expr is { } ie)
                     {
-                        if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                        if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,gs,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
                         if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
                         {
                             EmitParameter(scope, gs, pd.Type, d, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);
@@ -2094,6 +2094,27 @@ public sealed partial class UhdmElaborator
             TokenKind.RefKeyword => UhdmVpi.VpiRef,
             _ => UhdmVpi.VpiNoDirection,
         };
+
+        // The destination decides whether a quoted initializer keeps its
+        // byte count, loses NULs as a dynamic string, or resizes as bits.
+        private void BindTextParameter(ScopeContext scope,UhdmNode owner,DataTypeSyntax? type,
+            DeclaratorSyntax decl,string value,bool local,bool actual,SourceManager sm,
+            (uint Width,bool IsSigned)? size)
+        {
+            string name=decl.Name.ValueText;
+            if (size!=null && (type is IntegerTypeSyntax or ImplicitTypeSyntax))
+            {
+                var bits=CoerceParamBits(null,StringToConstBits(value),size);
+                EmitParameter(scope,owner,type,decl,name,bits.ToI64(),local,actual,sm,bits);
+                return;
+            }
+            if (type?.Kind==SyntaxKind.StringType)
+            {
+                value=value.Replace("\0",string.Empty);
+                scope.DynamicTextParameters.Add(name);
+            }
+            scope.StringParams[name]=value;
+        }
 
         private void EmitParameter(ScopeContext scope, UhdmNode owner, DataTypeSyntax? dt, DeclaratorSyntax decl,
             string pname, long val, bool isLocal, bool overridden, SourceManager sm, ConstBits? wideVal = null)

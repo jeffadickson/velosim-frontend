@@ -1098,6 +1098,13 @@ public sealed partial class UhdmElaborator
                     op.AddListRef("Operands", rhs);
                     rhs = op;
                 }
+                // Dynamic strings discard zero bytes on conversion. Leave
+                // packed values and unpacked byte patterns untouched.
+                if (lhs.ObjectType==UhdmObjectType.RefObj &&
+                    lhs.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.StringVar && bin.Kind==SyntaxKind.AssignmentExpression &&
+                    bin.Right is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} textLiteral &&
+                    textLiteral.Literal.ValueText.Contains('\0'))
+                    rhs.SetString("VpiValue","STRING:"+textLiteral.Literal.ValueText.Replace("\0",string.Empty));
                 asgn.SetRef("Rhs", rhs);
                 return WithFixedRow(asgn,lhs,parent,sm,expr);
             }

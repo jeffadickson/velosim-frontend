@@ -3854,6 +3854,19 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("quoted_parameter_width_depends_on_destination", () =>
+{
+    const string src="module t; localparam string s=\"\\000a\\000b\"; localparam bit [11:0] p=\"AZ\"; "+
+        "localparam string z=\"\"; localparam i=\"\"; "+
+        "initial $display($bits(s),$bits(p),$bits(z),$bits(i),p); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "width");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var values=graph.GetFactory(UhdmObjectType.Constant).Select(c=>c.GetFieldString("VpiDecompile")).ToArray();
+    foreach(string expected in new[]{"16","12","0","8"})
+        AssertTrue(values.Contains(expected),string.Join(",",values));
+});
+
 RunTest("byte_array_literal_uses_declaration_order", () =>
 {
     const string src="module t; byte a[5:2]=\"AZ\"; initial a=\"\\377\\000ABCD\"; endmodule";

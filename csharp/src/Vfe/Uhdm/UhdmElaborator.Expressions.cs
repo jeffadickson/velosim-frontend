@@ -2023,7 +2023,7 @@ public sealed partial class UhdmElaborator
                         if (EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                         {
                             bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
-                            var c = MakeUIntConst((ls == rs) == isEq ? 1 : 0, 1, false);
+                            var c = MakeUIntConst(EqualConstantText(b,scope,ls,rs) == isEq ? 1 : 0, 1, false);
                             c.Parent = parent;
                             SetLoc(c, b, sm);
                             return c;

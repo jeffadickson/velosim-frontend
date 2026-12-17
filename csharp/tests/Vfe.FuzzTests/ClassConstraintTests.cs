@@ -695,6 +695,21 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Removing embedded zeros changes dynamic string size but leaves packed width intact.</summary>
+    [Fact]
+    public void DynamicText_Width()
+    {
+        Check.Sample(Gen.Int[0,24],n=>
+        {
+            string src="module t; localparam string s=\"\\000"+new string('X',n)+"\\000\"; "+
+                "initial $display($bits(s)); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            Assert.Contains(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant),
+                c=>c.GetFieldString("VpiDecompile")==$"{8*n}");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,553001).ToString(),threads:1);
+    }
+
     /// <summary>Vary length and direction without changing the first character's logical position.</summary>
     [Fact]
     public void UnpackedByte_Literal()

@@ -2558,3 +2558,11 @@ TITLE: Literal conversion for fixed unpacked bytes
 STATEMENT: >>>
 For module declarations and plain blocking assignments to fixed unpacked byte arrays of one dimension through 65536 elements, map the first decoded byte to the left bound. Preserve zero bytes and eight-bit escapes. Pad or truncate at the right. Reject unsupported shapes and wider characters explicitly. See VSIM-M10-QUAL-360.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-202
+STATUS: Draft
+TITLE: Separate literal and dynamic text widths
+STATEMENT: >>>
+In module parameters distinguish explicitly sized integral destinations, untyped literals with an eight-bit minimum and declared string parameters with zero bytes removed. Compare direct literals and untyped literal parameters after left zero extension. Drop embedded zeros in plain literal assignments to string variables. See VSIM-M10-QUAL-362.
+<<<

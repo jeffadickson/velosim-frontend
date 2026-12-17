@@ -177,6 +177,17 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, long> Params = [];
         public Dictionary<string, ConstBits> WideParams = [];
         public Dictionary<string, string> StringParams = [];
+        public HashSet<string> DynamicTextParameters = [];
+
+        // Stop at the nearest binding, even when an untyped parameter
+        // shadows an explicitly declared string in an enclosing scope.
+        public bool IsPackedTextParameter(string name) => StringParams.ContainsKey(name)
+            ? !DynamicTextParameters.Contains(name) : Parent?.IsPackedTextParameter(name) ?? false;
+
+        public long? TextParameterWidth(string name) =>
+            StringParams.TryGetValue(name,out var text)
+                ? 8L*(DynamicTextParameters.Contains(name) ? text.Length : Math.Max(1,text.Length))
+                : Parent?.TextParameterWidth(name);
         public Dictionary<string, LocalConstArray> ConstArrays = [];
         public Dictionary<string,TextArray> TextArrays = [];
         public TextArray? LookupTextArray(string name) =>
