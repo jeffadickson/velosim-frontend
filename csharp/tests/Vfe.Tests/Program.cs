@@ -3827,6 +3827,29 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("module_instances_are_distinct_and_indexed", () =>
+{
+    const string src="module Leaf(input bit [2:0] a, output wire [2:0] y); assign y=a; endmodule "+
+        "module t; bit [2:0] d[3:2]; wire [2:0] q[7:8]; Leaf x[2](d,q); initial $display(x[0].y); endmodule";
+    var r=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"array.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(r.TryGetValue(out var db,out var why),why?.Message ?? "instance array");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    for(int i=0;i<2;i++)
+    {
+        var child=graph.GetFactory(UhdmObjectType.ModuleInst).Single(x=>x.Name=="x["+i+"]");
+        foreach(var port in child.GetFieldList("Ports"))
+        {
+            var high=port.GetFieldRef("High_conn")!;
+            int index=port.Name=="a" ? 3-i : 7+i;
+            AssertTrue(high.ObjectType==UhdmObjectType.BitSelect &&
+                high.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue").EndsWith(":"+index),child.Name+"."+port.Name);
+        }
+    }
+    var bad=src.Replace("d[3:2]","d[4:2]");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"badarray.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INSTANCE_PORT_WIDTH"),"wrong depth");
+});
+
 RunTest("array_instance_connections_share_scalar_rules", () =>
 {
     const string src="interface B(input bit clk,input bit [2:0] data);endinterface "+

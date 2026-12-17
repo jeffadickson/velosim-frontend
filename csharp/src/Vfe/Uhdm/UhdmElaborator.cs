@@ -195,6 +195,9 @@ public sealed partial class UhdmElaborator
         // The first component obeys lexical lookup. After entering an
         // instance, only direct children of that instance are visible.
         public Dictionary<string,ScopeContext> ChildScopes = [];
+        public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
+        public bool HasModuleArray(string name) =>
+            ModuleArrays.Contains(name) || (!Decls.ContainsKey(name) && Parent?.HasModuleArray(name)==true);
         public ScopeContext? LookupChildScope(string name) =>
             ChildScopes.TryGetValue(name,out var child) ? child :
                 Decls.ContainsKey(name) ? null : Parent?.LookupChildScope(name);

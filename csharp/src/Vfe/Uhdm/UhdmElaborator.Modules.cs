@@ -650,7 +650,7 @@ public sealed partial class UhdmElaborator
             // An enclosing interface is already declared. Synthesizing
             // an implicit wire in a generate block would hide the receiver.
             scope.LookupBinding(name) is not null ||
-            scope.LookupIfaceArray(name) is not null ||
+            scope.LookupIfaceArray(name) is not null || scope.HasModuleArray(name) ||
             interfaces.ContainsKey(name);
 
         // Net declaration controls belong to Exprs. Driver controls
@@ -1649,12 +1649,24 @@ public sealed partial class UhdmElaborator
             foreach (var instSyn in hi.Instances.Nodes)
             {
                 string instName = instSyn.Decl?.Name.ValueText ?? modType;
-                if (isIface && instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent, parentNode, instName) is { } arrIndices)
+                if (instSyn.Decl is not null && EvalUnpackedDimIndices(instSyn.Decl.Dimensions, parent, parentNode, instName) is { } arrIndices)
                 {
-                    parent.IfaceArrays[instName] = (modType, arrIndices);
-                    // Whole arrays carry the common type and parameters. Only a
-                    // selected element may provide a concrete subroutine target.
-                    parent.IfaceBindings[instName]=new InterfaceBinding(modType,new Dictionary<string,UhdmNode>());
+                    if (isIface)
+                    {
+                        // A whole interface array carries common parameters. A
+                        // module array only contributes indexed lexical scopes.
+                        parent.IfaceArrays[instName] = (modType, arrIndices);
+                        parent.IfaceBindings[instName]=new InterfaceBinding(modType,new Dictionary<string,UhdmNode>());
+                    }
+                    else
+                    {
+                        if (targetIfacePorts.Any(p=>p.Item2.Length!=0))
+                        {
+                            AddError($"VFE_INSTANCE_INTERFACE_PORT {parentNode.File}:{parentNode.LineNo} {instName} requires per-element interface specialization");
+                            continue;
+                        }
+                        parent.ModuleArrays.Add(instName);
+                    }
                     for (int position=0;position<arrIndices.Suffixes.Length;position++)
                     {
                         string suffix=arrIndices.Suffixes[position];
@@ -1669,7 +1681,7 @@ public sealed partial class UhdmElaborator
                             parentNode.AddListRef("Modules",subMod);
                             ConnectInstancePorts(instSyn,subMod,parent,sm,position,arrIndices.Suffixes.Length);
                         }
-                        if (position==0 && parent.IfaceInstParams.TryGetValue(elemName,out var values))
+                        if (isIface && position==0 && parent.IfaceInstParams.TryGetValue(elemName,out var values))
                             parent.IfaceInstParams[instName]=values;
                     }
                     continue;
@@ -1845,7 +1857,7 @@ public sealed partial class UhdmElaborator
             foreach (var p2 in childPorts)
             {
                 if (count>1 && p2.GetFieldRef("High_conn") is { } actual)
-                    BindInterfaceLane(p2,actual,parent,position,count);
+                    BindInstanceLane(p2,actual,parent,position,count);
                 if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
                 {
                     p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
@@ -1856,7 +1868,7 @@ public sealed partial class UhdmElaborator
         // The first array element takes the leftmost packed lane, even
         // for ascending ranges or nonzero bounds. Equal-width inputs are
         // broadcast. Output slices must remain writable in the parent.
-        private void BindInterfaceLane(UhdmNode port,UhdmNode actual,ScopeContext parent,int position,int count)
+        private void BindInstanceLane(UhdmNode port,UhdmNode actual,ScopeContext parent,int position,int count)
         {
             long width=port.GetFieldInt("VpiSize");
             long direction=port.GetFieldInt("VpiDirection");
@@ -1869,11 +1881,36 @@ public sealed partial class UhdmElaborator
                 width>0 && actual.GetFieldInt("VpiSize")==width) return;
             if (actual.ObjectType!=UhdmObjectType.RefObj ||
                 actual.GetFieldRef("Actual_group") is not { } decl ||
-                decl.ObjectType==UhdmObjectType.ArrayVar ||
                 parent.LookupDeclType(actual.Name) is not { } shape || shape.AliasKind!=null || width<=0 ||
                 direction is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput))
             {
                 Reject("expected a packed signal or a matching input literal");
+                return;
+            }
+            // A single unpacked dimension denotes one whole word per
+            // instance. Use the bus's declared indices, never storage offsets.
+            if (parent.LookupArrayDims(actual.Name) is { } array)
+            {
+                if (array.Dims.Length!=1 || array.TotalDepth!=count || shape.Width!=width)
+                {
+                    Reject($"expected {count} unpacked elements of {width} bits");
+                    return;
+                }
+                var axis=array.Dims[0];
+                long index=axis.Left+(axis.Left<=axis.Right ? position : -position);
+                var element=db.Create(UhdmObjectType.BitSelect);
+                element.Parent=port;
+                element.SetString("VpiName",actual.Name);
+                element.SetRef("Actual_group",decl);
+                var subscript=MakeUIntConst(index,isSigned:index<0);
+                subscript.Parent=element;
+                element.SetRef("VpiIndex",subscript);
+                port.SetRef("High_conn",element);
+                return;
+            }
+            if (decl.ObjectType==UhdmObjectType.ArrayVar)
+            {
+                Reject("expected a fixed unpacked array");
                 return;
             }
             if (shape.Width==width && direction==UhdmVpi.VpiInput) return;

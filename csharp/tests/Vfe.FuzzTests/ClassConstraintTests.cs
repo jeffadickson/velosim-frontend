@@ -695,6 +695,33 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Unpacked buses use their own element order, independent of instance numbering.</summary>
+    [Fact]
+    public void ModuleLanes_KeepArrayDirection()
+    {
+        var gen=Gen.Select(Gen.Int[2,7],Gen.Int[1,8],Gen.Bool,Gen.Bool,static (n,w,a,b)=>(n,w,a,b));
+        Check.Sample(gen,pair=>
+        {
+            var (n,w,flip,down)=pair;
+            var cells=Enumerable.Range(1,n).ToArray();
+            var words=Enumerable.Range(6,n).ToArray();
+            if(flip) Array.Reverse(cells);
+            if(down) Array.Reverse(words);
+            string src=$"module Leaf(input bit [{w-1}:0] p); endmodule module t; bit [{w-1}:0] bus[{words[0]}:{words[^1]}]; "+
+                $"Leaf u[{cells[0]}:{cells[^1]}](bus); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            for(int i=0;i<n;i++)
+            {
+                var cell=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),x=>x.Name=="u["+cells[i]+"]");
+                var slot=Assert.Single(cell.GetFieldList("Ports")).GetFieldRef("High_conn")!;
+                Assert.Equal(UhdmObjectType.BitSelect,slot.ObjectType);
+                Assert.EndsWith(":"+words[i],slot.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,499001).ToString(),threads:1);
+    }
+
     /// <summary>Unroll the declared bit order and compare each lane, independent of numeric lower bounds.</summary>
     [Fact]
     public void InterfaceLanes_DeclarationOrder()

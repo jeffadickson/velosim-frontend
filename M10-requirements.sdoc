@@ -2254,3 +2254,11 @@ TITLE: Connect each arrayed interface instance to its actuals
 STATEMENT: >>>
 The C# elaborator shall preserve explicit open ports and ordinal slots, broadcast matching packed inputs, and distribute packed parent references to replicated interface ports in declaration order. Unsupported replicated widths shall diagnose VFE_INSTANCE_PORT_WIDTH. See VSIM-M10-QUAL-314.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-155
+STATUS: Draft
+TITLE: Keep separate module array scopes and connect unpacked words
+STATEMENT: >>>
+The C# frontend shall retain one indexed child per constant module instance array element and distinguish these scopes from unpacked data and interface bindings. One-dimensional fixed arrays shall supply a whole word per element in declaration order. Wrong depth or width shall diagnose VFE_INSTANCE_PORT_WIDTH. See VSIM-M10-QUAL-315.
+<<<
