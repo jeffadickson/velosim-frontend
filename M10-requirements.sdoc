@@ -2182,3 +2182,11 @@ TITLE: Required type actuals across specialized class bases
 STATEMENT: >>>
 The C# elaborator shall defer classes without a type default until application, resolve nested actuals in the caller, retain one concrete base per resolved identity and reject missing required types. See VSIM-M10-QUAL-303.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-144
+STATUS: Draft
+TITLE: Vector class actuals as typed associative keys
+STATEMENT: >>>
+The C# frontend shall preserve bit or logic domain, signedness and range direction when binding a vector class actual through a type formal. Typed integral map patterns and constraint keys shall convert sized literals to the key width using source signedness and detect converted duplicates. See VSIM-M10-QUAL-304.
+<<<

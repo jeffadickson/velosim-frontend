@@ -343,8 +343,8 @@ public sealed partial class UhdmElaborator
                     if (nt.Name is ClassNameSyntax applied && scope.LookupTypedef(applied.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is { } decl &&
                         typeTemplates.ContainsKey(decl))
                     {
-                        if (ResolveClassUse(applied,scope) is { } result) return result;
-                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} expected int or class type");
+                        if (ResolveClassUse(applied,scope,sm) is { } result) return result;
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} invalid or unsupported class type argument");
                         return TypeInfo.Default;
                     }
                     if (nt.Name is IdentifierNameSyntax bare && valueTemplates.TryGetValue(bare.Identifier.ValueText,out var required) &&

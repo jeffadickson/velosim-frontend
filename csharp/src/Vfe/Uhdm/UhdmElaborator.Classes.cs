@@ -33,7 +33,7 @@ public sealed partial class UhdmElaborator
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
             if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
-                !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType,Dimensions.Count:0} scalar &&
+                !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 !(initial is NamedTypeSyntax {Name:IdentifierNameSyntax id} &&
                   parent.LookupTypedef(id.Identifier.ValueText) is {VarKind:UhdmObjectType.ClassVar,AliasKind:null})) return false;
@@ -62,15 +62,15 @@ public sealed partial class UhdmElaborator
         // A specialization may recursively require more specialized bases or
         // fields. A growing argument list never hits the identity cache.
         private int classUseDepth;
-        private TypeInfo? ResolveClassUse(ClassNameSyntax use,ScopeContext scope)
+        private TypeInfo? ResolveClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm)
         {
             if (classUseDepth>=64) return null;
             ++classUseDepth;
-            try { return BindClassUse(use,scope); }
+            try { return BindClassUse(use,scope,sm); }
             finally { --classUseDepth; }
         }
 
-        private TypeInfo? BindClassUse(ClassNameSyntax use,ScopeContext scope)
+        private TypeInfo? BindClassUse(ClassNameSyntax use,ScopeContext scope,SourceManager sm)
         {
             var name=use.Identifier.ValueText;
             if (scope.LookupTypedef(name) is not { } basic ||
@@ -106,77 +106,56 @@ public sealed partial class UhdmElaborator
                 if (value is not (>=1 and <=64)) return null;
                 width=(int)value;
             }
-            TypeInfo? actual=null;
-            string typeName="int";
-            // An unqualified scalar logic default also permits a vector
-            // actual. Cache by resolved layout, including direction, never
-            // by the alias spelling or just the total width.
-            if (template.Default is IntegerTypeSyntax {Kind:SyntaxKind.LogicType})
+            // The default determines the omitted argument, not the set of
+            // admissible actuals. Resolve explicit types at the use site,
+            // retaining the caller's source manager for literal vector bounds.
+            if (arg==null && width==template.Initial) return basic;
+            TypeInfo? actual=arg switch
             {
-                if (arg==null) return basic;
-                TypeInfo? candidate=arg switch
-                {
-                    IdentifierNameSyntax alias=>scope.LookupTypedef(alias.Identifier.ValueText),
-                    IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
-                        when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope)!=null)
-                        => ResolveDataType(bits,scope,cls,template.Sm),
-                    _=>null
-                };
-                if (candidate is not { AliasKind:null, AliasRange:null, PackedDims:null } vector ||
-                    vector.Typespec?.ObjectType is not (UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec))
-                    return null;
-                bool logic=vector.Typespec.ObjectType==UhdmObjectType.LogicTypespec;
-                if (logic && !vector.IsSigned && !vector.HasExplicitRange) return basic;
-                typeName=(logic ? "logic" : "bit")+(vector.IsSigned ? " signed" : "")+
-                    (vector.HasExplicitRange ? FormattableString.Invariant($"[{vector.Left}:{vector.Right}]") : "");
-                actual=vector;
-            }
-            else if (arg!=null && !(arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
-                type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0))
+                null=>ResolveDataType(template.Default,template.Parent,template.Parent.ScopeNode,template.Sm),
+                NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
+                ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
+                IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
+                IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
+                    when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
+                    =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
+                IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} word
+                    =>ResolveDataType(word,scope,scope.ScopeNode,sm),
+                _=>null
+            };
+            if (actual is not {AliasRange:null,Typespec:{ } ts} resolved) return null;
+            string typeName;
+            bool matchesDefault;
+            if (ts.GetFieldRef("Class_defn") is { } item)
             {
-                TypeInfo? supplied=arg switch
-                {
-                    // The parser classifies a complete A#(...) actual as a
-                    // data type, whereas an ordinary T is a name expression.
-                    NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope),
-                    ClassNameSyntax nested=>ResolveClassUse(nested,scope),
-                    IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
-                    _=>null
-                };
-                if (supplied is not {AliasRange:null} resolved) return null;
-                if (resolved.Typespec?.GetFieldRef("Class_defn") is { } item)
-                {
-                    if (requiredTemplates.Contains(item)) return null;
-                    actual=resolved;
-                    // The queue and the dictionary of a handle type are
-                    // distinct specializations, even with identical elements.
-                    if (resolved.AliasKind==null) typeName=item.Name;
-                    else if (resolved.AliasKind==UhdmVpi.VpiQueueArray) typeName=item.Name+"[$]";
-                    else if (resolved.AliasKind==UhdmVpi.VpiAssocArray &&
-                             resolved.MapAlias?.Key.VarKind==UhdmObjectType.StringVar) typeName=item.Name+"[string]";
-                    else return null;
-                }
-                else if (resolved.AliasKind!=null || resolved.VarKind!=UhdmObjectType.IntVar || resolved.Width!=32 || !resolved.IsSigned) return null;
+                if (requiredTemplates.Contains(item)) return null;
+                if (resolved.AliasKind==null) typeName=item.Name;
+                else if (resolved.AliasKind==UhdmVpi.VpiQueueArray) typeName=item.Name+"[$]";
+                else if (resolved.AliasKind==UhdmVpi.VpiAssocArray &&
+                         resolved.MapAlias?.Key.VarKind==UhdmObjectType.StringVar) typeName=item.Name+"[string]";
+                else return null;
+                matchesDefault=resolved.AliasKind==null && template.Default is NamedTypeSyntax original &&
+                    template.Parent.LookupTypedef(ExtractNameText(original.Name))?.Typespec==ts;
             }
-            if (template.Default is NamedTypeSyntax or null)
+            else if (resolved.AliasKind!=null || resolved.PackedDims!=null) return null;
+            else if (ts.ObjectType is UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec &&
+                     resolved.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar)
             {
-                var original=template.Default is NamedTypeSyntax defaultType
-                    ? template.Parent.LookupTypedef(ExtractNameText(defaultType.Name)) : null;
-                if (arg==null && original?.Typespec?.GetFieldRef("Class_defn") is { } defaultClass)
-                {
-                    actual=original;
-                    typeName=defaultClass.Name;
-                }
-                if (arg!=null && actual==null)
-                {
-                    var signedInt=db.Create(UhdmObjectType.IntTypespec);
-                    signedInt.SetBool("VpiSigned",true);
-                    signedInt.Parent=template.Parent.ScopeNode;
-                    actual=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar,Typespec=signedInt};
-                }
-                if (actual?.AliasKind==null && actual?.Typespec==original?.Typespec && width==template.Initial) return basic;
+                // Include direction and state domain. In particular, a
+                // one-bit packed range must not alias an unindexed scalar.
+                bool logic=ts.ObjectType==UhdmObjectType.LogicTypespec;
+                typeName=(logic ? "logic" : "bit")+(resolved.IsSigned ? " signed" : "")+
+                    (resolved.HasExplicitRange ? FormattableString.Invariant($"[{resolved.Left}:{resolved.Right}]") : "");
+                matchesDefault=!resolved.HasExplicitRange && !resolved.IsSigned &&
+                    template.Default?.Kind==(logic ? SyntaxKind.LogicType : SyntaxKind.BitType);
             }
-            if (actual==null && width==template.Initial) return basic;
+            else if (ts.ObjectType==UhdmObjectType.IntTypespec && resolved.IsSigned && resolved.Width==32)
+            {
+                typeName="int";
+                matchesDefault=template.Default?.Kind==SyntaxKind.IntType;
+            }
+            else return null;
+            if (matchesDefault && width==template.Initial) return basic;
             string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
             if (!template.Parent.Typedefs.TryGetValue(key,out var result))
             {
@@ -252,7 +231,7 @@ public sealed partial class UhdmElaborator
                 scope.LookupTypedef(applied.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is { } generic &&
                 typeTemplates.ContainsKey(generic))
             {
-                owner=ResolveClassUse(applied,scope);
+                owner=ResolveClassUse(applied,scope,sm);
                 if (owner==null)
                 {
                     AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} cannot bind {generic.Name}");
@@ -626,7 +605,7 @@ public sealed partial class UhdmElaborator
             if (syntax.ExtendsClause is { } clause)
             {
                 var baseName=BaseKey(clause.BaseName);
-                var resolved=clause.BaseName is ClassNameSyntax use ? ResolveClassUse(use,scope) : parent.LookupTypedef(baseName);
+                var resolved=clause.BaseName is ClassNameSyntax use ? ResolveClassUse(use,scope,sm) : parent.LookupTypedef(baseName);
                 if (valueTemplates.ContainsKey(baseName) || clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
                     resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
                     baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
@@ -760,7 +739,8 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax localAlias &&
-                    (localAlias.Type is NamedTypeSyntax {Name:IdentifierNameSyntax targetName} &&
+                    (localAlias is {Dimensions.Count:0,Type:NamedTypeSyntax {Name:ClassNameSyntax}} ||
+                     localAlias.Type is NamedTypeSyntax {Name:IdentifierNameSyntax targetName} &&
                      scope.LookupTypedef(targetName.Identifier.ValueText)?.VarKind==UhdmObjectType.ClassVar ||
                      localAlias.Type is IntegerTypeSyntax && localAlias.Dimensions.Count==1 &&
                      localAlias.Dimensions[0].Specifier is RangeDimensionSpecifierSyntax {Selector:BitSelectSyntax {Expr.Kind:SyntaxKind.StringType}}))

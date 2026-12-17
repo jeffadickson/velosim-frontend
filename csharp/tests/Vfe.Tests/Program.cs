@@ -3827,6 +3827,29 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("class_vector_formal_is_the_associative_index", () =>
+{
+    const string src="class Table #(type K); int values[K]; endclass module t; typedef bit [78:0] A; "+
+        "Table#(A) x; Table#(bit [78:0]) y; Table#(logic [64:0]) z; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "table");
+    var roots=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses");
+    AssertEq(roots.Count,2);
+    foreach(var cls in roots)
+    {
+        var field=cls.GetFieldList("Variables").Single();
+        AssertEq(field.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiAssocArray);
+        var key=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec");
+        AssertTrue(ReferenceEquals(key,cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),"key detached");
+        AssertEq(key!.ObjectType,cls.Name=="Table#(bit[78:0])" ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
+    }
+    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0]","int unsigned"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("logic [64:0]",invalid))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),invalid);
+    }
+});
+
 RunTest("required_class_actual_forwarded_to_concrete_base", () =>
 {
     const string src="class A #(type T); T x; endclass class B #(type T) extends A#(T); endclass "+

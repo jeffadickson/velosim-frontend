@@ -649,6 +649,60 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Use duplicate-key diagnostics to check signed widening and low-bit truncation.</summary>
+    [Fact]
+    public void ClassMap_LiteralConversion()
+    {
+        var gen=Gen.Select(Gen.Int[2,129],Gen.Bool,static (width,signed)=>(width,signed));
+        Check.Sample(gen,pair=>
+        {
+            var (width,signed)=pair;
+            string key=signed ? "8'shff" : "8'hff";
+            string src="class C #(type K); rand int d[K]; function new; d='{"+key+":1,-1:2}; endfunction endclass "+
+                "module t; C#(bit["+(width-1)+":0]) c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var why);
+            if (signed || width<=8)
+            {
+                Assert.False(ok);
+                Assert.Contains("VFE_UNSUPPORTED_MAP_PATTERN",why!.Message);
+            }
+            else
+            {
+                Assert.True(ok,why?.Message);
+                var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+                var slots=Assert.Single(graph.GetFactory(UhdmObjectType.Operation),
+                    op=>op.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
+                Assert.NotEqual(slots[0].GetFieldString("VpiValue"),slots[2].GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,487002).ToString(),threads:1);
+    }
+
+    /// <summary>Opposite ranges and different state domains remain distinct map key layouts.</summary>
+    [Fact]
+    public void ClassMap_KeyShape()
+    {
+        Check.Sample(Gen.Int[1,128],n=>
+        {
+            string[] shapes={"bit["+n+":0]","logic["+n+":0]","bit[0:"+n+"]","bit signed["+n+":0]"};
+            string src="class C #(type K=int); int item[K]; endclass module t; "+
+                string.Join(" ",shapes.Select((s,i)=>"C#("+s+") v"+i+";"))+" endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var roots=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Design)).GetFieldList("AllClasses");
+            foreach(var shape in shapes)
+            {
+                var cls=Assert.Single(roots,c=>c.Name=="C#("+shape+")");
+                var map=Assert.Single(cls.GetFieldList("Variables")).GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+                var key=map.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+                Assert.Equal(shape.Contains("signed"),key.GetFieldBool("VpiSigned"));
+                Assert.Equal(shape.StartsWith("bit",StringComparison.Ordinal),key.ObjectType==UhdmObjectType.BitTypespec);
+                var left=Assert.Single(key.GetFieldList("Ranges")).GetFieldRef("Left_expr")!;
+                Assert.EndsWith(":"+(shape.Contains("[0:") ? 0 : n),left.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,487001).ToString(),threads:1);
+    }
+
     /// <summary>Both argument spellings preserve the same concrete inheritance edge.</summary>
     [Fact]
     public void RequiredActual_Base()

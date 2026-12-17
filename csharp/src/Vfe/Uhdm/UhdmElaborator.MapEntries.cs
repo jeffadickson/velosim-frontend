@@ -273,6 +273,8 @@ public sealed partial class UhdmElaborator
                     type.Typespec?.GetFieldList("Enum_consts").Contains(label.Node)!=true) return null;
                 key=ConstBits.FromI64(label.Value,(uint)type.Width,type.IsSigned);
             }
+            else if (left is IntegerVectorExpressionSyntax &&
+                     KeyBits(left,type.Width,scope,convertIndex:true) is { } converted) key=converted;
             else if (IntegralIndex(left,type.Width,scope) is { } bits) key=bits;
             else return null;
             var result=MakeBitsConst(key);

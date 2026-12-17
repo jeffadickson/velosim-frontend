@@ -57,12 +57,17 @@ public sealed partial class UhdmElaborator
 
         // Preserve all limbs. EvalConst returns a machine integer, which
         // would alias keys that differ only in a high limb.
-        private ConstBits? KeyBits(ExpressionSyntax expr,long width,ScopeContext scope)
+        private ConstBits? KeyBits(ExpressionSyntax expr,long width,ScopeContext scope,bool convertIndex=false)
         {
             if (expr is not IntegerVectorExpressionSyntax literal ||
                 literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])>=0 ||
-                EvalConstBits(expr,scope,null) is not { } value || value.Width!=width) return null;
-            return value;
+                EvalConstBits(expr,scope,null) is not { } value) return null;
+            // A typed associative subscript is assignment-converted. Only
+            // the source signedness controls extension. A comparison value
+            // or a fixed pair axis still requires an exact width.
+            if (convertIndex && width is >=1 and <=65536)
+                return value.ResizeWithExt((uint)width,value.IsSigned,false);
+            return value.Width==width ? value : null;
         }
 
         private UhdmNode? LiteralKey(UhdmNode map,IReadOnlyList<ElementSelectSyntax> indices,ScopeContext scope,
