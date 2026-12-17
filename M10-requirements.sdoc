@@ -2662,3 +2662,11 @@ TITLE: Class key projection and index identity
 STATEMENT: >>>
 Bind the receiver of a class sequence unique or unique_index projection to its method-local iterator and its integral field to the declaring class. Reject missing and nonintegral members and side effects. Trace UhdmElaborator.ArrayMethods to class_unique_member_identity and ClassKey_Identity. See VSIM-M10-QUAL-377.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-218
+STATUS: Draft
+TITLE: Nested packed record locators
+STATEMENT: >>>
+Bind each field of a packed sequence iterator by its relative offset in the containing type. Emit a single absolute slice of the call-local value for supported scalar leaves and diagnose invalid paths. Trace UhdmElaborator.ArrayMethods to record_iterator_offsets and RecordIterator_Offsets. See VSIM-M10-QUAL-378.
+<<<

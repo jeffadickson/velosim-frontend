@@ -163,7 +163,12 @@ public sealed partial class UhdmElaborator
                 if (UnwrapIterator(predicate) is not IdentifierNameSyntax leaf || leaf.Identifier.ValueText!=iterator)
                     return Reject($"expected {iterator} as the leaf of {name}");
             }
-            bool record=!task && IsIteratorRecord(element);
+            // A packed record may span several words. Restrict the extended
+            // domain to value locators that preserve the complete element.
+            bool packedLocator=locate && IsSequence(array) && element.VarKind==UhdmObjectType.StructVar &&
+                element.Width is >0 and <=65536 && element.Typespec is { } packing &&
+                packing.GetFieldBool("VpiPacked") && scalarLayouts.Contains(packing);
+            bool record=!task && (IsIteratorRecord(element) || packedLocator);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
             bool handles=element.VarKind==UhdmObjectType.ClassVar && IsSequence(array) &&
                 name is "find" or "unique" or "unique_index";
@@ -271,15 +276,28 @@ public sealed partial class UhdmElaborator
                 // with the same name is visible outside the projection.
                 if (record && element.Typespec is { } layout)
                 {
-                    string? field=e switch
+                    var fields=new List<string>();
+                    if (CollectDottedParts(e,fields) && fields.Count is >=2 and <=32 && fields[0]==iterator)
                     {
-                        MemberAccessExpressionSyntax m when IsIterator(m.Left) => m.Name.ValueText,
-                        ScopedNameSyntax {Right:IdentifierNameSyntax part} path when
-                            path.Separator.Kind==TokenKind.Dot && IsIterator(path.Left) => part.Identifier.ValueText,
-                        _=>null
-                    };
-                    if (field!=null && FindStructMemberRange(layout,field) is (uint hi,uint lo,var memberType))
-                    {
+                        // Each member range is relative to its enclosing
+                        // packed record. Accumulate lows before taking a
+                        // single slice from the original iterator.
+                        uint hi=0,lo=0;
+                        UhdmNode? memberType=null;
+                        for (int i=1;i<fields.Count;i++)
+                        {
+                            if (FindStructMemberRange(layout,fields[i]) is not { } range) return null;
+                            hi=lo+range.Hi;
+                            lo+=range.Lo;
+                            memberType=range.MemberTs;
+                            if (i+1<fields.Count)
+                            {
+                                if (!packedLocator || UnwrapToStructTypespec(memberType) is not { } nested ||
+                                    !nested.GetFieldBool("VpiPacked")) return null;
+                                layout=nested;
+                            }
+                        }
+                        if (hi>=element.Width || hi-lo>=64 || UnwrapToStructTypespec(memberType)!=null) return null;
                         var slice=db.Create(UhdmObjectType.PartSelect);
                         slice.Parent=parent;
                         SetLoc(slice,e,sm);

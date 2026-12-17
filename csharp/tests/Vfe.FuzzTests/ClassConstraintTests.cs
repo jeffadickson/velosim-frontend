@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Packed iterator fields count from the rightmost bit of the whole value.</summary>
+    [Fact]
+    public void RecordIterator_Offsets()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            var field=new[]{"z","p.y","p.x"}[n%3];
+            var src="module t; typedef struct packed {int x,y;} Pair; typedef struct packed {Pair p; int z;} Entry; "+
+                $"Entry q[$]; int r{n}; initial q=q.find_last(r{n}) with (r{n}.{field}==1); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var slice=Assert.Single(graph.GetFactory(UhdmObjectType.PartSelect));
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),f=>f.Name=="find_last");
+            Assert.Same(call,slice.GetFieldRef("Actual_group")!.GetFieldRef("Actual_group")!.Parent);
+            Assert.EndsWith($":{32*(n%3)}",slice.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,569001).ToString(),threads:1);
+    }
+
     /// <summary>Renaming the iterator leaves the member's declaring class intact.</summary>
     [Fact]
     public void ClassKey_Identity()

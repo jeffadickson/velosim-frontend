@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("record_iterator_offsets", () =>
+{
+    const string src="module t; typedef struct packed {int x,y;} Pair; typedef struct packed {Pair p; int z;} Entry; "+
+        "Entry a[$],b[$]; initial b=a.find_first with (item.p.x==1); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "offset");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var slice=graph.GetFactory(UhdmObjectType.PartSelect).Single();
+    AssertTrue(slice.GetFieldRef("Left_range")!.GetFieldString("VpiValue").EndsWith(":95") &&
+        slice.GetFieldRef("Right_range")!.GetFieldString("VpiValue").EndsWith(":64"),"absolute slice");
+    foreach(string bad in new[]{"p.missing","z.x","p.x.y","missing.x"})
+        AssertTrue(!compile(src.Replace("p.x",bad)).TryGetValue(out _,out var err) &&
+            err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+});
+
 RunTest("class_unique_member_identity", () =>
 {
     const string src="class C; int code; string label; endclass module t; C q[$]; int k[$]; "+
