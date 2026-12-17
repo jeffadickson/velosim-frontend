@@ -2150,3 +2150,11 @@ TITLE: Keep full packed record values in class specialization identity
 STATEMENT: >>>
 For typedef-only class templates with one required named packed record parameter, require a matching constant and use its entire value to bind member ranges. Distinguish values above bit 63 and reject missing, misnamed or unrelated arguments. See VSIM-M10-QUAL-299.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-140
+STATUS: Draft
+TITLE: Bind static members to concrete class specializations
+STATEMENT: >>>
+In C# resolve a class specialization before binding static fields, functions and discarded calls. Keep distinct storage for different actuals, reuse aliases of the same specialization and diagnose a missing or instance-only member. See VSIM-M10-QUAL-300.
+<<<

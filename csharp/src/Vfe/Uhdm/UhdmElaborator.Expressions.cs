@@ -1261,7 +1261,10 @@ public sealed partial class UhdmElaborator
                     var r = MakeRefObj(ExtractNameText(sc), null, parent);
                     SetLoc(r, sc, sm);
                     if (StaticMember(sc,scope,"Variables",sm) is { } field)
+                    {
                         r.SetRef("Actual_group",field);
+                        if (sc.Left is ClassNameSyntax) r.SetString("VpiName",field.Parent!.Name+"::"+field.Name);
+                    }
                     return r;
                 }
                 case ElementSelectExpressionSyntax ese:
@@ -1550,7 +1553,12 @@ public sealed partial class UhdmElaborator
                         {
                             if (methodDecl.ObjectType==UhdmObjectType.Task)
                                 AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
-                            else call.SetRef("Function",methodDecl);
+                            else
+                            {
+                                call.SetRef("Function",methodDecl);
+                                if (inv.Left is ScopedNameSyntax {Left:ClassNameSyntax})
+                                    call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
+                            }
                         }
                         else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
                         {

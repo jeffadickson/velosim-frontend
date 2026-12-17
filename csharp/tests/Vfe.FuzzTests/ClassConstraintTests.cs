@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Literal and parameter spellings must link to one static function declaration.</summary>
+    [Fact]
+    public void StaticClass_Receiver()
+    {
+        Check.Sample(Gen.Int[2,128],n=>
+        {
+            string source="class C #(int W=1); static function int width(); return W; endfunction endclass "+
+                "module t; localparam int K="+n+"; int x; initial x=C#(K)::width()+C#("+n+")::width(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var calls=graph.GetFactory(UhdmObjectType.FuncCall).Select(x=>x.GetFieldRef("Function")).ToArray();
+            Assert.Equal(2,calls.Length);
+            Assert.Same(calls[0],calls[1]);
+            Assert.Equal("C#("+n+")",calls[0]!.Parent!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,483001).ToString(),threads:1);
+    }
+
     /// <summary>Record parameters differing only above bit 63 remain distinct.</summary>
     [Fact]
     public void ClassRecord_HighBits()

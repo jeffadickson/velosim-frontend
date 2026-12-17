@@ -216,9 +216,9 @@ public sealed partial class UhdmElaborator
 
         // A class alias can point at a non-default specialization. Resolve
         // relative to that definition's own type table, never the caller's.
-        private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
+        private UhdmNode? ClassReceiver(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
         {
-            if (path.Separator.Kind!=TokenKind.DoubleColon || path.Right is not IdentifierNameSyntax field)
+            if (path.Separator.Kind!=TokenKind.DoubleColon || path.Right is not IdentifierNameSyntax)
                 return null;
             TypeInfo? owner;
             if (path.Left is ClassNameSyntax named &&
@@ -233,12 +233,17 @@ public sealed partial class UhdmElaborator
                 if (owner==null)
                 {
                     AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} cannot bind {generic.Name}");
-                    return TypeInfo.Default;
+                    return null;
                 }
             }
             else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
             else return null;
-            if (owner?.Typespec?.GetFieldRef("Class_defn") is not { } cls) return null;
+            return owner?.Typespec?.GetFieldRef("Class_defn");
+        }
+
+        private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
+        {
+            if (path.Right is not IdentifierNameSyntax field || ClassReceiver(path,scope,sm) is not { } cls) return null;
             // A compilation-unit record can demand a default member before
             // the regular class pass. Only instantiate typedef-only bodies
             // here. Guard self-referential aliases against re-entry.
@@ -1064,14 +1069,16 @@ public sealed partial class UhdmElaborator
         // may have different packed names from the source qualifier.
         private UhdmNode? StaticMember(ExpressionSyntax expr, ScopeContext scope, string list, SourceManager sm)
         {
-            if (expr is not ScopedNameSyntax { Left: IdentifierNameSyntax type, Right: IdentifierNameSyntax member } sc ||
-                sc.Separator.Kind!=TokenKind.DoubleColon ||
-                scope.LookupTypedef(type.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is not { } cls)
-                return null;
+            if (expr is not ScopedNameSyntax {Right:IdentifierNameSyntax member} sc ||
+                ClassReceiver(sc,scope,sm) is not { } cls) return null;
             var candidate=cls.GetFieldList(list).FirstOrDefault(x=>x.Name==member.Identifier.ValueText);
+            // Do not let an unbound explicit specialization fall through to a
+            // module-level function or a class with the default parameters.
+            if (candidate==null && sc.Left is ClassNameSyntax)
+                AddError($"VFE_CLASS_MEMBER {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} unresolved {cls.Name}::{member.Identifier.ValueText}");
             if (candidate==null || !candidate.GetFieldBool("VpiAutomatic")) return candidate;
             if (!InClass(scope))
-                AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {ExtractNameText(sc)} requires an object");
+                AddError($"VFE_INSTANCE_REQUIRED {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} {cls.Name}::{member.Identifier.ValueText} requires an object");
             return null;
         }
 

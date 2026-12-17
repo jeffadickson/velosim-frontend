@@ -3827,6 +3827,27 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("static_member_uses_actual_class", () =>
+{
+    const string src="class C #(int W=4); static int hits; static function int count(); return W; endfunction function int other(); return 0; endfunction endclass "+
+        "module t; localparam int K=9; int n; initial begin n=C#(K)::count(); n=C#(9)::hits; C#(3)::count(); end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"call.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "static");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var width in new[]{9,3})
+    {
+        string owner="C#("+width+")";
+        var call=graph.GetFactory(UhdmObjectType.FuncCall).Single(n=>n.Name==owner+"::count");
+        AssertEq(call.GetFieldRef("Function")!.Parent!.Name,owner);
+    }
+    AssertEq(graph.GetFactory(UhdmObjectType.RefObj).Single(n=>n.Name=="C#(9)::hits").GetFieldRef("Actual_group")!.Parent!.Name,"C#(9)");
+    foreach (var (bad,code) in new[]{("other","VFE_INSTANCE_REQUIRED"),("missing","VFE_CLASS_MEMBER")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("K)::count","K)::"+bad),"call.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains(code),bad);
+    }
+});
+
 RunTest("class_record_parameters_preserve_all_bits", () =>
 {
     const string src="package p; typedef struct packed { int w; longint rest; } config_t; endpackage "+

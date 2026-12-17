@@ -963,7 +963,11 @@ public sealed partial class UhdmElaborator
                     SetLoc(call, inv, sm);
                     call.SetString("VpiName", fn);
                     if (target!=null)
+                    {
                         call.SetRef(isFunction ? "Function" : "Task",target);
+                        if (inv.Left is ScopedNameSyntax {Left:ClassNameSyntax})
+                            call.SetString("VpiName",target.Parent!.Name+"::"+target.Name);
+                    }
                     else if (!isSys && scope.LookupDecl(fn) is { } td)
                         call.SetRef("Task", td);
                     if (inv.Arguments is not null)

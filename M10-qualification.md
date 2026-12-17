@@ -2293,3 +2293,7 @@ Classes.cs and Types.cs use the caller for integer parameter lookup and vector l
 ## VFE-M10-INTERVAL-139 | Keep full packed record values in class specialization identity
 
 ValueTemplate in Classes.cs uses EmitParameter to distribute packed values and fields. Types.cs routes specialized uses. Unit class_record_parameters_preserve_all_bits and ClassRecord_HighBits PCG(1,482001), 256 samples as INTERVAL-138. See VSIM-M10-QUAL-299. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-140 | Bind static members to concrete class specializations
+
+Classes.cs ClassReceiver supplies Expressions.cs and Statements.cs. Reproduce static_member_uses_actual_class and StaticClass_Receiver per INTERVAL-139 with PCG(1,483001) and VFE_FUZZ_ITER=256. Check direct, parameterized and aliased class receivers. See VSIM-M10-QUAL-300 for end-to-end results. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
