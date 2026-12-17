@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A single source break exits all named dimensions in its foreach.</summary>
+    [Fact]
+    public void Foreach_BreakRank()
+    {
+        Check.Sample(Gen.Int[2,6],rank=>
+        {
+            string axes=string.Concat(Enumerable.Repeat("[2]",rank));
+            string vars=string.Join(",",Enumerable.Range(0,rank).Select(i=>"i"+i));
+            string src=$"module t; int a{axes}; initial foreach(a[{vars}]) break; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Equal(rank,graph.GetFactory(UhdmObjectType.BreakStmt).Count());
+            Assert.Single(graph.GetFactory(UhdmObjectType.ForStmt),l=>l.GetFieldList("VpiForInitStmts").Count()==2);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,542001).ToString(),threads:1);
+    }
+
     /// <summary>Iteration over a packed field uses its source range, not the owner width.</summary>
     [Fact]
     public void Foreach_MemberDirection()

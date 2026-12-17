@@ -15,6 +15,22 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Only the innermost generated loop represents the source jump target.
+        // Allocate an escape bit lazily, so ordinary foreach costs no extra storage.
+        private readonly Dictionary<UhdmNode,Func<UhdmNode>> foreachExits=new(ReferenceEqualityComparer.Instance);
+
+        private UhdmNode SetForeachExit(UhdmNode owner,UhdmNode flag,int value)
+        {
+            var write=db.Create(UhdmObjectType.Assignment);
+            write.Parent=owner;
+            write.SetBool("VpiBlocking",true);
+            write.SetRef("Lhs",MakeRefObj(flag.Name,flag,write));
+            var rhs=MakeUIntConst(value,32,true);
+            rhs.Parent=write;
+            write.SetRef("Rhs",rhs);
+            return write;
+        }
+
         private readonly Dictionary<UhdmNode,(long Left,long Right)[]> packedFieldAxes=new(ReferenceEqualityComparer.Instance);
 
         // Foreach parses dotted names as ScopedNameSyntax. Walk the same
@@ -417,6 +433,8 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} expected complete array axes");
                         return invalid;
                     }
+                    UhdmNode? exitFlag=null;
+                    bool text=storage?.ObjectType==UhdmObjectType.StringVar && axes.Length==1 && ranges==null;
                     return Axis(0,scope,parent);
 
                     UhdmNode Axis(int level,ScopeContext context,UhdmNode outer)
@@ -425,7 +443,7 @@ public sealed partial class UhdmElaborator
                         long leftB = 0, rightB = 0;
                         // A member path needs an evaluated receiver. Never turn
                         // an empty dynamic array into one unconditional iteration.
-                        bool runtimeBound=ranges==null && arrName.Length==0 ||
+                        bool runtimeBound=text || ranges==null && arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
                         if (ranges!=null)
@@ -521,7 +539,7 @@ public sealed partial class UhdmElaborator
                         if (runtimeBound)
                         {
                             SetLoc(boundC,fe,sm);
-                            boundC.SetString("VpiName","size");
+                            boundC.SetString("VpiName",text ? "len" : "size");
                             if (nested && level==1)
                             {
                                 // Re-evaluate size on the current row, including
@@ -595,15 +613,47 @@ public sealed partial class UhdmElaborator
                         node.SetRef("VpiForIncStmt", incA);
 
                         if (allAxes && level+1<axes.Length)
-                            node.SetRef("VpiStmt",Axis(level+1,loopScope,node));
+                        {
+                            var child=Axis(level+1,loopScope,node);
+                            if (exitFlag==null) node.SetRef("VpiStmt",child);
+                            else
+                            {
+                                // Break exits every axis of one source foreach. Propagate
+                                // before the enclosing increment or bound is evaluated.
+                                if (level==0)
+                                    node.AddListRef("VpiForInitStmts",SetForeachExit(node,exitFlag,0));
+                                var block=db.Create(UhdmObjectType.Begin);
+                                block.Parent=node;
+                                node.SetRef("VpiStmt",block);
+                                child.Parent=block;
+                                block.AddListRef("Stmts",child);
+                                var check=db.Create(UhdmObjectType.IfStmt);
+                                check.Parent=block;
+                                block.AddListRef("Stmts",check);
+                                check.SetRef("VpiCondition",MakeRefObj(exitFlag.Name,exitFlag,check));
+                                var escape=db.Create(UhdmObjectType.BreakStmt);
+                                escape.Parent=check;
+                                check.SetRef("VpiStmt",escape);
+                            }
+                        }
                         else if (capture!=null)
                         {
                             if (LowerStmt(fe.Statement,loopScope,capture,sm) is { } statement)
                                 capture.AddListRef("Stmts",statement);
                             node.SetRef("VpiStmt",capture);
                         }
-                        else if (LowerStmt(fe.Statement, loopScope, node, sm) is { } body)
-                            node.SetRef("VpiStmt",body);
+                        else
+                        {
+                            if (allAxes)
+                                foreachExits[node]=()=>exitFlag??=EmitSignalDecl(loopScope,modOwner,
+                                    "$vfe$foreach$exit$"+v.Name,intTi,false,null,true,sm);
+                            try
+                            {
+                                if (LowerStmt(fe.Statement,loopScope,node,sm) is { } body)
+                                    node.SetRef("VpiStmt",body);
+                            }
+                            finally { if (allAxes) foreachExits.Remove(node); }
+                        }
                         return node;
                     }
                 }
@@ -649,6 +699,26 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(js.BreakOrContinue.Kind == TokenKind.BreakKeyword ? UhdmObjectType.BreakStmt : UhdmObjectType.ContinueStmt);
                     node.Parent = parent;
                     SetLoc(node, js, sm);
+                    if (node.ObjectType==UhdmObjectType.BreakStmt)
+                    {
+                        for (var owner=parent;owner!=null;owner=owner.Parent)
+                        {
+                            if (foreachExits.TryGetValue(owner,out var flag))
+                            {
+                                var block=db.Create(UhdmObjectType.Begin);
+                                block.Parent=parent;
+                                SetLoc(block,js,sm);
+                                block.AddListRef("Stmts",SetForeachExit(block,flag(),1));
+                                node.Parent=block;
+                                block.AddListRef("Stmts",node);
+                                return block;
+                            }
+                            if (owner.ObjectType is UhdmObjectType.ForStmt or UhdmObjectType.Repeat or
+                                UhdmObjectType.WhileStmt or UhdmObjectType.DoWhile or UhdmObjectType.ForeverStmt or
+                                UhdmObjectType.NamedFork or UhdmObjectType.ForkStmt or UhdmObjectType.Task or
+                                UhdmObjectType.Function) break;
+                        }
+                    }
                     return node;
                 }
                 case ImmediateAssertionStatementSyntax ia:

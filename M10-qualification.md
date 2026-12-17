@@ -2471,3 +2471,7 @@ Pin466 .NET SDK 11.0.101 Release. UhdmElaborator.Statements.cs binds declared ra
 ## VFE-M10-INTERVAL-190 | Declared axes of nested packed members
 
 Pin467 .NET 11.0.101 Release. UhdmElaborator.Types.cs records packed dimensions by member identity. Statements.cs resolves simple fixed selectors and member chains before axis lowering. 296/296 units including foreach_nested_record_preserves_member_axes and 169/169 ClassConstraintTests passed with VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* line/branch 59.50/47.29 percent, Statements Impl 83.26/68.33, Types Impl 90.57/84.12. Foreach_MemberDirection PCG(1,541001) caught swapped bounds at seed 1wT2WsYt64F1 minimized to 3. Targeted mutation only. See VSIM-M10-QUAL-350. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-191 | Whole-loop foreach break and string iteration
+
+Pin468 .NET 11.0.101 Release. UhdmElaborator.Statements.cs creates one resettable exit flag only on a break targeting a multi-axis loop. Scalar string bounds use len(). 297/297 units including foreach_break_targets_entire_loop and 170/170 ClassConstraintTests passed with VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* 59.55/47.33 percent line/branch, Statements Impl 84.61/68.76. Foreach_BreakRank PCG(1,542001) caught removing the reset, seed 2RjBoY7Es1K1 minimized to rank 2. Targeted mutation only. See VSIM-M10-QUAL-351. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

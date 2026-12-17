@@ -2486,3 +2486,11 @@ TITLE: Declared axes of nested packed members
 STATEMENT: >>>
 The C# elaborator shall preserve the declared bounds, rank and direction of a packed member selected through a fixed array of records when lowering procedural foreach. It shall not duplicate index side effects. See VSIM-M10-QUAL-350.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-191
+STATUS: Draft
+TITLE: Whole-loop foreach break and string iteration
+STATEMENT: >>>
+A procedural break shall exit all lowered axes of its owning foreach while preserving the targets of nested loops and continue. A scalar string iterator shall range from zero through the last byte. See VSIM-M10-QUAL-351.
+<<<

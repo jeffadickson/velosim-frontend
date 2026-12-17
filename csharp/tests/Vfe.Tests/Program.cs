@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("foreach_break_targets_entire_loop", () =>
+{
+    const string src="module t; int a[2][3]; string s; initial begin foreach(a[i,j]) begin "+
+        "repeat(2) break; if(i==j) break; continue; end foreach(s[k]) if(k==2) break; end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    foreach (bool exits in new[]{false,true})
+    {
+        AssertTrue(compile(exits ? src : src.Replace("if(i==j) break;","")).TryGetValue(out var db,out var why),why?.Message ?? "break");
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        AssertEq(graph.GetFactory(UhdmObjectType.BreakStmt).Count(),exits ? 4 : 2);
+        AssertEq(graph.GetFactory(UhdmObjectType.ForStmt).Count(l=>l.GetFieldList("VpiForInitStmts").Count()==2),exits ? 1 : 0);
+        AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="len"),1);
+    }
+});
+
 RunTest("foreach_nested_record_preserves_member_axes", () =>
 {
     const string src="typedef struct packed { bit [3:4][9:8] field; } S; typedef struct packed { S data; } R; "+
