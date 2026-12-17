@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("sparse_record_binds_nested_cursor", () =>
+{
+    const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int s; "+
+        "initial begin a[1].d[2]=9; foreach(a[i]) foreach(a[i].d[j]) s+=a[i].d[j]; end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "sparse");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="first"),1);
+    AssertEq(graph.GetFactory(UhdmObjectType.MethodFuncCall).Count(c=>c.Name=="next"),2);
+    AssertTrue(!compile(src.Replace("a[i].d[j])","a[s].d[j])")).TryGetValue(out _,out var err)
+        && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),"unbound owner");
+    foreach (string invalid in new[]{"s=a[1];","s=a[1].d;","a[1].d[s++]=1;"})
+        AssertTrue(!compile(src.Replace("a[1].d[2]=9;",invalid)).TryGetValue(out _,out var reason)
+            && reason!.Message.Contains("VFE_UNSUPPORTED_"),invalid);
+});
+
 RunTest("explicit_this_matrix_bypasses_local", () =>
 {
     const string src="typedef struct { int d[2][3]; } R; class C; R row; function void f(); int row; "+

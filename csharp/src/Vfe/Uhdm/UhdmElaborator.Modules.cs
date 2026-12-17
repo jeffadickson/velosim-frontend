@@ -541,6 +541,14 @@ public sealed partial class UhdmElaborator
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
+                            if (ti.Typespec!=null && sparseLayouts.TryGetValue(ti.Typespec,out var sparse) &&
+                                decl.Dimensions.Count==1 && UnsignedRowAxis(decl.Dimensions[0]))
+                            {
+                                if (dd.Modifiers.Tokens.Any() || dd.Attributes.Items.Any() ||
+                                    !EmitColumns(sparse,decl,ti,scope,inst,sm))
+                                    AddError($"VFE_UNSUPPORTED_RECORD_MAP {inst.File}:{sm.GetLineNumber(decl.Name.Location)} invalid sparse record");
+                                continue;
+                            }
                             // A dynamic member has independent storage. Flatten
                             // only the member names, never its runtime extent.
                             if (dd.Type is StructUnionTypeSyntax {Kind:SyntaxKind.StructType,Packed.IsEmpty:true} record &&
@@ -2300,6 +2308,7 @@ public sealed partial class UhdmElaborator
                 }
                 if (!rows && shape==UhdmVpi.VpiStaticArray &&
                     (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||
+                     recordColumn && BindSparseRows(decl,arr,ti) ||
                      BindPairedKey(decl,scope,arr,ti,sm) ||
                      BindMixedKey(decl,scope,arr,ti,sm) ||
                      BindWildcardKey(decl,arr,ti) ||

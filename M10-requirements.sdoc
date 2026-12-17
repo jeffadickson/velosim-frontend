@@ -2526,3 +2526,11 @@ TITLE: Fixed class record matrices and explicit receivers
 STATEMENT: >>>
 An explicit this receiver shall resolve a nonrandom class record independently of method locals. A foreach over its fixed two-dimensional int field or a selected row shall use the remaining declaration bounds and reject a side-effecting row selector. See VSIM-M10-QUAL-355.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-197
+STATUS: Draft
+TITLE: Unsigned associative record row traversal
+STATEMENT: >>>
+The C# frontend shall preserve two unsigned int keys for module associative arrays of records with one int-valued associative member. Iteration shall visit each populated owner once and restrict nested iteration to that owner. Reject partial access, an unrelated row cursor and unsupported selectors. See VSIM-M10-QUAL-357.
+<<<

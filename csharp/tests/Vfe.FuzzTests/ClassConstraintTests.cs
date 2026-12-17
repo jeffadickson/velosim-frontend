@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Flattening must keep both words in owner then member order.</summary>
+    [Fact]
+    public void Foreach_SparseWords()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; "+
+                $"initial a[{n}].d[0]=1; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var key=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.BitSelect));
+            var pair=key.GetFieldRef("VpiIndex")!.GetFieldList("Operands");
+            Assert.Equal($"{n}",pair[0].GetFieldString("VpiDecompile"));
+            Assert.Equal("0",pair[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,547001).ToString(),threads:1);
+    }
+
     /// <summary>Selected rows retain their own upper bound under explicit receiver traversal.</summary>
     [Fact]
     public void Foreach_ClassMatrix()

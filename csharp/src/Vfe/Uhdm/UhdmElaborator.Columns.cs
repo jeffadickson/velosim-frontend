@@ -94,7 +94,7 @@ public sealed partial class UhdmElaborator
                     }
                 }
             }
-            if (fields.Count==0 || outer>0 && scalar==null) return false;
+            if (fields.Count==0 || outer>0 && scalar==null && !(fields.Count==1 && sparseRows.Contains(fields.Values.First()))) return false;
             var root=scalar ?? fields.Values.First();
             foreach (var (field,inner,extent) in members)
                 fieldAxes.Add(field,new(root,name,outer,inner,extent));

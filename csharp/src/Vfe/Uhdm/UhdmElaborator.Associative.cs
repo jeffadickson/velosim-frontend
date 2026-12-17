@@ -203,6 +203,7 @@ public sealed partial class UhdmElaborator
         private bool AssociativeLoop(ForeachLoopStatementSyntax fe,ScopeContext outer,ScopeContext loop,
             UhdmNode node,TypeInfo intType,string name,SourceManager sm)
         {
+            if (SparseLoop(fe,outer,loop,node,intType,name,sm)) return true;
             var map=LookupContainer(fe.LoopList.ArrayName,outer);
             if (map?.GetFieldString("VpiDecompile")=="wildcard")
             {

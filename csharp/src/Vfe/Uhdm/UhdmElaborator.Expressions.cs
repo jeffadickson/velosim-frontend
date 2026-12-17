@@ -2512,7 +2512,8 @@ public sealed partial class UhdmElaborator
             if (baseName.Length > 0 && sels.Count > 0)
             {
                 if (baseActual!=null && associativeKeys.ContainsKey(baseActual) &&
-                    (stringAxes.ContainsKey(baseActual) ? StringPath(baseActual,sels,scope,parent,sm) :
+                    (sparseRows.Contains(baseActual) ? SparseKey(sels,scope,parent,sm) :
+                        stringAxes.ContainsKey(baseActual) ? StringPath(baseActual,sels,scope,parent,sm) :
                         LiteralKey(baseActual,sels,scope,parent,sm)) is { } key)
                 {
                     var access=db.Create(UhdmObjectType.BitSelect);
@@ -2524,6 +2525,14 @@ public sealed partial class UhdmElaborator
                     access.SetRef("VpiIndex",key);
                     completePairAccess.Add(access);
                     return access;
+                }
+                if (baseActual!=null && sparseRows.Contains(baseActual))
+                {
+                    var invalid=db.Create(UhdmObjectType.UnsupportedExpr);
+                    invalid.Parent=parent;
+                    SetLoc(invalid,locSyn,sm);
+                    AddError($"VFE_UNSUPPORTED_RECORD_MAP {invalid.File}:{invalid.LineNo} expected two simple int keys");
+                    return invalid;
                 }
                 if (baseActual==null && scope.LookupTextArray(baseName) is { } text &&
                     SelectTextArray(text,sels,locSyn,scope,parent,sm) is { } value) return value;

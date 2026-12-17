@@ -225,6 +225,10 @@ public sealed partial class UhdmElaborator
                     }
                     info.Typespec = ts;
                     if (strings && names is {Count:>0}) stringRecords.Add(ts);
+                    if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count==1 &&
+                        su.Members[0] is {RandomQualifier.IsEmpty:true,Type.Kind:SyntaxKind.IntType,Declarators.Count:1} group &&
+                        group.Declarators.FirstNode is {Dimensions.Count:1,Initializer:null} sub && UnsignedRowAxis(sub.Dimensions[0]))
+                        sparseLayouts[ts]=su;
                     if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count>0 &&
                         su.Members.Items.All(m=>m.RandomQualifier.IsEmpty && m.Type.Kind==SyntaxKind.IntType &&
                             m.Declarators.Nodes.All(d=>d.Initializer==null && d.Dimensions.Count==2 &&
