@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("sequence_input_keeps_default_cardinality", () =>
+{
+    const string src="module t; function int f(input bit [3:0] q[$]={4'hf}); return q[0]; endfunction "+
+        "task g(input int x[]={}); endtask endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"formal.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "formal");
+    var ios=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.IoDecl);
+    var q=ios.Single(x=>x.Name=="q");
+    var x=ios.Single(x=>x.Name=="x");
+    AssertTrue(q.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray,"queue");
+    AssertTrue(x.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray,"dynamic");
+    AssertTrue(q.GetFieldRef("Expr")!.GetFieldList("Operands").Count==1 && x.GetFieldRef("Expr")!.Name=="__empty_queue__","cardinality");
+    foreach(var bad in new[]{"[$:4]","[$][]","[][$]"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("[$]",bad),"formal.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_SEQUENCE_FORMAL"),bad);
+    }
+});
+
 RunTest("enum_method_chains_keep_declared_field_type", () =>
 {
     const string src="module t; typedef enum bit[2:0]{A=6,B=3} E; typedef struct packed {E dir;bit x;} S; "+

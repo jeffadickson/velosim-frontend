@@ -960,19 +960,55 @@ public sealed partial class UhdmElaborator
                     io.SetInt("VpiDirection", dir);
                     io.SetInt("VpiSize", pti.Width);
                     io.SetBool("VpiSigned", pti.IsSigned);
-                    if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
-                        pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
-                        SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
-                    else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
-                    // A missing formal default must remain distinguishable from explicit zero.
-                    if (fp.Declarator.Initializer?.Expr is { } defaultExpr)
-                        io.SetRef("Expr", LowerExpr(defaultExpr, fnScope, io, sm));
+                    pti=BindFormalType(io,fp.Declarator,pti,fnScope,sm);
                     tf.AddListRef("Io_decls", io);
                     fnScope.Decls[pname] = io;
                     fnScope.DeclTypes[pname] = pti;
                 }
             }
             return fnScope;
+        }
+
+        private TypeInfo BindFormalType(UhdmNode io,DeclaratorSyntax decl,TypeInfo pti,ScopeContext fnScope,SourceManager sm)
+        {
+            long dir=io.GetFieldInt("VpiDirection");
+            // IoDecl.VpiSize remains the element width. The sequence
+            // dimension belongs to the type, never to the packed bits.
+            var dims=decl.Dimensions;
+            bool sequence=dims.Count>0 && dims[0].Specifier is null or QueueDimensionSpecifierSyntax ||
+                pti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
+            if (sequence)
+            {
+                bool simple=pti.Typespec?.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
+                    UhdmObjectType.ByteTypespec or UhdmObjectType.ShortIntTypespec or UhdmObjectType.IntTypespec or
+                    UhdmObjectType.IntegerTypespec or UhdmObjectType.LongIntTypespec;
+                if (dir!=UhdmVpi.VpiInput || !simple || pti.FixedRow!=null || pti.MapAlias!=null ||
+                    (dims.Count!=0 && (dims.Count!=1 || pti.AliasKind!=null ||
+                        dims[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:not null})))
+                    AddError($"VFE_SEQUENCE_FORMAL {io.File}:{io.LineNo} {io.Name} requires a one-dimensional integral input queue or dynamic array");
+                else
+                {
+                    var array=db.Create(UhdmObjectType.ArrayTypespec);
+                    array.Parent=io;
+                    SetLoc(array,decl,sm);
+                    var kind=pti.AliasKind ?? (dims[0].Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
+                    array.SetInt("VpiArrayType",kind);
+                    array.SetRef("Elem_typespec",WrapRefTypespec(pti.Typespec,array));
+                    io.SetRef("Typespec",WrapRefTypespec(array,io));
+                    pti.AliasKind=kind;
+                }
+            }
+            else if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
+                pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
+                SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
+            else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+            // A missing formal default must remain distinguishable from explicit zero.
+            if (decl.Initializer?.Expr is { } defaultExpr)
+                // QueueValues retains the braces of a singleton unpacked
+                // concatenation. A scalar default has a different contract.
+                io.SetRef("Expr",sequence && defaultExpr is ConcatenationExpressionSyntax values
+                    ? QueueValues(values,fnScope,io,sm) : LowerExpr(defaultExpr, fnScope, io, sm));
+            return pti;
         }
 
         private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
@@ -1035,13 +1071,9 @@ public sealed partial class UhdmElaborator
                         io.SetInt("VpiDirection", dir);
                         io.SetInt("VpiSize", pti.Width);
                         io.SetBool("VpiSigned", pti.IsSigned);
-                        if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
-                        pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
-                        SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
-                    else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
+                        fnScope.DeclTypes[pname] = BindFormalType(io,decl,pti,fnScope,sm);
                         tf.AddListRef("Io_decls", io);
                         fnScope.Decls[pname] = io;
-                        fnScope.DeclTypes[pname] = pti;
                     }
                 }
                 else if (item is StatementSyntax st && LowerStmt(st, fnScope, bodyBlk, sm) is { } lowered)

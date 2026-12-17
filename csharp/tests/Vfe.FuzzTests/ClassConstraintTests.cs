@@ -695,6 +695,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A queue's default arity and its element width are independent.</summary>
+    [Fact]
+    public void SequenceFormal_Shape()
+    {
+        var gen=Gen.Select(Gen.Int[1,63],Gen.Int[1,6],static (width,count)=>(width,count));
+        Check.Sample(gen,pair=>
+        {
+            var (width,count)=pair;
+            string values=string.Join(",",Enumerable.Repeat("1'b1",count));
+            string src="module t;class C;static function int f(input bit ["+(width-1)+":0] q[$]={"+values+
+                "}); return q[0]; endfunction endclass endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var io=Assert.Single(graph.GetFactory(UhdmObjectType.IoDecl),x=>x.Name=="q");
+            Assert.Equal(width,io.GetFieldInt("VpiSize"));
+            Assert.Equal(count,io.GetFieldRef("Expr")!.GetFieldList("Operands").Count);
+            var type=io.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal(UhdmObjectType.BitTypespec,type.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,493001).ToString(),threads:1);
+    }
+
     /// <summary>Vary the neighbouring field, bit offset and optional parentheses independently.</summary>
     [Fact]
     public void EnumPath_FieldIdentity()

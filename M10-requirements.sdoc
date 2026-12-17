@@ -2222,3 +2222,11 @@ TITLE: Typed runtime enum paths
 STATEMENT: >>>
 Preserve each prefix of runtime enum calls on a variable or packed enum field, including omitted parentheses and varying steps. Keep the selected nominal enum on navigation results and reject malformed arguments. See VSIM-M10-QUAL-308.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-149
+STATUS: Draft
+TITLE: Integral sequence input formals and defaults
+STATEMENT: >>>
+Describe unpacked input queues and dynamic arrays with array and element typespecs for ANSI and body declarations. Retain the cardinality of defaults including singleton braces and distinguish a missing argument from an empty value. Reject unsupported shapes explicitly. See VSIM-M10-QUAL-309.
+<<<

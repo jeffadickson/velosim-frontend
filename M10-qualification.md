@@ -2329,3 +2329,7 @@ UhdmElaborator.ConstEval carries enum declarations in the evaluation frame. Unit
 ## VFE-M10-INTERVAL-148 | Typed runtime enum paths
 
 UhdmElaborator.Expressions constructs typed method prefixes and shares packed field selection. Unit enum_method_chains_keep_declared_field_type includes invalid argument forms. Pin419 passed 260/260 units and 135/135 ClassConstraintTests at VFE_FUZZ_ITER=256. EnumPath_FieldIdentity PCG (1,492001) caught the zero-offset mutant at (1,false) after four shrinks, seed 4Vk_QtPSkbf1. Coverlet [Vfe]* 58.69% lines and 46.14% branches, Expressions Impl 86.04/73.44 percent. See QUAL-308 for simulation. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-149 | Integral sequence input formals and defaults
+
+BindFormalType in UhdmElaborator.Modules keeps the sequence axis separate from the packed element. Unit sequence_input_keeps_default_cardinality exercises an empty dynamic value, a singleton queue and malformed axes. Pin420 passed 261/261 units and 136/136 ClassConstraintTests at VFE_FUZZ_ITER=256. SequenceFormal_Shape PCG (1,493001) killed the scalar folding mutant at (1,1), seed 18bgSOhtNTC1. Coverlet [Vfe]* 58.71% lines and 46.16% branches, Modules Impl 83.46/76.77 percent. See QUAL-309. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
