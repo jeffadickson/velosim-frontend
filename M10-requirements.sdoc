@@ -2262,3 +2262,11 @@ TITLE: Keep separate module array scopes and connect unpacked words
 STATEMENT: >>>
 The C# frontend shall retain one indexed child per constant module instance array element and distinguish these scopes from unpacked data and interface bindings. One-dimensional fixed arrays shall supply a whole word per element in declaration order. Wrong depth or width shall diagnose VFE_INSTANCE_PORT_WIDTH. See VSIM-M10-QUAL-315.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-156
+STATUS: Draft
+TITLE: Distribute aligned part-selects and concatenated output ports
+STATEMENT: >>>
+The C# graph shall preserve declaration order when distributing constant packed ranges or lane-aligned concatenations to arrayed instances. Reject reversed simple ranges, out-of-range or dynamic endpoints and misaligned fragments. See VSIM-M10-QUAL-316.
+<<<

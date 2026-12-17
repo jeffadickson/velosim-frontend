@@ -1879,6 +1879,14 @@ public sealed partial class UhdmElaborator
             }
             if (actual.ObjectType==UhdmObjectType.Constant && direction==UhdmVpi.VpiInput &&
                 width>0 && actual.GetFieldInt("VpiSize")==width) return;
+            if (actual.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect ||
+                actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp)
+            {
+                if (width<=0 || direction is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput) ||
+                    !BindSelectedLane(port,actual,parent,position,count,width,direction==UhdmVpi.VpiInput))
+                    Reject("expected constant, in-range packed slices aligned to whole instance ports");
+                return;
+            }
             if (actual.ObjectType!=UhdmObjectType.RefObj ||
                 actual.GetFieldRef("Actual_group") is not { } decl ||
                 parent.LookupDeclType(actual.Name) is not { } shape || shape.AliasKind!=null || width<=0 ||
@@ -1921,6 +1929,84 @@ public sealed partial class UhdmElaborator
             }
             long first=shape.HasExplicitRange ? shape.Left : shape.Width-1;
             long step=shape.HasExplicitRange && shape.Left<shape.Right ? 1 : -1;
+            SetPackedLane(port,actual,first,step,width,position);
+        }
+
+        // A concatenation can target several independent parent signals.
+        // Compute offsets from its left edge, retaining each leaf's direction.
+        // Require a lane to fit one leaf so the output is a single lvalue.
+        private bool BindSelectedLane(UhdmNode port,UhdmNode actual,ScopeContext parent,
+            int position,int count,long width,bool input)
+        {
+            var parts=actual.ObjectType==UhdmObjectType.Operation ? actual.GetFieldList("Operands") : [actual];
+            long consumed=0;
+            UhdmNode? target=null;
+            long start=0,stride=0;
+            foreach(var part in parts)
+            {
+                if (!PackedPortRange(part,parent,out long first,out long last)) return false;
+                long size=Math.Abs(last-first)+1;
+                if (size%width!=0) return false;
+                long lanes=size/width;
+                if (consumed<=position && position<consumed+lanes)
+                {
+                    target=part;
+                    stride=first<=last ? 1 : -1;
+                    start=first+stride*width*(position-consumed);
+                }
+                consumed+=lanes;
+            }
+            if (consumed==1 && input) return true; // broadcast the complete original selection
+            if (consumed!=count || target==null) return false;
+            SetPackedLane(port,MakeRefObj(target.Name,parent.LookupDecl(target.Name),port),start,stride,width,0);
+            return true;
+        }
+
+        private static bool PackedPortRange(UhdmNode part,ScopeContext parent,out long first,out long last)
+        {
+            first=last=0;
+            if (parent.LookupDecl(part.Name)==null || parent.LookupArrayDims(part.Name)!=null ||
+                parent.LookupDeclType(part.Name) is not {Width:>0,AliasKind:null} type ||
+                type.PackedDims is {Length:>1}) return false;
+            long left=type.HasExplicitRange ? type.Left : type.Width-1;
+            long right=type.HasExplicitRange ? type.Right : 0;
+            if (left is <int.MinValue or >int.MaxValue || right is <int.MinValue or >int.MaxValue) return false;
+            // LowerSelectorOn emits evaluated bounds as decimal constants.
+            // Reject runtime operands rather than interpreting their spelling.
+            long? Bound(string name)
+            {
+                if (part.GetFieldRef(name) is not {ObjectType:UhdmObjectType.Constant} value) return null;
+                string raw=value.GetFieldString("VpiValue");
+                return raw.StartsWith("UINT:",StringComparison.Ordinal) &&
+                    int.TryParse(raw.AsSpan(5),System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture,out int v) ? v : null;
+            }
+            if (part.ObjectType==UhdmObjectType.RefObj)
+            {
+                first=left;
+                last=right;
+            }
+            else if (part.ObjectType==UhdmObjectType.PartSelect &&
+                Bound("Left_range") is long a && Bound("Right_range") is long b)
+            {
+                first=a;
+                last=b;
+            }
+            else if (part.ObjectType==UhdmObjectType.IndexedPartSelect &&
+                Bound("Base_expr") is long index && Bound("Width_expr") is long length && length>0)
+            {
+                long low=part.GetFieldInt("VpiIndexedPartSelectType")==UhdmVpi.VpiPosIndexed
+                    ? index : index-length+1;
+                long high=low+length-1;
+                (first,last)=left<=right ? (low,high) : (high,low);
+            }
+            else return false;
+            return left<=right ? left<=first && first<=last && last<=right
+                               : left>=first && first>=last && last>=right;
+        }
+
+        private void SetPackedLane(UhdmNode port,UhdmNode actual,long first,long step,long width,long position)
+        {
             long left=first+step*width*position;
             long right=left+step*(width-1);
             var lane=db.Create(UhdmObjectType.PartSelect);

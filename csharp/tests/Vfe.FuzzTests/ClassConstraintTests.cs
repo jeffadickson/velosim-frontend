@@ -695,6 +695,35 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Indexed +: and -: with the same endpoints must yield identical declaration-order lanes.</summary>
+    [Fact]
+    public void PackedPortSlices_MirrorEquivalent()
+    {
+        var gen=Gen.Select(Gen.Int[1,5],Gen.Int[2,5],Gen.Bool,Gen.Bool,static (w,n,a,b)=>(w,n,a,b));
+        Check.Sample(gen,pair=>
+        {
+            var (w,n,ascending,positive)=pair;
+            int size=w*n;
+            int[] bits=Enumerable.Range(3,size).ToArray();
+            if(!ascending) Array.Reverse(bits);
+            string bounds=ascending ? $"1:{size+4}" : $"{size+4}:1";
+            string select=positive ? $"3+:{size}" : $"{size+2}-:{size}";
+            string src=$"module Leaf(input bit [{w-1}:0] p); endmodule module t; bit [{bounds}] b; "+
+                $"Leaf u[{n}](b[{select}]); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            for(int i=0;i<n;i++)
+            {
+                var cell=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),x=>x.Name=="u["+i+"]");
+                var selectNode=Assert.Single(cell.GetFieldList("Ports")).GetFieldRef("High_conn")!;
+                Assert.Equal("b",selectNode.Name);
+                Assert.EndsWith(":"+bits[i*w],selectNode.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
+                Assert.EndsWith(":"+bits[(i+1)*w-1],selectNode.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,500001).ToString(),threads:1);
+    }
+
     /// <summary>Unpacked buses use their own element order, independent of instance numbering.</summary>
     [Fact]
     public void ModuleLanes_KeepArrayDirection()
