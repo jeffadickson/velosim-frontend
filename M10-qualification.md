@@ -2475,3 +2475,7 @@ Pin467 .NET 11.0.101 Release. UhdmElaborator.Types.cs records packed dimensions 
 ## VFE-M10-INTERVAL-191 | Whole-loop foreach break and string iteration
 
 Pin468 .NET 11.0.101 Release. UhdmElaborator.Statements.cs creates one resettable exit flag only on a break targeting a multi-axis loop. Scalar string bounds use len(). 297/297 units including foreach_break_targets_entire_loop and 170/170 ClassConstraintTests passed with VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* 59.55/47.33 percent line/branch, Statements Impl 84.61/68.76. Foreach_BreakRank PCG(1,542001) caught removing the reset, seed 2RjBoY7Es1K1 minimized to rank 2. Targeted mutation only. See VSIM-M10-QUAL-351. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-192 | Fixed axes in constant functions
+
+Pin469 .NET 11.0.101 Release. UhdmElaborator.ConstEval.cs and Modules.cs. 298/298 units including constant_foreach_folds_bounds_and_restores_shadow and 171/171 ClassConstraintTests passed with VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* lines/branches 59.59/47.38 percent, ConstEval Impl 70.25/58.79, Modules Impl 85.43/76.36. Foreach_ConstSum PCG(1,543001) caught stopping at the first coordinate, seed 6QcC7Z1bfdx1 minimized to 2, observed 3 instead of 12. Targeted mutation only. See VSIM-M10-QUAL-352. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

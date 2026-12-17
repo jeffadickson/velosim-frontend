@@ -3854,6 +3854,19 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("constant_foreach_folds_bounds_and_restores_shadow", () =>
+{
+    const string src="module t; function automatic int f(); int i; int a[4:2][1:2]; i=15; f=0; "+
+        "foreach(a[i,j]) begin if(i==3) break; if(j==1) continue; f+=i+j; end f+=i; endfunction "+
+        "localparam int p=f(); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "fold");
+    var pa=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ParamAssign).Single();
+    AssertEq(pa.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"),"21");
+    foreach (string bad in new[]{src.Replace("a[i,j]","a[i,j,k]"),src.Replace("a[i,j]","a[i,i]")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains("VFE_CONST_FOREACH"),bad);
+});
+
 RunTest("foreach_break_targets_entire_loop", () =>
 {
     const string src="module t; int a[2][3]; string s; initial begin foreach(a[i,j]) begin "+

@@ -695,6 +695,21 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Sum all indices in both directions against a closed triangular sum.</summary>
+    [Fact]
+    public void Foreach_ConstSum()
+    {
+        Check.Sample(Gen.Int[1,32],n=>
+        {
+            string src=$"module t; function automatic int total(); int a[{n}:1][1:{n}]; "+
+                "total=0; foreach(a[i,j]) total+=i+j; endfunction localparam int p=total(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var pa=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ParamAssign));
+            Assert.Equal($"{n*n*(n+1)}",pa.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,543001).ToString(),threads:1);
+    }
+
     /// <summary>A single source break exits all named dimensions in its foreach.</summary>
     [Fact]
     public void Foreach_BreakRank()

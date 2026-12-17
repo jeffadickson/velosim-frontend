@@ -2494,3 +2494,11 @@ TITLE: Whole-loop foreach break and string iteration
 STATEMENT: >>>
 A procedural break shall exit all lowered axes of its owning foreach while preserving the targets of nested loops and continue. A scalar string iterator shall range from zero through the last byte. See VSIM-M10-QUAL-351.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-192
+STATUS: Draft
+TITLE: Fixed axes in constant functions
+STATEMENT: >>>
+The C# constant interpreter shall visit fixed axes in declared order, skip omitted slots, scope signed indices to their foreach and propagate jump outcomes. An unresolved direct module parameter call containing a top-level foreach shall fail with VFE_CONST_FOREACH. See VSIM-M10-QUAL-352.
+<<<

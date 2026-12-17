@@ -403,7 +403,16 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                            long? fallback = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                            // A failed constant loop is not a successful zero-valued call.
+                            if (fallback==null && decl.Initializer?.Expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax call} &&
+                                scope.LookupFuncDecl(call.Identifier.ValueText) is { } fn &&
+                                fn.Items.Items.Any(item=>item is ForeachLoopStatementSyntax))
+                            {
+                                AddError($"VFE_CONST_FOREACH {inst.File}:{sm.GetLineNumber(decl.Name.Location)} cannot evaluate {call.Identifier.ValueText} for {pname}");
+                                continue;
+                            }
+                            long val=fallback ?? 0;
                             ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2) : null;
                             EmitParameter(scope, inst, pd.Type, decl, pname, val, isLocal, false, sm, fbOpt);
                         }

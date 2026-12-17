@@ -2189,6 +2189,7 @@ public sealed partial class UhdmElaborator
             BindLocalType(fname, fd.Prototype.ReturnType);
             frame.Vars[fname] = ConstBits.Zero(retW, retS);
 
+            Dictionary<string,DataTypeSyntax>? localTypes=null;
             int argIdx = 0;
             if (arrayCall==null && fd.Prototype.PortList is not null)
             {
@@ -2595,6 +2596,76 @@ public sealed partial class UhdmElaborator
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
+            // Constant calls can inspect fixed declaration bounds without reading
+            // the array value. In Verilator compatibility mode this includes the
+            // declared shape of module storage. Never read runtime elements here.
+            ConstFlow ExecForeach(ForeachLoopStatementSyntax loop)
+            {
+                if (loop.LoopList.ArrayName is not IdentifierNameSyntax id) return ConstFlow.Abort;
+                string name=id.Identifier.ValueText;
+                List<(long Left,long Right)> bounds=[];
+                if (frame.Arrays.TryGetValue(name,out var local))
+                {
+                    foreach (var dim in local.Dims) bounds.Add((dim.Left,dim.Right));
+                    if (localTypes?.GetValueOrDefault(name) is IntegerTypeSyntax element)
+                    {
+                        foreach (var dim in element.Dimensions.Items)
+                        {
+                            if (EvalDimRange(dim,fscope,false) is not { } range) return ConstFlow.Abort;
+                            bounds.Add(range);
+                        }
+                    }
+                }
+                else if (!frame.Vars.ContainsKey(name) && fscope.LookupDeclType(name) is TypeInfo type &&
+                    fscope.LookupDecl(name)?.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray)
+                {
+                    if (fscope.LookupArrayDims(name) is ArrayDimInfo shape)
+                        foreach (var dim in shape.Dims) bounds.Add((dim.Left,dim.Right));
+                    if (type.PackedDims!=null) bounds.AddRange(type.PackedDims);
+                    else if (type.HasExplicitRange) bounds.Add((type.Left,type.Right));
+                }
+                var slots=loop.LoopList.LoopVariables.Nodes.ToArray();
+                // Bound recursion independently of the interpreter's statement budget.
+                if (slots.Length==0 || slots.Length>bounds.Count || slots.Length>64) return ConstFlow.Abort;
+                List<(string Key,long Left,long Right)> axes=[];
+                for (int pos=0;pos<slots.Length;pos++)
+                {
+                    if (slots[pos] is EmptyIdentifierNameSyntax) continue;
+                    if (slots[pos] is not IdentifierNameSyntax variable) return ConstFlow.Abort;
+                    string key=variable.Identifier.ValueText;
+                    var (left,right)=bounds[pos];
+                    if (key.Length==0 || key==name || axes.Any(a=>a.Key==key) ||
+                        left is <int.MinValue or >int.MaxValue || right is <int.MinValue or >int.MaxValue)
+                        return ConstFlow.Abort;
+                    axes.Add((key,left,right));
+                }
+                if (axes.Count==0) return ConstFlow.Normal;
+                var outcome=Visit(0);
+                return outcome==ConstFlow.Break ? ConstFlow.Normal : outcome;
+
+                ConstFlow Visit(int level)
+                {
+                    var (key,left,right)=axes[level];
+                    bool shadowed=frame.Vars.TryGetValue(key,out var previous);
+                    try
+                    {
+                        for (long i=left;;i+=left<=right ? 1 : -1)
+                        {
+                            if (++steps>MaxSteps) return ConstFlow.Abort;
+                            frame.Vars[key]=ConstBits.FromI64(i,32,true);
+                            var flow=level+1==axes.Count ? Exec(loop.Statement) : Visit(level+1);
+                            if (flow is not (ConstFlow.Normal or ConstFlow.Continue)) return flow;
+                            if (i==right) return ConstFlow.Normal;
+                        }
+                    }
+                    finally
+                    {
+                        if (shadowed) frame.Vars[key]=previous;
+                        else frame.Vars.Remove(key);
+                    }
+                }
+            }
+
             ConstFlow ExecCold(SyntaxNode item)
             {
                 switch (item.Kind)
@@ -2649,6 +2720,7 @@ public sealed partial class UhdmElaborator
                                 var elems = new ConstBits[stride];
                                 Array.Fill(elems, ConstBits.Zero(vw, vs));
                                 frame.Arrays[vname] = new LocalConstArray(vw, vs, dims, elems);
+                                (localTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                             }
                             else
                             {
@@ -2861,6 +2933,8 @@ public sealed partial class UhdmElaborator
                         if (arrayCall!=null && steps>=MaxSteps) return ConstFlow.Abort;
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
                     }
+                    case SyntaxKind.ForeachLoopStatement:
+                        return ExecForeach(Unsafe.As<ForeachLoopStatementSyntax>(item));
                     case SyntaxKind.EmptyStatement:
                         return ConstFlow.Normal;
                     case SyntaxKind.JumpStatement:
