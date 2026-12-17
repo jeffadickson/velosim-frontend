@@ -649,6 +649,22 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Alias and direct imports see the same specialized vector.</summary>
+    [Fact]
+    public void ClassTypes_Width()
+    {
+        Check.Sample(Gen.Int[1,160],n=>
+        {
+            string source="class C #(parameter int W=2); typedef logic [W-1:0] U; endclass module t; "+
+                "typedef C#("+n+") A; typedef A::U X; typedef C#("+n+")::U Y; localparam int M=$bits(X); localparam int N=$bits(Y); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            foreach (var symbol in new[]{"N","M"})
+                Assert.Equal("INT:"+n,Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name==symbol).GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,480001).ToString(),threads:1);
+    }
+
     /// <summary>Destination order is independent of the source's numeric index order.</summary>
     [Fact]
     public void ArrayKeys_Ordinal()

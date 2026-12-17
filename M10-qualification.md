@@ -2281,3 +2281,7 @@ UhdmElaborator.PackedFields.cs and ConstEval.cs share BindAtomKeys. Reproduce re
 ## VFE-M10-INTERVAL-136 | Place constant array keys and spliced ranges
 
 PatternPlacement.cs and ConstEval.cs, constant_array_pattern_placement and ArrayKeys_Ordinal. Reproduce per INTERVAL-135 with PCG(1,479001), 256 samples. Check against Verilator 5.050. Slang rejects arrays in scalar positions. No general language claim for this extension. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-137 | Resolve class member types in the selected specialization
+
+Classes.cs and Types.cs route class-scoped type requests through ClassMemberType. Unit class_member_types_follow_specialization and ClassTypes_Width PCG(1,480001), 256 samples as INTERVAL-136. Compare Slang AST constants 14,6,16,10,1 and separate Verilator 5.050 outcome. See VSIM-M10-QUAL-297. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

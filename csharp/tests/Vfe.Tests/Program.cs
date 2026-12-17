@@ -3827,6 +3827,21 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("class_member_types_follow_specialization", () =>
+{
+    const string src="class C #(parameter int W=2, localparam type T=logic [W-1:0]); typedef struct packed {T a,b;} P; endclass module t; typedef bit P; typedef C#(5) A; typedef A::P First; typedef C#(7)::P Second; localparam int N=$bits(First); localparam int M=$bits(Second); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"schema.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "schema");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var (name,width) in new[]{("N",10),("M",14)})
+        AssertEq(graph.GetFactory(UhdmObjectType.Parameter).Single(p=>p.Name==name).GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:"+width);
+    foreach (var bad in new[]{"A::Q","C#(5)::Q","C#(.T(int))::P"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("A::P",bad),"schema.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && (err!.Message.Contains("VFE_CLASS_TYPE") || err.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT")),bad);
+    }
+});
+
 RunTest("constant_array_pattern_placement", () =>
 {
     const string src="module t; localparam int A[4:2]='{5,8,9}; localparam int B[1:4]='{2:A[4:3],default:1}; localparam int RESULT=B[1]*1000+B[2]*100+B[3]*10+B[4]; endmodule";

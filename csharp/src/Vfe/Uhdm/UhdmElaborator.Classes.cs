@@ -11,7 +11,7 @@ public sealed partial class UhdmElaborator
     {
         // Keep a single canonical identity for the default and every
         // explicit spelling of the same integer specialization.
-        private sealed record IntTemplate(ClassDeclarationSyntax Syntax, SourceManager Sm, string Formal, int? Default);
+        private sealed record IntTemplate(ClassDeclarationSyntax Syntax, SourceManager Sm, string Formal, int? Default, TypeAssignmentSyntax? Derived);
         private readonly Dictionary<string,IntTemplate> intTemplates=[];
 
         private static int? DecimalArgument(ExpressionSyntax? e) =>
@@ -147,25 +147,66 @@ public sealed partial class UhdmElaborator
             var ports=syntax.Parameters!.Declarations;
             // A required parameter has no concrete default layout. Bind
             // member dimensions and methods only at a specialized use.
-            if (ports.Count==1 && ports.FirstNode is ParameterDeclarationSyntax width &&
+            // A local type after the value parameter is derived from it.
+            // It is never another overridable argument.
+            TypeAssignmentSyntax? derived=null;
+            if (ports.Nodes.Count()==2 && ports.Nodes.Last() is TypeParameterDeclarationSyntax
+                {Keyword.Kind:TokenKind.LocalParamKeyword,TypeRestriction:null,Declarators.Count:1} local &&
+                local.Declarators.FirstNode is {Assignment.Type:IntegerTypeSyntax} declaration)
+                derived=declaration;
+            if ((ports.Count==1 || derived!=null) && ports.FirstNode is ParameterDeclarationSyntax width &&
                 (width.Type is IntegerTypeSyntax { Kind:SyntaxKind.IntType } it &&
                     it.Signing.Kind!=TokenKind.UnsignedKeyword && it.Dimensions.Count==0 ||
                  width.Type is ImplicitTypeSyntax inferred && inferred.Signing.IsEmpty && inferred.Dimensions.Count==0) &&
                 width.Declarators.Count==1 && width.Declarators.FirstNode is { } param &&
                 param.Dimensions.Count==0 && syntax.ExtendsClause==null && syntax.ImplementsClause==null &&
                 (param.Initializer==null || DecimalArgument(param.Initializer.Expr)!=null) &&
+                derived?.Name.ValueText!=param.Name.ValueText &&
                 syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
+                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax} ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
                         { Type: IntegerTypeSyntax } data } &&
                         data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))
             {
-                intTemplates.Add(name,new(syntax,sm,param.Name.ValueText,DecimalArgument(param.Initializer?.Expr)));
+                intTemplates.Add(name,new(syntax,sm,param.Name.ValueText,DecimalArgument(param.Initializer?.Expr),derived));
                 return;
             }
             var cls=rootScope.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
             AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected one supported int parameter or type parameter with optional int width");
         }
+
+        // A class alias can point at a non-default specialization. Resolve
+        // relative to that definition's own type table, never the caller's.
+        private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
+        {
+            if (path.Separator.Kind!=TokenKind.DoubleColon || path.Right is not IdentifierNameSyntax field)
+                return null;
+            TypeInfo? owner;
+            if (path.Left is ClassNameSyntax named &&
+                intTemplates.TryGetValue(named.Identifier.ValueText,out var template) &&
+                scope.LookupTypedef(named.Identifier.ValueText)?.Typespec==rootScope.Typedefs[named.Identifier.ValueText].Typespec)
+                owner=SpecializeClass(named,template,sm);
+            else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
+            else return null;
+            if (owner?.Typespec?.GetFieldRef("Class_defn") is not { } cls) return null;
+            // A compilation-unit record can demand a default member before
+            // the regular class pass. Only instantiate typedef-only bodies
+            // here. Guard self-referential aliases against re-entry.
+            if (!classEnvironments.ContainsKey(cls) && intTemplates.TryGetValue(cls.Name,out var early) &&
+                early.Default!=null && early.Syntax.Items.Items.All(item=>item is TypedefDeclarationSyntax) &&
+                pendingTypeBodies.Add(cls))
+            {
+                try { PopulateClass(early.Syntax,rootScope,rootScope,early.Sm); }
+                finally { pendingTypeBodies.Remove(cls); }
+            }
+            if (classEnvironments.TryGetValue(cls,out var body) &&
+                body.Typedefs.TryGetValue(field.Identifier.ValueText,out var type)) return type;
+            AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
+            return TypeInfo.Default;
+        }
+
+        private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,IntTemplate template,SourceManager sm)
         {
@@ -273,7 +314,9 @@ public sealed partial class UhdmElaborator
                 while (chain.TryPop(out var next))
                 {
                     var (syntax,sm)=classes[next];
-                    inherited=PopulateClass(syntax,root,inherited,sm);
+                    var declaration=root.Typedefs[next].Typespec!.GetFieldRef("Class_defn")!;
+                    inherited=classEnvironments.TryGetValue(declaration,out var readyScope)
+                        ? readyScope : PopulateClass(syntax,root,inherited,sm);
                     scopes.Add(next,inherited);
                 }
             }
@@ -327,6 +370,9 @@ public sealed partial class UhdmElaborator
                     return scope;
                 }
                 scope.Params[template.Formal]=actual;
+                if (template.Derived is { } derived)
+                    EmitTypeParameter(scope,cls,derived,derived.Name.ValueText,
+                        ResolveDataType(derived.Assignment!.Type,scope,cls,sm),true,sm);
             }
             if (typeTemplates.TryGetValue(cls,out var typeTemplate))
             {

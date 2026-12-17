@@ -356,6 +356,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
                         return SpecializeClass(use,template,sm);
+                    if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
+                        return nested;
                     IdentifierSelectNameSyntax? selName = null;
                     TypeInfo? btdSel = null;
                     if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path)
@@ -507,6 +509,8 @@ public sealed partial class UhdmElaborator
             if (expr is null) return null;
             if (expr is IdentifierNameSyntax id)
                 return scope.LookupTypedef(id.Identifier.ValueText);
+            if (expr is ScopedNameSyntax path && ClassMemberType(path,scope,sm) is { } memberType)
+                return memberType;
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
             {
                 var tmp = new ScopeContext();

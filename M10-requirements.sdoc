@@ -2126,3 +2126,11 @@ TITLE: Place constant array keys and spliced ranges
 STATEMENT: >>>
 In C# one-dimensional integral parameter patterns, place indexed keys at declared indices, fill gaps by default and reject overlapping, incomplete and invalid ranges. For Verilator extension array items, enumerate equal-width sources by ascending numeric index. Preserve scalar selection and signed assignment coercion. See VSIM-M10-QUAL-296.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-137
+STATUS: Draft
+TITLE: Resolve class member types in the selected specialization
+STATEMENT: >>>
+For C# integer class templates, resolve dependent local vector types before member typedefs. Use the selected definition for direct, aliased and module-parameter type references including early compilation-unit records. Diagnose unknown members and overrides of local type arguments. See VSIM-M10-QUAL-297.
+<<<
