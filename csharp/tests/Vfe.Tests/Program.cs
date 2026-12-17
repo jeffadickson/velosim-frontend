@@ -3827,6 +3827,29 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("qualified_inherited_type_does_not_escape_to_lexical_scope", () =>
+{
+    const string src="typedef bit [4:0] unrelated; class A; typedef logic [6:0] word_t; endclass "+
+        "class B extends A; endclass class C extends B; typedef bit [10:0] word_t; endclass "+
+        "module t; class Holder; int id; typedef enum {ON=3} state_t; endclass "+
+        "Holder::state_t flag; B::word_t x; C::word_t y; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"inherited.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "type lookup");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.ModuleInst).Single().GetFieldList("Variables");
+    AssertEq(vars.Single(v=>v.Name=="x").GetFieldInt("VpiSize"),7L);
+    AssertEq(vars.Single(v=>v.Name=="y").GetFieldInt("VpiSize"),11L);
+    var holder=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name.EndsWith("::Holder",StringComparison.Ordinal));
+    AssertEq(holder.GetFieldList("Variables").Count,1);
+    foreach(var bad in new[]{src.Replace("B::word_t","B::unrelated"),
+                             src.Replace("B::word_t","B::Missing::word_t"),
+                             src.Replace("class B extends A;","class B extends A; int word_t;")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"inherited.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_CLASS_TYPE"),bad);
+    }
+});
+
 RunTest("forward_static_method_keeps_package_identity", () =>
 {
     const string src="package P; typedef class Later; class A; "+

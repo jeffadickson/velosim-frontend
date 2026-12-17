@@ -515,6 +515,21 @@ public sealed partial class UhdmElaborator
 
         // A class alias can point at a non-default specialization. Resolve
         // relative to that definition's own type table, never the caller's.
+        // A qualified lookup can walk base classes, but never the lexical
+        // parent of a class. A nearer non-type also hides a base typedef.
+        private TypeInfo? MemberAlias(UhdmNode owner,string key)
+        {
+            for (var at=owner;at!=null && classEnvironments.TryGetValue(at,out var env);
+                at=at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+            {
+                if (env.Typedefs.TryGetValue(key,out var alias)) return alias;
+                if (env.Decls.ContainsKey(key) || env.Functions.ContainsKey(key) ||
+                    env.Params.ContainsKey(key) || env.Enums.ContainsKey(key)) return null;
+            }
+            return null;
+        }
+
         private UhdmNode? ClassReceiver(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
         {
             if (path.Separator.Kind!=TokenKind.DoubleColon || path.Right is not IdentifierNameSyntax)
@@ -538,15 +553,16 @@ public sealed partial class UhdmElaborator
                 owner=PackageClassUse(packaged,scope,sm);
             else if (path.Left is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax child} outer)
             {
-                // Each :: after entering a package or class selects only
-                // directly declared names. Never search the caller for a
-                // missing inner class with the same short name.
+                // Resolve intermediate classes using the same inheritance
+                // rules as the terminal type. Packages remain lexical.
                 string key=child.Identifier.ValueText;
                 if (ClassReceiver(outer,scope,sm) is { } enclosing)
                 {
-                    if (!classEnvironments.TryGetValue(enclosing,out var body) ||
-                        !body.Typedefs.TryGetValue(key,out var nested)) return null;
-                    owner=nested;
+                    owner=MemberAlias(enclosing,key);
+                    // A failed intermediate qualifier cannot become an
+                    // implicit one-bit variable in ResolveDataType.
+                    if (owner==null)
+                        AddError($"VFE_CLASS_TYPE {sm.GetFileName(child.Identifier.Location)}:{sm.GetLineNumber(child.Identifier.Location)} cannot resolve {enclosing.Name}::{key}");
                 }
                 else if (outer.Left is IdentifierNameSyntax package)
                 {
@@ -639,12 +655,18 @@ public sealed partial class UhdmElaborator
                 try { PopulateClass(typed.Syntax,typed.Parent,typed.Parent,typed.Sm); }
                 finally { pendingTypeBodies.Remove(cls); }
             }
-            if (classEnvironments.TryGetValue(cls,out var body) &&
-                body.Typedefs.TryGetValue(field.Identifier.ValueText,out var type)) return type;
+            if (!classEnvironments.ContainsKey(cls) && localTypeBodies.Remove(cls,out var local))
+                PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm);
+            if (MemberAlias(cls,field.Identifier.ValueText) is { } type) return type;
             AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
             return TypeInfo.Default;
         }
 
+        // Module storage can depend on a local class typedef before the
+        // ordinary class pass. Only register bodies with no executable
+        // members or inheritance dependencies. Consume each at most once.
+        private readonly Dictionary<UhdmNode,(ClassDeclarationSyntax Syntax,ScopeContext Parent,SourceManager Sm)>
+            localTypeBodies=new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,ValueTemplate template,SourceManager sm,ScopeContext caller)
@@ -766,6 +788,10 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 DeclareClass(cls,scope,rootScope.ScopeNode!,sm);
+                if (cls.Parameters==null && cls.ExtendsClause==null && cls.ImplementsClause==null &&
+                    cls.Items.Items.All(m=>m is TypedefDeclarationSyntax or ClassPropertyDeclarationSyntax) &&
+                    scope.Typedefs[local].Typespec?.GetFieldRef("Class_defn") is { } declaration)
+                    localTypeBodies[declaration]=(cls,scope,sm);
                 if (cls.Parameters!=null && !RegisterTypeTemplate(cls,scope,sm)) RegisterValueTemplate(cls,scope,sm);
             }
             return classes;
@@ -825,6 +851,7 @@ public sealed partial class UhdmElaborator
                 {
                     var (syntax,sm)=classes[next];
                     var declaration=root.Typedefs[next].Typespec!.GetFieldRef("Class_defn")!;
+                    localTypeBodies.Remove(declaration);
                     inherited=classEnvironments.TryGetValue(declaration,out var readyScope)
                         ? readyScope : PopulateClass(syntax,root,inherited,sm);
                     scopes.Add(next,inherited);

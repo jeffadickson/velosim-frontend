@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Follow extends edges for qualified nested types and keep the original element width.</summary>
+    [Fact]
+    public void InheritedType_Width()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src=$"class A; class Nested; typedef bit [{n-1}:0] word_t; endclass endclass "+
+                "class B extends A; endclass class C extends B; endclass "+
+                "module t; C::Nested::word_t data; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var module=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst));
+            Assert.Equal((long)n,Assert.Single(module.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,528001).ToString(),threads:1);
+    }
+
     /// <summary>Move the target declaration across its caller and require the same resolved method edge.</summary>
     [Fact]
     public void ForwardStatic_Target()

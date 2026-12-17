@@ -2406,3 +2406,11 @@ TITLE: Forward class method binding
 STATEMENT: >>>
 Resolve static calls through a forward-declared package class after registering all sibling members. Retain the Function edge through packed serialization. Reject task use in an expression. See VSIM-M10-QUAL-336.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-178
+STATUS: Draft
+TITLE: Inherited class type lookup
+STATEMENT: >>>
+Resolve qualified terminal and intermediate class aliases through extends edges with nearest-declaration shadowing. Do not capture unrelated lexical types or silently assign a one-bit type to an absent inner class. Allow module storage to demand a local data-only class alias before the full class pass. See VSIM-M10-QUAL-338.
+<<<
