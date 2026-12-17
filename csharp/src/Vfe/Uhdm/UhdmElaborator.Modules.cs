@@ -53,7 +53,8 @@ public sealed partial class UhdmElaborator
             inst.SetString("VpiFullName", hierPath);
             inst.SetBool("VpiTopModule", isTop);
 
-            var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath };
+            var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
+                AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
 
             // Explicit interface headers and bare named interface ports share
             // the same receiver. Narrow the method view at a declared modport.
@@ -1107,8 +1108,13 @@ public sealed partial class UhdmElaborator
             var fnScope=externalSignatures.TryGetValue(tf,out var declared)
                 ? ElaborateSignature(declared.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,declared.Sm)
                 : ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
-            fnScope.AutomaticLocals=fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
-                tf.Parent?.ObjectType==UhdmObjectType.ClassDefn;
+            // A static class method has no receiver but still defaults to
+            // automatic locals. Only module routines use the lifetime flag
+            // on the subroutine itself as a declaration default.
+            bool member=tf.Parent?.ObjectType==UhdmObjectType.ClassDefn;
+            fnScope.AutomaticLocals=member || fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
+                fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
+            if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);
@@ -1131,10 +1137,22 @@ public sealed partial class UhdmElaborator
                         // has activation lifetime unless declared static.
                         bool sequence=IsSequence(local) && (local.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
                             ti.AliasRange!=null && tf.GetFieldRef("Return") is { } ret && sequenceResults.ContainsKey(ret));
-                        if (activation && (sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
+                        if (activation && (local.ObjectType!=UhdmObjectType.ArrayVar ||
+                            sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
+                        else if (!member && local.ObjectType!=UhdmObjectType.ArrayVar &&
+                            (dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword) ||
+                             fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword))
+                        {
+                            // Older graphs lack local lifetime metadata. Mark
+                            // explicit static storage without changing their ABI.
+                            var storage=db.Create(UhdmObjectType.Attribute);
+                            storage.Parent=local;
+                            storage.SetString("VpiName","vfe.static_local.1");
+                            local.AddListRef("Attributes",storage);
+                        }
                     }
                 }
                 else if (item is PortDeclarationSyntax pd)

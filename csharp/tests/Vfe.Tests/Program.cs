@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("module_local_lifetime", () =>
+{
+    const string src="module automatic t; function int next_id(); static int serial=0; return ++serial; endfunction "+
+        "function automatic void check(); for(int i=0;i<2;i++) begin int dst=next_id(); end endfunction endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "lifetime");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.IntVar);
+    var dst=vars.Single(v=>v.Name=="dst");
+    var counter=vars.Single(v=>v.Name=="serial");
+    AssertTrue(dst.GetFieldBool("VpiAutomatic") && dst.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall,"runtime call");
+    AssertTrue(!counter.GetFieldBool("VpiAutomatic") && counter.Parent!.GetFieldBool("VpiAutomatic") &&
+        counter.GetFieldList("Attributes").Any(a=>a.Name=="vfe.static_local.1"),"counter lifetime");
+});
+
 RunTest("array_result_activation", () =>
 {
     const string src="module t; typedef int R[8]; function automatic R gen(); R x; return x; endfunction "+

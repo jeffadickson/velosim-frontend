@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Module, function and declaration lifetime qualifiers have decreasing scope.</summary>
+    [Fact]
+    public void LocalLifetime_Overrides()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var options=new[]{"","automatic","static"};
+            var outer=n%2==0;
+            var fn=options[(n/2)%3];
+            var local=options[(n/6)%3];
+            string src=$"module {(outer?"automatic":"static")} t; function {fn} int f(); {local} int x{n}; return x{n}; endfunction endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var x=Assert.Single(graph.GetFactory(UhdmObjectType.IntVar),a=>a.Name==$"x{n}");
+            bool automatic=fn.Length==0 ? outer : fn=="automatic";
+            Assert.Equal(automatic,x.Parent!.GetFieldBool("VpiAutomatic"));
+            Assert.Equal(local.Length==0 ? automatic : local=="automatic",x.GetFieldBool("VpiAutomatic"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,572001).ToString(),threads:1);
+    }
+
     /// <summary>Automatic array initializers retain the declared result dimension on the return variable.</summary>
     [Fact]
     public void ArrayReturn_Activation()

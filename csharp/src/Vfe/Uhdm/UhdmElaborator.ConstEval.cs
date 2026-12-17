@@ -2850,6 +2850,10 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.DataDeclaration:
                     {
                         var dd = Unsafe.As<DataDeclarationSyntax>(item);
+                        // A runtime call with persistent state cannot be folded
+                        // by evaluating its body with a fresh constant frame.
+                        if (arrayCall==null && dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword))
+                            return ConstFlow.Abort;
                         var (vw, vs) = ResolveTypeWidthConst(dd.Type, fscope);
                         foreach (var d in dd.Declarators.Nodes)
                         {

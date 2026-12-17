@@ -2686,3 +2686,11 @@ TITLE: Array result shape on loop entry
 STATEMENT: >>>
 Retain one-dimensional sequence and fixed result boundaries for module functions and their compatible automatic block initializers. Reject mismatching element, shape or extent. Trace UhdmElaborator.Modules, Statements and ArrayReturn to array_result_activation and ArrayReturn_Activation. See VSIM-M10-QUAL-380.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-221
+STATUS: Draft
+TITLE: Automatic scalar re-entry and static locals
+STATEMENT: >>>
+Resolve module, function and local lifetimes. Preserve runtime calls with explicit static locals and prevent automatic scalar initializer hoisting out of loops. Trace UhdmElaborator.Modules, Statements and ConstEval to module_local_lifetime and LocalLifetime_Overrides. See VSIM-M10-QUAL-381.
+<<<

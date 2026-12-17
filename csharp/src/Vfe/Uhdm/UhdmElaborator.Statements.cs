@@ -148,7 +148,8 @@ public sealed partial class UhdmElaborator
                                         {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
                                     variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
                                 bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
-                                    blkScope.AutomaticLocals && (HasMapDomain(variable) || IsSequence(variable) &&
+                                    blkScope.AutomaticLocals && (variable.ObjectType!=UhdmObjectType.ArrayVar ||
+                                    HasMapDomain(variable) || IsSequence(variable) &&
                                     (variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
                                      variable.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall)) &&
                                     !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
