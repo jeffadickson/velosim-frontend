@@ -3854,6 +3854,26 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("query_initializer_lifetime_and_predicate", () =>
+{
+    const string src="module t; function bit even(int x); return x%2==0; endfunction "+
+        "function automatic int pick(); int q[]={1,2}; static int keep[$]={4}; "+
+        "int k[$]=q.find_first_index(i) with (even(i)); return k[0]; endfunction endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "predicate");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var locals=graph.GetFactory(UhdmObjectType.Function).Single(f=>f.Name=="pick").GetFieldList("Variables");
+    AssertTrue(locals.Count==3 && locals.All(v=>v.GetFieldRef("Expr")!=null &&
+        v.GetFieldBool("VpiAutomatic")==(v.Name!="keep")),"sequence lifetimes");
+    var method=locals.Single(v=>v.Name=="k").GetFieldRef("Expr")!;
+    var predicate=method.GetFieldRef("With")!;
+    AssertTrue(predicate.GetFieldRef("Function")?.Name=="even" &&
+        predicate.GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")?.Parent==method,"iterator identity");
+    foreach(var bad in new[]{src.Replace("even(i)","even(i,i)"),src.Replace("even(int x)","even(ref int x)"),
+        src.Replace("return x%2","return x++%2"),src.Replace("find_first_index","sum")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY"),bad);
+});
+
 RunTest("text_locators_preserve_key_and_value_domains", () =>
 {
     const string src="module t; string q[$],outq[$]; int m[string],a[],x; initial begin "+

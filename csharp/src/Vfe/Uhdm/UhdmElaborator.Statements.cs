@@ -115,6 +115,7 @@ public sealed partial class UhdmElaborator
                     if (hasName) b.SetString("VpiName", blk.BlockName!.Name.ValueText);
                     var blkScope = new ScopeContext
                     {
+                        AutomaticLocals = scope.AutomaticLocals,
                         ScopeNode = b,
                         Parent = scope,
                         HierPath = hasName ? scope.HierPath + "." + blk.BlockName!.Name.ValueText : scope.HierPath,
@@ -146,8 +147,11 @@ public sealed partial class UhdmElaborator
                                     d.Initializer?.Expr is AssignmentPatternExpressionSyntax
                                         {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
                                     variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
-                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) &&
-                                    IsSequence(variable) &&
+                                bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
+                                    blkScope.AutomaticLocals && IsSequence(variable) &&
+                                    variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray &&
+                                    !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
+                                if (activation && IsSequence(variable) &&
                                     d.Initializer?.Expr is { } init &&
                                     (init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax } ||
                                      init is NewArrayExpressionSyntax && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray))
@@ -163,7 +167,7 @@ public sealed partial class UhdmElaborator
                                         ? QueueValues(values,blkScope,assign,sm) : LowerExpr(init,blkScope,assign,sm));
                                     b.AddListRef("Stmts",assign);
                                 }
-                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
+                                if (activation)
                                     variable.SetBool("VpiAutomatic",true);
                             }
                         }

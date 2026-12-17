@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Explicit static storage overrides automatic function lifetime at any block depth.</summary>
+    [Fact]
+    public void QueryBlock_Lifetime()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var lifetime=n%2==0?"static ":"";
+            var src=$"module t; function automatic int f(); begin {lifetime}int a{n}[$]; return a{n}.size(); end endfunction endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var array=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name==$"a{n}");
+            Assert.Equal(n%2!=0,array.GetFieldBool("VpiAutomatic"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,562001).ToString(),threads:1);
+    }
+
     /// <summary>The key type belongs to the map and cannot replace the value iterator.</summary>
     [Fact]
     public void TextLocator_Declaration()

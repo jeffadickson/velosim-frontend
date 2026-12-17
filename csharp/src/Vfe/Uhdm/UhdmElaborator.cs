@@ -172,6 +172,9 @@ public sealed partial class UhdmElaborator
 
     private sealed class ScopeContext
     {
+        // Inherited by sequential blocks. Static class methods also have
+        // automatic locals, independently of their receiver convention.
+        public bool AutomaticLocals;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;

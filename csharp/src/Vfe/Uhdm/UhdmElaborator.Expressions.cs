@@ -1325,6 +1325,19 @@ public sealed partial class UhdmElaborator
                         }
                         return cs;
                     }
+                    // A bare, zero-argument class function is a call. Local
+                    // declarations (including the function result) win above.
+                    if (scope.LookupFunction(name) is {ObjectType:UhdmObjectType.Function,
+                        Parent.ObjectType:UhdmObjectType.ClassDefn} getter &&
+                        getter.GetFieldRef("Return")!=null && getter.GetFieldList("Io_decls").Count==0)
+                    {
+                        var access=db.Create(UhdmObjectType.FuncCall);
+                        access.Parent=parent;
+                        SetLoc(access,id,sm);
+                        access.SetString("VpiName",name);
+                        access.SetRef("Function",getter);
+                        return access;
+                    }
                     var r = MakeRefObj(name, null, parent);
                     SetLoc(r, id, sm);
                     return r;

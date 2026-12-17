@@ -173,6 +173,41 @@ public sealed partial class UhdmElaborator
                         return test;
                     }
                 }
+                // A scalar predicate receives the iterator value. Restrict
+                // evaluation to a side-effect-free return expression so the
+                // traversal may stop as soon as a first match is known.
+                static bool ScalarTest(UhdmNode? expr,UhdmNode input,int level=0)
+                {
+                    if (level>40 || expr==null) return false;
+                    if (expr.ObjectType==UhdmObjectType.Constant) return true;
+                    if (expr.ObjectType==UhdmObjectType.RefObj) return expr.GetFieldRef("Actual_group")==input;
+                    return expr.ObjectType==UhdmObjectType.Operation &&
+                        expr.GetFieldInt("VpiOpType") is not (UhdmVpi.VpiPostIncOp or UhdmVpi.VpiPostDecOp or
+                            UhdmVpi.VpiPreIncOp or UhdmVpi.VpiPreDecOp) &&
+                        expr.GetFieldList("Operands").All(child=>ScalarTest(child,input,level+1));
+                }
+                if (locateIndex && element.VarKind==UhdmObjectType.IntVar &&
+                    e is InvocationExpressionSyntax {Left:IdentifierNameSyntax testName,Attributes.Count:0} invokeTest &&
+                    invokeTest.Arguments?.Parameters.Count==1 &&
+                    invokeTest.Arguments.Parameters.FirstNode is OrderedArgumentSyntax testArg &&
+                    UnwrapPropExpr(testArg.Expr) is { } testValue && IsIterator(testValue) &&
+                    scope.LookupFunction(testName.Identifier.ValueText) is {ObjectType:UhdmObjectType.Function} fnTest &&
+                    fnTest.GetFieldRef("Return")?.ObjectType is UhdmObjectType.IntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar &&
+                    fnTest.GetFieldList("Io_decls") is [var input] &&
+                    input.GetFieldInt("VpiDirection")==UhdmVpi.VpiInput &&
+                    input.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.IntTypespec &&
+                    fnTest.GetFieldRef("Stmt") is { } body && body.GetFieldList("Variables").Count==0 &&
+                    body.GetFieldList("Stmts") is [{ObjectType:UhdmObjectType.ReturnStmt} result] &&
+                    ScalarTest(result.GetFieldRef("VpiCondition"),input))
+                {
+                    var predicateCall=db.Create(UhdmObjectType.FuncCall);
+                    predicateCall.Parent=parent;
+                    SetLoc(predicateCall,e,sm);
+                    predicateCall.SetString("VpiName",fnTest.Name);
+                    predicateCall.SetRef("Function",fnTest);
+                    predicateCall.AddListRef("Tf_call_args",MakeRefObj(iterator,value,predicateCall));
+                    return predicateCall;
+                }
                 // Lower the three branches under the same lexical binding.
                 // Recursing through Bind also keeps updates out of sort keys.
                 if (Integral(element) && e is ConditionalExpressionSyntax {Attributes.Count:0} choice &&

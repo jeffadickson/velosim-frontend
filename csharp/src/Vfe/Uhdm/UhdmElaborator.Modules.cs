@@ -1064,6 +1064,8 @@ public sealed partial class UhdmElaborator
             var fnScope=externalSignatures.TryGetValue(tf,out var declared)
                 ? ElaborateSignature(declared.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,declared.Sm)
                 : ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
+            fnScope.AutomaticLocals=fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
+                tf.Parent?.ObjectType==UhdmObjectType.ClassDefn;
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);
@@ -1077,15 +1079,15 @@ public sealed partial class UhdmElaborator
                         // An explicitly automatic subroutine supplies the default
                         // lifetime, while a static local overrides that default.
                         bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
-                            (fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
-                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn) &&
+                            fnScope.AutomaticLocals &&
                             !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
                         var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm,
                             activationRows:activation);
                         MarkConstant(local,dd);
                         // Static on the method controls the receiver. A local
                         // has activation lifetime unless declared static.
-                        if (activation && (sequenceAxes.ContainsKey(local) ||
+                        bool sequence=IsSequence(local) && local.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray;
+                        if (activation && (sequence || sequenceAxes.ContainsKey(local) ||
                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
@@ -2464,7 +2466,8 @@ public sealed partial class UhdmElaborator
                 }
                 // Preserve the unpacked shape even for one item. A scalar
                 // concatenation would collapse it, losing its cardinality.
-                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst && !rows && decl.Dimensions.Count==1 &&
+                if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Function &&
+                    !rows && decl.Dimensions.Count==1 &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
                     ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
                         UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
@@ -2482,6 +2485,14 @@ public sealed partial class UhdmElaborator
                     }
                     else if (init is ConcatenationExpressionSyntax items)
                         arr.SetRef("Expr",QueueValues(items,scope,arr,sm));
+                    else if (init is ArrayOrRandomizeMethodExpressionSyntax {Constraints:null} query)
+                    {
+                        var projection=ProjectedMethod(query,scope,arr,sm,false);
+                        if (projection?.Name is "find_index" or "find_first_index" or "find_last_index" &&
+                            ti.VarKind==UhdmObjectType.IntVar)
+                            arr.SetRef("Expr",projection);
+                        else AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {arr.File}:{arr.LineNo} expected integral indices for {name}");
+                    }
                     else if (init is AssignmentPatternExpressionSyntax)
                         AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {arr.File}:{arr.LineNo} expected positional elements for {name}");
                 }

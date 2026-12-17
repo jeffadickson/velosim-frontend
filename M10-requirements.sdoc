@@ -2606,3 +2606,11 @@ TITLE: Text locator results and conditional iterator keys
 STATEMENT: >>>
 For a dynamic or queued string sequence with a literal comparison, preserve string values in find, find_first and find_last. For integral elements on a string-keyed associative array preserve the declared key in index locators. Bind each pure conditional sort arm to its iterator and reject side effects and unsupported key projections. Verify text_locators_preserve_key_and_value_domains and TextLocator_Declaration. See VSIM-M10-QUAL-369.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-210
+STATUS: Draft
+TITLE: Local query initialization and iterator predicates
+STATEMENT: >>>
+Preserve ordered integral queue and dynamic declaration patterns and integer index projections in function scopes. Inherit automatic lifetime in sequential blocks with static override. Bind bare class functions after variable lookup and resolve a single scalar input predicate to its iterator. Reject malformed predicate arguments. Trace UhdmElaborator Modules, Statements, Expressions and ArrayMethods to query_initializer_lifetime_and_predicate and QueryBlock_Lifetime. See VSIM-M10-QUAL-370.
+<<<
