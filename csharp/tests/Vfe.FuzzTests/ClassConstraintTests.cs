@@ -678,6 +678,42 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,487002).ToString(),threads:1);
     }
 
+    /// <summary>Inherited labels use the declaring class even with a conflicting module symbol.</summary>
+    [Fact]
+    public void EnumLabel_Inherited()
+    {
+        Check.Sample(Gen.Int[1,255],n=>
+        {
+            string src="class B; typedef enum int {Tag="+n+"} E; endclass class D extends B; endclass "+
+                "module t; typedef enum int {Tag=0} Other; D d; int code; initial code=d.Tag; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rhs=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!;
+            Assert.Equal(UhdmObjectType.Constant,rhs.ObjectType);
+            Assert.EndsWith(":"+n,rhs.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
+    }
+
+    /// <summary>Aliases share one enum owner even with unrelated same-width declarations.</summary>
+    [Fact]
+    public void EnumActual_DeclarationIdentity()
+    {
+        Check.Sample(Gen.Int[1,128],n=>
+        {
+            string src=$"typedef enum bit[{n}:0] {{A,B}} E; typedef enum bit[{n}:0] {{C,D}} F; "+
+                "class Box #(type T); T field; endclass module t; typedef E Alias; Box#(E) a; Box#(Alias) b; Box#(F) c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var roots=Assert.Single(graph.GetFactory(UhdmObjectType.Design)).GetFieldList("AllClasses");
+            Assert.Equal(2,roots.Count);
+            var labels=roots.Select(cls=>Assert.Single(cls.GetFieldList("Parameters"))
+                .GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts")[0].Name);
+            Assert.Equal(new[]{"A","C"},labels.Order(StringComparer.Ordinal));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,488001).ToString(),threads:1);
+    }
+
     /// <summary>Opposite ranges and different state domains remain distinct map key layouts.</summary>
     [Fact]
     public void ClassMap_KeyShape()

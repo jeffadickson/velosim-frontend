@@ -1196,6 +1196,7 @@ public sealed partial class UhdmElaborator
                         InstanceArray(sc.Left,selectedParam.Identifier.ValueText,scope) is { } instanceArray &&
                         TryLowerConstArraySelect(instanceArray,selectedParam.Selectors.Items,sc,scope,parent,sm) is { } selectedValue)
                         return selectedValue;
+                    if (ClassLabel(sc,scope,parent,sm) is { } scopedLabel) return scopedLabel;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -1226,15 +1227,6 @@ public sealed partial class UhdmElaborator
                                 return MakeWideOrIntConst(in wbDot, sc, parent, sm);
                             return BuildHierPath(parts, sc, scope, parent, sm);
                         }
-                    }
-                    if (sc.Separator.Kind==TokenKind.DoubleColon && sc.Left is IdentifierNameSyntax typeName &&
-                        sc.Right is IdentifierNameSyntax labelName && scope.LookupTypedef(typeName.Identifier.ValueText)?
-                            .Typespec?.GetFieldRef("Class_defn") is { } decl &&
-                        classEnvironments.TryGetValue(decl,out var env) &&
-                        env.LookupEnum(labelName.Identifier.ValueText) is EnumConstInfo label)
-                    {
-                        var bits=ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
-                        return MakeWideOrIntConst(in bits,sc,parent,sm);
                     }
                     if (EvalConstBits(sc, scope, null, 0) is ConstBits wbSc)
                         return MakeWideOrIntConst(in wbSc, sc, parent, sm);
@@ -1350,6 +1342,7 @@ public sealed partial class UhdmElaborator
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
+                    if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
                     // A bare method on an indexed sequence must keep the
                     // subscript. A dotted hierarchical name would discard it.
                     if (mae.Name.ValueText is "sum" or "size")

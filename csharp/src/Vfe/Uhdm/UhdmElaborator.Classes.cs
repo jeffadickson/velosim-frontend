@@ -35,8 +35,7 @@ public sealed partial class UhdmElaborator
             if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
-                !(initial is NamedTypeSyntax {Name:IdentifierNameSyntax id} &&
-                  parent.LookupTypedef(id.Identifier.ValueText) is {VarKind:UhdmObjectType.ClassVar,AliasKind:null})) return false;
+                initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
             ParameterDeclarationSyntax? width=null;
             int initialWidth=0;
@@ -138,6 +137,14 @@ public sealed partial class UhdmElaborator
                     template.Parent.LookupTypedef(ExtractNameText(original.Name))?.Typespec==ts;
             }
             else if (resolved.AliasKind!=null || resolved.PackedDims!=null) return null;
+            else if (ts.ObjectType==UhdmObjectType.EnumTypespec && resolved.VarKind==UhdmObjectType.EnumVar)
+            {
+                // Typedef aliases can rename a shared typespec. The declaration
+                // ID stays unique within this elaboration even for equal layouts.
+                typeName=FormattableString.Invariant($"enum@{ts.UhdmId}");
+                matchesDefault=template.Default is NamedTypeSyntax enumDefault &&
+                    template.Parent.LookupTypedef(ExtractNameText(enumDefault.Name))?.Typespec==ts;
+            }
             else if (ts.ObjectType is UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec &&
                      resolved.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar)
             {
@@ -203,7 +210,7 @@ public sealed partial class UhdmElaborator
                 (param.Initializer==null || DecimalArgument(param.Initializer.Expr)!=null) &&
                 derived?.Name.ValueText!=param.Name.ValueText &&
                 syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
-                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax} ||
+                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax} ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
                         { Type: IntegerTypeSyntax } data } &&
@@ -269,6 +276,45 @@ public sealed partial class UhdmElaborator
                 return null;
             }
             return receiver;
+        }
+
+        // A scoped label belongs to the concrete class or one of its
+        // bases. Never substitute an unrelated enum from the lexical parent.
+        // Restrict dot folding to a simple handle with no receiver side effects.
+        private UhdmNode? ClassLabel(ExpressionSyntax path,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            UhdmNode? Handle(IdentifierNameSyntax id)=>
+                scope.LookupDecl(id.Identifier.ValueText)?.GetFieldRef("Typespec")?
+                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+            UhdmNode? owner;
+            string name;
+            switch (path)
+            {
+                case ScopedNameSyntax {Right:IdentifierNameSyntax member} sc:
+                    owner=sc.Separator.Kind==TokenKind.DoubleColon ? ClassReceiver(sc,scope,sm)
+                        : sc.Separator.Kind==TokenKind.Dot && sc.Left is IdentifierNameSyntax id ? Handle(id) : null;
+                    name=member.Identifier.ValueText;
+                    break;
+                case MemberAccessExpressionSyntax {Left:IdentifierNameSyntax receiver} access:
+                    owner=Handle(receiver);
+                    name=access.Name.ValueText;
+                    break;
+                default: return null;
+            }
+            // Cyclic bases are rejected when the extends edges are installed.
+            while (owner!=null && classEnvironments.TryGetValue(owner,out var env))
+            {
+                if (env.Enums.TryGetValue(name,out var label))
+                {
+                    var bits=ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
+                    return MakeWideOrIntConst(in bits,path,parent,sm);
+                }
+                if (env.Decls.ContainsKey(name) || env.Functions.ContainsKey(name) ||
+                    env.Typedefs.ContainsKey(name) || env.Params.ContainsKey(name)) return null;
+                owner=owner.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+            }
+            return null;
         }
 
         private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
@@ -548,6 +594,15 @@ public sealed partial class UhdmElaborator
             }
             if (typeTemplates.TryGetValue(cls,out var typeTemplate))
             {
+                // Module typedefs are bound after class registration. Validate
+                // nominal defaults here before the general named-type fallback.
+                if (typeArgument==null && typeTemplate.Default is NamedTypeSyntax named &&
+                    parent.LookupTypedef(ExtractNameText(named.Name)) is not
+                        {VarKind:UhdmObjectType.ClassVar or UhdmObjectType.EnumVar,AliasKind:null})
+                {
+                    AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
+                    return scope;
+                }
                 EmitTypeParameter(scope,cls,typeTemplate.Formal,typeTemplate.Formal.Name.ValueText,
                     typeArgument ?? ResolveDataType(typeTemplate.Default!,parent,cls,sm),false,sm);
                 if (typeTemplate.Extent is { } extent && extent.Declarators.FirstNode is { } dimension)

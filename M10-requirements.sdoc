@@ -2190,3 +2190,11 @@ TITLE: Vector class actuals as typed associative keys
 STATEMENT: >>>
 The C# frontend shall preserve bit or logic domain, signedness and range direction when binding a vector class actual through a type formal. Typed integral map patterns and constraint keys shall convert sized literals to the key width using source signedness and detect converted duplicates. See VSIM-M10-QUAL-304.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-145
+STATUS: Draft
+TITLE: Nominal enum specialization and inherited labels
+STATEMENT: >>>
+Class specializations shall preserve the declaration identity of enum actuals including aliases and typed associative indices. Resolve enum constants through the concrete class and bases without borrowing an unrelated lexical label. See VSIM-M10-QUAL-305.
+<<<

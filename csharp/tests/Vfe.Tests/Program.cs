@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("enum_class_actuals_use_nominal_identity", () =>
+{
+    const string src="typedef enum bit {A,B} E; typedef enum bit {C,D} F; class Pool #(type K=E); int values[K]; endclass "+
+        "module t; typedef E Alias; Pool p; Pool#(Alias) q; Pool#(F) other; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "enum");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses");
+    AssertEq(classes.Count,2);
+    foreach(var cls in classes)
+    {
+        var ts=cls.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        var key=ts.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(key.GetFieldList("Enum_consts")[0].Name,cls.Name=="Pool" ? "A" : "C");
+    }
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("type K=E","type K=Missing"))],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),"unknown default");
+});
+
 RunTest("class_vector_formal_is_the_associative_index", () =>
 {
     const string src="class Table #(type K); int values[K]; endclass module t; typedef bit [78:0] A; "+
