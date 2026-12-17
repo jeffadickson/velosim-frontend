@@ -377,7 +377,7 @@ public sealed partial class UhdmElaborator
         private readonly ScopeContext rootScope = new();
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
-        private readonly List<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=[];
+        private List<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=[];
         // Out-of-block definitions belong to the declaring class, not
         // to the compilation unit's free function table.
         private readonly Dictionary<string,(MemberSyntax Member,SourceManager Sm,string Where)> externalMembers=[];
@@ -579,9 +579,7 @@ public sealed partial class UhdmElaborator
             foreach (var (unbound,source) in externalMembers)
                 AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             unitBound=true;
-            foreach (var (method,environment,source) in classBodies)
-                ElaborateFunctionBody(method,environment,source);
-            classBodies.Clear();
+            BindClassBodies();
             foreach (var (cuFd, cuSm) in cuFuncs)
                 ElaborateFunctionBody(cuFd, rootScope, cuSm);
 

@@ -3827,6 +3827,22 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("forward_static_method_keeps_package_identity", () =>
+{
+    const string src="package P; typedef class Later; class A; "+
+        "function int f(); return Later::get(); endfunction endclass "+
+        "class Later; static function int get(); return 5; endfunction endclass endpackage "+
+        "module t; import P::*; A a; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"forward.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "forward");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var target=graph.GetFactory(UhdmObjectType.Function).Single(f=>f.Name=="get");
+    AssertTrue(graph.GetFactory(UhdmObjectType.FuncCall).Single().GetFieldRef("Function")==target,"lost static target");
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("static function int get(); return 5; endfunction",
+        "static task get(); endtask"),"forward.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_TASK_AS_FUNCTION"),"task returned value");
+});
+
 RunTest("constant_array_drives_follow_destination_order", () =>
 {
     const string src="typedef logic [7:0] M[5:3]; parameter M P='{17,34,51}; "+

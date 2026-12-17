@@ -2398,3 +2398,11 @@ TITLE: Whole constant array drivers
 STATEMENT: >>>
 For a one-dimensional integral array parameter, preserve declaration position for continuous assignment to a fixed array of equal extent, element width and signedness. Diagnose malformed positional patterns and incompatible destinations. Respect a nearer runtime declaration. See VSIM-M10-QUAL-335.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-176
+STATUS: Draft
+TITLE: Forward class method binding
+STATEMENT: >>>
+Resolve static calls through a forward-declared package class after registering all sibling members. Retain the Function edge through packed serialization. Reject task use in an expression. See VSIM-M10-QUAL-336.
+<<<

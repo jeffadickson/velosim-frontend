@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Move the target declaration across its caller and require the same resolved method edge.</summary>
+    [Fact]
+    public void ForwardStatic_Target()
+    {
+        Check.Sample(Gen.Int[0,127],n=>
+        {
+            string user=$"class Caller; function int f(); return Target{n}::id(); endfunction endclass ";
+            string target=$"class Target{n}; static function int id(); return {n}; endfunction endclass ";
+            string src=$"package P; typedef class Target{n}; "+(n%2==0 ? user+target : target+user)+
+                "endpackage module t; import P::*; Caller a; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall));
+            var method=Assert.Single(graph.GetFactory(UhdmObjectType.Function),f=>f.Name=="id");
+            Assert.Same(method,call.GetFieldRef("Function"));
+            Assert.EndsWith($"Target{n}",method.Parent!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,526001).ToString(),threads:1);
+    }
+
     /// <summary>Vary destination bounds independently of the constant array's descending domain.</summary>
     [Fact]
     public void ConstantDrive_Position()

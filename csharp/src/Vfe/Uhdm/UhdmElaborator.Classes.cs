@@ -773,6 +773,28 @@ public sealed partial class UhdmElaborator
 
         private void PopulateClasses(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
         {
+            // A lazy package import or a module can introduce another group
+            // after the unit body pass. Register the entire group before
+            // resolving calls through forward-declared sibling classes.
+            bool ownsBatch=unitBound;
+            if (ownsBatch) unitBound=false;
+            try { DeclareClassMembers(root,classes); }
+            finally { if (ownsBatch) unitBound=true; }
+            if (ownsBatch) BindClassBodies();
+        }
+
+        private void BindClassBodies()
+        {
+            // Importing a package while binding a method can start a new
+            // batch. Detach the current set so callbacks cannot re-enter it.
+            var pending=classBodies;
+            classBodies=[];
+            foreach (var (method,environment,source) in pending)
+                ElaborateFunctionBody(method,environment,source);
+        }
+
+        private void DeclareClassMembers(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
+        {
             Dictionary<string,ScopeContext> scopes=[];
             foreach (var name in classes.Keys)
             {
