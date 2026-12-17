@@ -1304,6 +1304,15 @@ public sealed partial class UhdmElaborator
                         cs.SetString("VpiValue", "STRING:" + sv);
                         cs.SetString("VpiDecompile", sv);
                         cs.SetInt("VpiSize", sv.Length * 8);
+                        // A parameter declared as string remains a dynamic string
+                        // even when its value is empty. Packed literals instead
+                        // occupy at least one byte in a %s field.
+                        if (!scope.IsPackedTextParameter(name))
+                        {
+                            var textType=db.Create(UhdmObjectType.StringTypespec);
+                            textType.Parent=cs;
+                            cs.SetRef("Typespec",WrapRefTypespec(textType,cs));
+                        }
                         return cs;
                     }
                     var r = MakeRefObj(name, null, parent);

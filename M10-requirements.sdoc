@@ -2566,3 +2566,11 @@ TITLE: Separate literal and dynamic text widths
 STATEMENT: >>>
 In module parameters distinguish explicitly sized integral destinations, untyped literals with an eight-bit minimum and declared string parameters with zero bytes removed. Compare direct literals and untyped literal parameters after left zero extension. Drop embedded zeros in plain literal assignments to string variables. See VSIM-M10-QUAL-362.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-204
+STATUS: Draft
+TITLE: Packed byte fields and dynamic string formatting
+STATEMENT: >>>
+C# parameter constants declared as string shall retain a StringTypespec through serialization. An equal-valued implicit literal shall remain packed, including the empty literal. See VSIM-M10-QUAL-364.
+<<<

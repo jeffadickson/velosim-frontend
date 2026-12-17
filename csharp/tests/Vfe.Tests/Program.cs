@@ -3854,6 +3854,18 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("text_parameter_formatting_keeps_dynamic_identity", () =>
+{
+    const string src="module t; parameter string dyn=\"\"; parameter raw=\"\"; initial $display(\"%s%s\",dyn,raw); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "typed text");
+    var constants=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant)
+        .Where(c=>c.GetFieldString("VpiValue")=="STRING:").ToArray();
+    AssertEq(constants.Length,2);
+    AssertEq(constants.Count(c=>c.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType
+        ==UhdmObjectType.StringTypespec),1);
+});
+
 RunTest("quoted_parameter_width_depends_on_destination", () =>
 {
     const string src="module t; localparam string s=\"\\000a\\000b\"; localparam bit [11:0] p=\"AZ\"; "+

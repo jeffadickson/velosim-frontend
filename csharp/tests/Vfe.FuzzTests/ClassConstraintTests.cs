@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Equal payloads retain different source types across a packed graph round trip.</summary>
+    [Fact]
+    public void TextConstant_Domain()
+    {
+        Check.Sample(Gen.Int[0,32],n=>
+        {
+            string value=new string('Q',n);
+            string src="module t; localparam string typed=\""+value+"\"; initial $display(\"%s%s\",typed,\""+value+"\"); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var constants=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant);
+            Assert.Single(constants,c=>c.GetFieldString("VpiValue")=="STRING:"+value &&
+                c.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.StringTypespec);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,555001).ToString(),threads:1);
+    }
+
     /// <summary>Removing embedded zeros changes dynamic string size but leaves packed width intact.</summary>
     [Fact]
     public void DynamicText_Width()
