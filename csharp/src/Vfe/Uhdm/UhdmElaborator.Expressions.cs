@@ -1847,6 +1847,14 @@ public sealed partial class UhdmElaborator
                     if (b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression
                         or SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression)
                     {
+                        if (EqualIntArrays(b,scope) is bool same)
+                        {
+                            bool positive=b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
+                            var folded=MakeUIntConst(positive==same ? 1 : 0,1,false);
+                            folded.Parent=parent;
+                            SetLoc(folded,b,sm);
+                            return folded;
+                        }
                         if (EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                         {
                             bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;

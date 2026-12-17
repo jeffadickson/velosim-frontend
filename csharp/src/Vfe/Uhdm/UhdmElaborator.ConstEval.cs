@@ -736,15 +736,20 @@ public sealed partial class UhdmElaborator
                 resultType.VarKind!=UhdmObjectType.IntVar || resultType.Width!=result.ElemWidth ||
                 resultType.IsSigned!=result.IsSigned || result.ElemStructTs!=null ||
                 Math.Abs((decimal)bounds.L-bounds.R)+1!=result.Elems.Length ||
-                function.Prototype.PortList==null || call.Arguments==null ||
-                function.Prototype.PortList.Ports.Count!=call.Arguments.Parameters.Count) return false;
-            var frame=new ConstEvalFrame {ResultWritten=new bool[result.Elems.Length]};
+                call.Arguments==null) return false;
+            // A missing ANSI port list can mean either zero arguments or
+            // old-style body ports. Never invent values for the latter.
+            foreach (var item in function.Items.Items)
+                if (item is PortDeclarationSyntax) return false;
+            var ports=function.Prototype.PortList?.Ports.Nodes.ToArray() ?? [];
             var arguments=call.Arguments.Parameters.Nodes.ToArray();
+            if (ports.Length!=arguments.Length) return false;
+            var frame=new ConstEvalFrame {ResultWritten=new bool[result.Elems.Length]};
             string name=ExtractNameText(function.Prototype.Name);
             frame.Arrays[name]=new LocalConstArray(result.ElemWidth,result.IsSigned,
                 [new ArrayDim(bounds.L,bounds.R,Math.Min(bounds.L,bounds.R),result.Elems.Length,1)],result.Elems);
             int i=0;
-            foreach (var port in function.Prototype.PortList.Ports.Nodes)
+            foreach (var port in ports)
             {
                 if (port is not FunctionPortSyntax {Declarator:{ } decl,DataType:IntegerTypeSyntax {Kind:SyntaxKind.IntType}} fp ||
                     fp.Direction.Kind is TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword ||
@@ -773,6 +778,20 @@ public sealed partial class UhdmElaborator
             }
             EvalConstFuncBits(function,[],scope,1,frame);
             return frame.ArrayComplete;
+        }
+
+        // Const-array storage follows the declaration's left end, so equal
+        // ordinal positions compare directly even on differently ranged arrays.
+        private static bool? EqualIntArrays(BinaryExpressionSyntax b,ScopeContext scope)
+        {
+            if (b.Left is not IdentifierNameSyntax l || b.Right is not IdentifierNameSyntax r ||
+                scope.LookupDecl(l.Identifier.ValueText)!=null || scope.LookupDecl(r.Identifier.ValueText)!=null ||
+                scope.LookupConstArray(l.Identifier.ValueText) is not {IntElements:true,Dims.Length:1} a ||
+                scope.LookupConstArray(r.Identifier.ValueText) is not {IntElements:true,Dims.Length:1} other ||
+                a.IsSigned!=other.IsSigned || a.Elems.Length!=other.Elems.Length) return null;
+            for (int i=0;i<a.Elems.Length;i++)
+                if (ConstBits.Cmp(in a.Elems[i],in other.Elems[i])!=0) return false;
+            return true;
         }
 
         private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope,
@@ -817,7 +836,10 @@ public sealed partial class UhdmElaborator
             }
             var elems = new ConstBits[stride];
             Array.Fill(elems, ConstBits.Zero(ew, es));
-            var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs);
+            var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs)
+            {
+                IntElements=pd.Type is IntegerTypeSyntax {Kind:SyntaxKind.IntType}
+            };
             if (initExpr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
                 scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
                 function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
@@ -1677,6 +1699,12 @@ public sealed partial class UhdmElaborator
                 {
                     var b = Unsafe.As<BinaryExpressionSyntax>(expr);
                     bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression or SyntaxKind.WildcardEqualityExpression;
+                    if (frame==null && b.Kind is not (SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression)
+                        && EqualIntArrays(b,scope) is bool same)
+                    {
+                        result=ConstBits.FromU64(isEq==same ? 1UL : 0UL,1,false);
+                        return true;
+                    }
                     if (b.Left.Kind != SyntaxKind.IntegerLiteralExpression && b.Right.Kind != SyntaxKind.IntegerLiteralExpression &&
                         EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                     {
@@ -2348,7 +2376,22 @@ public sealed partial class UhdmElaborator
                             {
                                 BindStructType(vname, dd.Type);
                                 var initV = ConstBits.Zero(vw, vs);
-                                if (d.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits iv)
+                                // Static initializers run at simulation startup. Each
+                                // constant invocation uses fresh default storage instead.
+                                if (arrayCall!=null && d.Initializer!=null)
+                                {
+                                    bool isStatic=dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword) ||
+                                        fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword &&
+                                        !dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.AutomaticKeyword);
+                                    if (isStatic)
+                                    {
+                                        if (dd.Type.Kind!=SyntaxKind.IntType) return ConstFlow.Abort;
+                                    }
+                                    else if (EvalConstBits(d.Initializer.Expr,fscope,frame,depth+1) is ConstBits value)
+                                        initV=value.Resize(vw,vs);
+                                    else return ConstFlow.Abort;
+                                }
+                                else if (d.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits iv)
                                     initV = iv.Resize(vw, vs);
                                 frame.Vars[vname] = initV;
                             }

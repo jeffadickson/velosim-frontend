@@ -115,6 +115,9 @@ public sealed partial class UhdmElaborator
         public readonly uint ElemWidth;
         public readonly bool IsSigned;
         public readonly UhdmNode? ElemStructTs;
+        // Only compare known two-state int leaves. Width alone cannot
+        // distinguish a four-state vector from an int parameter.
+        public bool IntElements { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
         public readonly long Dim0Left;

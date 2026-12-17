@@ -3816,6 +3816,21 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("array_no_ports_never_synthesizes_arguments", () =>
+{
+    const string source="module t; typedef int T[2]; function static T f; int a=9; f[0]=a; f[1]=4; endfunction localparam int A[2]=f(); localparam int V=A[0]; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"rows.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var top=graph.GetFactory(UhdmObjectType.ModuleInst).Single(x=>x.Name=="t");
+    AssertEq(top.GetFieldList("Parameters").Single(p=>p.Name=="V").GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:0");
+    foreach (var bad in new[]{source.Replace("f();","f(2);"),source.Replace("int a=9;","input int a;"),source.Replace("f[1]=4;","")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"rows.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_CONST_ARRAY_CALL"),"unexpected fold "+bad);
+    }
+});
+
 RunTest("packed_fields_preserve_keys_and_cast_widths", () =>
 {
     const string source="module t; logic [1:3][3:0] a; initial a='{3:2,1:4,default:5}; endmodule";

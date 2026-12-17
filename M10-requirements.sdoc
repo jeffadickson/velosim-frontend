@@ -1998,3 +1998,11 @@ TITLE: Declared packed pattern lanes and keyed array calls
 STATEMENT: >>>
 Bind numeric keys, replication and positional values by declared direction and cast leaves to the target lane width. Carry explicit fixed-array call values once each in declared order. Trace UhdmElaborator.PackedFields.cs to packed_fields_preserve_keys_and_cast_widths and PackedFields_KeyAndWidth. See VSIM-M10-QUAL-280.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-121
+STATUS: Draft
+TITLE: Portless constant functions returning fixed int arrays
+STATEMENT: >>>
+Distinguish an omitted port list from non-ANSI ports. Require exact invocation arity, use independent frames, reject incomplete returns and compare compatible int arrays by declaration order. Trace UhdmElaborator.ConstEval.cs and Expressions.cs to array_no_ports_never_synthesizes_arguments and StaticRows_CompareByPosition. See VSIM-M10-QUAL-281.
+<<<

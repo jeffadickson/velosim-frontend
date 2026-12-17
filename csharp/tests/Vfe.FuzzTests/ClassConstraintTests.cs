@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Changing a single int element changes equality across opposite range directions.</summary>
+    [Fact]
+    public void StaticRows_CompareByPosition()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,8],Gen.Bool,Gen.Int[1,80],static (n,d,v)=>(n,d,v)),sample=>
+        {
+            var (n,d,v)=sample;
+            var seq=Enumerable.Range(v,n).ToArray();
+            string source="module t; localparam int A["+(n-1)+":0]='{"+string.Join(",",seq)+"}; ";
+            if (d) seq[v%n]++;
+            source+="localparam int B["+n+"]='{"+string.Join(",",seq)+"}; localparam int R=(A==B); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="t");
+            var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
+            Assert.Equal(d ? "INT:0" : "INT:1",value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,452001).ToString(),threads:1);
+    }
+
     /// <summary>Map one explicit key into the MSB-first operand order independently of its numeric low end.</summary>
     [Fact]
     public void PackedFields_KeyAndWidth()
