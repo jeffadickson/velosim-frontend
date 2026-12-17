@@ -303,9 +303,14 @@ public sealed partial class UhdmElaborator
                 }
                 case ForeachLoopStatementSyntax fe:
                 {
-                    var firstVar = fe.LoopList?.LoopVariables.FirstNode;
-                    if (fe.LoopList is null || firstVar is null)
-                        return LowerStmt(fe.Statement, scope, parent, sm);
+                    if (fe.LoopList is null)
+                    {
+                        var invalid=db.Create(UhdmObjectType.UnsupportedStmt);
+                        invalid.Parent=parent;
+                        SetLoc(invalid,fe,sm);
+                        AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} missing iterator");
+                        return invalid;
+                    }
                     string arrName = fe.LoopList.ArrayName is IdentifierNameSyntax aid ? aid.Identifier.ValueText : string.Empty;
                     // A fixed unpacked foreach binds one private index per
                     // dimension in declaration order. Each inner loop sees
@@ -318,12 +323,50 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_FOREACH {storage.File}:{storage.LineNo} expected complete record axes");
                     SequenceAxes lengths=default;
                     bool nested=axes.Length==2 && storage!=null && sequenceAxes.TryGetValue(storage,out lengths);
+                    // Match iterator slots to physical axes before removing
+                    // omissions. Unpacked dimensions precede packed ones.
+                    List<(long Left,long Right)>? ranges=null;
+                    bool invalidSlots=false;
+                    if (fe.LoopList.ArrayName is IdentifierNameSyntax && storage!=null &&
+                        !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) &&
+                        storage.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
+                        scope.LookupDeclType(arrName) is TypeInfo element)
+                    {
+                        var unpacked=scope.LookupArrayDims(arrName)?.Dims ?? [];
+                        var packed=element.PackedDims ?? (element.HasExplicitRange ? [(element.Left,element.Right)] : []);
+                        if (unpacked.Length+packed.Length>0)
+                        {
+                            invalidSlots=axes.Length>unpacked.Length+packed.Length;
+                            ranges=[];
+                            for (int slot=0;!invalidSlots && slot<axes.Length;slot++)
+                            {
+                                if (axes[slot] is EmptyIdentifierNameSyntax) continue;
+                                ranges.Add(slot<unpacked.Length ? (unpacked[slot].Left,unpacked[slot].Right)
+                                    : packed[slot-unpacked.Length]);
+                            }
+                            axes=axes.Where(v=>v is not EmptyIdentifierNameSyntax).ToArray();
+                        }
+                    }
                     bool allAxes=axes.Length>1 && arrName.Length>0 &&
-                        (nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
+                        (ranges!=null || nested || storage!=null && stringAxes.GetValueOrDefault(storage)==axes.Length ||
                          scope.LookupArrayDims(arrName) is ArrayDimInfo shape && axes.Length==shape.Dims.Length) &&
                         axes.All(v=>v is IdentifierNameSyntax && ExtractNameText(v)!=arrName) &&
                         axes.Select(v=>ExtractNameText(v)).Distinct(StringComparer.Ordinal).Count()==axes.Length;
-                    if (axes.Length>1 && !allAxes)
+                    if (!invalidSlots && ranges!=null && axes.Length==0)
+                    {
+                        // All indices omitted means zero iterations. Keep the
+                        // body in the graph so unsupported constructs still
+                        // produce diagnostics, even though it cannot run.
+                        var empty=db.Create(UhdmObjectType.IfStmt);
+                        empty.Parent=parent;
+                        SetLoc(empty,fe,sm);
+                        var never=MakeUIntConst(0,1,false);
+                        never.Parent=empty;
+                        empty.SetRef("VpiCondition",never);
+                        if (LowerStmt(fe.Statement,scope,empty,sm) is { } body) empty.SetRef("VpiStmt",body);
+                        return empty;
+                    }
+                    if (invalidSlots || axes.Length==0 || axes.Length>1 && !allAxes)
                     {
                         var invalid=db.Create(UhdmObjectType.UnsupportedStmt);
                         invalid.Parent=parent;
@@ -335,14 +378,16 @@ public sealed partial class UhdmElaborator
 
                     UhdmNode Axis(int level,ScopeContext context,UhdmNode outer)
                     {
-                        var indexVar=allAxes ? axes[level] : firstVar;
+                        var indexVar=axes[level];
                         long leftB = 0, rightB = 0;
                         // A member path needs an evaluated receiver. Never turn
                         // an empty dynamic array into one unconditional iteration.
                         bool runtimeBound=arrName.Length==0 ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
-                        if (axes.Length==1 && ColumnPath(fe.LoopList.ArrayName,context) is {Outer.Length:>0,Inner.Length:0} selectedMember &&
+                        if (ranges!=null)
+                            (leftB,rightB)=ranges[level];
+                        else if (axes.Length==1 && ColumnPath(fe.LoopList.ArrayName,context) is {Outer.Length:>0,Inner.Length:0} selectedMember &&
                             fieldAxes[selectedMember.Field].InnerExtent is long count)
                         {
                             runtimeBound=false;

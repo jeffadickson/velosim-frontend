@@ -3854,6 +3854,29 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("foreach_skips_positions_without_flattening_packed_axes", () =>
+{
+    const string src="module t; bit [2:1][4:3] a[5:6][8:7]; int n; initial foreach(a[,j,,m]) n=j+m; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "foreach");
+    var loops=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt).ToArray();
+    AssertEq(loops.Length,2);
+    string Start(UhdmNode loop)=>loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile");
+    AssertEq(Start(loops[0]),"8");
+    AssertEq(Start(loops[0].GetFieldRef("VpiStmt")!),"4");
+    foreach (var omitted in new[]{"",",,,"})
+    {
+        var skipped=compile(src.Replace("a[,j,,m]) n=j+m","a["+omitted+"]) n=3"));
+        AssertTrue(skipped.TryGetValue(out var empty,out _),"empty axis list");
+        var guard=UhdmDatabase.Load(empty!.ToPackedBytes()).GetFactory(UhdmObjectType.IfStmt).Single();
+        AssertEq(guard.GetFieldRef("VpiCondition")!.GetFieldString("VpiDecompile"),"0");
+        AssertTrue(guard.GetFieldRef("VpiStmt")!=null,"lost inactive body");
+    }
+    foreach (var invalid in new[]{"i,j,k,m,n","i,i","i,,i","ang,ang",",,,,"})
+        AssertTrue(!compile(src.Replace(",j,,m",invalid)).TryGetValue(out _,out var error) &&
+            error!.Message.Contains("VFE_UNSUPPORTED_FOREACH"),invalid);
+});
+
 RunTest("external_constructor_defaults_come_from_prototype", () =>
 {
     const string src="class Box #(type T=real); typedef int unsigned size_t; T value; "+

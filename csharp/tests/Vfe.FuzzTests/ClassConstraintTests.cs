@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Skipped unpacked axes leave the selected packed declaration bounds intact.</summary>
+    [Fact]
+    public void Foreach_DeclaredPosition()
+    {
+        Check.Sample(Gen.Int[3,100],n=>
+        {
+            var src=$"module t; bit [1:0][{n}:{n-2}] a[5:6]; int v; initial foreach(a[,,k]) v=k; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var loop=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt));
+            var start=loop.GetFieldRef("VpiForInitStmt")!.GetFieldRef("Rhs")!;
+            Assert.Equal($"{n}",start.GetFieldString("VpiDecompile"));
+            Assert.Equal($"{n-3}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,539001).ToString(),threads:1);
+    }
+
     /// <summary>The implementation may omit a constructor default but cannot change it.</summary>
     [Fact]
     public void ExternalDefault_Literal()

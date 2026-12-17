@@ -2470,3 +2470,11 @@ TITLE: External constructor defaults and real type arguments
 STATEMENT: >>>
 The C# elaborator shall preserve real type identity in class applications and bind string and integer literal defaults from the external constructor prototype. The definition may omit defaults or exactly repeat them. Reject changed defaults and mismatched type owners. See VSIM-M10-QUAL-346.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-188
+STATUS: Draft
+TITLE: Mixed declaration axes in procedural foreach
+STATEMENT: >>>
+The C# elaborator shall bind fixed identifier foreach iterators to declared unpacked and then packed axes. Preserve each bound and direction. Omitted indices shall not shift later dimensions. All omitted indices shall execute no iterations, with the inactive statement retained for diagnostics. Reject repeated iterator names and excess positions. See VSIM-M10-QUAL-348.
+<<<
