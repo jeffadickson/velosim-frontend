@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Default typedef and explicit key share identity without merging unequal widths.</summary>
+    [Fact]
+    public void MapKey_AliasWidth()
+    {
+        Check.Sample(Gen.Int[0,126],n=>
+        {
+            string src=$"typedef bit [{n}:0] Word; class M #(type K=Word); int m[K]; endclass "+
+                $"module t; M a; M#(bit [{n}:0]) b; M#(bit [{n+1}:0]) c; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var types=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+            Assert.Equal(2,types.Count);
+            Assert.True(types.ContainsKey($"M#(bit[{n+1}:0])"));
+            var map=Assert.Single(types["M"].GetFieldList("Variables"));
+            var key=map.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal(UhdmObjectType.BitTypespec,key.ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,518001).ToString(),threads:1);
+    }
+
     /// <summary>Named and positional overrides must agree after signed narrowing and forwarding.</summary>
     [Fact]
     public void MixedFormals_ConvertedIdentity()

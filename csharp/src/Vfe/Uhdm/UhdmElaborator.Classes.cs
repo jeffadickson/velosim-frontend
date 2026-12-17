@@ -262,6 +262,15 @@ public sealed partial class UhdmElaborator
                 matchesDefault=template.Default?.Kind==(fourState ? SyntaxKind.IntegerType : SyntaxKind.IntType);
             }
             else return null;
+            // A typedef does not create a distinct integral type. Compare the
+            // same canonical keys used for explicit applications. Class and
+            // enum identities above remain nominal even with equal spelling.
+            if (ts.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
+                    UhdmObjectType.IntTypespec or UhdmObjectType.IntegerTypespec &&
+                template.Default is NamedTypeSyntax alias &&
+                template.Parent.LookupTypedef(ExtractNameText(alias.Name)) is {AliasKind:null} declared &&
+                declared.Typespec?.ObjectType==ts.ObjectType)
+                matchesDefault=DescribeArgument(declared,template with {Default=null})?.Name==typeName;
             return (typeName,matchesDefault);
         }
 
@@ -916,14 +925,17 @@ public sealed partial class UhdmElaborator
             }
             else if (typeTemplate!=null)
             {
-                // Module typedefs are bound after class registration. Validate
-                // nominal defaults here before the general named-type fallback.
-                if (typeArgument==null && typeTemplate.Default is NamedTypeSyntax named &&
-                    parent.LookupTypedef(ExtractNameText(named.Name)) is not
-                        {VarKind:UhdmObjectType.ClassVar or UhdmObjectType.EnumVar,AliasKind:null})
+                // Resolve the alias in the declaration scope. Do not let an
+                // unknown or unsupported default enter general type recovery.
+                if (typeArgument==null && typeTemplate.Default is NamedTypeSyntax named)
                 {
-                    AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
-                    return scope;
+                    if (parent.LookupTypedef(ExtractNameText(named.Name)) is not {AliasKind:null} declared ||
+                        DescribeArgument(declared,typeTemplate) is null)
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
+                        return scope;
+                    }
+                    typeArgument=declared;
                 }
                 EmitTypeParameter(scope,cls,typeTemplate.Formal!,typeTemplate.Formal!.Name.ValueText,
                     typeArgument ?? ResolveDataType(typeTemplate.Default!,parent,cls,sm),false,sm);

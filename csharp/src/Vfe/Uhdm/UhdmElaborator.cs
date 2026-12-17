@@ -513,24 +513,13 @@ public sealed partial class UhdmElaborator
                     else if (m is TypedefDeclarationSyntax td)
                     {
                         string tname = td.Name.ValueText;
-                        var ti = ResolveDataType(td.Type, rootScope, design, sm);
-                        if (ti.VarKind==UhdmObjectType.ClassVar)
+                        // Use the same declaration-site shape and key binding
+                        // as module aliases. Dropping unpacked dimensions here
+                        // can make an array look like a scalar class formal.
+                        var ti = ResolveAlias(td,rootScope,design,sm);
+                        if (ti.VarKind!=UhdmObjectType.ClassVar && ti.Typespec is not null)
                         {
-                            if (td.Dimensions.Count!=0)
-                            {
-                                if (ti.AliasKind!=null || td.Dimensions.Count!=1 ||
-                                    EvalDimRange(td.Dimensions[0],rootScope,false) is not { } range)
-                                    AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {design.File}:{sm.GetLineNumber(td.Name.Location)} class alias {tname}");
-                                else
-                                {
-                                    ti.AliasKind=UhdmVpi.VpiStaticArray;
-                                    ti.AliasRange=range;
-                                }
-                            }
-                        }
-                        else if (ti.Typespec is not null)
-                        {
-                            ti.Typespec.SetString("VpiName", tname);
+                            if (ti.Typespec.Name.Length==0) ti.Typespec.SetString("VpiName",tname);
                             design.AddListRef("Typespecs", ti.Typespec);
                         }
                         rootScope.Typedefs[tname] = ti;

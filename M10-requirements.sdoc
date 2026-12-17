@@ -2342,3 +2342,11 @@ TITLE: Ordered type and integral class formals
 STATEMENT: >>>
 Bind supported class type and integral overrides by declaration position or name. Convert before resolving dependent defaults and interning. Preserve value widths and signedness through packed UHDM. Reject duplicate, unknown, excess, ill-typed and missing required actuals. Keep direct [W-1:0] masks within the supported width contract without imposing positive widths on unrelated integer tags. See VSIM-M10-QUAL-328.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-169
+STATUS: Draft
+TITLE: Declaration scope for associative aliases and integral class defaults
+STATEMENT: >>>
+Resolve compilation-unit and package typedef arrays with the declaration-site alias binder before import or class specialization. Preserve the key type and unpacked shape. Canonicalize supported integral typedef defaults against explicit class arguments without conflating different ranges, state domains or signs. Reject array-valued defaults in the scalar path. See VSIM-M10-QUAL-329.
+<<<

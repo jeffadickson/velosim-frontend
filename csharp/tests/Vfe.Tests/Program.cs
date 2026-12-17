@@ -3827,6 +3827,30 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("typedef_key_default_scope_and_identity", () =>
+{
+    const string src="typedef bit [7:0] Key; class Map #(type K=Key); int entries[K]; endclass "+
+        "module t; typedef bit [0:7] Key; Map a; Map#(bit [7:0]) b; Map#(Key) c; Map#(logic [7:0]) d; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"keys.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "key");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses").ToDictionary(c=>c.Name);
+    AssertEq(classes.Count,3);
+    foreach(string name in new[]{"Map","Map#(bit[0:7])","Map#(logic[7:0])"})
+    {
+        var cls=classes[name];
+        var map=cls.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        var key=map.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec");
+        AssertTrue(key!=null && key==cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),name);
+    }
+    foreach(string alias in new[]{"int Key[2]","int Key[string]","int unsigned Key"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bit [7:0] Key",alias),"keys.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),alias);
+    }
+});
+
 RunTest("mixed_class_formals_converted_in_declaration_order", () =>
 {
     const string src="class P #(type T=int, byte A=0, int B=A); T d; endclass "+

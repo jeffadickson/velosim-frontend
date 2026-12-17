@@ -616,24 +616,9 @@ public sealed partial class UhdmElaborator
                     case TypedefDeclarationSyntax td:
                     {
                         string tname = td.Name.ValueText;
-                        var ti = ResolveDataType(td.Type, pscope, pnode, def.Sm);
-                        // Evaluate dimensions in the defining package. Imported
-                        // aliases carry their shape even if bounds are shadowed.
-                        if (td.Dimensions.Count!=0)
-                        {
-                            if (ti.AliasKind!=null || td.Dimensions.Count!=1)
-                                AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {pnode.File}:{def.Sm.GetLineNumber(td.Name.Location)} nested alias {tname}");
-                            else if (td.Dimensions[0].Specifier==null)
-                                ti.AliasKind=UhdmVpi.VpiDynamicArray;
-                            else if (td.Dimensions[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:null})
-                                ti.AliasKind=UhdmVpi.VpiQueueArray;
-                            else if (EvalDimRange(td.Dimensions[0],pscope,false) is { } bounds)
-                            {
-                                ti.AliasKind=UhdmVpi.VpiStaticArray;
-                                ti.AliasRange=bounds;
-                            }
-                            else AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {pnode.File}:{def.Sm.GetLineNumber(td.Name.Location)} invalid alias {tname}");
-                        }
+                        // An import must retain the package's associative key,
+                        // including when the consumer shadows its spelling.
+                        var ti = ResolveAlias(td,pscope,pnode,def.Sm);
                         if (ti.Typespec is not null)
                         {
                             // Adding an alias must not rename the shared typespec.
