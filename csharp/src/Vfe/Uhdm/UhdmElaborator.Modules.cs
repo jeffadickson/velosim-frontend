@@ -961,6 +961,7 @@ public sealed partial class UhdmElaborator
         }
 
         // Validate the source type before scalar lowering loses key identity.
+        private readonly Dictionary<UhdmNode,TypeInfo> sequenceResults=new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode,TypeInfo> mapResults=new(ReferenceEqualityComparer.Instance);
 
         private bool MatchesMapResult(UhdmNode map,TypeInfo element,UhdmNode call)
@@ -996,6 +997,23 @@ public sealed partial class UhdmElaborator
                         SetAssociativeType(retVar,rti,domain.Key,domain.Key.Typespec!);
                     else WriteMapType(retVar,rti,"wildcard",null);
                     mapResults.Add(retVar,rti);
+                }
+                else if (rti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray or UhdmVpi.VpiStaticArray &&
+                    rti.FixedRow==null && rti.Typespec!=null && tf.Parent?.ObjectType==UhdmObjectType.ModuleInst &&
+                    rti.VarKind is UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.ByteVar or
+                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar)
+                {
+                    // The unpacked dimension belongs to the result. Keep it
+                    // separate from any packed ranges on the element.
+                    var result=db.Create(UhdmObjectType.ArrayTypespec);
+                    result.Parent=retVar;
+                    SetLoc(result,prototype,sm);
+                    result.SetInt("VpiArrayType",rti.AliasKind.Value);
+                    result.SetRef("Elem_typespec",WrapRefTypespec(rti.Typespec,result));
+                    if (rti.AliasRange is { } axis)
+                        result.AddListRef("Ranges",MakeRange(axis.L,axis.R,result));
+                    retVar.SetRef("Typespec",WrapRefTypespec(result,retVar));
+                    sequenceResults.Add(retVar,rti);
                 }
                 tf.SetRef("Return", retVar);
                 fnScope.Decls[fname] = retVar;
@@ -1111,7 +1129,8 @@ public sealed partial class UhdmElaborator
                         MarkConstant(local,dd);
                         // Static on the method controls the receiver. A local
                         // has activation lifetime unless declared static.
-                        bool sequence=IsSequence(local) && local.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray;
+                        bool sequence=IsSequence(local) && (local.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                            ti.AliasRange!=null && tf.GetFieldRef("Return") is { } ret && sequenceResults.ContainsKey(ret));
                         if (activation && (sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
@@ -2494,6 +2513,19 @@ public sealed partial class UhdmElaborator
                         else AddError($"VFE_MAP_RESULT_TYPE {arr.File}:{arr.LineNo} expected matching associative index and element for {name}");
                     }
                     else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
+                }
+                // An automatic declaration initializer runs at its lexical
+                // entry. Attach the call to the array so the reader can
+                // materialize the value once and preserve all its elements.
+                if (!rows && owner.ObjectType is UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
+                    shape!=UhdmVpi.VpiAssocArray && decl.Initializer?.Expr is InvocationExpressionSyntax invocation &&
+                    invocation.Left is IdentifierNameSyntax callee && scope.LookupFunction(callee.Identifier.ValueText)?.GetFieldRef("Return") is { } ret && sequenceResults.TryGetValue(ret,out var source))
+                {
+                    if (!scope.AutomaticLocals || shape!=source.AliasKind || source.VarKind!=ti.VarKind ||
+                        source.Width!=ti.Width || source.IsSigned!=ti.IsSigned ||
+                        shape==UhdmVpi.VpiStaticArray && (evalRanges.Count!=1 || source.AliasRange!=evalRanges[0]))
+                        AddError($"VFE_ARRAY_RETURN {arr.File}:{arr.LineNo} expected matching automatic array for {name}");
+                    else arr.SetRef("Expr",LowerExpr(invocation,scope,arr,sm));
                 }
                 // Preserve the unpacked shape even for one item. A scalar
                 // concatenation would collapse it, losing its cardinality.

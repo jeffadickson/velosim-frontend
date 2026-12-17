@@ -3854,6 +3854,20 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("array_result_activation", () =>
+{
+    const string src="module t; typedef int R[8]; function automatic R gen(); R x; return x; endfunction "+
+        "function automatic void f(); begin R dst=gen(); end endfunction endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "result");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="dst");
+    AssertTrue(map.GetFieldBool("VpiAutomatic") && map.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall,"activation");
+    foreach(string bad in new[]{"int dst[7]","int dst[$]","string dst[8]","int dst[7:0]"})
+        AssertTrue(!compile(src.Replace("R dst",bad)).TryGetValue(out _,out var err) &&
+            err!.Message.Contains("VFE_ARRAY_RETURN"),bad);
+});
+
 RunTest("map_result_domain", () =>
 {
     const string src="module t; typedef string M[int]; function automatic M make(); M x; return x; endfunction "+

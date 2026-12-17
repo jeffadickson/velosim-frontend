@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Automatic array initializers retain the declared result dimension on the return variable.</summary>
+    [Fact]
+    public void ArrayReturn_Activation()
+    {
+        Check.Sample(Gen.Int[1,256],n=>
+        {
+            var dim=n%2==0 ? "[]" : $"[{n}]";
+            var src=$"module t; typedef int R{dim}; function automatic R gen(); R x; return x; endfunction "+
+                "function automatic void f(); for(int i=0;i<2;i++) begin R dst=gen(); end endfunction endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var dst=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),a=>a.Name=="dst");
+            Assert.True(dst.GetFieldBool("VpiAutomatic"));
+            var ret=dst.GetFieldRef("Expr")!.GetFieldRef("Function")!.GetFieldRef("Return")!;
+            var ts=ret.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal(n%2,ts.GetFieldList("Ranges").Count);
+            Assert.Equal(dst.GetFieldInt("VpiArrayType"),ts.GetFieldInt("VpiArrayType"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,571001).ToString(),threads:1);
+    }
+
     /// <summary>Map function declarations preserve typed and wildcard indices across serialization.</summary>
     [Fact]
     public void MapReturn_Domain()

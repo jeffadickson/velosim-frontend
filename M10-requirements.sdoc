@@ -2678,3 +2678,11 @@ TITLE: Typed associative results at automatic declarations
 STATEMENT: >>>
 Preserve index and element types on an associative function result. Reject incompatible declaration calls, prevent scalar constant folding of unpacked returns and propagate automatic map lifetime into loops. Trace UhdmElaborator.Modules, Statements and ConstEval to map_result_domain and MapReturn_Domain. See VSIM-M10-QUAL-379.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-220
+STATUS: Draft
+TITLE: Array result shape on loop entry
+STATEMENT: >>>
+Retain one-dimensional sequence and fixed result boundaries for module functions and their compatible automatic block initializers. Reject mismatching element, shape or extent. Trace UhdmElaborator.Modules, Statements and ArrayReturn to array_result_activation and ArrayReturn_Activation. See VSIM-M10-QUAL-380.
+<<<

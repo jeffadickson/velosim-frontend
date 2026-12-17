@@ -77,6 +77,11 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_ARRAY_RETURN {node.File}:{node.LineNo} {id.Identifier.ValueText} {why}");
                 return node;
             }
+            // An initialized array declaration owns the call itself. Its
+            // result shape has already been checked by EmitSignalDecl.
+            if (parent.ObjectType==UhdmObjectType.ArrayVar &&
+                scope.LookupFunction(id.Identifier.ValueText)?.GetFieldRef("Return") is { } ret &&
+                sequenceResults.ContainsKey(ret)) return null;
             // Do not enter scalar call folding on any of the rejected paths.
             if (parent.ObjectType!=UhdmObjectType.Assignment || !parent.GetFieldBool("VpiBlocking") ||
                 parent.GetFieldRef("Lhs")?.GetFieldRef("Actual_group") is not {ObjectType:UhdmObjectType.ArrayVar} target ||
