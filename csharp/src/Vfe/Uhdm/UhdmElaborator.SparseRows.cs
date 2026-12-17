@@ -84,7 +84,7 @@ public sealed partial class UhdmElaborator
             if (sparseRows.Count==0) return null;
             var invocation=expr as InvocationExpressionSyntax;
             if ((invocation?.Left ?? expr) is not MemberAccessExpressionSyntax method ||
-                method.Name.ValueText is not ("size" or "num" or "exists")) return null;
+                method.Name.ValueText is not ("size" or "num" or "exists" or "first" or "last" or "next" or "prev")) return null;
             var path=ColumnPath(method.Left,scope);
             var map=path?.Field ?? (method.Left is IdentifierNameSyntax root ? scope.LookupDecl(root.Identifier.ValueText) : null);
             if (map==null || !sparseRows.Contains(map)) return null;
@@ -98,15 +98,30 @@ public sealed partial class UhdmElaborator
                 return call;
             }
             bool exists=method.Name.ValueText=="exists";
+            bool step=method.Name.ValueText is "first" or "last" or "next" or "prev";
             var args=invocation?.Arguments?.Parameters;
-            if ((args?.Count ?? 0)!=(exists ? 1 : 0) || invocation?.Attributes.Count>0) return Reject();
+            if ((args?.Count ?? 0)!=(exists || step ? 1 : 0) || invocation?.Attributes.Count>0) return Reject();
             if (path!=null)
             {
                 if (path is not {Outer.Length:1,Inner.Length:0} ||
                     SparseWord(path.Outer[0],scope,call,sm) is not { } owner) return Reject();
                 call.AddListRef("Tf_call_args",owner);
             }
-            if (exists)
+            if (step)
+            {
+                // Keep the caller's lvalue. The backend publishes a replacement
+                // only when the search finds a key in this particular domain.
+                if (invocation?.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax actual ||
+                    UnwrapPropExpr(actual.Expr) is not IdentifierNameSyntax id ||
+                    scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.IntVar} variable ||
+                    variable.GetFieldBool("VpiSigned") || variable.GetFieldBool("VpiConstantVariable"))
+                {
+                    AddError($"VFE_UNSUPPORTED_RECORD_MAP {call.File}:{call.LineNo} {method.Name.ValueText} requires a writable int unsigned cursor");
+                    return call;
+                }
+                call.AddListRef("Tf_call_args",MakeRefObj(variable.Name,variable,call));
+            }
+            else if (exists)
             {
                 if (invocation?.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax argument ||
                     UnwrapPropExpr(argument.Expr) is not { } key ||
@@ -116,7 +131,7 @@ public sealed partial class UhdmElaborator
             var prefix=MakeRefObj(map.Name,map,call);
             completePairAccess.Add(prefix);
             call.SetRef("Prefix",prefix);
-            call.SetString("VpiName","vfe.sparse.1."+(path==null ? "owners" : "cells")+(exists ? ".exists" : ".count"));
+            call.SetString("VpiName","vfe.sparse.1."+(path==null ? "owners" : "cells")+(step ? "."+method.Name.ValueText : exists ? ".exists" : ".count"));
             return call;
         }
 

@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Navigation retains the declared cursor separately from the read-only owner key.</summary>
+    [Fact]
+    public void SparseStep_PreservesCursor()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var method=new[]{"first","last","prev","next"}[n%4];
+            string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; "+
+                $"int unsigned j{n}; initial $display(a[{n}].d.{method}(j{n})); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var calls=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.MethodFuncCall);
+            var args=Assert.Single(calls,c=>c.Name=="vfe.sparse.1.cells."+method).GetFieldList("Tf_call_args");
+            Assert.Equal($"{n}",args[0].GetFieldString("VpiDecompile"));
+            Assert.Equal($"j{n}",args[1].GetFieldRef("Actual_group")?.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,558001).ToString(),threads:1);
+    }
+
     /// <summary>Cell lookup must preserve both selector words, including complementary keys.</summary>
     [Fact]
     public void SparseQuery_WordOrder()

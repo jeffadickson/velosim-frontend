@@ -2582,3 +2582,11 @@ TITLE: Sparse associative owner and cell queries
 STATEMENT: >>>
 C# shall preserve the owner or member domain, unsigned 32-bit selector order and source location for size, num and exists on a supported single int map in a module associative record. Reject incorrect arity, effectful and unknown selectors before export. Verify sparse_query_preserves_owner_and_cell_domains and SparseQuery_WordOrder. See VSIM-M10-QUAL-365.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-206
+STATUS: Draft
+TITLE: Sparse associative cursors and missing values
+STATEMENT: >>>
+The C# sparse record projection shall distinguish first, last, next and prev on owner and cell domains. Preserve an exact writable int unsigned cursor and reject effectful, const, wrong-width, wrong-arity and non-variable cursor forms with VFE_UNSUPPORTED_RECORD_MAP. Verify sparse_navigation_requires_writable_cursor and SparseStep_PreservesCursor. See VSIM-M10-QUAL-366.
+<<<

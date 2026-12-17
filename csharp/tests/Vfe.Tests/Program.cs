@@ -3854,6 +3854,26 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("sparse_navigation_requires_writable_cursor", () =>
+{
+    const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int unsigned i; "+
+        "initial $display(a.first(i),a.last(i),a[i].d.next(i),a[i].d.prev(i)); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "navigation");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(var name in new[]{"owners.first","owners.last","cells.next","cells.prev"})
+    {
+        var call=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="vfe.sparse.1."+name);
+        AssertEq(call.GetFieldList("Tf_call_args").Last().GetFieldRef("Actual_group")?.Name,"i");
+    }
+    foreach(string invalid in new[]{"a.first()","a.first(1)","a.next(i+1)","a[i++].d.prev(i)","a[i].d.last(i,i)"})
+        AssertTrue(!compile(src.Replace("a.first(i)",invalid)).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),invalid);
+    foreach(string decl in new[]{"int i;","const int unsigned i=1;","byte unsigned i;"})
+        AssertTrue(!compile(src.Replace("int unsigned i;",decl)).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),decl);
+});
+
 RunTest("sparse_query_preserves_owner_and_cell_domains", () =>
 {
     const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int i; "+
