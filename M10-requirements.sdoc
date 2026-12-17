@@ -2638,3 +2638,11 @@ TITLE: Single evaluation of integral function membership
 STATEMENT: >>>
 Preserve one function call and all signed decimal alternatives on no-argument integral module functions of 1 to 32 bits. Trace UhdmElaborator ArrayMethods and Expressions to function_membership_preserves_return_width_and_count and FunctionMembership_Width. See VSIM-M10-QUAL-373.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-214
+STATUS: Draft
+TITLE: Text and unequal-width sequence membership
+STATEMENT: >>>
+Keep every positional string literal, including empty strings, in module and function queue and dynamic array declarations. Trace UhdmElaborator.Modules to text_sequence_declaration_ownership and TextPattern_Cardinality. See VSIM-M10-QUAL-374.
+<<<

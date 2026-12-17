@@ -2501,14 +2501,28 @@ public sealed partial class UhdmElaborator
                 if (!isPort && !isNet && !rows && owner.ObjectType==UhdmObjectType.ModuleInst &&
                     shape==UhdmVpi.VpiDynamicArray && decl.Initializer?.Expr is NewArrayExpressionSyntax allocation)
                     arr.SetRef("Expr",LowerExpr(allocation,scope,arr,sm));
-                // Preserve each string as a sequence element, including a singleton.
-                if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
+                // Preserve text boundaries, including a singleton or empty
+                // string. Declaration lifetime controls when the pattern runs.
+                if (!isPort && !isNet && !rows && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Function &&
                     shape is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray &&
                     ti.VarKind==UhdmObjectType.StringVar && decl.Dimensions.Count==1 &&
-                    decl.Initializer?.Expr is ConcatenationExpressionSyntax words)
+                    decl.Initializer?.Expr is { } textInit &&
+                    textInit is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax)
                 {
-                    if (words.Expressions.Nodes.All(word=>word.Kind==SyntaxKind.StringLiteralExpression))
+                    if (textInit is ConcatenationExpressionSyntax words &&
+                        words.Expressions.Nodes.All(word=>word.Kind==SyntaxKind.StringLiteralExpression))
                         arr.SetRef("Expr",QueueValues(words,scope,arr,sm));
+                    else if (textInit is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax literals} &&
+                        literals.Items.Nodes.All(item=>item.Kind==SyntaxKind.StringLiteralExpression))
+                    {
+                        var pattern=db.Create(UhdmObjectType.Operation);
+                        pattern.Parent=arr;
+                        SetLoc(pattern,textInit,sm);
+                        pattern.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+                        foreach (var literal in literals.Items.Nodes)
+                            pattern.AddListRef("Operands",LowerExpr(literal,scope,pattern,sm));
+                        arr.SetRef("Expr",pattern);
+                    }
                     else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
                 }
                 return arr;

@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("text_sequence_declaration_ownership", () =>
+{
+    const string src="module t; string a[]='{\"left\",\"right\"}; function int f(string text); "+
+        "static string q[$]='{\"abc\",\"\"}; return text inside {q}; endfunction endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "text");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(string name in new[]{"a","q"})
+    {
+        var array=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name==name);
+        var init=array.GetFieldRef("Expr")!;
+        AssertTrue(init.Parent==array && init.GetFieldList("Operands").Count==2,"text pattern "+name);
+    }
+});
+
 RunTest("function_membership_preserves_return_width_and_count", () =>
 {
     const string src="module t; int n; function bit [7:0] sample_value(); n++; return 25; endfunction "+

@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A text initializer retains every item, even empty strings.</summary>
+    [Fact]
+    public void TextPattern_Cardinality()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var items=string.Join(",",Enumerable.Range(0,1+n%12).Select(i=>i%2==0?"\"\"":$"\"value{n}\""));
+            var src="module t; string words[$]='{"+items+"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var array=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),v=>v.Name=="words");
+            var pattern=array.GetFieldRef("Expr");
+            Assert.NotNull(pattern);
+            Assert.Equal(n%12+1,pattern.GetFieldList("Operands").Count);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,566001).ToString(),threads:1);
+    }
+
     /// <summary>Cardinality and subject evaluation are independent of the return width.</summary>
     [Fact]
     public void FunctionMembership_Width()
