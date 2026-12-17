@@ -36,7 +36,7 @@ public sealed partial class UhdmElaborator
         // Foreach parses dotted names as ScopedNameSyntax. Walk the same
         // record typespec chain used for ordinary member reads. Static
         // bounds must never erase a receiver expression with side effects.
-        private (long Left,long Right)[]? PackedForeachAxes(ExpressionSyntax path,ScopeContext scope,SourceManager sm)
+        private (long Left,long Right)[]? PackedForeachAxes(ExpressionSyntax path,ScopeContext scope,SourceManager? sm,ConstEvalFrame? frame=null)
         {
             Stack<string> fields=[];
             while (path is ScopedNameSyntax {Separator.Kind:TokenKind.Dot,Right:IdentifierNameSyntax field} part)
@@ -57,11 +57,13 @@ public sealed partial class UhdmElaborator
                     bool valid=path is IdentifierSelectNameSyntax pick
                         ? rank>0 && pick.Selectors.Count==rank && pick.Selectors.Items.All(s=>
                             s.Selector is BitSelectSyntax bit && (bit.Expr is LiteralExpressionSyntax ||
-                            bit.Expr is IdentifierNameSyntax id && (scope.LookupDecl(id.Identifier.ValueText)!=null ||
+                            bit.Expr is IdentifierNameSyntax id && (frame?.Vars.ContainsKey(id.Identifier.ValueText)==true ||
+                                scope.LookupDecl(id.Identifier.ValueText)!=null ||
                                 scope.LookupWideParam(id.Identifier.ValueText)!=null)))
                         : rank==0;
                     if (!valid)
                     {
+                        if (sm==null) return null;
                         var loc=path.FirstToken()!.Location;
                         AddError($"VFE_UNSUPPORTED_FOREACH {sm.GetFileName(loc)}:{sm.GetLineNumber(loc)} expected simple fixed record selection");
                     }

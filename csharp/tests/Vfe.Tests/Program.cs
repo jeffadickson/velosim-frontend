@@ -3854,6 +3854,19 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("constant_foreach_nested_record_order", () =>
+{
+    const string src="module t; typedef struct packed { bit [1:0][7:0] f; } S; "+
+        "function automatic int fold(); S a[1]; a='{'{'{3,7}}}; fold=0; "+
+        "foreach(a[i]) foreach(a[i].f[j]) fold=10*fold+a[i].f[j]; endfunction localparam int p=fold(); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "record");
+    var pa=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ParamAssign).Single();
+    AssertEq(pa.GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"),"37");
+    foreach (string bad in new[]{src.Replace("3,7","3"),src.Replace("3,7","3,7,8")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains("VFE_CONST_FOREACH"),bad);
+});
+
 RunTest("constant_foreach_reports_elaboration_displays_once", () =>
 {
     const string src="module t; function automatic int f(); string s=\"a\"; f=0; s=\"abc\"; "+

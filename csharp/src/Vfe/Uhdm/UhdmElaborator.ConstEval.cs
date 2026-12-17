@@ -761,7 +761,7 @@ public sealed partial class UhdmElaborator
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (dimIdx >= dims.Length)
             {
-                if (elemStructTs is not null && EvalConstStructByTs(elemStructTs, expr, scope, 0) is { } stVal)
+                if (elemStructTs is not null && EvalConstStructByTs(elemStructTs, expr, scope, 0,exact) is { } stVal)
                 {
                     if (baseOff >= 0 && baseOff < elems.Length)
                         elems[baseOff] = stVal.Full.Resize(elemW, elemS);
@@ -1198,7 +1198,7 @@ public sealed partial class UhdmElaborator
         }
 
         private (ConstBits Full, List<(string Field, ConstBits Value)> Fields)? EvalConstStructByTs(
-            UhdmNode tsNode, ExpressionSyntax initExpr, ScopeContext scope, int depth)
+            UhdmNode tsNode, ExpressionSyntax initExpr, ScopeContext scope, int depth,bool exact=false)
         {
             if (depth > 8) return null;
             ExpressionSyntax curExpr = initExpr;
@@ -1256,7 +1256,7 @@ public sealed partial class UhdmElaborator
                 }
                 else return null;
 
-                if (constantRecordLayouts.Contains(tsNode) &&
+                if ((exact || constantRecordLayouts.Contains(tsNode)) &&
                     (posList.Count!=0 ? posList.Count!=members.Count :
                         namedMap.Keys.Any(k=>!members.Any(m=>m.Name==k)) ||
                         defExpr==null && namedMap.Count!=members.Count))
@@ -1325,11 +1325,24 @@ public sealed partial class UhdmElaborator
 
                     var subTs = UnwrapToStructTypespec(mts);
                     ConstBits mbits;
-                    if (subTs is not null && exprOpt is not null && EvalConstStructByTs(subTs, exprOpt, scope, depth + 1) is { } subRes)
+                    if (subTs is not null && exprOpt is not null && EvalConstStructByTs(subTs, exprOpt, scope, depth + 1,exact) is { } subRes)
                     {
                         foreach (var (sf, sfb) in subRes.Fields)
                             if (mname.Length > 0) fields.Add(($"{mname}.{sf}", sfb));
                         mbits = subRes.Full.Resize(mw, msg);
+                    }
+                    else if (exprOpt is AssignmentPatternExpressionSyntax &&
+                        packedFieldAxes.TryGetValue(members[idx],out var axes) && axes.Length>=2)
+                    {
+                        // Each item fills one outer packed lane, with the first
+                        // item occupying the most significant slice.
+                        long count=Math.Abs(axes[0].Left-axes[0].Right)+1;
+                        if (count>mw || mw%count!=0) return null;
+                        var lanes=new ConstBits[count];
+                        var axis=new ArrayDim(axes[0].Left,axes[0].Right,Math.Min(axes[0].Left,axes[0].Right),count,1);
+                        if (!FillConstArrayPattern(exprOpt,mw/(uint)count,false,null,[axis],0,0,lanes,scope,exact:true))
+                            return null;
+                        mbits=ConstBits.Concat(lanes);
                     }
                     else if (mts!=null && recordAxes.TryGetValue(mts,out var shape))
                     {
@@ -1346,6 +1359,7 @@ public sealed partial class UhdmElaborator
                     else if (exprOpt is not null)
                     {
                         var bv = EvalConstBits(exprOpt, scope, null, 0);
+                        if (exact && bv==null) return null;
                         if (bv==null && typedKeys)
                         {
                             AddError($"VFE_PACKED_RECORD {tsNode.File}:{tsNode.LineNo} expected a constant value for {mname}");
@@ -2537,6 +2551,18 @@ public sealed partial class UhdmElaborator
                 if (ek == SyntaxKind.AssignmentExpression || CompoundAssignOp(ek) != 0)
                 {
                     var bin = Unsafe.As<BinaryExpressionSyntax>(e);
+                    if (ek==SyntaxKind.AssignmentExpression && bin.Left is IdentifierNameSyntax target &&
+                        bin.Right is AssignmentPatternExpressionSyntax &&
+                        frame.Arrays.TryGetValue(target.Identifier.ValueText,out var array) && array.ElemStructTs!=null)
+                    {
+                        // Fill a temporary image in declaration order. An incomplete
+                        // pattern must never partially update the constant frame.
+                        var next=new ConstBits[array.Elems.Length];
+                        if (!FillConstArrayPattern(bin.Right,array.ElemWidth,array.IsSigned,array.ElemStructTs,
+                            array.Dims,0,0,next,fscope,exact:true)) return false;
+                        next.CopyTo(array.Elems,0);
+                        return true;
+                    }
                     if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv)) return false;
                     SyntaxKind lk = bin.Left.Kind;
                     if (lk == SyntaxKind.IdentifierName)
@@ -2624,10 +2650,15 @@ public sealed partial class UhdmElaborator
             // declared shape of module storage. Never read runtime elements here.
             ConstFlow ExecForeach(ForeachLoopStatementSyntax loop)
             {
-                if (loop.LoopList.ArrayName is not IdentifierNameSyntax id) return ConstFlow.Abort;
-                string name=id.Identifier.ValueText;
                 List<(long Left,long Right)> bounds=[];
-                if (stringLengths!=null && stringLengths.TryGetValue(name,out int bytes))
+                string name=loop.LoopList.ArrayName is IdentifierNameSyntax id ? id.Identifier.ValueText : "";
+                if (name.Length==0)
+                {
+                    if (PackedForeachAxes(loop.LoopList.ArrayName,fscope,null,frame) is not { } member)
+                        return ConstFlow.Abort;
+                    bounds.AddRange(member);
+                }
+                else if (stringLengths!=null && stringLengths.TryGetValue(name,out int bytes))
                 {
                     if (bytes<0 || loop.LoopList.LoopVariables.Nodes.Count()!=1) return ConstFlow.Abort;
                     if (bytes==0) return ConstFlow.Normal;
@@ -2748,7 +2779,13 @@ public sealed partial class UhdmElaborator
                                 }
                                 var elems = new ConstBits[stride];
                                 Array.Fill(elems, ConstBits.Zero(vw, vs));
-                                frame.Arrays[vname] = new LocalConstArray(vw, vs, dims, elems);
+                                var record=ResolveStructTypespecNode(dd.Type,fscope);
+                                if (record!=null)
+                                {
+                                    BindLocalType(vname,dd.Type);
+                                    fscope.ArrayDims[vname]=new ArrayDimInfo(dims,stride);
+                                }
+                                frame.Arrays[vname] = new LocalConstArray(vw, vs, dims, elems,record);
                                 (localTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                             }
                             else

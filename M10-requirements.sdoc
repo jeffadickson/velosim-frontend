@@ -2510,3 +2510,11 @@ TITLE: Local string bounds and elaboration observations
 STATEMENT: >>>
 The constant interpreter shall traverse the byte indices of literal-initialized local strings, including empty strings. A direct module parameter call shall retain ordered single signed int display events on successful evaluation only. Reopening a packed database shall not replay them. See VSIM-M10-QUAL-353.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-194
+STATUS: Draft
+TITLE: Constant record patterns and selected member iteration
+STATEMENT: >>>
+C# constant functions shall assign complete positional patterns to arrays of nested packed records in declared order and traverse selected member lanes. Missing and excess lane values shall fail folding. See VSIM-M10-QUAL-354.
+<<<
