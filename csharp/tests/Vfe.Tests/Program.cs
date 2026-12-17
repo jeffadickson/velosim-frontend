@@ -3827,6 +3827,24 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("class_record_parameters_preserve_all_bits", () =>
+{
+    const string src="package p; typedef struct packed { int w; longint rest; } config_t; endpackage "+
+        "class C #(parameter p::config_t X); typedef logic [X.w-1:0] data_t; endclass "+
+        "module t; localparam p::config_t A='{7,1}, B='{13,1}; localparam bit [95:0] wrong='1; "+
+        "typedef C#(A)::data_t U; typedef C#(.X(B))::data_t V; localparam int N=$bits(U); localparam int M=$bits(V); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"conf.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "config");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var (name,width) in new[]{("N",7),("M",13)})
+        AssertEq(graph.GetFactory(UhdmObjectType.Parameter).Single(p=>p.Name==name).GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:"+width);
+    foreach (var bad in new[]{"wrong","missing","1",".Y(B)",""})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("C#(A)","C#("+bad+")"),"conf.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),"accepted "+bad);
+    }
+});
+
 RunTest("class_actuals_cache_by_value_and_vector_shape", () =>
 {
     const string src="class C #(parameter int W=1); typedef logic [W-1:0] U; endclass class D #(type T=logic); typedef struct packed {T x;} R; endclass module t; localparam int W=5+3; C#(8) a; C#(.W(W)) b; typedef logic [7:0] A; typedef logic [0:7] B; typedef D#(A)::R X; typedef D#(B)::R Y; typedef D#(logic[7:0])::R Z; endmodule";

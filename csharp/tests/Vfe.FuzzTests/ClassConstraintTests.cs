@@ -649,6 +649,23 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Record parameters differing only above bit 63 remain distinct.</summary>
+    [Fact]
+    public void ClassRecord_HighBits()
+    {
+        Check.Sample(Gen.Int[2,128],width=>
+        {
+            string source="package p; typedef struct packed { int n; longint k; } cfg_t; endpackage "+
+                "class C #(parameter p::cfg_t X); typedef logic [X.n-1:0] T; endclass "+
+                "module t; localparam p::cfg_t A='{1,4}, B='{"+width+",4}; typedef C#(A)::T U; typedef C#(B)::T V; "+
+                "localparam int N=$bits(V); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Equal("INT:"+width,Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="N").GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,482001).ToString(),threads:1);
+    }
+
     /// <summary>Two distinct vectors in the same caller produce independent layouts.</summary>
     [Fact]
     public void ClassActuals_Distinct()

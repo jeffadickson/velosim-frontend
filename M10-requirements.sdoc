@@ -2142,3 +2142,11 @@ TITLE: Canonicalize caller class arguments
 STATEMENT: >>>
 Resolve a nonnegative integer localparam in the caller and reuse the equivalent literal specialization. For a logic type parameter, distinguish single packed vector range, direction, state and sign, and share equivalent vector type aliases. See VSIM-M10-QUAL-298.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-139
+STATUS: Draft
+TITLE: Keep full packed record values in class specialization identity
+STATEMENT: >>>
+For typedef-only class templates with one required named packed record parameter, require a matching constant and use its entire value to bind member ranges. Distinguish values above bit 63 and reject missing, misnamed or unrelated arguments. See VSIM-M10-QUAL-299.
+<<<

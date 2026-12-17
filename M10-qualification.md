@@ -2289,3 +2289,7 @@ Classes.cs and Types.cs route class-scoped type requests through ClassMemberType
 ## VFE-M10-INTERVAL-138 | Canonicalize caller class arguments
 
 Classes.cs and Types.cs use the caller for integer parameter lookup and vector layout. Check class_actuals_cache_by_value_and_vector_shape and ClassActuals_Distinct with PCG(1,481001), 256 samples per INTERVAL-137. See VSIM-M10-QUAL-298 for differential simulation. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-139 | Keep full packed record values in class specialization identity
+
+ValueTemplate in Classes.cs uses EmitParameter to distribute packed values and fields. Types.cs routes specialized uses. Unit class_record_parameters_preserve_all_bits and ClassRecord_HighBits PCG(1,482001), 256 samples as INTERVAL-138. See VSIM-M10-QUAL-299. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
