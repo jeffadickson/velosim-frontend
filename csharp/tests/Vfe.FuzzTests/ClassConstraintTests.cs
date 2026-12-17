@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Permuting the numeric ordering does not change either endpoint name.</summary>
+    [Fact]
+    public void EnumOrder_Endpoints()
+    {
+        Check.Sample(Gen.Int[1,999],n=>
+        {
+            string src="module t; typedef enum int {Hi="+(n+2)+",Lo=0,Mid="+n+"} E; E e; string a,b; int count; "+
+                "initial begin a=e.first().name(); b=e.last().name(); count=e.num(); end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var values=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Assignment)
+                .Select(x=>x.GetFieldRef("Rhs")!.GetFieldString("VpiValue")).ToArray();
+            Assert.Equal("STRING:Hi",values[0]);
+            Assert.Equal("STRING:Mid",values[1]);
+            Assert.EndsWith(":3",values[2]);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,490001).ToString(),threads:1);
+    }
+
     /// <summary>Aliases share one enum owner even with unrelated same-width declarations.</summary>
     [Fact]
     public void EnumActual_DeclarationIdentity()

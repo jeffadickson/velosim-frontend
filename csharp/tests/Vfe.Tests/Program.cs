@@ -3827,6 +3827,19 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("enum_order_is_declaration_order", () =>
+{
+    const string src="module t; typedef enum int {Top=13,Middle=1,Bottom=7} E; E e; int hist[e.num]; int a,b; string s; "+
+        "initial begin a=e.first(); b=e.last; s=e.last().name(); end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "order");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var values=graph.GetFactory(UhdmObjectType.Assignment).Select(x=>x.GetFieldRef("Rhs")!.GetFieldString("VpiValue")).ToArray();
+    AssertTrue(values.Length==3 && values[0].EndsWith(":13") && values[1].EndsWith(":7") && values[2]=="STRING:Bottom",string.Join(",",values));
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("e.num","e.num(1)"))],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),"folded unexpected argument");
+});
+
 RunTest("enum_class_actuals_use_nominal_identity", () =>
 {
     const string src="typedef enum bit {A,B} E; typedef enum bit {C,D} F; class Pool #(type K=E); int values[K]; endclass "+

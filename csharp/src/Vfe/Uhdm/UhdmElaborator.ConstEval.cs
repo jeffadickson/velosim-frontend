@@ -31,6 +31,8 @@ public sealed partial class UhdmElaborator
 
         private long? EvalConstInner(ExpressionSyntax expr, ScopeContext scope)
         {
+            if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
+                EnumOrder(expr,scope) is { } order) return order.Value.ToI64();
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax pe:
@@ -1461,6 +1463,12 @@ public sealed partial class UhdmElaborator
             while (expr is not null && expr.Kind == SyntaxKind.ParenthesizedExpression)
                 expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
             if (expr is null || depth > 64) { result = default; return false; }
+            if (frame==null && expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
+                EnumOrder(expr,scope) is { } order)
+            {
+                result=order.Value;
+                return true;
+            }
             switch (expr.Kind)
             {
                 case SyntaxKind.IdentifierName:

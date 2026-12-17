@@ -927,9 +927,50 @@ public sealed partial class UhdmElaborator
             return invalid;
         }
 
+        // The order methods depend on the declaration, never the current
+        // value. Limit constant folding to a simple enum variable so a
+        // function receiver, subscript or nonempty argument cannot disappear.
+        private (ConstBits Value,string? Label)? EnumOrder(ExpressionSyntax expr,ScopeContext scope)
+        {
+            if (expr is InvocationExpressionSyntax {Arguments.Parameters.Count:0,Attributes.Count:0} call) expr=call.Left;
+            if (expr is not MemberAccessExpressionSyntax {Left:IdentifierNameSyntax id} member ||
+                member.Name.ValueText is not ("first" or "last" or "num") ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.EnumVar} variable ||
+                variable.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec") is not {ObjectType:UhdmObjectType.EnumTypespec} type)
+                return null;
+            var labels=type.GetFieldList("Enum_consts");
+            if (labels.Count==0) return null;
+            if (member.Name.ValueText=="num") return (ConstBits.FromI64(labels.Count,32,true),null);
+            var selected=member.Name.ValueText=="first" ? labels[0] : labels[^1];
+            var raw=selected.GetFieldString("VpiValue");
+            if (!raw.StartsWith("UINT:",StringComparison.Ordinal) ||
+                !long.TryParse(raw.AsSpan(5),System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,out var value) ||
+                scope.LookupDeclType(id.Identifier.ValueText) is not {Width:>=1 and <=64} shape) return null;
+            return (ConstBits.FromI64(value,(uint)shape.Width,shape.IsSigned),selected.Name);
+        }
+
+        private UhdmNode? LowerEnumOrder(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (EnumOrder(expr,scope) is { } query)
+                return MakeWideOrIntConst(query.Value,expr,parent,sm);
+            var target=expr is InvocationExpressionSyntax {Arguments.Parameters.Count:0,Attributes.Count:0} call ? call.Left : expr;
+            if (target is not MemberAccessExpressionSyntax {Name.ValueText:"name"} access ||
+                EnumOrder(access.Left,scope)?.Label is not { } name) return null;
+            var constant=db.Create(UhdmObjectType.Constant);
+            constant.Parent=parent;
+            SetLoc(constant,expr,sm);
+            constant.SetInt("VpiConstType",UhdmVpi.VpiStringConst);
+            constant.SetString("VpiValue","STRING:"+name);
+            constant.SetString("VpiDecompile","\""+name+"\"");
+            return constant;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
+            if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
+                LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (BankAccess(expr,scope,parent,sm,false) is { } bankRead) return bankRead;
             if (ColumnPath(expr,scope) is { } column)
             {

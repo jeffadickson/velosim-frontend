@@ -2198,3 +2198,11 @@ TITLE: Nominal enum specialization and inherited labels
 STATEMENT: >>>
 Class specializations shall preserve the declaration identity of enum actuals including aliases and typed associative indices. Resolve enum constants through the concrete class and bases without borrowing an unrelated lexical label. See VSIM-M10-QUAL-305.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-146
+STATUS: Draft
+TITLE: Enum declaration order for simple variables
+STATEMENT: >>>
+The C# frontend shall evaluate argument-free num, first and last for simple enum variables from the declaration order. Preserve the selected label for chained name queries. Reject a malformed argument in a dimension rather than resizing silently. See VSIM-M10-QUAL-306.
+<<<
