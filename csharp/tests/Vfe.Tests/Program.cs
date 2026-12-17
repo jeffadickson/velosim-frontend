@@ -3827,6 +3827,23 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("array_actual_checks_axes_before_rebinding", () =>
+{
+    const string source="module u #(parameter int a[2][3]); localparam int r=a[1][2]; endmodule module t; localparam int b[2][3]='{'{1,2,3},'{4,5,6}}; u #(b) p(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"rows.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "rows");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var node=graph.GetFactory(UhdmObjectType.ModuleInst).Single(m=>m.Name=="p");
+    AssertEq(node.GetFieldList("Parameters").Single(p=>p.Name=="r").GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:6");
+    foreach (var bad in new[]{source.Replace("a[2][3]","a[3][2]"),source.Replace("a[2][3]","a[131072][2]"),
+        source.Replace("#(b)","#('{'{3{1}},'{4,5}})"),source.Replace("#(b)","#('{'{4{2}},'{3,4,5}})"),
+        source.Replace("#(b)","#('{'{4,5,6,7},'{2,3,4}})"),source.Replace("#(b)","#('{'{1,2,3},'{4,bad,6}})")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"rows.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_ACTUAL"),bad);
+    }
+});
+
 RunTest("interface_typedef_requires_exact_specialized_receiver", () =>
 {
     const string source="interface bus #(parameter int W=3)(); typedef logic [W-1:0] addr_t; endinterface module t; typedef int absent_t; bus #(9) a[2](); localparam type T=a[1].addr_t; T value; endmodule";

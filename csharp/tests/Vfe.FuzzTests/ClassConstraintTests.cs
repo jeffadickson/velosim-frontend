@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Check nested row positions independently of target range direction.</summary>
+    [Fact]
+    public void ArrayActuals_MatrixOrdinals()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,5],Gen.Int[2,5],Gen.Bool,static (n,m,x)=>(n,m,x)),sample=>
+        {
+            var (rows,cols,descending)=sample;
+            string rowAxis=descending ? $"[{rows-1}:0]" : $"[0:{rows-1}]";
+            string colAxis=descending ? $"[0:{cols-1}]" : $"[{cols-1}:0]";
+            string data=string.Join(",",Enumerable.Range(0,rows).Select(i=>"'{" + string.Join(",",Enumerable.Range(1+i*cols,cols))+"}"));
+            string source="module u #(parameter int a"+rowAxis+colAxis+"); localparam int r=a[0][0]; endmodule module t; u #('{" +data+"}) p(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var node=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="p");
+            var r=Assert.Single(node.GetFieldList("Parameters"),p=>p.Name=="r");
+            Assert.Equal("INT:"+(descending ? (rows-1)*cols+1 : cols),r.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,460001).ToString(),threads:1);
+    }
+
     /// <summary>Specializations and packed dimensions survive serialization independently.</summary>
     [Fact]
     public void InterfaceTypes_SiblingWidths()

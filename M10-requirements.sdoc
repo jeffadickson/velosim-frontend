@@ -2038,3 +2038,11 @@ TITLE: Specialized interface member types and constants
 STATEMENT: >>>
 The C# elaborator shall bind dotted interface typedefs and parameter fields to the selected specialized instance. Map formal arrays and slices by position, preserve modport restrictions and diagnose an unresolved type at its use. Trace UhdmElaborator.InterfaceTypes.cs, Modules.cs, Types.cs, ConstEval.cs and InterfaceCalls.cs to interface_typedef_requires_exact_specialized_receiver, interface_typedef_formal_uses_selected_actual and InterfaceTypes_SiblingWidths. See VSIM-M10-QUAL-285.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-126
+STATUS: Draft
+TITLE: Shape-checked multidimensional parameter overrides
+STATEMENT: >>>
+Bind fixed integral parameter matrices using each formal axis in declaration order. Check each dimension and nested repetition, and reject malformed or oversized overrides rather than truncating or padding. Trace UhdmElaborator.ArrayActuals.cs and ConstEval.cs to array_actual_checks_axes_before_rebinding and ArrayActuals_MatrixOrdinals. See VSIM-M10-QUAL-286.
+<<<

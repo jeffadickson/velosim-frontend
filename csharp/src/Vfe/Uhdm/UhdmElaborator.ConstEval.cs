@@ -620,7 +620,7 @@ public sealed partial class UhdmElaborator
         }
 
         private bool FillConstArrayPattern(ExpressionSyntax expr, uint elemW, bool elemS, UhdmNode? elemStructTs, ArrayDim[] dims,
-            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope)
+            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope, bool exact=false)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (dimIdx >= dims.Length)
@@ -643,25 +643,26 @@ public sealed partial class UhdmElaborator
             int stride = (int)dims[dimIdx].Stride;
             if (expr is AssignmentPatternExpressionSyntax ap)
             {
+                if (exact && ap.Type!=null) return false;
                 if (ap.Pattern is SimpleAssignmentPatternSyntax sap)
                 {
                     bool ok = true;
                     int i = 0;
                     foreach (var item in sap.Items.Nodes)
                     {
-                        if (i >= dimLen) break;
-                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope))
+                        if (i >= dimLen) return !exact && ok;
+                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope,exact))
                             ok = false;
                         i++;
                     }
-                    return ok;
+                    return ok && (!exact || i==dimLen);
                 }
                 if (ap.Pattern is ReplicatedAssignmentPatternSyntax rap)
                 {
                     long cntL = EvalConst(rap.CountExpr, scope) ?? 0;
                     int cnt = (int)Math.Max(0L, cntL);
                     var items = rap.Items.Nodes.ToList();
-                    if (items.Count == 0) return false;
+                    if (items.Count == 0 || exact && (cntL<1 || cntL>dimLen || cntL*items.Count!=dimLen)) return false;
                     int idx = 0;
                     bool ok = true;
                     for (int c = 0; c < cnt && idx < dimLen; c++)
@@ -669,7 +670,7 @@ public sealed partial class UhdmElaborator
                         foreach (var item in items)
                         {
                             if (idx >= dimLen) break;
-                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope))
+                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope,exact))
                                 ok = false;
                             idx++;
                         }
