@@ -7,6 +7,69 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        private UhdmNode FixedCell(UhdmNode array,long index,UhdmNode assign,BinaryExpressionSyntax bin,SourceManager sm)
+        {
+            var cell=db.Create(UhdmObjectType.BitSelect);
+            cell.Parent=assign;
+            SetLoc(cell,bin,sm);
+            cell.SetString("VpiName",array.Name);
+            cell.SetRef("Actual_group",array);
+            var key=MakeUIntConst(index,32,index<0);
+            key.Parent=cell;
+            cell.SetRef("VpiIndex",key);
+            return cell;
+        }
+
+        // Folded parameters have no runtime storage. Preserve a continuous
+        // driver per destination cell, ordered from the declared left bound.
+        private bool DriveConstantArray(ContinuousAssignSyntax syntax,BinaryExpressionSyntax bin,
+            ScopeContext scope,UhdmNode owner,SourceManager sm)
+        {
+            if (bin.Left is not IdentifierNameSyntax id ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.ArrayVar} dest ||
+                dest.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray) return false;
+            var rhs=bin.Right;
+            while (rhs is ParenthesizedExpressionSyntax paren) rhs=paren.Expression;
+            if (rhs is IdentifierNameSyntax simple)
+            {
+                // A nearer runtime declaration hides an outer parameter.
+                string key=simple.Identifier.ValueText;
+                for (var s=scope;s!=null && !s.ConstArrays.ContainsKey(key);s=s.Parent)
+                    if (s.Decls.ContainsKey(key) || s.Params.ContainsKey(key)) return false;
+            }
+            if (PatternSource(rhs,scope,out var slice) is not { } input || slice!=null) return false;
+            string name=id.Identifier.ValueText;
+            if (scope.LookupArrayDims(name) is not {Dims:[var axis]} ||
+                input.Dims.Length!=1 || input.Elems.Length!=axis.Length || axis.Length is <1 or >4096 ||
+                axis.Low<int.MinValue || Math.Max(axis.Left,axis.Right)>int.MaxValue ||
+                dest.GetFieldBool("VpiConstantVariable") || sequenceAxes.ContainsKey(dest) ||
+                scope.LookupDeclType(name) is not TypeInfo type ||
+                type.Width is <1 or >64 || type.Width!=input.ElemWidth || type.IsSigned!=input.IsSigned ||
+                type.ElemStructTs!=null || input.ElemStructTs!=null ||
+                type.VarKind is not (UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar))
+            {
+                AddError($"VFE_CONST_ARRAY_DRIVE {dest.File}:{sm.GetLineNumber(bin.OperatorToken.Location)} {name} requires matching fixed integral arrays of 1..4096 elements with equal width and signedness");
+                return true;
+            }
+            for (int i=0;i<input.Elems.Length;i++)
+            {
+                var driver=db.Create(UhdmObjectType.ContAssign);
+                driver.Parent=owner;
+                SetLoc(driver,syntax,sm);
+                AttachDriverDelay(driver,syntax.Delay,scope,sm,false);
+                long index=axis.Left<=axis.Right ? axis.Left+i : axis.Left-i;
+                var target=FixedCell(dest,index,driver,bin,sm);
+                CheckModportWrite(target);
+                driver.SetRef("Lhs",target);
+                var value=MakeBitsConst(input.Elems[i]);
+                value.Parent=driver;
+                SetLoc(value,bin.Right,sm);
+                driver.SetRef("Rhs",value);
+                owner.AddListRef("Cont_assigns",driver);
+            }
+            return true;
+        }
+
         // A fixed unpacked slice is a sequence of elements, not a part
         // select on a packed word. Expand only side-effect-free literals
         // and disjoint module storage. A partial write must not rewrite
@@ -165,20 +228,8 @@ public sealed partial class UhdmElaborator
                 assign.Parent=block;
                 SetLoc(assign,bin,sm);
                 assign.SetBool("VpiBlocking",true);
-                UhdmNode Cell(UhdmNode array,long index)
-                {
-                    var cell=db.Create(UhdmObjectType.BitSelect);
-                    cell.Parent=assign;
-                    SetLoc(cell,bin,sm);
-                    cell.SetString("VpiName",array.Name);
-                    cell.SetRef("Actual_group",array);
-                    var key=MakeUIntConst(index,32,index<0);
-                    key.Parent=cell;
-                    cell.SetRef("VpiIndex",key);
-                    return cell;
-                }
-                assign.SetRef("Lhs",Cell(dest,slot));
-                assign.SetRef("Rhs",literal!=null ? LowerExpr(literal,scope,assign,sm) : Cell(src!,ix));
+                assign.SetRef("Lhs",FixedCell(dest,slot,assign,bin,sm));
+                assign.SetRef("Rhs",literal!=null ? LowerExpr(literal,scope,assign,sm) : FixedCell(src!,ix,assign,bin,sm));
                 block.AddListRef("Stmts",assign);
             }
             return block;

@@ -2390,3 +2390,11 @@ TITLE: Applied bases under an enclosing class
 STATEMENT: >>>
 Resolve a nested class's applied base using the enclosing scope. Preserve inherited members and return to the original lexical type namespace for fields of the child. Reject ill-typed, missing and unknown actuals without substituting a default. See VSIM-M10-QUAL-334.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-175
+STATUS: Draft
+TITLE: Whole constant array drivers
+STATEMENT: >>>
+For a one-dimensional integral array parameter, preserve declaration position for continuous assignment to a fixed array of equal extent, element width and signedness. Diagnose malformed positional patterns and incompatible destinations. Respect a nearer runtime declaration. See VSIM-M10-QUAL-335.
+<<<

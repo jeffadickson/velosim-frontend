@@ -695,6 +695,31 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Vary destination bounds independently of the constant array's descending domain.</summary>
+    [Fact]
+    public void ConstantDrive_Position()
+    {
+        Check.Sample(Gen.Int[0,127],n=>
+        {
+            int step=n%2==0 ? 1 : -1;
+            int left=n+2;
+            string src="parameter int P[5:3]='{51,-2,7}; module t; "+
+                $"int data[{left}:{left+2*step}]; assign data=P; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var drives=graph.GetFactory(UhdmObjectType.ContAssign).ToArray();
+            Assert.Equal(3,drives.Length);
+            int[] values=[51,-2,7];
+            for (int i=0;i<3;i++)
+            {
+                var lhs=drives[i].GetFieldRef("Lhs")!;
+                Assert.Equal($"UINT:{left+i*step}",lhs.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"));
+                Assert.Equal($"INT:{values[i]}",drives[i].GetFieldRef("Rhs")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,525001).ToString(),threads:1);
+    }
+
     /// <summary>Look up type actuals in the outer class even when the base has unrelated type ports.</summary>
     [Fact]
     public void NestedBase_OuterWidth()

@@ -851,6 +851,7 @@ public sealed partial class UhdmElaborator
                             if (expr is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
                             {
                                 EnsureImplicitNetExpr(bin.Left, scope, scopeNode, sm);
+                                if (DriveConstantArray(caSyn,bin,scope,scopeNode,sm)) continue;
                                 var ca = db.Create(UhdmObjectType.ContAssign);
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);

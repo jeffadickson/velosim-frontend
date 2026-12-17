@@ -533,7 +533,7 @@ public sealed partial class UhdmElaborator
                             string pname = decl.Name.ValueText;
                             if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                                 rootScope.ParamPackedDims[pname] = eti2.PackedDims;
-                            if (EvalConstArrayParam(pd, decl, rootScope) is { } carr)
+                            if (EvalConstArrayParam(pd, decl, rootScope,sm) is { } carr)
                             {
                                 rootScope.ConstArrays[pname] = carr;
                                 continue;

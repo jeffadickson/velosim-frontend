@@ -3827,6 +3827,33 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("constant_array_drives_follow_destination_order", () =>
+{
+    const string src="typedef logic [7:0] M[5:3]; parameter M P='{17,34,51}; "+
+        "module t; logic [7:0] a[2:4]; assign a=P; endmodule";
+    var CompileDrive=(string text) =>
+        UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text,"drive.sv")],new ElaborationOptions{TopModule="t"});
+    var result=CompileDrive(src);
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "drive");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var drivers=graph.GetFactory(UhdmObjectType.ContAssign).ToArray();
+    AssertEq(drivers.Length,3);
+    for (int i=0;i<drivers.Length;i++)
+    {
+        var lhs=drivers[i].GetFieldRef("Lhs")!;
+        AssertEq(lhs.GetFieldRef("Actual_group")!.Name,"a");
+        AssertEq(lhs.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue"),$"UINT:{2+i}");
+        AssertEq(drivers[i].GetFieldRef("Rhs")!.GetFieldString("VpiValue"),$"HEX:{11*(i+1)}");
+    }
+    foreach (var bad in new[]{src.Replace("2:4","2:5"),src.Replace("17,34,51","17,34"),
+                              src.Replace("17,34,51","17,34,51,68"),src.Replace("[7:0] a","[6:0] a")})
+        AssertTrue(!CompileDrive(bad).TryGetValue(out _,out var error) && error!.Message.Contains("VFE_CONST_ARRAY_") &&
+            error.Message.Contains("drive.sv:"),bad);
+    var shadow=CompileDrive(src.Replace("module t;","module t; M P;"));
+    AssertTrue(shadow.TryGetValue(out var runtime,out _),"runtime shadow");
+    AssertEq(runtime!.GetFactory(UhdmObjectType.ContAssign).Single().GetFieldRef("Rhs")!.GetFieldRef("Actual_group")!.Name,"P");
+});
+
 RunTest("inner_applied_base_preserves_outer_formals", () =>
 {
     const string src="class Parent #(type U); U data; endclass "+

@@ -1021,6 +1021,14 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_CONST_ARRAY_PATTERN {scope.ScopeNode?.File}:{line} {decl.Name.ValueText}: {reason}");
                 return null;
             }
+            // Never publish zero-filled tails or discard excess values in a positional array.
+            if (dims.Length==1 && elemStructTs==null &&
+                initExpr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax or ReplicatedAssignmentPatternSyntax})
+            {
+                if (FillConstArrayPattern(initExpr,ew,es,null,dims,0,0,arr.Elems,scope,exact:true)) return arr;
+                AddError($"VFE_CONST_ARRAY_PATTERN {source?.GetFileName(decl.Name.Location)}:{source?.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}: expected {stride} constant elements");
+                return null;
+            }
             return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
 
