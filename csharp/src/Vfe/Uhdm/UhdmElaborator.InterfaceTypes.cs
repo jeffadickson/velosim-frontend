@@ -28,8 +28,15 @@ public sealed partial class UhdmElaborator
             ScopeContext scope,UhdmNode owner,SourceManager sm,int depth)
         {
             ExpressionSyntax first=path;
-            while (first is MemberAccessExpressionSyntax member) first=member.Left;
-            while (first is ScopedNameSyntax dotted) first=dotted.Left;
+            // A post-dot index (rack.row[0].T) wraps the receiver in
+            // a select. Unwind mixed paths before looking for the root.
+            while (true)
+            {
+                if (first is MemberAccessExpressionSyntax member) first=member.Left;
+                else if (first is ScopedNameSyntax dotted) first=dotted.Left;
+                else if (first is ElementSelectExpressionSyntax element) first=element.Left;
+                else break;
+            }
             string? root=first switch
             {
                 IdentifierNameSyntax id=>id.Identifier.ValueText,
@@ -66,6 +73,15 @@ public sealed partial class UhdmElaborator
 
         // Traverse concrete receivers only. A missing member cannot fall back
         // to an alias of the same name in the caller or an unrelated sibling.
+        private static ScopeContext? InterfaceReceiver(ScopeContext scope,List<string> parts,int receivers)
+        {
+            if (receivers<1 || receivers>parts.Count) return null;
+            var receiver=scope.LookupBinding(parts[0])?.Instance;
+            for (int i=1;receiver!=null && i<receivers;i++)
+                receiver=receiver.IfaceBindings.GetValueOrDefault(parts[i])?.Instance;
+            return receiver;
+        }
+
         private TypeInfo? InterfaceMemberType(ScopedNameSyntax path,ScopeContext scope,
             out IdentifierSelectNameSyntax? dimensions)
         {
@@ -75,10 +91,8 @@ public sealed partial class UhdmElaborator
             var parts=new List<string>();
             if (name==null || !CollectDottedPartsEval(path.Left,scope,parts) || parts.Count==0)
                 return null;
-            var receiver=scope.LookupBinding(parts[0])?.Instance;
-            for (int i=1;receiver!=null && i<parts.Count;i++)
-                receiver=receiver.IfaceBindings.GetValueOrDefault(parts[i])?.Instance;
-            if (receiver==null || !receiver.Typedefs.TryGetValue(name,out var member)) return null;
+            if (InterfaceReceiver(scope,parts,parts.Count) is not { } receiver ||
+                !receiver.Typedefs.TryGetValue(name,out var member)) return null;
             if (dimensions!=null)
                 foreach (var select in dimensions.Selectors.Items)
                     if (select.Selector is not RangeSelectSyntax range ||

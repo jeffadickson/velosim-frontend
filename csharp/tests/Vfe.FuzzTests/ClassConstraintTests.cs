@@ -649,6 +649,25 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Direct and aliased type queries agree on the selected element's specialization.</summary>
+    [Fact]
+    public void InterfaceTypes_Bits()
+    {
+        Check.Sample(Gen.Int[2,128],width=>
+        {
+            string source="interface I #(parameter int W=3)(); typedef logic [W-1:0] T; T payload; endinterface "+
+                "module t; I #("+width+") a[2](); localparam int N=$bits(a[1].T); typedef a[1].T U; localparam int M=$bits(U); localparam int K=$bits(a[0].payload); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            foreach (var name in new[]{"N","M","K"})
+            {
+                var p=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),v=>v.Name==name);
+                Assert.Equal("INT:"+width,p.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,473001).ToString(),threads:1);
+    }
+
     /// <summary>Changing the definition's parameter changes only the initialized lane.</summary>
     [Fact]
     public void RecordDefaults_Initializer()

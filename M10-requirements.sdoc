@@ -2102,3 +2102,11 @@ TITLE: Bind integral unpacked struct defaults in the declaring instance
 STATEMENT: >>>
 C# shall size and bind constant integral field initializers at the declaration, retain the full width across 64 bits and apply them to uninitialized module variables in the two-state target. For compatibility with the pinned Verilator test, an omitted named constant field can use its declared value. Explicit default values shall override that fallback. Trace UhdmElaborator.RecordDefaults, Types, ConstEval and Modules to record_initializer_binds_in_definition_scope and RecordDefaults_Initializer. See VSIM-M10-QUAL-293.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-134
+STATUS: Draft
+TITLE: Specialized interface widths through nested receivers
+STATEMENT: >>>
+For the Verilator compatibility subset in C#, resolve $bits of a fixed integral type or signal through the exact bound interface chain including constant indexed receivers, formal forwarding and early localparams. Include fixed unpacked signal dimensions. Never resolve a missing type from the caller. See VSIM-M10-QUAL-294.
+<<<

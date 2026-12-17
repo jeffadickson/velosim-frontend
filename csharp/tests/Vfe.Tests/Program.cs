@@ -3827,6 +3827,20 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("interface_type_bits_uses_bound_receiver", () =>
+{
+    const string source="interface I #(parameter int W=3)(); typedef logic [W-1:0] T; endinterface module t; typedef bit T; I #(12) a[2](); I #(5) b(); localparam int N=$bits(a[1].T); localparam int M=$bits(b.T); localparam int L=$bits(T); initial if ($bits(a[0].T)!=N) $stop; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"bits.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "width");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var parameters=graph.GetFactory(UhdmObjectType.Parameter).Where(p=>p.Name!="W").ToDictionary(p=>p.Name);
+    foreach (var (name,n) in new[]{("N",12),("M",5),("L",1)})
+        AssertEq(parameters[name].GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:"+n);
+    AssertTrue(!graph.GetFactory(UhdmObjectType.HierPath).Any(p=>p.Name.EndsWith(".T",StringComparison.Ordinal)),"type path leaked into runtime");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("typedef bit T;","typedef bit T; typedef bit bad;").Replace("initial if","typedef b.bad missing; initial if"),"unknown.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_TYPE"),"unrelated type captured");
+});
+
 RunTest("record_initializer_binds_in_definition_scope", () =>
 {
     const string source="module t; parameter int W=12; typedef struct {bit [7:0] x=W;bit [7:0] y;} S; S v; localparam S p='{y:7}; localparam S q='{y:7,default:1}; endmodule";

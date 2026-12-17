@@ -353,7 +353,28 @@ public sealed partial class UhdmElaborator
             if (expr is MemberAccessExpressionSyntax or ScopedNameSyntax {Separator.Kind:TokenKind.Dot})
             {
                 var path=new List<string>();
-                if (CollectDottedPartsEval(expr,scope,path) && path.Count==2 &&
+                bool resolved=CollectDottedPartsEval(expr,scope,path);
+                // A type has no runtime storage. Query the same instance
+                // used by a typedef import, including an indexed receiver.
+                if (resolved && path.Count>=2 &&
+                    InterfaceReceiver(scope,path,path.Count-1) is { } receiver)
+                {
+                    string name=path[^1];
+                    if (receiver.Typedefs.TryGetValue(name,out var member) &&
+                        member.AliasKind==null && member.Width>0) return member.Width;
+                    // A signal's unpacked extent belongs to its declaration
+                    // in this specialization, never to the calling scope.
+                    if (receiver.DeclTypes.TryGetValue(name,out var signal) &&
+                        signal.AliasKind==null && signal.Width>0)
+                    {
+                        if (receiver.ArrayDims.TryGetValue(name,out var dims))
+                            return dims.TotalDepth>0 && signal.Width<=long.MaxValue/dims.TotalDepth
+                                ? signal.Width*dims.TotalDepth : null;
+                        if (receiver.Decls.GetValueOrDefault(name)?.ObjectType!=UhdmObjectType.ArrayVar)
+                            return signal.Width;
+                    }
+                }
+                if (resolved && path.Count==2 &&
                     scope.LookupDeclType(path[0])?.Typespec?.GetFieldRef("Class_defn") is { } cls &&
                     cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==path[1]) is { } field &&
                     field.ObjectType is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar or

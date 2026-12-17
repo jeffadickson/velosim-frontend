@@ -327,6 +327,14 @@ public sealed partial class UhdmElaborator
                             string pname = decl.Name.ValueText;
                             if (isLocal && decl.Initializer?.Expr is MemberAccessExpressionSyntax field)
                                 RequireInterface(field,flatMembers,scope,inst,sm,depth);
+                            // A width demand can precede the behavior pass,
+                            // just like an explicit interface typedef import.
+                            if (isLocal && decl.Initializer?.Expr is InvocationExpressionSyntax
+                                {Left:SystemNameSyntax query,Arguments.Parameters.Count:1} request &&
+                                query.SystemIdentifier.ValueText=="$bits" &&
+                                request.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg &&
+                                UnwrapPropExpr(arg.Expr) is { } operand)
+                                RequireInterface(operand,flatMembers,scope,inst,sm,depth);
                             if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
