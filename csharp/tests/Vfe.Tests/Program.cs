@@ -3854,6 +3854,28 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("text_locators_preserve_key_and_value_domains", () =>
+{
+    const string src="module t; string q[$],outq[$]; int m[string],a[],x; initial begin "+
+        "outq=q.find(x) with (x==\"blue\"); outq=m.find_index(x) with (x>4); "+
+        "a.sort(x) with (x>=0?x:-x); end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "text locator");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(var method in new[]{"find","find_index"})
+    {
+        var call=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name==method);
+        var iter=call.GetFieldRef("With")!.GetFieldList("Operands")[0].GetFieldRef("Actual_group")!;
+        AssertTrue(iter.Parent==call && iter.ObjectType==(method=="find"?UhdmObjectType.StringVar:UhdmObjectType.IntVar),method);
+    }
+    foreach(string bad in new[]{"a.sort(x) with (x?x++:0)","m.find_index(x) with (x.index>0)","q.find(x) with (x+1)"})
+    {
+        var text=bad.StartsWith("a.",StringComparison.Ordinal) ? bad : "outq="+bad;
+        AssertTrue(!compile(src.Replace("a.sort(x) with (x>=0?x:-x)",text)).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+    }
+});
+
 RunTest("enum_bits_keep_high_limbs_and_carry", () =>
 {
     const string src="module t; typedef enum logic [95:0] {A=96'h1ffffffffffffffff,B} E; "+

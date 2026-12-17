@@ -52,6 +52,8 @@ public sealed partial class UhdmElaborator
                 t.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LongIntVar or
                     UhdmObjectType.ShortIntVar or UhdmObjectType.ByteVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar;
             var key=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar};
+            bool locate=name is "find" or "find_first" or "find_last";
+            bool locateIndex=name is "find_index" or "find_first_index" or "find_last_index";
             bool wildcard=IsWildcardMap(array);
             if (wildcard)
             {
@@ -60,15 +62,16 @@ public sealed partial class UhdmElaborator
             }
             else if (!IsSequence(array))
             {
-                if (task || !associativeKeys.TryGetValue(array,out key) || !Integral(key) || key.Width>32)
-                    return Reject($"{name} requires a sequence or a supported integral key");
+                if (task || !associativeKeys.TryGetValue(array,out key) ||
+                    !(Integral(key) && key.Width<=32 || locateIndex && key.VarKind==UhdmObjectType.StringVar && Integral(element)))
+                    return Reject($"{name} requires a sequence or a supported associative key");
             }
             else if (array.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
                 scope.LookupArrayDims(source.Identifier.ValueText) is not {Dims:[{Left:0,Right:>=0}]})
                 return Reject($"{name} requires a zero-based ascending dimension");
             bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
-            if (strings ? !IsSequence(array) || name is not ("find_index" or "find_first_index" or "find_last_index")
+            if (strings ? !IsSequence(array) || !(locate || locateIndex)
                         : !record && !Integral(element))
                 return Reject($"unsupported {name} element type");
 
@@ -99,6 +102,9 @@ public sealed partial class UhdmElaborator
                     ix.Arguments?.Parameters.Count==0 && Index(ix.Left)) ? position : null;
                 if (local!=null)
                 {
+                    // For a text key the result queue carries the original
+                    // key. Numeric expressions cannot coerce it to a rank.
+                    if (local==position && key.VarKind==UhdmObjectType.StringVar) return null;
                     var reference=MakeRefObj(local.Name,local,parent);
                     SetLoc(reference,e,sm);
                     return reference;
@@ -166,6 +172,33 @@ public sealed partial class UhdmElaborator
                             test.AddListRef("Operands",LowerExpr(entry,scope,test,sm));
                         return test;
                     }
+                }
+                // Lower the three branches under the same lexical binding.
+                // Recursing through Bind also keeps updates out of sort keys.
+                if (Integral(element) && e is ConditionalExpressionSyntax {Attributes.Count:0} choice &&
+                    choice.Predicate.Conditions.Count==1 &&
+                    choice.Predicate.Conditions.FirstNode is {MatchesClause:null} condition)
+                {
+                    var conditional=db.Create(UhdmObjectType.Operation);
+                    conditional.Parent=parent;
+                    SetLoc(conditional,e,sm);
+                    conditional.SetInt("VpiOpType",UhdmVpi.VpiConditionOp);
+                    foreach (var arm in new[]{condition.Expr,choice.Left,choice.Right})
+                    {
+                        if (Bind(arm,conditional,depth+1) is not { } part) return null;
+                        conditional.AddListRef("Operands",part);
+                    }
+                    return conditional;
+                }
+                if (Integral(element) && e is PrefixUnaryExpressionSyntax {Kind:SyntaxKind.UnaryMinusExpression} minus)
+                {
+                    var negate=db.Create(UhdmObjectType.Operation);
+                    negate.Parent=parent;
+                    SetLoc(negate,e,sm);
+                    negate.SetInt("VpiOpType",UhdmVpi.VpiMinusOp);
+                    if (Bind(minus.Operand,negate,depth+1) is not { } operand) return null;
+                    negate.AddListRef("Operands",operand);
+                    return negate;
                 }
                 if (e is IdentifierNameSyntax id &&
                     scope.LookupDecl(id.Identifier.ValueText) is {ObjectType:not UhdmObjectType.ArrayVar} &&

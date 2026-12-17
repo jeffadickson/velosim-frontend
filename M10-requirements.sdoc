@@ -2598,3 +2598,11 @@ TITLE: Nominal enum selections and full-width label values
 STATEMENT: >>>
 Preserve the declared enum element type on typed map selections and the common enum declaration on conditional arms. Retain wide label values, implicit carries and canonical constant selects across C# elaboration and packed reload. Reject unresolved explicit labels. Verify enum_map_choice_preserves_nominal_type, enum_bits_keep_high_limbs_and_carry, EnumChoice_Nominal and WideLabels_HighWord. See VSIM-M10-QUAL-367.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-209
+STATUS: Draft
+TITLE: Text locator results and conditional iterator keys
+STATEMENT: >>>
+For a dynamic or queued string sequence with a literal comparison, preserve string values in find, find_first and find_last. For integral elements on a string-keyed associative array preserve the declared key in index locators. Bind each pure conditional sort arm to its iterator and reject side effects and unsupported key projections. Verify text_locators_preserve_key_and_value_domains and TextLocator_Declaration. See VSIM-M10-QUAL-369.
+<<<

@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>The key type belongs to the map and cannot replace the value iterator.</summary>
+    [Fact]
+    public void TextLocator_Declaration()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var method=new[]{"find_index","find_first_index","find_last_index"}[n%3];
+            string src=$"module t; int m[string],x{n}; string q[$]; initial q=m.{method}(x{n}) with (x{n}=={n}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),c=>c.Name==method);
+            var iter=call.GetFieldRef("With")!.GetFieldList("Operands")[0].GetFieldRef("Actual_group")!;
+            Assert.Same(call,iter.Parent);
+            Assert.Equal(UhdmObjectType.IntVar,iter.ObjectType);
+            Assert.Equal($"x{n}",iter.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,561001).ToString(),threads:1);
+    }
+
     /// <summary>Vary the high limb independently of the low word of a 96-bit label.</summary>
     [Fact]
     public void WideLabels_HighWord()
