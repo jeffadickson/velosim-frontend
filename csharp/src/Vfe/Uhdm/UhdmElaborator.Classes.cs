@@ -21,18 +21,18 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record TypeTemplate(ClassDeclarationSyntax Syntax, ScopeContext Parent,
-            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax Default, ParameterDeclarationSyntax? Extent, int Initial);
+            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax? Default, ParameterDeclarationSyntax? Extent, int Initial);
         private readonly Dictionary<UhdmNode,TypeTemplate> typeTemplates=new(ReferenceEqualityComparer.Instance);
 
         private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
         {
             if (cls.Parameters?.Declarations is not { } list || list.Nodes.Count() is not (1 or 2) ||
                 list.FirstNode is not TypeParameterDeclarationSyntax {TypeRestriction:null} p ||
-                p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal ||
-                formal.Assignment?.Type is not { } initial) return false;
+                p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal) return false;
+            var initial=formal.Assignment?.Type;
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
-            if (initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
+            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 !(initial is NamedTypeSyntax {Name:IdentifierNameSyntax id} &&
@@ -52,20 +52,32 @@ public sealed partial class UhdmElaborator
             }
             typeTemplates.Add(decl,new(cls,parent,sm,formal,initial,width,initialWidth));
             defaultTemplates.Add(decl);
+            if (initial==null) requiredTemplates.Add(decl);
             return true;
         }
 
         private static string BaseKey(NameSyntax name)=>name is ClassNameSyntax use ?
             use.Identifier.ValueText : ExtractNameText(name);
 
+        // A specialization may recursively require more specialized bases or
+        // fields. A growing argument list never hits the identity cache.
+        private int classUseDepth;
         private TypeInfo? ResolveClassUse(ClassNameSyntax use,ScopeContext scope)
+        {
+            if (classUseDepth>=64) return null;
+            ++classUseDepth;
+            try { return BindClassUse(use,scope); }
+            finally { --classUseDepth; }
+        }
+
+        private TypeInfo? BindClassUse(ClassNameSyntax use,ScopeContext scope)
         {
             var name=use.Identifier.ValueText;
             if (scope.LookupTypedef(name) is not { } basic ||
                 basic.Typespec?.GetFieldRef("Class_defn") is not { } cls ||
                 !typeTemplates.TryGetValue(cls,out var template)) return null;
             var args=use.Parameters.Parameters;
-            if (args.Count==0) return basic;
+            if (args.Count==0) return template.Default==null ? null : basic;
             // Resolve forwarding at the use site, before switching back
             // to the template's lexical environment for its body.
             ExpressionSyntax? arg=null,extent=null;
@@ -86,6 +98,7 @@ public sealed partial class UhdmElaborator
                 }
                 else return null;
             }
+            if (arg==null && template.Default==null) return null;
             int width=template.Initial;
             if (extent!=null)
             {
@@ -121,10 +134,19 @@ public sealed partial class UhdmElaborator
             else if (arg!=null && !(arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
                 type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0))
             {
-                if (arg is not IdentifierNameSyntax id || scope.LookupTypedef(id.Identifier.ValueText) is not { } resolved ||
-                    resolved.AliasRange!=null) return null;
+                TypeInfo? supplied=arg switch
+                {
+                    // The parser classifies a complete A#(...) actual as a
+                    // data type, whereas an ordinary T is a name expression.
+                    NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope),
+                    ClassNameSyntax nested=>ResolveClassUse(nested,scope),
+                    IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
+                    _=>null
+                };
+                if (supplied is not {AliasRange:null} resolved) return null;
                 if (resolved.Typespec?.GetFieldRef("Class_defn") is { } item)
                 {
+                    if (requiredTemplates.Contains(item)) return null;
                     actual=resolved;
                     // The queue and the dictionary of a handle type are
                     // distinct specializations, even with identical elements.
@@ -136,9 +158,10 @@ public sealed partial class UhdmElaborator
                 }
                 else if (resolved.AliasKind!=null || resolved.VarKind!=UhdmObjectType.IntVar || resolved.Width!=32 || !resolved.IsSigned) return null;
             }
-            if (template.Default is NamedTypeSyntax defaultType)
+            if (template.Default is NamedTypeSyntax or null)
             {
-                var original=template.Parent.LookupTypedef(ExtractNameText(defaultType.Name));
+                var original=template.Default is NamedTypeSyntax defaultType
+                    ? template.Parent.LookupTypedef(ExtractNameText(defaultType.Name)) : null;
                 if (arg==null && original?.Typespec?.GetFieldRef("Class_defn") is { } defaultClass)
                 {
                     actual=original;
@@ -148,13 +171,12 @@ public sealed partial class UhdmElaborator
                 {
                     var signedInt=db.Create(UhdmObjectType.IntTypespec);
                     signedInt.SetBool("VpiSigned",true);
-                    signedInt.Parent=cls;
+                    signedInt.Parent=template.Parent.ScopeNode;
                     actual=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar,Typespec=signedInt};
                 }
                 if (actual?.AliasKind==null && actual?.Typespec==original?.Typespec && width==template.Initial) return basic;
             }
             if (actual==null && width==template.Initial) return basic;
-            if (template.Syntax.ExtendsClause!=null) return null;
             string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
             if (!template.Parent.Typedefs.TryGetValue(key,out var result))
             {
@@ -261,7 +283,13 @@ public sealed partial class UhdmElaborator
             }
             else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
             else return null;
-            return owner?.Typespec?.GetFieldRef("Class_defn");
+            var receiver=owner?.Typespec?.GetFieldRef("Class_defn");
+            if (receiver!=null && requiredTemplates.Contains(receiver))
+            {
+                AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {receiver.File}:{receiver.LineNo} missing type argument for {receiver.Name}");
+                return null;
+            }
+            return receiver;
         }
 
         private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
@@ -416,6 +444,9 @@ public sealed partial class UhdmElaborator
                 ScopeContext inherited=root;
                 while (classes.TryGetValue(current,out var info))
                 {
+                    // A required formal has no body until bound. The derived
+                    // scope resolves the applied base after binding its formals.
+                    if (requiredTemplates.Contains(root.Typedefs[current].Typespec!.GetFieldRef("Class_defn")!)) break;
                     if (scopes.TryGetValue(current,out var ready)) { inherited=ready; break; }
                     if (!path.Add(current))
                     {
@@ -444,6 +475,8 @@ public sealed partial class UhdmElaborator
         private readonly List<UhdmNode> classDeclarations=[];
         private readonly HashSet<UhdmNode> defaultTemplates=new(ReferenceEqualityComparer.Instance);
 
+        private readonly HashSet<UhdmNode> requiredTemplates=new(ReferenceEqualityComparer.Instance);
+
         private void PublishClasses(UhdmNode design)
         {
             if (defaultTemplates.Count!=0)
@@ -460,6 +493,8 @@ public sealed partial class UhdmElaborator
                 while (pending.TryPop(out var node) && defaultTemplates.Count!=0)
                 {
                     if (!seen.Add(node)) continue;
+                    if (requiredTemplates.Contains(node))
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {node.File}:{node.LineNo} missing type argument for {node.Name}");
                     defaultTemplates.Remove(node);
                     if (node.Parent!=null) pending.Push(node.Parent);
                     foreach (ref readonly var slot in node.Slots.AsSpan())
@@ -535,7 +570,7 @@ public sealed partial class UhdmElaborator
             if (typeTemplates.TryGetValue(cls,out var typeTemplate))
             {
                 EmitTypeParameter(scope,cls,typeTemplate.Formal,typeTemplate.Formal.Name.ValueText,
-                    typeArgument ?? ResolveDataType(typeTemplate.Default,parent,cls,sm),false,sm);
+                    typeArgument ?? ResolveDataType(typeTemplate.Default!,parent,cls,sm),false,sm);
                 if (typeTemplate.Extent is { } extent && extent.Declarators.FirstNode is { } dimension)
                     EmitParameter(scope,cls,extent.Type,dimension,dimension.Name.ValueText,
                         argument ?? typeTemplate.Initial,false,argument.HasValue,sm);
@@ -580,6 +615,9 @@ public sealed partial class UhdmElaborator
                 {
                     if (node==goal) return true;
                     if (!seen.Add(node)) continue;
+                    if (node.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                        .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } inheritedClass)
+                        work.Push(inheritedClass);
                     foreach (var edge in node.GetFieldList("Class_typespecs"))
                         if (edge.GetFieldRef("Class_defn") is { } next) work.Push(next);
                 }
@@ -591,7 +629,8 @@ public sealed partial class UhdmElaborator
                 var resolved=clause.BaseName is ClassNameSyntax use ? ResolveClassUse(use,scope) : parent.LookupTypedef(baseName);
                 if (valueTemplates.ContainsKey(baseName) || clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
                     resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
-                    baseType.GetFieldRef("Class_defn")?.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
+                    baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
+                    Reaches(ancestor,cls) || ancestor.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
                 {
                     AddError($"VFE_UNSUPPORTED_CLASS_BASE {cls.File}:{cls.LineNo} {name} extends {baseName}");
                     complete=false;

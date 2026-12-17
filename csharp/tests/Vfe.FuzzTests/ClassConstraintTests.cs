@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Both argument spellings preserve the same concrete inheritance edge.</summary>
+    [Fact]
+    public void RequiredActual_Base()
+    {
+        Check.Sample(Gen.Int[1,500],n=>
+        {
+            string leaf="Leaf"+n;
+            string arg=n%2==0 ? ".T("+leaf+")" : leaf;
+            string src=$"class {leaf}; endclass class A #(type T); T x; endclass class B #(type T) extends A#(T); endclass class After; int marker; endclass module t; B#({arg}) b; After a; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var roots=Assert.Single(graph.GetFactory(UhdmObjectType.Design)).GetFieldList("AllClasses");
+            Assert.Equal("marker",Assert.Single(Assert.Single(roots,c=>c.Name=="After").GetFieldList("Variables")).Name);
+            var b=Assert.Single(roots,c=>c.Name=="B#("+leaf+")");
+            Assert.Equal("A#("+leaf+")",b.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.Name);
+            Assert.DoesNotContain(roots,c=>c.Name=="A" || c.Name=="B");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,486001).ToString(),threads:1);
+    }
+
     /// <summary>Indirection through a live class property retains a referenced default.</summary>
     [Fact]
     public void ClassRoots_Default()

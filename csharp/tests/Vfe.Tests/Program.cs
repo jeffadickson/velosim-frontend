@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("required_class_actual_forwarded_to_concrete_base", () =>
+{
+    const string src="class A #(type T); T x; endclass class B #(type T) extends A#(T); endclass "+
+        "module t; B#(A#(int)) b; B#(.T(A#(.T(int)))) c; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "forward");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var roots=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses");
+    AssertEq(roots.Count,3);
+    var inherited=roots.Single(c=>c.Name=="B#(A#(int))").GetFieldRef("Extends")!
+        .GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn");
+    AssertTrue(ReferenceEquals(inherited,roots.Single(c=>c.Name=="A#(A#(int))")),"wrong base");
+    foreach(var malformed in new[]{"B","B#()","B#(A)","B#(A#())","B#(.X(int))","B#(unknown)"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("B#(A#(int))",malformed))],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),malformed);
+    }
+});
+
 RunTest("default_template_only_executable_when_reached", () =>
 {
     const string src="class Entry; int value; endclass class C #(type T=int); T item; static function int f(); return 7; endfunction endclass "+

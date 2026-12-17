@@ -2305,3 +2305,7 @@ Classes.cs ClassReceiver, static_member_resolves_qualified_owner and QualifiedCl
 ## VFE-M10-INTERVAL-142 | Distinguish type template declarations from executable defaults
 
 UhdmElaborator.cs and Classes.cs publish the executable root list after module elaboration. Check default_template_only_executable_when_reached and ClassRoots_Default PCG(1,485001), 256 samples as INTERVAL-141. See VSIM-M10-QUAL-302. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-143 | Required type actuals across specialized class bases
+
+UhdmElaborator.Classes.cs binds required type formals and guards recursive specialization at 64 levels. Run required_class_actual_forwarded_to_concrete_base and RequiredActual_Base in Release with VFE_FUZZ_ITER=256. Pin 413 passed 255/255 units and 128/128 property methods (new PCG 1,486001). Coverlet [Vfe]* 58.52% lines and 45.83% branches, Classes.cs Impl 93.65% and 77.67%. A directed break-to-return mutation initially survived. Adding an ordinary class after the required declarations exposed the lost field at n=1 with seed 3qa0momJIup1. Slang accepted the companion forwardtype probe and Verilator 5.050 and VeloSim both printed FORWARDTYPE_OK. VeloSim QUAL-303 records the original drivers. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
