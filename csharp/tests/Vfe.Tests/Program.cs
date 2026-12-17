@@ -3854,6 +3854,19 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("function_membership_preserves_return_width_and_count", () =>
+{
+    const string src="module t; int n; function bit [7:0] sample_value(); n++; return 25; endfunction "+
+        "initial if (sample_value() inside {3,[10:50],99}) $display(n); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "call set");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var call=graph.GetFactory(UhdmObjectType.FuncCall).Single(f=>f.Name=="sample_value");
+    var operands=call.Parent!.GetFieldList("Operands");
+    AssertTrue(operands.Count==4 && operands[0]==call && operands[2].ObjectType==UhdmObjectType.Range &&
+        call.GetFieldRef("Function")?.GetFieldInt("VpiSize")==8,"no duplication or narrowing");
+});
+
 RunTest("handle_locator_preserves_single_membership_subject", () =>
 {
     const string src="class C; int calls; function int read(); calls++; return calls; endfunction endclass "+

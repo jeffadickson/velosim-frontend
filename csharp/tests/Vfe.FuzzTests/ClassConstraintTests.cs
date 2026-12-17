@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Cardinality and subject evaluation are independent of the return width.</summary>
+    [Fact]
+    public void FunctionMembership_Width()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            int width=1+n%32;
+            string src=$"module t; int x; function bit [{width-1}:0] f(); x++; return x; endfunction "+
+                $"initial if (f() inside {{1,[2:{n+2}]}}) $display(x); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall),c=>c.Name=="f");
+            Assert.Equal(width,call.GetFieldRef("Function")!.GetFieldInt("VpiSize"));
+            var entries=call.Parent!.GetFieldList("Operands");
+            Assert.Equal(3,entries.Count);
+            Assert.Same(call,entries[0]);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,565001).ToString(),threads:1);
+    }
+
     /// <summary>Adding alternatives never duplicates the method that produces the subject.</summary>
     [Fact]
     public void MethodMembership_OneSubject()

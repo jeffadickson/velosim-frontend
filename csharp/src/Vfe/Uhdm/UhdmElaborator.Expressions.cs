@@ -1807,7 +1807,7 @@ public sealed partial class UhdmElaborator
                 }
                 case InsideExpressionSyntax ie:
                 {
-                    if (HandleMembership(ie,scope,parent,sm) is { } methodTest) return methodTest;
+                    if (CallMembership(ie,scope,parent,sm) is { } methodTest) return methodTest;
                     UhdmNode? acc = null;
                     if (ie.Ranges is not null)
                     {
