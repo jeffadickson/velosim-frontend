@@ -74,7 +74,46 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        private void RegisterNamedBlock(ScopeContext scope, string name, UhdmNode blockNode, ScopeContext blockScope)
+        {
+            scope.NamedBlocks[name] = blockNode;
+            scope.NamedBlockScopes[name] = blockScope;
+            for (var anc = scope; anc is not null && string.IsNullOrEmpty(anc.ScopeNode?.GetFieldString("VpiName")); anc = anc.Parent)
+            {
+                if (anc.Parent is { } pScope)
+                {
+                    pScope.NamedBlocks.TryAdd(name, blockNode);
+                    pScope.NamedBlockScopes.TryAdd(name, blockScope);
+                }
+            }
+        }
+
         private UhdmNode? LowerStmt(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (stmt is null) return null;
+            if (stmt is not BlockStatementSyntax && stmt.Label is { } lbl && !lbl.Name.IsEmpty)
+            {
+                string lname = lbl.Name.ValueText;
+                var b = db.Create(UhdmObjectType.NamedBegin);
+                b.Parent = parent;
+                SetLoc(b, stmt, sm);
+                b.SetString("VpiName", lname);
+                var lblScope = new ScopeContext
+                {
+                    AutomaticLocals = scope.AutomaticLocals,
+                    ScopeNode = b,
+                    Parent = scope,
+                    HierPath = scope.HierPath + "." + lname,
+                };
+                RegisterNamedBlock(scope, lname, b, lblScope);
+                if (LowerStmtCore(stmt, lblScope, b, sm) is { } inner)
+                    b.AddListRef("Stmts", inner);
+                return b;
+            }
+            return LowerStmtCore(stmt, scope, parent, sm);
+        }
+
+        private UhdmNode? LowerStmtCore(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (stmt is null) return null;
             switch (stmt)
@@ -96,7 +135,10 @@ public sealed partial class UhdmElaborator
                 }
                 case BlockStatementSyntax blk:
                 {
-                    bool hasName = blk.BlockName is not null && !blk.BlockName.Name.IsEmpty;
+                    Token? nameTok = (blk.BlockName is not null && !blk.BlockName.Name.IsEmpty)
+                        ? blk.BlockName.Name
+                        : (blk.Label is not null && !blk.Label.Name.IsEmpty ? blk.Label.Name : null);
+                    bool hasName = nameTok is { IsEmpty: false };
                     bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement;
                     var kind = isFork
                         ? (hasName ? UhdmObjectType.NamedFork : UhdmObjectType.ForkStmt)
@@ -112,14 +154,18 @@ public sealed partial class UhdmElaborator
                             TokenKind.JoinAnyKeyword => UhdmVpi.VpiJoinAny,
                             _ => UhdmVpi.VpiJoin,
                         });
-                    if (hasName) b.SetString("VpiName", blk.BlockName!.Name.ValueText);
+                    if (hasName) b.SetString("VpiName", nameTok!.ValueText);
+                    if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
+                        b.SetString("VpiEndLabel", ebn.Name.ValueText);
                     var blkScope = new ScopeContext
                     {
                         AutomaticLocals = scope.AutomaticLocals,
                         ScopeNode = b,
                         Parent = scope,
-                        HierPath = hasName ? scope.HierPath + "." + blk.BlockName!.Name.ValueText : scope.HierPath,
+                        HierPath = hasName ? scope.HierPath + "." + nameTok!.ValueText : scope.HierPath,
                     };
+                    if (hasName)
+                        RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
                     foreach (var item in blk.Items.Items)
                     {
                         if (item is TypedefDeclarationSyntax alias)
@@ -129,9 +175,37 @@ public sealed partial class UhdmElaborator
                             if (resolved.Typespec==null || !blkScope.Typedefs.TryAdd(alias.Name.ValueText,resolved))
                                 AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {b.File}:{b.LineNo} {alias.Name.ValueText}");
                         }
+                        else if (item is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
+                        {
+                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, blkScope);
+                            (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                            foreach (var pdDecl in pd.Declarators.Nodes)
+                            {
+                                string pname = pdDecl.Name.ValueText;
+                                if (pdDecl.Initializer?.Expr is { } ie)
+                                {
+                                    if (EvalConstString(ie, blkScope) is string sv)
+                                        blkScope.StringParams[pname] = sv;
+                                    else if (EvalConstBits(ie, blkScope, null, 0) is ConstBits bv)
+                                    {
+                                        var cb = CoerceParamBits(ie, bv, explicitWs);
+                                        blkScope.Params[pname] = cb.ToI64();
+                                        blkScope.WideParams[pname] = cb;
+                                    }
+                                    else if (EvalConst(ie, blkScope) is long pv)
+                                    {
+                                        blkScope.Params[pname] = pv;
+                                        if (explicitWs is (uint ew, bool es))
+                                            blkScope.WideParams[pname] = ConstBits.FromI64(pv, ew, es);
+                                    }
+                                }
+                            }
+                        }
                         else if (item is DataDeclarationSyntax dd)
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
+                            bool isExplicitStatic = dd.Modifiers.Tokens.Any(q => q.Kind == TokenKind.StaticKeyword) &&
+                                !dd.Modifiers.Tokens.Any(q => q.Kind == TokenKind.AutomaticKeyword);
                             foreach (var d in dd.Declarators.Nodes)
                             {
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
@@ -139,14 +213,25 @@ public sealed partial class UhdmElaborator
                                 if (sequenceAxes.ContainsKey(variable) &&
                                     dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
                                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {variable.File}:{variable.LineNo} automatic nested array {variable.Name}");
+                                if (isExplicitStatic)
+                                {
+                                    var storage=db.Create(UhdmObjectType.Attribute);
+                                    storage.Parent=variable;
+                                    storage.SetString("VpiName","vfe.static_local.1");
+                                    variable.AddListRef("Attributes",storage);
+                                }
                                 // A static queue owns its initializer. Emitting
                                 // a block statement would reset it on reentry.
-                                if (dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword) &&
+                                if (isExplicitStatic &&
                                     variable.ObjectType==UhdmObjectType.ArrayVar &&
-                                    variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray &&
-                                    d.Initializer?.Expr is AssignmentPatternExpressionSyntax
+                                    variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray)
+                                {
+                                    if (d.Initializer?.Expr is AssignmentPatternExpressionSyntax
                                         {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
-                                    variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
+                                        variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
+                                    else if (d.Initializer?.Expr is ConcatenationExpressionSyntax values)
+                                        variable.SetRef("Expr",QueueValues(values,blkScope,variable,sm));
+                                }
                                 bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
                                     blkScope.AutomaticLocals && (variable.ObjectType!=UhdmObjectType.ArrayVar ||
                                     HasMapDomain(variable) || IsSequence(variable) &&
@@ -160,16 +245,29 @@ public sealed partial class UhdmElaborator
                                     (init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax } ||
                                      init is NewArrayExpressionSyntax && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray))
                                 {
-                                    // Automatic block initializers follow prior
-                                    // handle declarations at each activation.
-                                    var assign=db.Create(UhdmObjectType.Assignment);
-                                    assign.Parent=b;
-                                    SetLoc(assign,d,sm);
-                                    assign.SetBool("VpiBlocking",true);
-                                    assign.SetRef("Lhs",MakeRefObj(variable.Name,variable,assign));
-                                    assign.SetRef("Rhs",init is ConcatenationExpressionSyntax values
-                                        ? QueueValues(values,blkScope,assign,sm) : LowerExpr(init,blkScope,assign,sm));
-                                    b.AddListRef("Stmts",assign);
+                                    if (isFork)
+                                    {
+                                        // Fork block items initialize sequentially before spawning child branches.
+                                        var initExpr = init is ConcatenationExpressionSyntax values
+                                            ? QueueValues(values, blkScope, variable, sm)
+                                            : init is AssignmentPatternExpressionSyntax { Type: null, Pattern: SimpleAssignmentPatternSyntax } pat
+                                                ? RowPattern(pat, blkScope, variable, sm)
+                                                : LowerExpr(init, blkScope, variable, sm);
+                                        variable.SetRef("Expr", initExpr);
+                                    }
+                                    else
+                                    {
+                                        // Automatic block initializers follow prior
+                                        // handle declarations at each activation.
+                                        var assign=db.Create(UhdmObjectType.Assignment);
+                                        assign.Parent=b;
+                                        SetLoc(assign,d,sm);
+                                        assign.SetBool("VpiBlocking",true);
+                                        assign.SetRef("Lhs",MakeRefObj(variable.Name,variable,assign));
+                                        assign.SetRef("Rhs",init is ConcatenationExpressionSyntax values
+                                            ? QueueValues(values,blkScope,assign,sm) : LowerExpr(init,blkScope,assign,sm));
+                                        b.AddListRef("Stmts",assign);
+                                    }
                                 }
                                 if (activation)
                                     variable.SetBool("VpiAutomatic",true);
@@ -840,6 +938,27 @@ public sealed partial class UhdmElaborator
                     SetLoc(node, ev, sm);
                     node.SetBool("VpiBlocking", ev.Kind == SyntaxKind.BlockingEventTriggerStatement);
                     AddError($"VFE_UNSUPPORTED_EVENT_TRIGGER {sm.GetFileName(ev.Trigger.Location)}:{sm.GetLineNumber(ev.Trigger.Location)} event trigger is unsupported");
+                    return node;
+                }
+                case DisableStatementSyntax ds:
+                {
+                    var node = db.Create(UhdmObjectType.Disable);
+                    node.Parent = parent;
+                    SetLoc(node, ds, sm);
+                    var parts = new List<string>();
+                    if (CollectDottedParts(ds.Name, parts) && parts.Count > 0 &&
+                        scope.LookupNamedBlockPath(parts) is { } target)
+                    {
+                        node.SetRef("VpiExpr", MakeRefObj(target.Name.Length > 0 ? target.Name : string.Join('.', parts), target, node));
+                    }
+                    else
+                    {
+                        AddError($"VFE_UNRESOLVED_DISABLE {sm.GetFileName(ds.Disable.Location)}:{sm.GetLineNumber(ds.Disable.Location)} unresolved disable target '{new SyntaxPrinter().Print(ds.Name)}'");
+                        var nl = db.Create(UhdmObjectType.NullStmt);
+                        nl.Parent = parent;
+                        SetLoc(nl, ds, sm);
+                        return nl;
+                    }
                     return node;
                 }
                 case WaitOrderStatementSyntax wo:

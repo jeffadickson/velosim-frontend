@@ -2710,3 +2710,12 @@ TITLE: Force/release lowering, MinTypMax typical selection and procedural drop e
 STATEMENT: >>>
 Lower procedural force and release statements to UHDM Force and Release objects, evaluate MinTypMaxExpressionSyntax via its Typ expression in constant and runtime lowering, and diagnose procedural assign/deassign, event trigger (->/->>), wait_order and malformed force honestly instead of falling back to NullStmt or zero. Trace UhdmElaborator.Statements, Expressions and ConstEval to force_release_and_mintypmax_lowering, unsupported_procedural_statements_fail_cleanly and ForceReleaseAndMinTypMax_LoweringAndHonestRejections. See VSIM-M10-QUAL-384.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-224
+STATUS: Draft
+TITLE: Named block scopes, labeled forks, disable statements and constant-function recursion/static guards
+STATEMENT: >>>
+Create lexical named-block scopes with statement labels and IEEE 1800 23.6 anonymous-ancestor hierarchical propagation for dotted block.var and disable target lowering. Keep fork block automatic sequence initializers on declaration Expr for pre-spawn evaluation, mark block-level explicit static variables with vfe.static_local.1, separate constant call depth from AST expression depth, guard static-local folding only under runtime opportunistic folding, and restore shadowed non-static block locals in ConstEval. Trace UhdmElaborator, Statements, Expressions and ConstEval to named_blocks_labeled_forks_and_disable_lowering, constant_function_non_ansi_recursion_block_reinit_and_static_runtime_guard and NamedBlockForkDisableAndConstRecursionRoundTrip. See VSIM-M10-QUAL-385.
+<<<
+

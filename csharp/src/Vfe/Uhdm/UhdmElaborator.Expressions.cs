@@ -865,13 +865,25 @@ public sealed partial class UhdmElaborator
                     "$increment" or "$dimensions" or "$unpacked_dimensions") ||
                 inv.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax arg ||
                 UnwrapPropExpr(arg.Expr) is not { } receiver) return null;
-            string symbol=receiver switch
+            UhdmNode? container = null;
+            List<string> seqParts = [];
+            if (CollectDottedParts(receiver, seqParts) && seqParts.Count >= 2 &&
+                scope.ResolveNamedBlockDecl(seqParts) is { ObjectType: UhdmObjectType.ArrayVar } nbArr)
             {
-                IdentifierNameSyntax id=>id.Identifier.ValueText,
-                IdentifierSelectNameSyntax row when row.Selectors.Count==1=>row.Identifier.ValueText,
-                _=>string.Empty
-            };
-            if (scope.LookupDecl(symbol) is not {ObjectType:UhdmObjectType.ArrayVar} container) return null;
+                container = nbArr;
+            }
+            else
+            {
+                string symbol = receiver switch
+                {
+                    IdentifierNameSyntax id => id.Identifier.ValueText,
+                    IdentifierSelectNameSyntax row when row.Selectors.Count == 1 => row.Identifier.ValueText,
+                    _ => string.Empty
+                };
+                if (scope.LookupDecl(symbol) is { ObjectType: UhdmObjectType.ArrayVar } localArr)
+                    container = localArr;
+            }
+            if (container is null) return null;
             bool selected=receiver is IdentifierSelectNameSyntax;
             bool nested=sequenceAxes.TryGetValue(container,out var axes);
             var name=system.SystemIdentifier.ValueText;
@@ -1416,6 +1428,12 @@ public sealed partial class UhdmElaborator
                             string dotted = string.Join('.', parts);
                             if (scope.TryLookupWideParam(dotted, out var wbDot))
                                 return MakeWideOrIntConst(in wbDot, sc, parent, sm);
+                            if (scope.ResolveNamedBlockDecl(parts) is { } nbDecl)
+                            {
+                                var nbRef = MakeRefObj(dotted, nbDecl, parent);
+                                SetLoc(nbRef, sc, sm);
+                                return nbRef;
+                            }
                             return BuildHierPath(parts, sc, scope, parent, sm);
                         }
                     }
@@ -1574,6 +1592,12 @@ public sealed partial class UhdmElaborator
                             SetLoc(r, mae, sm);
                             return r;
                         }
+                        if (scope.ResolveNamedBlockDecl(parts) is { } nbDecl)
+                        {
+                            var r = MakeRefObj(dotted, nbDecl, parent);
+                            SetLoc(r, mae, sm);
+                            return r;
+                        }
                         return BuildHierPath(parts, mae, scope, parent, sm);
                     }
                     string fieldName = mae.Name.ValueText;
@@ -1686,27 +1710,32 @@ public sealed partial class UhdmElaborator
                     }
                     if (SequenceQuery(inv,scope,parent,sm) is { } query) return query;
                     if (FixedArrayCall(inv,scope,parent,sm) is { } arrayResult) return arrayResult;
-                    if (TryFoldConstCall(inv, scope, null, 0) is ConstBits bv)
+                    runtimeOpportunisticFold++;
+                    try
                     {
-                        var c = MakeBitsConst(bv);
-                        c.Parent = parent;
-                        SetLoc(c, inv, sm);
-                        return c;
+                        if (TryFoldConstCall(inv, scope, null, 0) is ConstBits bv)
+                        {
+                            var c = MakeBitsConst(bv);
+                            c.Parent = parent;
+                            SetLoc(c, inv, sm);
+                            return c;
+                        }
+                        if (EvalConstBits(inv, scope, null, 0) is ConstBits wb)
+                        {
+                            var c = MakeBitsConst(wb);
+                            c.Parent = parent;
+                            SetLoc(c, inv, sm);
+                            return c;
+                        }
+                        if (EvalConst(inv, scope) is long cv)
+                        {
+                            var c = MakeUIntConst(cv, 32, cv < 0);
+                            c.Parent = parent;
+                            SetLoc(c, inv, sm);
+                            return c;
+                        }
                     }
-                    if (EvalConstBits(inv, scope, null, 0) is ConstBits wb)
-                    {
-                        var c = MakeBitsConst(wb);
-                        c.Parent = parent;
-                        SetLoc(c, inv, sm);
-                        return c;
-                    }
-                    if (EvalConst(inv, scope) is long cv)
-                    {
-                        var c = MakeUIntConst(cv, 32, cv < 0);
-                        c.Parent = parent;
-                        SetLoc(c, inv, sm);
-                        return c;
-                    }
+                    finally { runtimeOpportunisticFold--; }
                     string fn = inv.Left switch
                     {
                         SystemNameSyntax sn => sn.SystemIdentifier.ValueText,

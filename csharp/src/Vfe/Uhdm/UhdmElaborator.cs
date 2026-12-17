@@ -279,11 +279,80 @@ public sealed partial class UhdmElaborator
         public (long Left, long Right)[]? LookupParamPackedDims(string name) =>
             ParamPackedDims.TryGetValue(name, out var d) ? d : Parent?.LookupParamPackedDims(name);
 
+        public Dictionary<string, ScopeContext> NamedBlockScopes = [];
+        public Dictionary<string, UhdmNode> NamedBlocks = [];
+
         public UhdmNode? LookupDecl(string name) =>
             Decls.TryGetValue(name, out var d) ? d : Parent?.LookupDecl(name);
 
         public TypeInfo? LookupDeclType(string name) =>
             DeclTypes.TryGetValue(name, out var t) ? t : Parent?.LookupDeclType(name);
+
+        public ScopeContext? LookupNamedBlockScope(string name) =>
+            NamedBlockScopes.TryGetValue(name, out var s) ? s : Parent?.LookupNamedBlockScope(name);
+
+        public UhdmNode? LookupNamedBlock(string name) =>
+            NamedBlocks.TryGetValue(name, out var b) ? b : Parent?.LookupNamedBlock(name);
+
+        private (ScopeContext? Scope, bool EnteredNamedBlock) ResolveNamedScopeRoot(string first)
+        {
+            if (LookupNamedBlockScope(first) is { } nb) return (nb, true);
+            for (var s = this; s is not null; s = s.Parent)
+            {
+                if (string.Equals(s.ScopeNode?.GetFieldString("VpiName"), first, StringComparison.Ordinal))
+                    return (s, false);
+            }
+            if (LookupChildScope(first) is { } cs && cs.ScopeNode?.ObjectType == UhdmObjectType.GenScope)
+                return (cs, false);
+            return (null, false);
+        }
+
+        public UhdmNode? ResolveNamedBlockDecl(IReadOnlyList<string> parts)
+        {
+            if (parts.Count < 2) return null;
+            var (cur, enteredNamedBlock) = ResolveNamedScopeRoot(parts[0]);
+            if (cur is null) return null;
+            for (int i = 1; i + 1 < parts.Count; i++)
+            {
+                if (cur.NamedBlockScopes.TryGetValue(parts[i], out var nextNb))
+                {
+                    cur = nextNb;
+                    enteredNamedBlock = true;
+                }
+                else if ((cur.ArrayChild(parts[i]) ?? cur.ChildScopes.GetValueOrDefault(parts[i])) is { } nextChild &&
+                         nextChild.ScopeNode?.ObjectType == UhdmObjectType.GenScope)
+                {
+                    cur = nextChild;
+                }
+                else
+                {
+                    return null;
+                }
+            }
+            if (!enteredNamedBlock) return null;
+            return cur.Decls.TryGetValue(parts[^1], out var decl) ? decl : null;
+        }
+
+        public UhdmNode? LookupNamedBlockPath(IReadOnlyList<string> parts)
+        {
+            if (parts.Count == 0) return null;
+            if (parts.Count == 1) return LookupNamedBlock(parts[0]) ?? LookupFunction(parts[0]);
+            var (cur, _) = ResolveNamedScopeRoot(parts[0]);
+            if (cur is null) return null;
+            for (int i = 1; i + 1 < parts.Count; i++)
+            {
+                if (cur.NamedBlockScopes.TryGetValue(parts[i], out var nextNb))
+                    cur = nextNb;
+                else if ((cur.ArrayChild(parts[i]) ?? cur.ChildScopes.GetValueOrDefault(parts[i])) is { } nextChild &&
+                         nextChild.ScopeNode?.ObjectType == UhdmObjectType.GenScope)
+                    cur = nextChild;
+                else
+                    return null;
+            }
+            string leaf = parts[^1];
+            if (cur.NamedBlocks.TryGetValue(leaf, out var nb)) return nb;
+            return cur.Functions.TryGetValue(leaf, out var fn) ? fn : null;
+        }
 
         // Compilation-unit wildcard conflicts are errors only when the
         // identifier is used and a nearer declaration did not win.

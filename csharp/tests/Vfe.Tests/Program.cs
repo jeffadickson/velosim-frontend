@@ -9718,5 +9718,171 @@ RunTest("unsupported_procedural_statements_fail_cleanly", () =>
     }
 });
 
+RunTest("named_blocks_labeled_forks_and_disable_lowering", () =>
+{
+    string src = """
+        module t;
+          int res;
+          task my_task();
+            disable my_task;
+          endtask
+          initial begin
+            begin : b1
+              int x = 1;
+              res = x;
+            end : b1
+            b2 : begin
+              localparam int LP = 7;
+              static int sx = LP;
+              res = res + sx;
+            end : b2
+            fork : f_pre
+              automatic int q_auto[$] = '{1};
+              static int q_stat[$] = '{2};
+              begin
+                res = q_auto.size() + q_stat.size();
+              end
+            join : f_pre
+            f2 : fork
+            join_any : f2
+            loop_lbl : for (int i = 0; i < 4; i++) begin : inner_blk
+              if (i == 2) disable loop_lbl;
+            end
+            for (int k = 0; k < 2; k++) begin : p_named
+              automatic int pj_auto = 5;
+              res = p_named.pj_auto;
+            end
+            disable t.b1;
+            my_task();
+          end
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(src);
+    AssertTrue(tree.Diagnostics.Count == 0, "expected clean parse");
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"elab failed: {err?.Message}");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var nBegins = rt.GetFactory(UhdmObjectType.NamedBegin).ToArray();
+    AssertTrue(nBegins.Any(n => n.Name == "b1" && n.GetFieldString("VpiEndLabel") == "b1"), "b1 end label");
+    AssertTrue(nBegins.Any(n => n.Name == "b2" && n.GetFieldString("VpiEndLabel") == "b2"), "b2 label/end label");
+    AssertTrue(nBegins.Any(n => n.Name == "loop_lbl"), "non-block loop_lbl NamedBegin wrapper");
+
+    var nForks = rt.GetFactory(UhdmObjectType.NamedFork).ToArray();
+    var fPre = nForks.Single(f => f.Name == "f_pre");
+    AssertTrue(fPre.GetFieldInt("VpiJoinType") == UhdmVpi.VpiJoin && fPre.GetFieldString("VpiEndLabel") == "f_pre", "f_pre join/end label");
+    AssertTrue(fPre.GetFieldList("Stmts").Count == 1 && fPre.GetFieldList("Stmts")[0].ObjectType == UhdmObjectType.Begin,
+        "f_pre queue initializers stay off concurrent Stmts");
+    var qAuto = fPre.GetFieldList("Variables").Single(v => v.Name == "q_auto");
+    var qStat = fPre.GetFieldList("Variables").Single(v => v.Name == "q_stat");
+    AssertTrue(qAuto.GetFieldRef("Expr") is not null && qAuto.GetFieldBool("VpiAutomatic"), "q_auto Expr pre-spawn");
+    AssertTrue(qStat.GetFieldRef("Expr") is not null && !qStat.GetFieldBool("VpiAutomatic"), "q_stat Expr static");
+    var b2Node = nBegins.Single(n => n.Name == "b2");
+    var sxNode = b2Node.GetFieldList("Variables").Single(v => v.Name == "sx");
+    AssertTrue(sxNode.GetFieldList("Attributes").Any(a => a.Name == "vfe.static_local.1"), "sx vfe.static_local.1");
+
+    var f2 = nForks.Single(f => f.Name == "f2");
+    AssertTrue(f2.GetFieldInt("VpiJoinType") == UhdmVpi.VpiJoinAny && f2.GetFieldString("VpiEndLabel") == "f2", "f2 labeled join_any");
+
+    var disables = rt.GetFactory(UhdmObjectType.Disable).ToArray();
+    AssertTrue(disables.Length == 3, $"expected 3 disable nodes, got {disables.Length}");
+    AssertTrue(disables.All(d => d.GetFieldRef("VpiExpr")?.ObjectType == UhdmObjectType.RefObj &&
+        d.GetFieldRef("VpiExpr")!.GetFieldRef("Actual_group") is not null), "all disable targets resolved");
+
+    var pjNode = nBegins.Single(n => n.Name == "p_named").GetFieldList("Variables").Single(v => v.Name == "pj_auto");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Assignment).Any(a =>
+        a.GetFieldRef("Rhs") is { ObjectType: UhdmObjectType.RefObj } r && r.GetFieldRef("Actual_group") == pjNode),
+        "p_named.pj_auto resolved to pj_auto declaration");
+
+    var badTree = SyntaxTree.FromText("module t; initial begin disable missing_blk; end endmodule");
+    var badRes = UhdmElaborator.ElaborateResult([badTree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!badRes.TryGetValue(out _, out var badErr) && badErr!.Message.Contains("VFE_UNRESOLVED_DISABLE"),
+        $"expected VFE_UNRESOLVED_DISABLE, got {badErr?.Message}");
+
+    var skipNamedTree = SyntaxTree.FromText("""
+        module t;
+          initial begin : top_init
+            for (int i = 0; i < 2; i++) begin : outer_loop
+              disable t.outer_loop;
+            end
+          end
+        endmodule
+        """);
+    var skipNamedRes = UhdmElaborator.ElaborateResult([skipNamedTree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!skipNamedRes.TryGetValue(out _, out var skipNamedErr) && skipNamedErr!.Message.Contains("VFE_UNRESOLVED_DISABLE"),
+        $"expected VFE_UNRESOLVED_DISABLE when skipping named ancestor, got {skipNamedErr?.Message}");
+});
+
+RunTest("constant_function_non_ansi_recursion_block_reinit_and_static_runtime_guard", () =>
+{
+    string src = """
+        module t;
+          function automatic int recurse_self;
+            input int i;
+            static int local_static = 10;
+            automatic int local_automatic;
+            if (i == 0) begin
+              local_static = 0;
+              recurse_self = 0;
+            end else begin
+              local_static = local_static + 1;
+              local_automatic = local_automatic + 10;
+              recurse_self = i + recurse_self(i - 1) * 2 + recurse_self(i - 1) * 3 + local_automatic;
+            end
+          endfunction
+          function int func_const_kj_init();
+            int r;
+            int shadow_v = 77;
+            begin
+              int shadow_v = 9;
+              r = shadow_v;
+            end
+            for (int i = 0; i < 3; i++) begin
+              automatic int kj;
+              automatic int kj_init = 10;
+              kj = kj + 1;
+              kj_init = kj_init + 1;
+              r = kj_init + shadow_v - shadow_v + (kj == 1 ? 0 : 100);
+            end
+            return r;
+          endfunction
+          function static int runtime_static_inc();
+            static int s = 0;
+            s = s + 1;
+            return s;
+          endfunction
+          function static int const_static_fn(int x);
+            static int k = 10;
+            return x + k;
+          endfunction
+          localparam int F3 = recurse_self(3);
+          localparam int F4 = recurse_self(4);
+          localparam int KJ = func_const_kj_init();
+          localparam int SF = const_static_fn(5);
+          int rt1, rt2;
+          initial begin
+            rt1 = runtime_static_inc();
+            rt2 = runtime_static_inc();
+          end
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(src);
+    AssertTrue(tree.Diagnostics.Count == 0, "expected clean parse");
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"elab failed: {err?.Message}");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "F3").GetFieldString("VpiValue") == "INT:348", "F3 == 348");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "F4").GetFieldString("VpiValue") == "INT:1754", "F4 == 1754");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "KJ").GetFieldString("VpiValue") == "INT:11", "KJ == 11");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "SF").GetFieldString("VpiValue") == "INT:15", "SF == 15");
+
+    var calls = rt.GetFactory(UhdmObjectType.Assignment)
+        .Where(a => a.GetFieldRef("Lhs")?.Name is "rt1" or "rt2")
+        .Select(a => a.GetFieldRef("Rhs"))
+        .ToArray();
+    AssertTrue(calls.Length == 2 && calls.All(c => c?.ObjectType == UhdmObjectType.FuncCall),
+        "runtime static-local function calls must not be folded");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;

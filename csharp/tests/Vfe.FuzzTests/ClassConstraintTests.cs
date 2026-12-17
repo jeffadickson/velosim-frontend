@@ -4748,4 +4748,101 @@ public sealed class ClassConstraintTests
             Assert.Contains(expectedErr, err!.Message);
         }, iter: FuzzConfig.IterCount, seed: new PCG(1, 574001).ToString(), threads: 1);
     }
+
+    [Fact]
+    public void NamedBlockForkDisableAndConstRecursionRoundTrip()
+    {
+        var gen =
+            from n in Gen.Int[0, 22]
+            from step in Gen.Int[1, 7]
+            from initVal in Gen.Int[1, 25]
+            from useLabelPrefix in Gen.Bool
+            from useEndLabel in Gen.Bool
+            from dottedDisable in Gen.Bool
+            from missingIdx in Gen.Int[0, 999]
+            select (n, step, initVal, useLabelPrefix, useEndLabel, dottedDisable, missingIdx);
+
+        gen.Sample(t =>
+        {
+            var (n, step, initVal, useLabelPrefix, useEndLabel, dottedDisable, missingIdx) = t;
+            string blkHeader = useLabelPrefix ? "blk_a : begin" : "begin : blk_a";
+            string blkFooter = useEndLabel ? "end : blk_a" : "end";
+            string forkHeader = useLabelPrefix ? "fork_a : fork" : "fork : fork_a";
+            string forkFooter = useEndLabel ? "join : fork_a" : "join";
+            string disableTarget = dottedDisable ? "t.blk_a" : "blk_a";
+
+            string okSrc = $$"""
+                module t;
+                  function automatic int rec_sum;
+                    input int k;
+                    static int st_cnt = 10;
+                    automatic int loc;
+                    if (k <= 0) begin
+                      st_cnt = 0;
+                      rec_sum = 0;
+                    end else begin
+                      st_cnt = st_cnt + 1;
+                      loc = loc + {{step}};
+                      rec_sum = k + rec_sum(k - 1) + loc;
+                    end
+                  endfunction
+                  function int loop_reinit();
+                    int out_v = 0;
+                    for (int i = 0; i < 3; i++) begin
+                      automatic int zeroed;
+                      automatic int preset = {{initVal}};
+                      zeroed = zeroed + 1;
+                      preset = preset + 2;
+                      out_v = zeroed + preset;
+                    end
+                    return out_v;
+                  endfunction
+                  localparam int R = rec_sum({{n}});
+                  localparam int L = loop_reinit();
+                  int sink;
+                  initial begin
+                    {{blkHeader}}
+                      automatic int v = {{initVal}};
+                      if (v > 0) disable {{disableTarget}};
+                      sink = 999;
+                    {{blkFooter}}
+                    {{forkHeader}}
+                      automatic int qa[$] = '{ {{initVal}} };
+                      static int qs[$] = '{ {{step}} };
+                      begin
+                        sink = qa.size() + qs.size() + blk_a.v;
+                      end
+                    {{forkFooter}}
+                  end
+                endmodule
+                """;
+            var okTree = SyntaxTree.FromText(okSrc);
+            Assert.Equal(0, okTree.Diagnostics.Count);
+            var okRes = UhdmElaborator.ElaborateResult([okTree], new ElaborationOptions { TopModule = "t" });
+            Assert.True(okRes.TryGetValue(out var okDb, out var okErr), okErr?.Message);
+            var packed = UhdmDatabase.Load(okDb!.ToPackedBytes());
+
+            int expectedR = n * (n + 1) / 2 + n * step;
+            int expectedL = 1 + (initVal + 2);
+            var rParam = Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "R");
+            Assert.Equal($"INT:{expectedR}", rParam.GetFieldString("VpiValue"));
+            var lParam = Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "L");
+            Assert.Equal($"INT:{expectedL}", lParam.GetFieldString("VpiValue"));
+
+            var nFork = Assert.Single(packed.GetFactory(UhdmObjectType.NamedFork), f => f.Name == "fork_a");
+            Assert.Single(nFork.GetFieldList("Stmts"));
+            var qa = Assert.Single(nFork.GetFieldList("Variables"), v => v.Name == "qa");
+            var qs = Assert.Single(nFork.GetFieldList("Variables"), v => v.Name == "qs");
+            Assert.NotNull(qa.GetFieldRef("Expr"));
+            Assert.NotNull(qs.GetFieldRef("Expr"));
+            Assert.Contains(qs.GetFieldList("Attributes"), a => a.Name == "vfe.static_local.1");
+            Assert.Single(packed.GetFactory(UhdmObjectType.Disable));
+
+            string badSrc = $"module t; initial begin disable nope_{missingIdx}; end endmodule";
+            var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badSrc)],
+                new ElaborationOptions { TopModule = "t" });
+            Assert.False(badRes.TryGetValue(out _, out var badErr));
+            Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
+        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 575001).ToString(), threads: 1);
+    }
 }

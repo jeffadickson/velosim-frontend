@@ -1687,7 +1687,7 @@ public sealed partial class UhdmElaborator
                 else
                     break;
             }
-            if (expr is null || depth > 64) { result = default; return false; }
+            if (expr is null || depth > 256) { result = default; return false; }
             if (frame==null && scope.ParameterSource is { } sm &&
                 expr is ScopedNameSyntax or InvocationExpressionSyntax &&
                 ClassConstant(expr,scope,sm) is ConstBits classBits)
@@ -2241,9 +2241,11 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private int runtimeOpportunisticFold;
+        private int constCallDepth;
         private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null,List<int>? displays=null)
         {
-            if (depth > 16 || inv.Left is SystemNameSyntax) return null;
+            if (depth > 256 || constCallDepth >= 64 || inv.Left is SystemNameSyntax) return null;
             FunctionDeclarationSyntax? fdecl = null;
             ScopeContext fnOuter = scope;
             if (inv.Left is IdentifierNameSyntax id)
@@ -2274,15 +2276,23 @@ public sealed partial class UhdmElaborator
                     args.Add(av);
                 }
             }
-            return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1,capture:capture,displays:displays);
+            constCallDepth++;
+            try
+            {
+                return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1,capture:capture,displays:displays);
+            }
+            finally
+            {
+                constCallDepth--;
+            }
         }
 
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null)
         {
-            if (depth > 16 || evalConstDepth > 16) return null;
+            if (depth > 256 || evalConstDepth > 64 || constCallDepth > 64) return null;
             // Persistent implicit results can depend on earlier invocations.
             // Retain runtime calls instead of replaying a zeroed result slot.
-            if (arrayCall==null && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
+            if (arrayCall==null && runtimeOpportunisticFold > 0 && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
             // An unpacked result cannot be interpreted as a single
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&
@@ -2866,7 +2876,7 @@ public sealed partial class UhdmElaborator
                         var dd = Unsafe.As<DataDeclarationSyntax>(item);
                         // A runtime call with persistent state cannot be folded
                         // by evaluating its body with a fresh constant frame.
-                        if (arrayCall==null && dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword))
+                        if (arrayCall==null && runtimeOpportunisticFold > 0 && dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword))
                             return ConstFlow.Abort;
                         var (vw, vs) = ResolveTypeWidthConst(dd.Type, fscope);
                         foreach (var d in dd.Declarators.Nodes)
@@ -3066,12 +3076,63 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ParallelBlockStatement:
                     {
                         var blk = Unsafe.As<BlockStatementSyntax>(item);
+                        List<(string Name, bool HadVar, ConstBits OldVar, bool HasStr, bool HadStr, string? OldStr)>? shadowed = null;
                         foreach (var sub in blk.Items.Items)
                         {
-                            var fl = Exec(sub);
-                            if (fl != ConstFlow.Normal) return fl;
+                            if (sub is DataDeclarationSyntax dd &&
+                                !dd.Modifiers.Tokens.Any(m => m.Kind == TokenKind.StaticKeyword))
+                            {
+                                bool isStr = dd.Type.Kind == SyntaxKind.StringType;
+                                foreach (var d in dd.Declarators.Nodes)
+                                {
+                                    if (d.Dimensions.Items.Length > 0) continue;
+                                    string vn = d.Name.ValueText;
+                                    if (isStr)
+                                    {
+                                        string? oldS = null;
+                                        bool hadS = frame.Strings != null && frame.Strings.TryGetValue(vn, out oldS);
+                                        (shadowed ??= []).Add((vn, false, default, true, hadS, oldS));
+                                    }
+                                    else
+                                    {
+                                        bool hadV = frame.Vars.TryGetValue(vn, out var oldV);
+                                        (shadowed ??= []).Add((vn, hadV, oldV, false, false, null));
+                                    }
+                                }
+                            }
                         }
-                        return ConstFlow.Normal;
+                        try
+                        {
+                            foreach (var sub in blk.Items.Items)
+                            {
+                                var fl = Exec(sub);
+                                if (fl != ConstFlow.Normal) return fl;
+                            }
+                            return ConstFlow.Normal;
+                        }
+                        finally
+                        {
+                            if (shadowed is not null)
+                            {
+                                for (int idx = shadowed.Count - 1; idx >= 0; idx--)
+                                {
+                                    var s = shadowed[idx];
+                                    if (s.HasStr)
+                                    {
+                                        if (frame.Strings is not null)
+                                        {
+                                            if (s.HadStr) frame.Strings[s.Name] = s.OldStr!;
+                                            else frame.Strings.Remove(s.Name);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        if (s.HadVar) frame.Vars[s.Name] = s.OldVar;
+                                        else frame.Vars.Remove(s.Name);
+                                    }
+                                }
+                            }
+                        }
                     }
                     case SyntaxKind.ExpressionStatement:
                     {
