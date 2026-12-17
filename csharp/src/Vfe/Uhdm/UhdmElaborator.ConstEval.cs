@@ -2269,6 +2269,9 @@ public sealed partial class UhdmElaborator
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
+            // Persistent implicit results can depend on earlier invocations.
+            // Retain runtime calls instead of replaying a zeroed result slot.
+            if (arrayCall==null && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
             // An unpacked result cannot be interpreted as a single
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&

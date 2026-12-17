@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Changing the function name must not turn a retained return into a folded constant.</summary>
+    [Fact]
+    public void StaticResult_Identity()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            var src=$"module t; function static int f{n}(); f{n}=f{n}+{n}; endfunction int a; initial a=f{n}(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.FuncCall),c=>c.Name==$"f{n}");
+            var ret=call.GetFieldRef("Function")!.GetFieldRef("Return")!;
+            Assert.Contains(ret.GetFieldList("Attributes"),a=>a.Name=="vfe.static_result.1");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,573001).ToString(),threads:1);
+    }
+
     /// <summary>Module, function and declaration lifetime qualifiers have decreasing scope.</summary>
     [Fact]
     public void LocalLifetime_Overrides()

@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("static_result_identity", () =>
+{
+    const string src="module t; function static int ctr(); ctr=ctr+1; endfunction "+
+        "function automatic int fresh(); fresh=fresh+1; endfunction "+
+        "int a,b; initial begin a=ctr(); b=ctr(); end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "result");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var counter=graph.GetFactory(UhdmObjectType.Function).Single(f=>f.Name=="ctr");
+    var calls=graph.GetFactory(UhdmObjectType.FuncCall).Where(c=>c.Name=="ctr").ToArray();
+    AssertTrue(calls.Length==2 && calls.All(c=>c.GetFieldRef("Function")==counter),"two live calls");
+    foreach(var f in graph.GetFactory(UhdmObjectType.Function))
+        AssertTrue(f.GetFieldRef("Return")!.GetFieldList("Attributes").Any(a=>a.Name=="vfe.static_result.1")==
+            (f==counter),"qualified storage");
+});
+
 RunTest("module_local_lifetime", () =>
 {
     const string src="module automatic t; function int next_id(); static int serial=0; return ++serial; endfunction "+

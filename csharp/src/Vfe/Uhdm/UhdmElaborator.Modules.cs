@@ -1016,6 +1016,18 @@ public sealed partial class UhdmElaborator
                     retVar.SetRef("Typespec",WrapRefTypespec(result,retVar));
                     sequenceResults.Add(retVar,rti);
                 }
+                // The implicit result of an explicitly static function has
+                // one lifetime across all its call sites within an instance.
+                if (prototype.Lifetime.Kind==TokenKind.StaticKeyword &&
+                    tf.Parent?.ObjectType==UhdmObjectType.ModuleInst && rti.AliasKind==null &&
+                    rti.VarKind is UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.ByteVar or
+                        UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar)
+                {
+                    var storage=db.Create(UhdmObjectType.Attribute);
+                    storage.Parent=retVar;
+                    storage.SetString("VpiName","vfe.static_result.1");
+                    retVar.AddListRef("Attributes",storage);
+                }
                 tf.SetRef("Return", retVar);
                 fnScope.Decls[fname] = retVar;
                 fnScope.DeclTypes[fname] = rti;
