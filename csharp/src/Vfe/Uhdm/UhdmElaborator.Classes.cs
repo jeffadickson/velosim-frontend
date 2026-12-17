@@ -236,6 +236,28 @@ public sealed partial class UhdmElaborator
                     return null;
                 }
             }
+            else if (path.Left is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax child} outer)
+            {
+                // Each :: after entering a package or class selects only
+                // directly declared names. Never search the caller for a
+                // missing inner class with the same short name.
+                string key=child.Identifier.ValueText;
+                if (ClassReceiver(outer,scope,sm) is { } enclosing)
+                {
+                    if (!classEnvironments.TryGetValue(enclosing,out var body) ||
+                        !body.Typedefs.TryGetValue(key,out var nested)) return null;
+                    owner=nested;
+                }
+                else if (outer.Left is IdentifierNameSyntax package)
+                {
+                    string source=package.Identifier.ValueText;
+                    EnsurePackageElaborated(source);
+                    if (!pkgTypedefs.TryGetValue(source,out var types) ||
+                        !types.TryGetValue(key,out var imported)) return null;
+                    owner=imported;
+                }
+                else return null;
+            }
             else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
             else return null;
             return owner?.Typespec?.GetFieldRef("Class_defn");
@@ -1074,7 +1096,7 @@ public sealed partial class UhdmElaborator
             var candidate=cls.GetFieldList(list).FirstOrDefault(x=>x.Name==member.Identifier.ValueText);
             // Do not let an unbound explicit specialization fall through to a
             // module-level function or a class with the default parameters.
-            if (candidate==null && sc.Left is ClassNameSyntax)
+            if (candidate==null && sc.Left is ClassNameSyntax or ScopedNameSyntax)
                 AddError($"VFE_CLASS_MEMBER {sm.GetFileName(member.Identifier.Location)}:{sm.GetLineNumber(member.Identifier.Location)} unresolved {cls.Name}::{member.Identifier.ValueText}");
             if (candidate==null || !candidate.GetFieldBool("VpiAutomatic")) return candidate;
             if (!InClass(scope))

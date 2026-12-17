@@ -2158,3 +2158,11 @@ TITLE: Bind static members to concrete class specializations
 STATEMENT: >>>
 In C# resolve a class specialization before binding static fields, functions and discarded calls. Keep distinct storage for different actuals, reuse aliases of the same specialization and diagnose a missing or instance-only member. See VSIM-M10-QUAL-300.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-141
+STATUS: Draft
+TITLE: Select the declaring class through nested scopes
+STATEMENT: >>>
+Resolve package and nested class qualifiers before static method and property lookup. Use each direct type dictionary after entering a namespace, even when several owners share a leaf name. Reject an unbound member. See VSIM-M10-QUAL-301.
+<<<

@@ -3827,6 +3827,20 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("static_member_resolves_qualified_owner", () =>
+{
+    const string src="package p; class R; static function int next(); return 3; endfunction endclass endpackage "+
+        "class Outer; class R; static function int next(); return 5; endfunction endclass endclass "+
+        "module t; int n; initial n=p::R::next()+Outer::R::next(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"owner.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "owner");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var receiver in new[]{"p::R","Outer::R"})
+        AssertEq(graph.GetFactory(UhdmObjectType.FuncCall).Single(c=>c.Name==receiver+"::next").GetFieldRef("Function")!.Parent!.Name,receiver);
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("p::R::next","p::R::missing"),"owner.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_CLASS_MEMBER"),"unbound qualified method");
+});
+
 RunTest("static_member_uses_actual_class", () =>
 {
     const string src="class C #(int W=4); static int hits; static function int count(); return W; endfunction function int other(); return 0; endfunction endclass "+

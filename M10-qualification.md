@@ -2297,3 +2297,7 @@ ValueTemplate in Classes.cs uses EmitParameter to distribute packed values and f
 ## VFE-M10-INTERVAL-140 | Bind static members to concrete class specializations
 
 Classes.cs ClassReceiver supplies Expressions.cs and Statements.cs. Reproduce static_member_uses_actual_class and StaticClass_Receiver per INTERVAL-139 with PCG(1,483001) and VFE_FUZZ_ITER=256. Check direct, parameterized and aliased class receivers. See VSIM-M10-QUAL-300 for end-to-end results. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-141 | Select the declaring class through nested scopes
+
+Classes.cs ClassReceiver, static_member_resolves_qualified_owner and QualifiedClass_Static. Use PCG(1,484001), 256 trials as INTERVAL-140. Test both declaration orders against the graph and verify the independent directed result per VSIM-M10-QUAL-301. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

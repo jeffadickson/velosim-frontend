@@ -649,6 +649,25 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Package ordering must not conflate like-named classes.</summary>
+    [Fact]
+    public void QualifiedClass_Static()
+    {
+        Check.Sample(Gen.Int[1,1024],n=>
+        {
+            string Package(string p)=>"package "+p+"; class C; static int hits; endclass endpackage ";
+            string a="a"+n,b="b"+n;
+            string source=((n&1)==0 ? Package(a)+Package(b) : Package(b)+Package(a))+
+                "module t; int r; initial r="+a+"::C::hits+"+b+"::C::hits; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            foreach (var name in new[]{a,b})
+                Assert.Equal(name+"::C",Assert.Single(graph.GetFactory(UhdmObjectType.RefObj),
+                    r=>r.Name==name+"::C::hits").GetFieldRef("Actual_group")!.Parent!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,484001).ToString(),threads:1);
+    }
+
     /// <summary>Literal and parameter spellings must link to one static function declaration.</summary>
     [Fact]
     public void StaticClass_Receiver()
