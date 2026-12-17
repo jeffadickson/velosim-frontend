@@ -647,7 +647,7 @@ public sealed partial class UhdmElaborator
                 if (EvalConstBits(expr, scope, null, 0) is ConstBits bv)
                 {
                     if (baseOff >= 0 && baseOff < elems.Length)
-                        elems[baseOff] = bv.Resize(elemW, elemS);
+                        elems[baseOff] = CoerceParamBits(expr,bv,(elemW,elemS));
                     return true;
                 }
                 return false;
@@ -925,6 +925,8 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // A fill literal takes its width from the destination. An explicitly
+        // sized 1'b1 instead follows the normal signed/unsigned resize rules.
         private static ConstBits CoerceParamBits(ExpressionSyntax? expr, ConstBits bv, (uint Width, bool IsSigned)? explicitTy)
         {
             if (explicitTy is not (uint tw, bool ts)) return bv;
@@ -1788,24 +1790,24 @@ public sealed partial class UhdmElaborator
                             target.VarKind is UhdmObjectType.ChandleVar or UhdmObjectType.ClassVar or
                                 UhdmObjectType.StringVar or UhdmObjectType.RealVar ||
                             !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value)) return false;
-                        result=value.Resize((uint)target.Width,target.IsSigned);
+                        result=CoerceParamBits(castE.Right.Expression,value,((uint)target.Width,target.IsSigned));
                         return true;
                     }
                     if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
                     if (TryEvalConstBits(castE.Left, scope, frame, depth + 1, out var wv) && wv.ToI64() > 0)
                     {
-                        result = inner.Resize((uint)wv.ToI64(), inner.IsSigned);
+                        result = CoerceParamBits(castE.Right.Expression,inner,((uint)wv.ToI64(),inner.IsSigned));
                         return true;
                     }
                     if (castE.Left is DataTypeSyntax dts)
                     {
                         var (w, s) = ResolveTypeWidthConst(dts, scope);
-                        result = inner.Resize(w, s);
+                        result = CoerceParamBits(castE.Right.Expression,inner,(w,s));
                         return true;
                     }
                     if (TryResolveTypeExpr(castE.Left, scope, null, new SourceManager()) is TypeInfo ti)
                     {
-                        result = inner.Resize((uint)Math.Clamp(ti.Width, 1L, 65536L), ti.IsSigned);
+                        result = CoerceParamBits(castE.Right.Expression,inner,((uint)Math.Clamp(ti.Width,1L,65536L),ti.IsSigned));
                         return true;
                     }
                     result = inner;

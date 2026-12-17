@@ -2054,3 +2054,11 @@ TITLE: Inherit interface headers and size concatenations
 STATEMENT: >>>
 The C# binder and port expander shall agree on inherited ANSI interface headers and terminate inheritance at an explicit direction or type. The width of a concatenation shall be the sum of its operand widths, even when operands are live data. See UhdmElaborator.InterfaceTypes.cs, Modules.cs and ConstEval.cs, elided_interface_headers_end_at_explicit_direction and InterfaceTypes_ConcatWidth. See VSIM-M10-QUAL-287.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-128
+STATUS: Draft
+TITLE: Preserve fill literals in explicit integral contexts
+STATEMENT: >>>
+C# constant evaluation of sized and typed integral casts and fixed pattern leaves shall context-size unbased one literals. A sized one-bit unsigned value shall retain zero extension. See UhdmElaborator.ConstEval.cs, fill_cast_differs_from_explicit_bit and Casts_FillWidth. See VSIM-M10-QUAL-288.
+<<<

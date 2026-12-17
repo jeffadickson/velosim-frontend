@@ -649,6 +649,21 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>A parameterized sized cast of an unbased one sets every target bit.</summary>
+    [Fact]
+    public void Casts_FillWidth()
+    {
+        Check.Sample(Gen.Int[2,30],width=>
+        {
+            string source="module t; localparam int W="+width+"; localparam int v=W'('1); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var n=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="v");
+            Assert.Equal("INT:"+((1<<width)-1),n.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,462001).ToString(),threads:1);
+    }
+
     /// <summary>Nested concatenations sum the specialized signal widths without evaluating data.</summary>
     [Fact]
     public void InterfaceTypes_ConcatWidth()

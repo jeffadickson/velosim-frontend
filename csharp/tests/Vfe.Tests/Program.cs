@@ -3827,6 +3827,17 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("fill_cast_differs_from_explicit_bit", () =>
+{
+    const string source="module t; typedef logic [8:0] T; localparam int a=T'('1); localparam int b=T'(1'b1); localparam int c=9'(('1)); localparam logic [8:0] d[2]='{'1,1'b1}; localparam int e=d[0]-d[1]; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"fill.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "fill");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var parameters=graph.GetFactory(UhdmObjectType.Parameter).ToDictionary(n=>n.Name);
+    foreach (var (key,value) in new[]{("a",511),("b",1),("c",511),("e",510)})
+        AssertEq(parameters[key].GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:"+value);
+});
+
 RunTest("elided_interface_headers_end_at_explicit_direction", () =>
 {
     const string source="interface bus #(parameter int W=1)(); logic [W-1:0] v; endinterface module u(bus a,b,input logic ready); localparam int n=$bits({a.v,b.v,ready}); endmodule module t; bus #(6) x(); bus #(9) y(); u p(x,y,1'b1); endmodule";

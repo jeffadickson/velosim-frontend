@@ -2245,3 +2245,7 @@ Release SDK 11.0.101 pinned390 passed 236/236 console cases with six negative va
 ## VFE-M10-INTERVAL-127 | Inherit interface headers and size concatenations
 
 Release SDK 11.0.101 pinned391 passed 237/237 console cases with an unrelated-interface negative and 110/110 xUnit cases at VFE_FUZZ_ITER=256. InterfaceTypes_ConcatWidth uses CsCheck PCG(1,461001). Replacing accumulation by the last width gave 3 instead of 10 at (3,4), seed cNtZbIVrHA51. Directed mutation only. Coverlet 10.1.0 console line/branch 57.94/44.96%, Modules 82.54/75.86%, InterfaceTypes 87.75/79.54%, ConstEval 67.09/55.35%. Direct references to instance parameters in constant expressions follow Verilator compatibility. See VSIM-M10-QUAL-287. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-128 | Preserve fill literals in explicit integral contexts
+
+Release SDK 11.0.101 pinned392 passed 238/238 console cases and 111/111 xUnit cases at VFE_FUZZ_ITER=256. Casts_FillWidth uses CsCheck PCG(1,462001). Restoring scalar resize for the numeric cast produced 1 instead of 3 at width 2, seed aH7sOUDi0Wb1. Directed mutation only. Coverlet 10.1.0 console line/branch 57.94/44.96%, ConstEval 67.09/55.35%. Numeric mask tests use known two-state values only. The malformed-expectation simulation stopped at line 12. See VSIM-M10-QUAL-288. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
