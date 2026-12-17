@@ -1096,9 +1096,22 @@ public sealed partial class UhdmElaborator
                 var namedMap = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
                 var posList = new List<ExpressionSyntax>();
                 ExpressionSyntax? defExpr = null;
+                bool typedKeys=false;
                 if (ap.Pattern is StructuredAssignmentPatternSyntax sap)
                 {
-                    foreach (var item in sap.Items.Nodes)
+                    if (!isUnion && sap.Items.Nodes.Any(item=>item.Key is IntegerTypeSyntax ||
+                        item.Key is IdentifierNameSyntax key && !members.Any(m=>m.Name==key.Identifier.ValueText) &&
+                        scope.LookupTypedef(key.Identifier.ValueText)!=null))
+                    {
+                        typedKeys=true;
+                        if (!BindAtomKeys(sap,tsNode,scope,namedMap,out defExpr,out var error) ||
+                            defExpr==null && namedMap.Count!=members.Count)
+                        {
+                            AddError($"VFE_PACKED_RECORD {tsNode.File}:{tsNode.LineNo} {error ?? "missing field"}");
+                            return null;
+                        }
+                    }
+                    else foreach (var item in sap.Items.Nodes)
                     {
                         if (item.Key is IdentifierNameSyntax kid)
                             namedMap[kid.Identifier.ValueText] = item.Expr;
@@ -1202,6 +1215,11 @@ public sealed partial class UhdmElaborator
                     else if (exprOpt is not null)
                     {
                         var bv = EvalConstBits(exprOpt, scope, null, 0);
+                        if (bv==null && typedKeys)
+                        {
+                            AddError($"VFE_PACKED_RECORD {tsNode.File}:{tsNode.LineNo} expected a constant value for {mname}");
+                            return null;
+                        }
                         if (bv==null && recordDefaults.ContainsKey(tsNode))
                         {
                             var field=members[idx];

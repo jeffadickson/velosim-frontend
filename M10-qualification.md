@@ -2273,3 +2273,7 @@ Windows .NET 11.0.101 Release pinned399 passed 245 units and 118 ClassConstraint
 ## VFE-M10-INTERVAL-134 | Specialized interface widths through nested receivers
 
 UhdmElaborator.InterfaceTypes.cs, Modules.cs and ConstEval.cs share the receiver with typedef imports. Probe interface_type_bits_uses_bound_receiver checks shadows and missing types. InterfaceTypes_Bits (CsCheck PCG(1,473001), 256 samples) compares direct, imported and signal widths across specializations. Reproduce as INTERVAL-133. Slang rejects the hierarchical queries in the cross-repository probe. Verilator 5.050 folds a doubly nested signal localparam to 3 despite inline width 12. This extension intentionally retains the specialized 11+1. See VSIM-M10-QUAL-294 for measured results. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-135 | Resolve integral record pattern type keys
+
+UhdmElaborator.PackedFields.cs and ConstEval.cs share BindAtomKeys. Reproduce record_type_key_precedence (including malformed patterns) and RecordKeys_LastMatch with PCG(1,476001), VFE_FUZZ_ITER=256 as INTERVAL-134. Test both layouts. See VSIM-M10-QUAL-295 for end-to-end evidence. Nested and real-valued records remain separate. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

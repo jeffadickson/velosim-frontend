@@ -2110,3 +2110,11 @@ TITLE: Specialized interface widths through nested receivers
 STATEMENT: >>>
 For the Verilator compatibility subset in C#, resolve $bits of a fixed integral type or signal through the exact bound interface chain including constant indexed receivers, formal forwarding and early localparams. Include fixed unpacked signal dimensions. Never resolve a missing type from the caller. See VSIM-M10-QUAL-294.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-135
+STATUS: Draft
+TITLE: Resolve integral record pattern type keys
+STATEMENT: >>>
+In flat C# record assignments and typed record constants, choose explicit member keys over the last matching integer atom type over default. Distinguish signedness and type identity from bit count. Reject duplicate explicit keys and incomplete runtime shapes. Count replication expressions independently of separators. See VSIM-M10-QUAL-295.
+<<<

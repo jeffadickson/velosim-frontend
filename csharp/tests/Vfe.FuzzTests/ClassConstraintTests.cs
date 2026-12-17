@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Explicit keys dominate repeated type keys for both record layouts.</summary>
+    [Fact]
+    public void RecordKeys_LastMatch()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,99],Gen.Bool,Gen.Bool,static (n,x,p)=>(n,x,p)),sample=>
+        {
+            var (n,first,packed)=sample;
+            string items="int:0,default:11,int:"+n;
+            items=first ? "a:3,"+items : items+",a:3";
+            string source="module t; struct "+(packed?"packed ":"")+"{int a; int b; byte c;} s; initial s='{"+items+"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var args=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!.GetFieldList("Operands");
+            Assert.Equal("INT:3,INT:"+n+",INT:11",string.Join(",",args.Select(a=>Assert.Single(a.GetFieldList("Operands")).GetFieldString("VpiValue"))));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,476001).ToString(),threads:1);
+    }
+
     /// <summary>Direct and aliased type queries agree on the selected element's specialization.</summary>
     [Fact]
     public void InterfaceTypes_Bits()

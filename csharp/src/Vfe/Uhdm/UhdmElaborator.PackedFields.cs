@@ -7,6 +7,54 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Resolve type keys before evaluating any expression. Keep them
+        // separate from explicit names so a later type key cannot override
+        // an explicit field. Equal bit counts alone do not imply a match.
+        private bool BindAtomKeys(StructuredAssignmentPatternSyntax pattern,UhdmNode layout,
+            ScopeContext scope,Dictionary<string,ExpressionSyntax> fields,out ExpressionSyntax? fallback,
+            out string? error)
+        {
+            fallback=null;
+            error=null;
+            var members=layout.GetFieldList("Members");
+            Dictionary<(UhdmObjectType Kind,bool Signed),ExpressionSyntax> types=[];
+            foreach (var item in pattern.Items.Nodes)
+            {
+                if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
+                {
+                    if (fallback!=null) { error="duplicate default"; return false; }
+                    fallback=item.Expr;
+                    continue;
+                }
+                if (item.Key is IdentifierNameSyntax key && members.Any(m=>m.Name==key.Identifier.ValueText))
+                {
+                    if (!fields.TryAdd(key.Identifier.ValueText,item.Expr)) { error="duplicate field"; return false; }
+                    continue;
+                }
+                var type=item.Key switch
+                {
+                    IntegerTypeSyntax atom when atom.Dimensions.Count==0 =>
+                        ResolveDataType(atom,scope,null,new SourceManager()).Typespec,
+                    IdentifierNameSyntax alias when scope.LookupTypedef(alias.Identifier.ValueText)
+                        is {AliasKind:null} resolved => resolved.Typespec,
+                    _=>null
+                };
+                if (type==null || type.ObjectType is not (UhdmObjectType.ByteTypespec or
+                    UhdmObjectType.ShortIntTypespec or UhdmObjectType.IntTypespec or
+                    UhdmObjectType.LongIntTypespec or UhdmObjectType.IntegerTypespec))
+                {
+                    error="unknown field or unsupported type key";
+                    return false;
+                }
+                types[(type.ObjectType,type.GetFieldBool("VpiSigned"))]=item.Expr;
+            }
+            foreach (var member in members)
+                if (UnwrapRefTypespec(member.GetFieldRef("Typespec")) is { } ts &&
+                    types.TryGetValue((ts.ObjectType,ts.GetFieldBool("VpiSigned")),out var value))
+                    fields.TryAdd(member.Name,value);
+            return true;
+        }
+
         // Struct fields can have different widths. Bind named entries to
         // their declared positions before sizing each expression individually.
         private UhdmNode? PackedRecord(BinaryExpressionSyntax bin,ScopeContext scope,UhdmNode parent,SourceManager sm)
@@ -15,7 +63,7 @@ public sealed partial class UhdmElaborator
                 bin.Left is not IdentifierNameSyntax id ||
                 scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.ArrayVar ||
                 scope.LookupDeclType(id.Identifier.ValueText)?.Typespec is not
-                    {ObjectType:UhdmObjectType.StructTypespec} layout || !layout.GetFieldBool("VpiPacked")) return null;
+                    {ObjectType:UhdmObjectType.StructTypespec} layout || constantRecordLayouts.Contains(layout)) return null;
             var members=layout.GetFieldList("Members");
             if (members.Count==0 || members.Any(m=>UnwrapRefTypespec(m.GetFieldRef("Typespec"))?.ObjectType
                 is not (UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec or
@@ -30,20 +78,8 @@ public sealed partial class UhdmElaborator
             if (pattern.Pattern is StructuredAssignmentPatternSyntax named)
             {
                 var fields=new Dictionary<string,ExpressionSyntax>(StringComparer.Ordinal);
-                ExpressionSyntax? fallback=null;
-                foreach (var item in named.Items.Nodes)
-                {
-                    if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
-                    {
-                        if (fallback!=null) return Invalid("duplicate default");
-                        fallback=item.Expr;
-                    }
-                    else if (item.Key is IdentifierNameSyntax key)
-                    {
-                        if (!fields.TryAdd(key.Identifier.ValueText,item.Expr)) return Invalid("duplicate field");
-                    }
-                    else return Invalid("unsupported field key");
-                }
+                if (!BindAtomKeys(named,layout,scope,fields,out var fallback,out var error))
+                    return Invalid(error!);
                 foreach (var member in members)
                 {
                     if (!fields.Remove(member.Name,out var value)) value=fallback;
@@ -56,7 +92,8 @@ public sealed partial class UhdmElaborator
                 values.AddRange(positional.Items.Nodes);
             else if (pattern.Pattern is ReplicatedAssignmentPatternSyntax repeat &&
                      EvalConst(repeat.CountExpr,scope) is long count && count>0 && count<=members.Count &&
-                     count*repeat.Items.Count==members.Count)
+                     // SeparatedSyntaxList.Count includes comma tokens.
+                     count*repeat.Items.Nodes.Count()==members.Count)
                 for (int i=0;i<count;i++) values.AddRange(repeat.Items.Nodes);
             else return Invalid("unsupported replication");
             if (values.Count!=members.Count) return Invalid("field count mismatch");

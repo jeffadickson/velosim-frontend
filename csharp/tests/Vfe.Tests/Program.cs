@@ -3827,6 +3827,21 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("record_type_key_precedence", () =>
+{
+    const string src="module t; typedef int word_t; typedef struct packed { int a; int b; int unsigned c; byte d; } S; S s; initial s='{word_t:1,a:7,int:2,byte:3,default:4}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"keys.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "type keys");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var args=graph.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!.GetFieldList("Operands");
+    AssertEq(string.Join(",",args.Select(a=>a.GetFieldList("Operands").Single().GetFieldString("VpiValue"))),"INT:7,INT:2,INT:4,INT:3");
+    foreach (var bad in new[]{"int:1,a:2,a:3,default:0","int:1","typo:1,default:2","int:1,default:1,default:2"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("word_t:1,a:7,int:2,byte:3,default:4",bad),"keys.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_PACKED_RECORD"),bad);
+    }
+});
+
 RunTest("interface_type_bits_uses_bound_receiver", () =>
 {
     const string source="interface I #(parameter int W=3)(); typedef logic [W-1:0] T; endinterface module t; typedef bit T; I #(12) a[2](); I #(5) b(); localparam int N=$bits(a[1].T); localparam int M=$bits(b.T); localparam int L=$bits(T); initial if ($bits(a[0].T)!=N) $stop; endmodule";
