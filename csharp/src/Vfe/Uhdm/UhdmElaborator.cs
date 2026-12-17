@@ -196,6 +196,18 @@ public sealed partial class UhdmElaborator
         // instance, only direct children of that instance are visible.
         public Dictionary<string,ScopeContext> ChildScopes = [];
         public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
+        // Compatibility lookup never contributes extra physical children.
+        public Dictionary<string,ScopeContext?>? WrappedLoops;
+        public ScopeContext? ArrayChild(string part)
+        {
+            if (ChildScopes.TryGetValue(part,out var child)) return child;
+            int bracket=part.IndexOf('[');
+            if (bracket<=0 || WrappedLoops==null) return null;
+            string name=part[..bracket];
+            if (ModuleArrays.Contains(name) || IfaceArrays.ContainsKey(name) ||
+                Decls.ContainsKey(name) || ChildScopes.ContainsKey(name)) return null;
+            return WrappedLoops.GetValueOrDefault(name)?.ChildScopes.GetValueOrDefault(part);
+        }
         public bool HasModuleArray(string name) =>
             ModuleArrays.Contains(name) || (!Decls.ContainsKey(name) && Parent?.HasModuleArray(name)==true);
         public ScopeContext? LookupChildScope(string name) =>

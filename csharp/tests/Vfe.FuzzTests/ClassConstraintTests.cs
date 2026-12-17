@@ -695,6 +695,30 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Forward and backward instance declarations resolve the same bank identities after reload.</summary>
+    [Fact]
+    public void GeneratedBanks_IndexIdentity()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,5],Gen.Bool,static (n,early)=>(n,early)),sample=>
+        {
+            var (count,early)=sample;
+            string proc="initial begin "+string.Join(" ",Enumerable.Range(0,count).Select(i=>$"f.bank[{i}].leaf.d[1]={i};"))+" end ";
+            string src="module S; int d[3]; endmodule module F; for(genvar i=0;i<"+count+";i++) begin : bank S leaf(); end endmodule "+
+                "module t; "+(early ? "F f(); "+proc : proc+"F f(); ")+"endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var assignments=graph.GetFactory(UhdmObjectType.Assignment).ToArray();
+            Assert.Equal(count,assignments.Length);
+            for(int i=0;i<count;i++)
+            {
+                var array=assignments[i].GetFieldRef("Lhs")!.GetFieldRef("Actual_group")!;
+                Assert.Equal(UhdmObjectType.ArrayVar,array.ObjectType);
+                Assert.EndsWith(".bank["+i+"].leaf",array.Parent!.GetFieldString("VpiFullName"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,506001).ToString(),threads:1);
+    }
+
     /// <summary>Each pair of packed components belongs to its own unpacked element, including singleton arrays.</summary>
     [Fact]
     public void ArrayAssignments_KeepPackedBoundaries()

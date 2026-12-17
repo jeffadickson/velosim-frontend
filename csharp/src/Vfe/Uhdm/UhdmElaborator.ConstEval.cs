@@ -672,7 +672,8 @@ public sealed partial class UhdmElaborator
             var receiver=scope.LookupChildScope(parts[0]) ?? scope.LookupBinding(parts[0])?.Instance;
             for (int i=1;receiver!=null && i<prefixLength;i++)
                 receiver=receiver.ChildScopes.GetValueOrDefault(parts[i]);
-            return receiver!=null && (receiver.IfaceArrays.ContainsKey(name) || receiver.ModuleArrays.Contains(name));
+            return receiver!=null && (receiver.IfaceArrays.ContainsKey(name) || receiver.ModuleArrays.Contains(name) ||
+                receiver.WrappedLoops?.GetValueOrDefault(name)!=null);
         }
 
         private bool CollectDottedPartsEval(ExpressionSyntax? expr, ScopeContext scope, List<string> parts)

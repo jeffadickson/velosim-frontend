@@ -2481,7 +2481,7 @@ public sealed partial class UhdmElaborator
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2) return null;
             var child=scope.LookupChildScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
-                child=child.ChildScopes.GetValueOrDefault(path[i]);
+                child=child.ArrayChild(path[i]);
             if (child!=null && child.TextArrays.TryGetValue(path[^1],out var text))
                 return SelectTextArray(text,sels,location,scope,parent,sm);
             if (child!=null && child.ConstArrays.TryGetValue(path[^1],out var constant))

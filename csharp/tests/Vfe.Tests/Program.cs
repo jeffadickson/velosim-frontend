@@ -3827,6 +3827,30 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("implicit_loop_aliases_are_optional", () =>
+{
+    const string src="module S; int d[3]; endmodule module F; generate "+
+        "begin for(genvar i=0;i<2;i++) begin : lane S leaf(); end end "+
+        "begin for(genvar j=0;j<2;j++) begin : lane S leaf(); end end endgenerate endmodule "+
+        "module t; F f(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"wrappers.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "separate generated wrappers");
+    AssertTrue(db!.GetFactory(UhdmObjectType.ModuleInst).Count(x=>x.Name=="leaf")==4,"four physical children");
+});
+
+RunTest("generated_banks_bind_without_declaration_order_dependency", () =>
+{
+    const string src="module S; bit[7:0] data[4]; endmodule module F; "+
+        "for(genvar i=0;i<2;i++) begin : lane if (1) begin : b S s(); end end endmodule "+
+        "module t; initial begin f.lane[0].b.s.data[1]=8; f.lane[1].b.s.data[1]=9; end F f(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"bank.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "generated banks");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var writes=graph.GetFactory(UhdmObjectType.Assignment).Select(a=>a.GetFieldRef("Lhs")!.GetFieldRef("Actual_group")).ToList();
+    AssertTrue(writes.Count==2 && writes.All(x=>x?.ObjectType==UhdmObjectType.ArrayVar) &&
+        !ReferenceEquals(writes[0],writes[1]),"distinct physical arrays");
+});
+
 RunTest("array_initializer_distinguishes_words_from_axes", () =>
 {
     const string src="module t; bit [1:0] a[2]={{1'b1,1'b0},{1'b0,1'b1}}; endmodule";

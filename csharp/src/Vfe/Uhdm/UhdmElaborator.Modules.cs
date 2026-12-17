@@ -588,7 +588,11 @@ public sealed partial class UhdmElaborator
                 inst.AddListRef("Attributes", attr);
             }
 
-            ElaborateScopeBehavior(mod.Members.Items, scope, inst, sm, depth);
+            // A process may select an unpacked declaration inside a later
+            // instance. Build instance scopes before lowering those reads
+            // and writes. Preserve the source order within both groups.
+            var behavior=flatMembers.OrderBy(m=>m is ProceduralBlockSyntax or ContinuousAssignSyntax).ToArray();
+            ElaborateScopeBehavior(behavior, scope, inst, sm, depth);
 
             for (int i = 0; i < pendingNetInits.Count; i++)
             {
@@ -1255,7 +1259,21 @@ public sealed partial class UhdmElaborator
             gsa.AddListRef("Gen_scopes", gs);
 
             var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            parent.ChildScopes[bname]=child;
             ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
+            // Verilator exposes the named loop in a bare, unnamed wrapper.
+            // Preserve the actual generated scope. Only add a lookup alias
+            // for an otherwise unambiguous single-loop wrapper.
+            if (explicitName.Length==0 && GetGenBlockName(gb,"").Length==0 &&
+                gb.Members.Items is [LoopGenerateSyntax loop] &&
+                GetGenBlockName(loop.Block,"") is {Length:>0} loopName)
+            {
+                // Repeated loop names remain legal under their distinct
+                // genblk paths. In that case there is no short alias.
+                parent.WrappedLoops ??= new(StringComparer.Ordinal);
+                if (!parent.WrappedLoops.TryAdd(loopName,child))
+                    parent.WrappedLoops[loopName]=null;
+            }
         }
 
         private void ElaborateLoopGenerate(LoopGenerateSyntax lg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
@@ -1271,6 +1289,7 @@ public sealed partial class UhdmElaborator
             gsa.SetString("VpiFullName", parent.HierPath + "." + arrName);
             parentNode.AddListRef("Gen_scope_arrays", gsa);
 
+            parent.ModuleArrays.Add(arrName);
             long cur = initV;
             for (int iter = 0; iter < options.MaxGenerateIterations; iter++)
             {
@@ -1288,6 +1307,7 @@ public sealed partial class UhdmElaborator
                 gs.SetRef("VpiIndex", MakeUIntConst(cur));
                 gsa.AddListRef("Gen_scopes", gs);
 
+                parent.ChildScopes[scName]=iterScope;
                 iterScope.ScopeNode = gs;
                 iterScope.HierPath = parent.HierPath + "." + scName;
 
@@ -1344,6 +1364,7 @@ public sealed partial class UhdmElaborator
             gsa.AddListRef("Gen_scopes", gs);
 
             var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            parent.ChildScopes[bname]=child;
             ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
         }
 
@@ -1380,6 +1401,7 @@ public sealed partial class UhdmElaborator
             gsa.AddListRef("Gen_scopes", gs);
 
             var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
+            parent.ChildScopes[bname]=child;
             ElaborateGenerateMember(branch, child, gs, sm, depth + 1);
         }
 

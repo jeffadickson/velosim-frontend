@@ -2286,3 +2286,11 @@ TITLE: Preserve packed word boundaries under unpacked braces
 STATEMENT: >>>
 The C# elaborator shall distinguish array axes from packed words in a fixed array initializer, including packed records. Preserve sized known literal concatenations at the leaf. A rank-one assignment shall retain one top-level expression per unpacked element, including a singleton. See VSIM-M10-QUAL-318.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-160
+STATUS: Draft
+TITLE: Bind generated memory banks before lowering their consumers
+STATEMENT: >>>
+Resolve each indexed generate iteration and nested named scope to a distinct child array even when the module instance follows the process. Preserve physical wrapper scopes. A bare unnamed single-loop wrapper may expose a unique short loop alias for Verilator compatibility without displacing declarations or creating duplicate storage. See VSIM-M10-QUAL-320.
+<<<
