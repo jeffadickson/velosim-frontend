@@ -695,6 +695,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Vary the neighbouring field, bit offset and optional parentheses independently.</summary>
+    [Fact]
+    public void EnumPath_FieldIdentity()
+    {
+        var gen=Gen.Select(Gen.Int[1,48],Gen.Bool,static (width,useCall)=>(width,useCall));
+        Check.Sample(gen,pair=>
+        {
+            var (width,useCall)=pair;
+            string src="module t; typedef enum bit[2:0]{A=5,B=1} T; typedef enum bit[2:0]{X=1,Y=5} U; "+
+                "typedef struct packed{U other; T dir; bit["+ (width-1)+":0] pad;} S; S s; "+
+                "string label; initial label=s.dir.prev"+(useCall ? "()" : "")+".name; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var prev=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),x=>x.Name=="prev");
+            var slice=prev.GetFieldRef("Prefix")!;
+            Assert.Equal(UhdmObjectType.PartSelect,slice.ObjectType);
+            Assert.EndsWith(":"+width,slice.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+            Assert.Equal("A",prev.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldList("Enum_consts")[0].Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,492001).ToString(),threads:1);
+    }
+
     /// <summary>Compute navigation against an independent sparse ordinal table.</summary>
     [Fact]
     public void FrameEnum_Wrap()

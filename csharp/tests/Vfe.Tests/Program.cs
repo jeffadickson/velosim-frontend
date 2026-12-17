@@ -3827,6 +3827,28 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("enum_method_chains_keep_declared_field_type", () =>
+{
+    const string src="module t; typedef enum bit[2:0]{A=6,B=3} E; typedef struct packed {E dir;bit x;} S; "+
+        "S s; string tag; initial tag=s.dir.next(2).prev.name(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"path.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "field");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var name=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(x=>x.Name=="name");
+    var prev=name.GetFieldRef("Prefix")!;
+    var next=prev.GetFieldRef("Prefix")!;
+    var part=next.GetFieldRef("Prefix")!;
+    var type=graph.GetFactory(UhdmObjectType.EnumTypespec).Single();
+    AssertTrue(prev.Name=="prev" && next.Name=="next" && part.ObjectType==UhdmObjectType.PartSelect,"prefix");
+    AssertTrue(new[]{prev,next,part}.All(x=>x.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")==type),"identity");
+    foreach(var bad in new[]{"next(1,2)","name(3)","prev(.step(4))","num(2)"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("next(2).prev.name()",bad),"bad.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_ENUM_METHOD"),bad);
+    }
+});
+
 RunTest("constant_function_enum_type_survives_chains", () =>
 {
     const string src="module t; typedef enum int {A=17,B=2,C=10} E; function automatic E turn(E e); "+

@@ -966,11 +966,98 @@ public sealed partial class UhdmElaborator
             return constant;
         }
 
+        // Resolve a chain from the declaration outward. The spelling alone
+        // cannot distinguish associative next(key) from enum next(step).
+        // Keep each receiver and argument once, including side effects.
+        private UhdmNode? LowerEnumPath(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            var cursor=expr;
+            List<(ExpressionSyntax Site,string Method,InvocationExpressionSyntax? Call)>? chain=null;
+            UhdmNode? type=null;
+            UhdmNode? prefix=null;
+            while (true)
+            {
+                var call=cursor as InvocationExpressionSyntax;
+                if ((call?.Left ?? cursor) is not MemberAccessExpressionSyntax member ||
+                    member.Name.ValueText is not ("first" or "last" or "num" or "name" or "next" or "prev"))
+                    return null;
+                (chain ??= []).Add((cursor,member.Name.ValueText,call));
+                cursor=member.Left;
+                if (cursor is IdentifierNameSyntax id &&
+                    scope.LookupDecl(id.Identifier.ValueText) is {ObjectType:UhdmObjectType.EnumVar} variable)
+                {
+                    type=UnwrapRefTypespec(variable.GetFieldRef("Typespec"));
+                    if (type?.ObjectType!=UhdmObjectType.EnumTypespec) return null;
+                    prefix=MakeRefObj(id.Identifier.ValueText,variable,parent);
+                    SetLoc(prefix,id,sm);
+                    break;
+                }
+                if (cursor is MemberAccessExpressionSyntax {Left:IdentifierNameSyntax root} field &&
+                    scope.LookupDecl(root.Identifier.ValueText)?.ObjectType!=UhdmObjectType.ArrayVar &&
+                    ResolveExprStructTypespec(root,scope) is { } record && record.GetFieldBool("VpiPacked") &&
+                    FindStructMemberRange(record,field.Name.ValueText) is (uint high,uint low,var ts) &&
+                    UnwrapRefTypespec(ts) is { ObjectType:UhdmObjectType.EnumTypespec } fieldType)
+                {
+                    type=fieldType;
+                    prefix=LowerPackedField(field,scope,parent,sm,high,low,ts);
+                    break;
+                }
+            }
+            for (int i=chain.Count-1;i>=0;--i)
+            {
+                var (site,method,inv)=chain[i];
+                var value=db.Create(UhdmObjectType.MethodFuncCall);
+                value.Parent=parent;
+                SetLoc(value,site,sm);
+                value.SetString("VpiName",method);
+                value.SetRef("Prefix",prefix);
+                prefix.Parent=value;
+                var args=inv?.Arguments;
+                if (inv?.Attributes.Count>0 || (i!=0 && method is "name" or "num"))
+                    AddError($"VFE_ENUM_METHOD {value.File}:{value.LineNo} unsupported {method} chain");
+                if (args is {Parameters.Count:>0})
+                {
+                    if (method is ("next" or "prev") && args.Parameters.Count==1 &&
+                        args.Parameters.FirstNode is OrderedArgumentSyntax ordered && UnwrapPropExpr(ordered.Expr) is { } step)
+                        value.AddListRef("Tf_call_args",LowerExpr(step,scope,value,sm));
+                    else AddError($"VFE_ENUM_METHOD {value.File}:{value.LineNo} invalid {method} arguments");
+                }
+                if (method is not ("name" or "num"))
+                    value.SetRef("Typespec",WrapRefTypespec(type,value));
+                prefix=value;
+            }
+            return prefix;
+        }
+
+        private UhdmNode LowerPackedField(MemberAccessExpressionSyntax mae, ScopeContext scope,
+            UhdmNode parent, SourceManager sm, uint hi, uint lo, UhdmNode? memberType)
+        {
+            var ps = db.Create(UhdmObjectType.PartSelect);
+            ps.Parent = parent;
+            SetLoc(ps, mae, sm);
+            // Keep the declaration type distinct from an unsigned explicit slice.
+            ps.SetBool("VpiStructMember", true);
+            if (UnwrapRefTypespec(memberType) is { } actualType)
+                ps.SetRef("Typespec", WrapRefTypespec(actualType, ps));
+            var baseNode = LowerExpr(mae.Left, scope, ps, sm);
+            var lr = MakeUIntConst(hi, 32, true);
+            var rr = MakeUIntConst(lo, 32, true);
+            lr.Parent = ps;
+            rr.Parent = ps;
+            ps.SetRef("Actual_group", baseNode);
+            ps.SetRef("Left_range", lr);
+            ps.SetRef("Right_range", rr);
+            ps.SetInt("VpiSize", (long)(hi - lo + 1));
+            return ps;
+        }
+
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (expr is null) return MakeUIntConst(0);
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
+            if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
+                LowerEnumPath(expr,scope,parent,sm) is { } pathQuery) return pathQuery;
             if (BankAccess(expr,scope,parent,sm,false) is { } bankRead) return bankRead;
             if (ColumnPath(expr,scope) is { } column)
             {
@@ -1430,23 +1517,7 @@ public sealed partial class UhdmElaborator
                     if (ResolveExprStructTypespec(mae.Left, scope) is { } tsNode &&
                         FindStructMemberRange(tsNode, fieldName) is (uint hi, uint lo, var memberType))
                     {
-                        var ps = db.Create(UhdmObjectType.PartSelect);
-                        ps.Parent = parent;
-                        SetLoc(ps, mae, sm);
-                        // Keep the declaration type distinct from an unsigned explicit slice.
-                        ps.SetBool("VpiStructMember", true);
-                        if (UnwrapRefTypespec(memberType) is { } actualType)
-                            ps.SetRef("Typespec", WrapRefTypespec(actualType, ps));
-                        var baseNode = LowerExpr(mae.Left, scope, ps, sm);
-                        var lr = MakeUIntConst(hi, 32, true);
-                        var rr = MakeUIntConst(lo, 32, true);
-                        lr.Parent = ps;
-                        rr.Parent = ps;
-                        ps.SetRef("Actual_group", baseNode);
-                        ps.SetRef("Left_range", lr);
-                        ps.SetRef("Right_range", rr);
-                        ps.SetInt("VpiSize", (long)(hi - lo + 1));
-                        return ps;
+                        return LowerPackedField(mae,scope,parent,sm,hi,lo,memberType);
                     }
                     // Preserve a non-dotted receiver such as a queue
                     // selection. A bare field loses both owner and index.

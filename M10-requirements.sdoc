@@ -2214,3 +2214,11 @@ TITLE: Enum methods in constant-function frames
 STATEMENT: >>>
 Retain the nominal enum of a constant function's arguments, locals and return during evaluation. Navigate sparse values in declaration order with unsigned steps, propagate labels through chains and diagnose malformed calls. See VSIM-M10-QUAL-307.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-148
+STATUS: Draft
+TITLE: Typed runtime enum paths
+STATEMENT: >>>
+Preserve each prefix of runtime enum calls on a variable or packed enum field, including omitted parentheses and varying steps. Keep the selected nominal enum on navigation results and reject malformed arguments. See VSIM-M10-QUAL-308.
+<<<

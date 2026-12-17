@@ -2325,3 +2325,7 @@ UhdmElaborator.Expressions and ConstEval share EnumOrder for simple bound enum v
 ## VFE-M10-INTERVAL-147 | Enum methods in constant-function frames
 
 UhdmElaborator.ConstEval carries enum declarations in the evaluation frame. Unit constant_function_enum_type_survives_chains covers sparse wrapping and malformed calls. Pin 418 passed 259/259 units and 134/134 ClassConstraintTests with VFE_FUZZ_ITER=256. FrameEnum_Wrap PCG (1,491001) caught the reversed direction mutant at (1045,false), seed cUSZ-v9YcyS1. Coverlet [Vfe]* 58.65% lines and 46.06% branches, ConstEval Impl 69.05/57.84 percent. See QUAL-307 for packed checks. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-148 | Typed runtime enum paths
+
+UhdmElaborator.Expressions constructs typed method prefixes and shares packed field selection. Unit enum_method_chains_keep_declared_field_type includes invalid argument forms. Pin419 passed 260/260 units and 135/135 ClassConstraintTests at VFE_FUZZ_ITER=256. EnumPath_FieldIdentity PCG (1,492001) caught the zero-offset mutant at (1,false) after four shrinks, seed 4Vk_QtPSkbf1. Coverlet [Vfe]* 58.69% lines and 46.14% branches, Expressions Impl 86.04/73.44 percent. See QUAL-308 for simulation. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
