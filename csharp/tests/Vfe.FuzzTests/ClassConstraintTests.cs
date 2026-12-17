@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>The implementation may omit a constructor default but cannot change it.</summary>
+    [Fact]
+    public void ExternalDefault_Literal()
+    {
+        Check.Sample(Gen.Int[1,999],n=>
+        {
+            string src=$"class A; extern function new(int n={n}); endclass "+
+                $"function A::new(int n={n}); endfunction module t; A a; endmodule";
+            var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+            Assert.True(compile(src).TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var port=Assert.Single(graph.GetFactory(UhdmObjectType.IoDecl));
+            Assert.Equal($"{n}",port.GetFieldRef("Expr")!.GetFieldString("VpiDecompile"));
+            var bad=compile(src.Replace($"A::new(int n={n}",$"A::new(int n={n+1}"));
+            Assert.False(bad.TryGetValue(out _,out _));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,538001).ToString(),threads:1);
+    }
+
     /// <summary>The base and allocator arguments must survive in separate packed lists.</summary>
     [Fact]
     public void Constructor_Edges()

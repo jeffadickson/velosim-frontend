@@ -2462,3 +2462,11 @@ TITLE: Typed allocation and extends inputs
 STATEMENT: >>>
 The C# elaborator shall bind typed constructor allocations to the selected class before upcast. Preserve ordered base arguments independently on each extends edge, reject unknown constructor owners and unsupported named base inputs. See VSIM-M10-QUAL-345.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-186
+STATUS: Draft
+TITLE: External constructor defaults and real type arguments
+STATEMENT: >>>
+The C# elaborator shall preserve real type identity in class applications and bind string and integer literal defaults from the external constructor prototype. The definition may omit defaults or exactly repeat them. Reject changed defaults and mismatched type owners. See VSIM-M10-QUAL-346.
+<<<

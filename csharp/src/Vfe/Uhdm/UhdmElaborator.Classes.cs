@@ -150,7 +150,7 @@ public sealed partial class UhdmElaborator
             if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
-                initial.Kind!=SyntaxKind.StringType && initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
+                initial.Kind is not (SyntaxKind.StringType or SyntaxKind.RealType) && initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
             typeTemplates.Add(decl,new(cls,parent,sm,formal,initial));
             defaultTemplates.Add(decl);
@@ -214,7 +214,7 @@ public sealed partial class UhdmElaborator
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
-                DataTypeSyntax {Kind:SyntaxKind.StringType} text=>ResolveDataType(text,scope,scope.ScopeNode,sm),
+                DataTypeSyntax {Kind:SyntaxKind.StringType or SyntaxKind.RealType} scalar=>ResolveDataType(scalar,scope,scope.ScopeNode,sm),
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
                     when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
@@ -240,6 +240,13 @@ public sealed partial class UhdmElaborator
                     template.Parent.LookupTypedef(ExtractNameText(original.Name))?.Typespec==ts;
             }
             else if (resolved.AliasKind!=null || resolved.PackedDims!=null) return null;
+            else if (ts.ObjectType==UhdmObjectType.RealTypespec && resolved.VarKind==UhdmObjectType.RealVar)
+            {
+                typeName="real";
+                matchesDefault=template.Default?.Kind==SyntaxKind.RealType ||
+                    template.Default is NamedTypeSyntax realAlias &&
+                    template.Parent.LookupTypedef(ExtractNameText(realAlias.Name)) is {AliasKind:null,VarKind:UhdmObjectType.RealVar};
+            }
             else if (ts.ObjectType==UhdmObjectType.StringTypespec && resolved.VarKind==UhdmObjectType.StringVar)
             {
                 typeName="string";
@@ -857,6 +864,16 @@ public sealed partial class UhdmElaborator
                         Left:IdentifierNameSyntax cls,Right:IdentifierNameSyntax member} &&
                     cls.Identifier.ValueText==owner && member.Identifier.ValueText==name;
             }
+            // A default belongs to the prototype. The external constructor
+            // can omit it or repeat exactly the same literal.
+            bool MatchesDefault(DeclaratorSyntax declaration,DeclaratorSyntax implementation)
+            {
+                if (declaration.Initializer?.Expr is not { } initial) return implementation.Initializer==null;
+                if (prototype.Name.Kind!=SyntaxKind.ConstructorName ||
+                    initial.Kind is not (SyntaxKind.StringLiteralExpression or SyntaxKind.IntegerLiteralExpression)) return false;
+                return implementation.Initializer==null ||
+                    implementation.Initializer.Expr.Kind==initial.Kind && Text(implementation.Initializer.Expr)==Text(initial);
+            }
             static bool Integral(DataTypeSyntax? type)=>type is null or IntegerTypeSyntax or ImplicitTypeSyntax;
             if (prototype.Keyword.Kind!=definition.Keyword.Kind ||
                 !prototype.Lifetime.IsEmpty || !definition.Lifetime.IsEmpty ||
@@ -874,11 +891,13 @@ public sealed partial class UhdmElaborator
                     !a.StaticKeyword.IsEmpty || !a.ConstKeyword.IsEmpty ||
                     (!a.Direction.IsEmpty && a.Direction.Kind!=TokenKind.InputKeyword) ||
                     !b.StaticKeyword.IsEmpty || !b.ConstKeyword.IsEmpty ||
-                    a.Declarator.Dimensions.Count!=0 || a.Declarator.Initializer!=null ||
-                    b.Declarator.Dimensions.Count!=0 || b.Declarator.Initializer!=null ||
+                    a.Declarator.Dimensions.Count!=0 || b.Declarator.Dimensions.Count!=0 ||
+                    !MatchesDefault(a.Declarator,b.Declarator) ||
                     a.Declarator.Name.ValueText!=b.Declarator.Name.ValueText ||
                     a.Direction.Kind!=b.Direction.Kind || a.DataType?.Kind!=b.DataType?.Kind ||
-                    !OwnType(a.DataType,b.DataType) && (!Integral(a.DataType) || Text(a)!=Text(b))) return false;
+                    !OwnType(a.DataType,b.DataType) &&
+                    ((!Integral(a.DataType) && a.DataType?.Kind!=SyntaxKind.StringType) ||
+                     a.DataType!=null && Text(a.DataType)!=Text(b.DataType!))) return false;
             }
             return true;
         }

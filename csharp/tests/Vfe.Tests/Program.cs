@@ -3854,6 +3854,30 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("external_constructor_defaults_come_from_prototype", () =>
+{
+    const string src="class Box #(type T=real); typedef int unsigned size_t; T value; "+
+        "extern function new(string s=\"abc\",size_t n=41); endclass "+
+        "function Box::new(string s,Box::size_t n); endfunction module t; Box a; Box#(real) b; Box#(int) c; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "constructor");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var owners=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    AssertEq(owners.Count,2);
+    AssertEq(owners["Box"].GetFieldList("Variables").Single().ObjectType,UhdmObjectType.RealVar);
+    AssertEq(owners["Box#(int)"].GetFieldList("Variables").Single().ObjectType,UhdmObjectType.IntVar);
+    foreach (var cls in owners.Values)
+    {
+        var ports=cls.GetFieldList("Task_funcs").Single().GetFieldList("Io_decls");
+        AssertTrue(ports[0].GetFieldRef("Expr")!=null,"missing string default");
+        AssertEq(ports[1].GetFieldRef("Expr")!.GetFieldString("VpiDecompile"),"41");
+        AssertTrue(!ports[1].GetFieldBool("VpiSigned"),"qualified type lost");
+    }
+    foreach (var bad in new[]{src.Replace("Box::size_t n)","Box::size_t n=42)"),
+        src.Replace("string s,","string s=\"ABC\","),src.Replace("Box::size_t","Other::size_t")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INVALID_EXTERNAL_METHOD"),bad);
+});
+
 RunTest("typed_allocation_selects_derived_constructor", () =>
 {
     const string src="class A; function new(int x); endfunction endclass class B extends A(7); "+
