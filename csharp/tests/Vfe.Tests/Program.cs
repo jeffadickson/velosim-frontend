@@ -3827,6 +3827,23 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("class_actuals_cache_by_value_and_vector_shape", () =>
+{
+    const string src="class C #(parameter int W=1); typedef logic [W-1:0] U; endclass class D #(type T=logic); typedef struct packed {T x;} R; endclass module t; localparam int W=5+3; C#(8) a; C#(.W(W)) b; typedef logic [7:0] A; typedef logic [0:7] B; typedef D#(A)::R X; typedef D#(B)::R Y; typedef D#(logic[7:0])::R Z; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"actual.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "actual");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var names=graph.GetFactory(UhdmObjectType.ClassDefn).Select(x=>x.Name).ToArray();
+    AssertEq(names.Length,5);
+    foreach (var name in new[]{"C","C#(8)","D","D#(logic[7:0])","D#(logic[0:7])"})
+        AssertTrue(names.Contains(name),name);
+    foreach (var bad in new[]{src.Replace(".W(W)",".W(absent)"),src.Replace("D#(A)","D#(unknown)")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"actual.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),"invalid actual");
+    }
+});
+
 RunTest("class_member_types_follow_specialization", () =>
 {
     const string src="class C #(parameter int W=2, localparam type T=logic [W-1:0]); typedef struct packed {T a,b;} P; endclass module t; typedef bit P; typedef C#(5) A; typedef A::P First; typedef C#(7)::P Second; localparam int N=$bits(First); localparam int M=$bits(Second); endmodule";

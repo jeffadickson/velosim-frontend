@@ -2285,3 +2285,7 @@ PatternPlacement.cs and ConstEval.cs, constant_array_pattern_placement and Array
 ## VFE-M10-INTERVAL-137 | Resolve class member types in the selected specialization
 
 Classes.cs and Types.cs route class-scoped type requests through ClassMemberType. Unit class_member_types_follow_specialization and ClassTypes_Width PCG(1,480001), 256 samples as INTERVAL-136. Compare Slang AST constants 14,6,16,10,1 and separate Verilator 5.050 outcome. See VSIM-M10-QUAL-297. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-138 | Canonicalize caller class arguments
+
+Classes.cs and Types.cs use the caller for integer parameter lookup and vector layout. Check class_actuals_cache_by_value_and_vector_shape and ClassActuals_Distinct with PCG(1,481001), 256 samples per INTERVAL-137. See VSIM-M10-QUAL-298 for differential simulation. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

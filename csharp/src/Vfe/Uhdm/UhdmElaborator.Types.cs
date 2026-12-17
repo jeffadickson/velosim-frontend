@@ -355,7 +355,7 @@ public sealed partial class UhdmElaborator
                         return TypeInfo.Default;
                     }
                     if (nt.Name is ClassNameSyntax use && intTemplates.TryGetValue(use.Identifier.ValueText,out var template))
-                        return SpecializeClass(use,template,sm);
+                        return SpecializeClass(use,template,sm,scope);
                     if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
                         return nested;
                     IdentifierSelectNameSyntax? selName = null;

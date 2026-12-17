@@ -2134,3 +2134,11 @@ TITLE: Resolve class member types in the selected specialization
 STATEMENT: >>>
 For C# integer class templates, resolve dependent local vector types before member typedefs. Use the selected definition for direct, aliased and module-parameter type references including early compilation-unit records. Diagnose unknown members and overrides of local type arguments. See VSIM-M10-QUAL-297.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-138
+STATUS: Draft
+TITLE: Canonicalize caller class arguments
+STATEMENT: >>>
+Resolve a nonnegative integer localparam in the caller and reuse the equivalent literal specialization. For a logic type parameter, distinguish single packed vector range, direction, state and sign, and share equivalent vector type aliases. See VSIM-M10-QUAL-298.
+<<<

@@ -649,6 +649,23 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Two distinct vectors in the same caller produce independent layouts.</summary>
+    [Fact]
+    public void ClassActuals_Distinct()
+    {
+        Check.Sample(Gen.Int[2,127],width=>
+        {
+            string source="class C #(type T=logic); typedef struct packed {T x,y;} P; endclass module t; "+
+                "typedef logic ["+(width-1)+":0] A; typedef logic ["+width+":0] B; typedef C#(A)::P X; typedef C#(B)::P Y; "+
+                "localparam int M=$bits(X); localparam int N=$bits(Y); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            foreach (var (symbol,n) in new[]{("M",width),("N",width+1)})
+                Assert.Equal("INT:"+(2*n),Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name==symbol).GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,481001).ToString(),threads:1);
+    }
+
     /// <summary>Alias and direct imports see the same specialized vector.</summary>
     [Fact]
     public void ClassTypes_Width()

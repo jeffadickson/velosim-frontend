@@ -33,6 +33,8 @@ public sealed partial class UhdmElaborator
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
             if (initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
+                !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType,Dimensions.Count:0} scalar &&
+                  scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 !(initial is NamedTypeSyntax {Name:IdentifierNameSyntax id} &&
                   parent.LookupTypedef(id.Identifier.ValueText) is {VarKind:UhdmObjectType.ClassVar,AliasKind:null})) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
@@ -92,7 +94,30 @@ public sealed partial class UhdmElaborator
             }
             TypeInfo? actual=null;
             string typeName="int";
-            if (arg!=null && !(arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
+            // An unqualified scalar logic default also permits a vector
+            // actual. Cache by resolved layout, including direction, never
+            // by the alias spelling or just the total width.
+            if (template.Default is IntegerTypeSyntax {Kind:SyntaxKind.LogicType})
+            {
+                if (arg==null) return basic;
+                TypeInfo? candidate=arg switch
+                {
+                    IdentifierNameSyntax alias=>scope.LookupTypedef(alias.Identifier.ValueText),
+                    IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
+                        when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope)!=null)
+                        => ResolveDataType(bits,scope,cls,template.Sm),
+                    _=>null
+                };
+                if (candidate is not { AliasKind:null, AliasRange:null, PackedDims:null } vector ||
+                    vector.Typespec?.ObjectType is not (UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec))
+                    return null;
+                bool logic=vector.Typespec.ObjectType==UhdmObjectType.LogicTypespec;
+                if (logic && !vector.IsSigned && !vector.HasExplicitRange) return basic;
+                typeName=(logic ? "logic" : "bit")+(vector.IsSigned ? " signed" : "")+
+                    (vector.HasExplicitRange ? FormattableString.Invariant($"[{vector.Left}:{vector.Right}]") : "");
+                actual=vector;
+            }
+            else if (arg!=null && !(arg is IntegerTypeSyntax {Kind:SyntaxKind.IntType} type &&
                 type.Signing.Kind!=TokenKind.UnsignedKeyword && type.Dimensions.Count==0))
             {
                 if (arg is not IdentifierNameSyntax id || scope.LookupTypedef(id.Identifier.ValueText) is not { } resolved ||
@@ -186,7 +211,18 @@ public sealed partial class UhdmElaborator
             if (path.Left is ClassNameSyntax named &&
                 intTemplates.TryGetValue(named.Identifier.ValueText,out var template) &&
                 scope.LookupTypedef(named.Identifier.ValueText)?.Typespec==rootScope.Typedefs[named.Identifier.ValueText].Typespec)
-                owner=SpecializeClass(named,template,sm);
+                owner=SpecializeClass(named,template,sm,scope);
+            else if (path.Left is ClassNameSyntax applied &&
+                scope.LookupTypedef(applied.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is { } generic &&
+                typeTemplates.ContainsKey(generic))
+            {
+                owner=ResolveClassUse(applied,scope);
+                if (owner==null)
+                {
+                    AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} cannot bind {generic.Name}");
+                    return TypeInfo.Default;
+                }
+            }
             else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
             else return null;
             if (owner?.Typespec?.GetFieldRef("Class_defn") is not { } cls) return null;
@@ -208,23 +244,32 @@ public sealed partial class UhdmElaborator
 
         private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
-        private TypeInfo SpecializeClass(ClassNameSyntax use,IntTemplate template,SourceManager sm)
+        private TypeInfo SpecializeClass(ClassNameSyntax use,IntTemplate template,SourceManager sm,ScopeContext caller)
         {
             var name=use.Identifier.ValueText;
             var args=use.Parameters.Parameters;
+            // A localparam actual is bound before entering the class. A
+            // variable or absent name has no compile-time specialization.
+            int? Argument(ExpressionSyntax? expression)
+            {
+                if (expression is IdentifierNameSyntax id &&
+                    caller.LookupParam(id.Identifier.ValueText) is long actual &&
+                    actual is >=0 and <=int.MaxValue) return (int)actual;
+                return DecimalArgument(expression);
+            }
             int? value=args.Count switch
             {
                 0 => template.Default,
-                1 when args.FirstNode is OrderedParamAssignmentSyntax arg => DecimalArgument(arg.Expr),
+                1 when args.FirstNode is OrderedParamAssignmentSyntax arg => Argument(arg.Expr),
                 1 when args.FirstNode is NamedParamAssignmentSyntax n && n.Name.ValueText==template.Formal =>
-                    DecimalArgument(n.Expr),
+                    Argument(n.Expr),
                 _ => null
             };
             if (value==null)
             {
                 var invalid=db.Create(UhdmObjectType.UnsupportedTypespec);
                 SetLoc(invalid,use,sm);
-                AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {invalid.File}:{invalid.LineNo} expected one int decimal for {name}");
+                AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {invalid.File}:{invalid.LineNo} expected one nonnegative integer literal or parameter for {name}");
                 return TypeInfo.Default;
             }
             if (value==template.Default) return rootScope.Typedefs[name];
