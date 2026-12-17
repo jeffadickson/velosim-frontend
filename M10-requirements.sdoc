@@ -2414,3 +2414,11 @@ TITLE: Inherited class type lookup
 STATEMENT: >>>
 Resolve qualified terminal and intermediate class aliases through extends edges with nearest-declaration shadowing. Do not capture unrelated lexical types or silently assign a one-bit type to an absent inner class. Allow module storage to demand a local data-only class alias before the full class pass. See VSIM-M10-QUAL-338.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-179
+STATUS: Draft
+TITLE: Out-of-block integral class methods
+STATEMENT: >>>
+Collect plain out-of-block task and function definitions under their fully qualified owners. Require matching integral return and input signatures. Preserve instance and static binding and reject inconsistent formal names, widths, directions or method kinds. See VSIM-M10-QUAL-339.
+<<<

@@ -484,10 +484,13 @@ public sealed partial class UhdmElaborator
                         ConstraintDeclarationSyntax constraint=>constraint.Name,
                         _=>null
                     };
-                    if (memberName is ScopedNameSyntax {Left:IdentifierNameSyntax owner,Right:IdentifierNameSyntax id} &&
-                        declaredClasses.ContainsKey(owner.Identifier.ValueText))
+                    // Collect out-of-block definitions by their entire owner
+                    // path. Registering an inner method as a free function
+                    // would lose both its receiver and its lexical fields.
+                    if (memberName is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax id} methodPath &&
+                        ExternalOwner(methodPath.Left) is { } owner && declaredClasses.ContainsKey(owner))
                     {
-                        var key=owner.Identifier.ValueText+"::"+id.Identifier.ValueText;
+                        var key=ExtractNameText(methodPath);
                         string where=$"{sm.GetFileName(id.Identifier.Location)}:{sm.GetLineNumber(id.Identifier.Location)}";
                         if (!externalMembers.TryAdd(key,(m,sm,where)))
                             AddError($"VFE_DUPLICATE_EXTERNAL_MEMBER {where} {key}");

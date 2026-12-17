@@ -797,6 +797,45 @@ public sealed partial class UhdmElaborator
             return classes;
         }
 
+        // Only plain, fully scoped class names are supported here.
+        private static string? ExternalOwner(NameSyntax path)
+        {
+            while (path is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax} nested)
+                path=nested.Left;
+            return path is IdentifierNameSyntax root ? root.Identifier.ValueText : null;
+        }
+
+        // Require matching integral signatures before binding the body.
+        // Compare each formal separately, including its name and direction.
+        // Ignore comments and whitespace. Omitted and empty argument lists
+        // both represent an empty signature.
+        private static bool MatchingExternalSignature(FunctionPrototypeSyntax prototype,FunctionDeclarationSyntax body)
+        {
+            var definition=body.Prototype;
+            static string Text(SyntaxNode syntax)=>new SyntaxPrinter {IncludeTrivia=false}.Print(syntax).ToString();
+            static bool Integral(DataTypeSyntax? type)=>type is null or IntegerTypeSyntax or ImplicitTypeSyntax;
+            if (prototype.Keyword.Kind!=definition.Keyword.Kind ||
+                !prototype.Lifetime.IsEmpty || !definition.Lifetime.IsEmpty ||
+                prototype.Specifiers.Count!=0 || definition.Specifiers.Count!=0 ||
+                prototype.ReturnType?.Kind!=definition.ReturnType?.Kind ||
+                prototype.ReturnType is { } result && (result.Kind!=SyntaxKind.VoidType && !Integral(result) ||
+                    Text(result)!=Text(definition.ReturnType!))) return false;
+            var ports=prototype.PortList?.Ports.Nodes.ToArray() ?? [];
+            var actual=definition.PortList?.Ports.Nodes.ToArray() ?? [];
+            if (ports.Length!=actual.Length) return false;
+            for (int i=0;i<ports.Length;i++)
+            {
+                if (ports[i] is not FunctionPortSyntax a || actual[i] is not FunctionPortSyntax b ||
+                    !a.StaticKeyword.IsEmpty || !a.ConstKeyword.IsEmpty ||
+                    (!a.Direction.IsEmpty && a.Direction.Kind!=TokenKind.InputKeyword) ||
+                    !Integral(a.DataType) || a.Declarator.Dimensions.Count!=0 || a.Declarator.Initializer!=null ||
+                    a.Declarator.Name.ValueText!=b.Declarator.Name.ValueText ||
+                    a.Direction.Kind!=b.Direction.Kind || a.DataType?.Kind!=b.DataType?.Kind ||
+                    Text(a)!=Text(b)) return false;
+            }
+            return true;
+        }
+
         private void PopulateClasses(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
         {
             // A lazy package import or a module can introduce another group
@@ -1287,29 +1326,27 @@ public sealed partial class UhdmElaborator
                     ElaborateSignature(signature.Prototype,function,prototypeNode,id.Identifier.ValueText,scope,sm);
                     continue;
                 }
-                if (member is ClassMethodPrototypeSyntax proto && proto.Qualifiers.Tokens.Length==1 &&
+                if (member is ClassMethodPrototypeSyntax proto &&
+                    (proto.Qualifiers.Tokens.Length==1 ||
+                     proto.Qualifiers.Tokens.Length==2 && proto.Qualifiers.Tokens[1].Kind==TokenKind.StaticKeyword) &&
                     proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword && parent==rootScope &&
                     proto.Prototype.Name is IdentifierNameSyntax methodId)
                 {
                     var key=methodId.Identifier.ValueText;
                     if (!externalMembers.Remove(name+"::"+key,out var source) ||
                         source.Member is not FunctionDeclarationSyntax impl ||
-                        impl.Kind!=SyntaxKind.FunctionDeclaration || impl.Prototype.ReturnType?.Kind!=SyntaxKind.VoidType ||
-                        proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword || proto.Prototype.ReturnType?.Kind!=SyntaxKind.VoidType ||
-                        (impl.Prototype.PortList?.Ports.Count ?? 0)!=0 || (proto.Prototype.PortList?.Ports.Count ?? 0)!=0 ||
-                        !impl.Prototype.Lifetime.IsEmpty || impl.Prototype.Specifiers.Count!=0 ||
-                        proto.Prototype.Specifiers.Count!=0 || scope.Functions.ContainsKey(key) ||
+                        !MatchingExternalSignature(proto.Prototype,impl) || scope.Functions.ContainsKey(key) ||
                         syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>ExtractNameText(m.Declaration.Prototype.Name)==key))
                     {
                         AddError($"VFE_INVALID_EXTERNAL_METHOD {cls.File}:{sm.GetLineNumber(methodId.Identifier.Location)} {name}.{key}");
                         complete=false;
                         continue;
                     }
-                    var function=db.Create(UhdmObjectType.Function);
+                    var function=db.Create(impl.Kind==SyntaxKind.TaskDeclaration ? UhdmObjectType.Task : UhdmObjectType.Function);
                     function.Parent=cls;
                     function.SetString("VpiName",key);
                     function.SetString("VpiFullName",name+"::"+key);
-                    function.SetBool("VpiAutomatic",true);
+                    function.SetBool("VpiAutomatic",proto.Qualifiers.Tokens.Length==1);
                     SetLoc(function,impl,source.Sm);
                     cls.AddListRef("Task_funcs",function);
                     scope.Functions[key]=function;

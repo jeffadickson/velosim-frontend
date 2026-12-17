@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Vary the input width on both sides of an out-of-block method contract.</summary>
+    [Fact]
+    public void ExternalMethod_PortWidth()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src=$"class A; extern function int read(bit [{n-1}:0] v); endclass "+
+                $"function int A::read(bit [{n-1}:0] v); return v; endfunction module t; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var method=Assert.Single(graph.GetFactory(UhdmObjectType.Function));
+            Assert.Equal((long)n,Assert.Single(method.GetFieldList("Io_decls")).GetFieldInt("VpiSize"));
+            var mismatch=src.Replace($"A::read(bit [{n-1}:",$"A::read(bit [{n}:");
+            var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mismatch)],new ElaborationOptions{TopModule="t"});
+            Assert.False(bad.TryGetValue(out _,out var error));
+            Assert.Contains("VFE_INVALID_EXTERNAL_METHOD",error!.Message);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,530001).ToString(),threads:1);
+    }
+
     /// <summary>Follow extends edges for qualified nested types and keep the original element width.</summary>
     [Fact]
     public void InheritedType_Width()

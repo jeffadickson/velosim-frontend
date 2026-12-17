@@ -3827,6 +3827,31 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("external_methods_validate_signatures_and_owners", () =>
+{
+    const string src="class A; extern task put(int x); class B; extern static function int twice(int x); "+
+        "endclass endclass task A::put(int x); endtask function int A::B::twice(int x); return x+x; endfunction module t; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"external.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "extern");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var outer=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="A");
+    var inner=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="A::B");
+    var task=outer.GetFieldList("Task_funcs").Single();
+    var method=inner.GetFieldList("Task_funcs").Single();
+    AssertTrue(task.ObjectType==UhdmObjectType.Task && task.GetFieldBool("VpiAutomatic"),"instance task");
+    AssertTrue(!method.GetFieldBool("VpiAutomatic") && method.GetFieldRef("Stmt")!=null,"static body");
+    AssertEq(method.GetFieldList("Io_decls").Single().GetFieldInt("VpiSize"),32L);
+    foreach(var invalid in new[]{src.Replace("function int A::","function bit A::"),
+        src.Replace("task A::put(int x)","task A::put(int y)"),
+        src.Replace("task A::put(int x)","task A::put(output int x)"),
+        src.Replace("task A::put(int x); endtask","function int A::put(int x); endfunction"),
+        src.Replace("task A::put(int x)","task A::put(bit [2:0] x)")})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid,"external.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INVALID_EXTERNAL_METHOD"),invalid);
+    }
+});
+
 RunTest("qualified_inherited_type_does_not_escape_to_lexical_scope", () =>
 {
     const string src="typedef bit [4:0] unrelated; class A; typedef logic [6:0] word_t; endclass "+
