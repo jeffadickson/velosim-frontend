@@ -2238,3 +2238,11 @@ TITLE: Enum labels and assignment patterns
 STATEMENT: >>>
 Retain the actual enum declaration on directly bound literal constants passed into formatting. Equal bits alone cannot establish a label. Preserve width and base signedness. See VSIM-M10-QUAL-310.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-153
+STATUS: Draft
+TITLE: Modport aliases for scalar paths
+STATEMENT: >>>
+Expose explicit modport names separately from their underlying simple or nested signal paths. Use the actual specialization for widths and connect forwarded named views without exposing hidden storage. Retain input write checks and diagnose unsupported expressions. See VSIM-M10-QUAL-313.
+<<<

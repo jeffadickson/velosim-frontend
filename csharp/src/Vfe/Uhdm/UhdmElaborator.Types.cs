@@ -946,6 +946,19 @@ public sealed partial class UhdmElaborator
             scope.IfaceBindings.TryAdd(pname,new InterfaceBinding(ifaceName,new Dictionary<string,UhdmNode>()));
             if (portParamOv!=null) scope.IfaceInstParams[pname]=new(portParamOv,StringComparer.Ordinal);
             var mpDirs = ExtractModportDirs(ifaceDef, modportName);
+            // An explicit member has a name in the view and a separate path
+            // in the interface. Never reinterpret an expression as a wire.
+            var aliases=new Dictionary<string,string[]>(StringComparer.Ordinal);
+            if (modportName!=null)
+                foreach (var port in ifaceDef.Syntax.Members.Items.OfType<ModportDeclarationSyntax>()
+                    .SelectMany(x=>x.Items.Nodes).Where(x=>x.Name.ValueText==modportName)
+                    .SelectMany(x=>x.Ports.Ports.Nodes).OfType<ModportSimplePortListSyntax>()
+                    .SelectMany(x=>x.Ports.Nodes).OfType<ModportExplicitPortSyntax>())
+                {
+                    var path=new List<string>();
+                    if (!CollectDottedParts(port.Expr,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
+                        AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
+                }
             bool filterByMp = modportName is not null && mpDirs.Count > 0;
             if (filterByMp)
                 scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
@@ -982,7 +995,7 @@ public sealed partial class UhdmElaborator
             void Expose(DeclaratorSyntax decl,TypeInfo ti,bool net,int? index,string prefix,ref long ordinal)
             {
                 string name=decl.Name.ValueText;
-                if (filterByMp && !mpDirs.ContainsKey(name)) return;
+                if (filterByMp && (!mpDirs.ContainsKey(name) || aliases.ContainsKey(name))) return;
                 var direction=mpDirs.GetValueOrDefault(name,TokenKind.InOutKeyword);
                 string flatName=$"{prefix}.{name}";
                 var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm);
@@ -993,6 +1006,28 @@ public sealed partial class UhdmElaborator
 
             foreach (var (optIdx, pfx) in prefixes)
             {
+                foreach (var (visible,path) in aliases)
+                {
+                    // Use the actual specialization for parameter widths and
+                    // descend through interface instances only.
+                    var owner=specialization;
+                    for (int j=0;j<path.Length-1 && owner!=null;j++)
+                        owner=owner.IfaceBindings.GetValueOrDefault(path[j])?.Instance;
+                    if (owner==null || !owner.DeclTypes.TryGetValue(path[^1],out var ti) ||
+                        !owner.Decls.TryGetValue(path[^1],out var raw) || raw.ObjectType==UhdmObjectType.ArrayVar ||
+                        ti.AliasKind!=null || ti.VarKind==UhdmObjectType.ClassVar)
+                    {
+                        AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} unresolved scalar storage for {visible}");
+                        continue;
+                    }
+                    var dir=mpDirs[visible];
+                    string flatName=pfx+"."+visible;
+                    var sig=EmitSignalDecl(scope,modNode,flatName,ti,false,null,true,ifaceDef.Sm);
+                    var port=CreatePort(modNode,flatName,TokenToVpiDir(dir),sig,ti,portIdx++,locSyn,sm);
+                    if (dir==TokenKind.InputKeyword) modportInputs.Add(sig);
+                    aliasViewNames[port]=visible;
+                    expanded.Add((optIdx,path,port));
+                }
                 if (specialization!=null && ifaceDef.Syntax.Header.Ports is AnsiPortListSyntax header)
                     foreach (var item in header.Ports.Nodes)
                         if (item is ImplicitAnsiPortSyntax input &&
@@ -1044,6 +1079,7 @@ public sealed partial class UhdmElaborator
 
         // Check declaration identity after lowering so a local with the same
         // spelling as an interface member remains writable.
+        private readonly Dictionary<UhdmNode,string> aliasViewNames=new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> modportInputs=new(ReferenceEqualityComparer.Instance);
         private void CheckModportWrite(UhdmNode lhs)
         {
@@ -1171,14 +1207,21 @@ public sealed partial class UhdmElaborator
 
             foreach (var (optFidx, memberPath, pid) in ifinfo.Expanded)
             {
-                if (allowedMpMembers is not null && !allowedMpMembers.Contains(memberPath[0]))
-                    continue;
+                // A restricted parent already exposes the alias, whereas an
+                // actual interface instance exposes the physical path.
+                var target=memberPath;
+                if (allowedMpMembers!=null)
+                {
+                    if (aliasViewNames.TryGetValue(pid,out var forwarded) && allowedMpMembers.Contains(forwarded))
+                        target=[forwarded];
+                    else if (!allowedMpMembers.Contains(memberPath[0])) continue;
+                }
                 var fullParts = new List<string>(baseParts.Count + 1);
                 fullParts.AddRange(baseParts);
                 if (optFidx is int position && actualShape!=null)
                     fullParts[^1]+=actualShape.Suffixes[position];
                 // Escaped identifiers can contain dots. Keep the original components.
-                fullParts.AddRange(memberPath);
+                fullParts.AddRange(target);
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;
                 if (innerExpr is not null) SetLoc(hp, innerExpr, sm);

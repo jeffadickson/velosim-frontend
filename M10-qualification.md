@@ -2337,3 +2337,7 @@ BindFormalType in UhdmElaborator.Modules keeps the sequence axis separate from t
 ## VFE-M10-INTERVAL-150 | Enum labels and assignment patterns
 
 UhdmElaborator.Expressions attaches each literal's nominal type. Unit literal_format_keeps_enum_declaration includes an equal-valued ordinary number. Pin421 passed 262/262 units and 137/137 ClassConstraintTests at VFE_FUZZ_ITER=256. EnumLiteral_Domain PCG (1,494001) rejected the integer-for-enum mutant at n=0 after five shrinks, seed 1oIyMQuL0VK1. Coverlet [Vfe]* 58.72% lines and 46.16% branches, Expressions Impl 86.06/73.40 percent. See QUAL-310. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-153 | Modport aliases for scalar paths
+
+UhdmElaborator.Types uses a visible port name on the consumer and the concrete path or forwarded name on the high connection. Unit modport_alias_keeps_storage_path rejects computed expressions and input writes. Pin423 passed 263/263 units and 138/138 ClassConstraintTests with VFE_FUZZ_ITER=256. ModportAlias_Forward PCG (1,496001) caught replacing the forwarded name with the storage path, seed f5dIGCERRFs1, n=18 after seven shrinks. Coverlet [Vfe]* 58.78% lines and 46.19% branches, Types Impl 90.80/83.85 percent. See QUAL-313. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

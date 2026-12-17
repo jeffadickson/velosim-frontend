@@ -3827,6 +3827,22 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("modport_alias_keeps_storage_path", () =>
+{
+    const string src="interface B; logic [6:0] raw; modport mp(input .view(raw)); endinterface "+
+        "module leaf(B.mp p); initial if(p.view==1) $stop; endmodule module t; B b(); leaf u(b.mp); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "view");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var port=graph.GetFactory(UhdmObjectType.Port).Single(x=>x.Name=="p.view");
+    AssertEq(port.GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),"b.raw");
+    foreach(var bad in new[]{src.Replace("view(raw)","view(raw+1)"),src.Replace("if(p.view==1) $stop","p.view=0")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_MODPORT"),bad);
+    }
+});
+
 RunTest("literal_format_keeps_enum_declaration", () =>
 {
     const string src="module t; typedef enum bit[3:0]{Apple=6} Fruit; typedef enum bit[3:0]{Rose=6} Flower; "+

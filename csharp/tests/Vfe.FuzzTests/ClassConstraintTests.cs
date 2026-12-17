@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Check both halves of a forwarded alias while varying the hidden declaration.</summary>
+    [Fact]
+    public void ModportAlias_Forward()
+    {
+        Check.Sample(Gen.Int[1,4096],n=>
+        {
+            string src="interface I; bit r"+n+"; modport m(input .d(r"+n+")); endinterface "+
+                "module leaf(I.m p); endmodule module mid(I.m q); leaf u(q); endmodule module t; I i(); mid v(i.m); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var ports=graph.GetFactory(UhdmObjectType.Port);
+            string High(string name)=>Assert.Single(ports,p=>p.Name==name).GetFieldRef("High_conn")!.GetFieldString("VpiFullName");
+            Assert.Equal("i.r"+n,High("q.d"));
+            Assert.Equal("q.d",High("p.d"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,496001).ToString(),threads:1);
+    }
+
     /// <summary>Every emitted literal must refer to its own enum, even for identical encodings.</summary>
     [Fact]
     public void EnumLiteral_Domain()
