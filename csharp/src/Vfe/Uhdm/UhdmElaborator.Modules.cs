@@ -122,6 +122,13 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
+                                if (IsUnboundedExpr(ie, scope))
+                                {
+                                    scope.UnboundedParams.Add(pname);
+                                    ConstBits? cbOpt = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, cbOpt);
+                                    continue;
+                                }
                                 if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); continue; }
                                 if (IsStringCall(ie,scope))
                                 {
@@ -198,6 +205,24 @@ public sealed partial class UhdmElaborator
             // Seed class identities before resolving aliases and data declarations.
             // Bind class bodies once the module's storage identities exist.
             var scopedClasses=DeclareScopedClasses(flatMembers,scope,inst,sm);
+            bool hasTaskFuncs = false;
+            var moduleFuncDecls = new List<FunctionDeclarationSyntax>();
+            foreach (var m in flatMembers)
+            {
+                if (m is not FunctionDeclarationSyntax fd) continue;
+                string fname = ExtractNameText(fd.Prototype.Name);
+                bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                tf.Parent = inst;
+                SetLoc(tf, fd, sm);
+                tf.SetString("VpiName", fname);
+                tf.SetString("VpiFullName", hierPath + "." + fname);
+                inst.AddListRef("Task_funcs", tf);
+                scope.Functions[fname] = tf;
+                moduleFuncDecls.Add(fd);
+                pendingFuncSigs[tf] = (fd, scope, sm);
+                hasTaskFuncs = true;
+            }
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
             var nonAnsiPortNames = new List<string>();
@@ -300,7 +325,6 @@ public sealed partial class UhdmElaborator
 
             var nonAnsiIfacePorts = new HashSet<string>(StringComparer.Ordinal);
 
-            bool hasTaskFuncs = false;
             foreach (var m in flatMembers)
             {
                 switch (m)
@@ -385,6 +409,13 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
+                                if (IsUnboundedExpr(ie, scope))
+                                {
+                                    scope.UnboundedParams.Add(pname);
+                                    ConstBits? cbOpt = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU) : null;
+                                    EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, cbOpt);
+                                    continue;
+                                }
                                 if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); continue; }
                                 if (IsStringCall(ie,scope))
                                 {
@@ -514,14 +545,17 @@ public sealed partial class UhdmElaborator
                     case NetDeclarationSyntax nd:
                     {
                         var ti = ResolveDataType(nd.Type, scope, inst, sm);
+                        int netType = NetTypeFromToken(nd.NetType.Kind);
                         foreach (var decl in nd.Declarators.Nodes)
                         {
                             string name = decl.Name.ValueText;
-                            var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm);
+                            var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
                             AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(inst, net, name, ie, sm));
+                            else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
+                                EmitSupplyDriver(inst, net, name, ti, nd.NetType.Kind, decl, sm);
                         }
                         break;
                     }
@@ -581,21 +615,13 @@ public sealed partial class UhdmElaborator
                         break;
                     }
                     case FunctionDeclarationSyntax fd:
-                    {
-                        string fname = ExtractNameText(fd.Prototype.Name);
-                        bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
-                        var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
-                        tf.Parent = inst;
-                        SetLoc(tf, fd, sm);
-                        tf.SetString("VpiName", fname);
-                        tf.SetString("VpiFullName", hierPath + "." + fname);
-                        inst.AddListRef("Task_funcs", tf);
-                        scope.Functions[fname] = tf;
-                        hasTaskFuncs = true;
+                        EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
                         break;
-                    }
                 }
             }
+
+            foreach (var fd in moduleFuncDecls)
+                EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
 
             if (scopedClasses.Count!=0) PopulateClasses(scope,scopedClasses);
             if (nonAnsiPortNames.Count > 0)
@@ -627,7 +653,7 @@ public sealed partial class UhdmElaborator
             // A process may select an unpacked declaration inside a later
             // instance. Build instance scopes before lowering those reads
             // and writes. Preserve the source order within both groups.
-            var behavior=flatMembers.OrderBy(m=>m is ProceduralBlockSyntax or ContinuousAssignSyntax).ToArray();
+            var behavior=flatMembers.OrderBy(m=>m is ProceduralBlockSyntax or ContinuousAssignSyntax or NetAliasSyntax).ToArray();
             ElaborateScopeBehavior(behavior, scope, inst, sm, depth);
 
             for (int i = 0; i < pendingNetInits.Count; i++)
@@ -894,6 +920,9 @@ public sealed partial class UhdmElaborator
                             }
                         }
                         break;
+                    case NetAliasSyntax na:
+                        LowerNetAlias(na, scope, scopeNode, sm);
+                        break;
                     case ConcurrentAssertionMemberSyntax cam:
                         if (cam.Statement is not null)
                         {
@@ -967,7 +996,9 @@ public sealed partial class UhdmElaborator
 
         private bool MatchesMapResult(UhdmNode map,TypeInfo element,UhdmNode call)
         {
-            if (call.ObjectType!=UhdmObjectType.FuncCall || call.GetFieldRef("Function")?.GetFieldRef("Return") is not { } result ||
+            if (call.ObjectType!=UhdmObjectType.FuncCall) return false;
+            EnsureFunctionSignature(call.GetFieldRef("Function"));
+            if (call.GetFieldRef("Function")?.GetFieldRef("Return") is not { } result ||
                 !mapResults.TryGetValue(result,out var source) || stringAxes.ContainsKey(map)) return false;
             static bool Same(TypeInfo a,TypeInfo b) => a.VarKind==b.VarKind && a.Width==b.Width &&
                 a.IsSigned==b.IsSigned && a.IsTwoState==b.IsTwoState &&
@@ -1099,12 +1130,76 @@ public sealed partial class UhdmElaborator
                 SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
             else io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
             // A missing formal default must remain distinguishable from explicit zero.
+            if (sequence) sequenceFormals.Add(io);
             if (decl.Initializer?.Expr is { } defaultExpr)
+            {
+                formalDefaultAst[io] = (defaultExpr, fnScope, sm);
                 // QueueValues retains the braces of a singleton unpacked
                 // concatenation. A scalar default has a different contract.
-                io.SetRef("Expr",sequence && defaultExpr is ConcatenationExpressionSyntax values
-                    ? QueueValues(values,fnScope,io,sm) : LowerExpr(defaultExpr, fnScope, io, sm));
+                io.SetRef("Expr", sequence && defaultExpr is ConcatenationExpressionSyntax values
+                    ? QueueValues(values, fnScope, io, sm) : LowerExpr(defaultExpr, fnScope, io, sm));
+            }
             return pti;
+        }
+
+        private void AddFunctionNonAnsiPorts(PortDeclarationSyntax pd, ScopeContext fnScope, UhdmNode tf, SourceManager sm)
+        {
+            long dir = UhdmVpi.VpiInput;
+            DataTypeSyntax? dt = null;
+            if (pd.Header is VariablePortHeaderSyntax vph)
+            {
+                dir = TokenToVpiDir(vph.Direction.Kind);
+                dt = vph.DataType;
+            }
+            else if (pd.Header is NetPortHeaderSyntax nph)
+            {
+                dir = TokenToVpiDir(nph.Direction.Kind);
+                dt = nph.DataType;
+            }
+            var pti = ResolveDataType(dt, fnScope, tf, sm);
+            foreach (var decl in pd.Declarators.Nodes)
+            {
+                string pname = decl.Name.ValueText;
+                var io = db.Create(UhdmObjectType.IoDecl);
+                io.Parent = tf;
+                SetLoc(io, decl, sm);
+                io.SetString("VpiName", pname);
+                io.SetInt("VpiDirection", dir);
+                io.SetInt("VpiSize", pti.Width);
+                io.SetBool("VpiSigned", pti.IsSigned);
+                fnScope.DeclTypes[pname] = BindFormalType(io, decl, pti, fnScope, sm);
+                tf.AddListRef("Io_decls", io);
+                fnScope.Decls[pname] = io;
+            }
+        }
+
+        private void EnsureFunctionSignature(UhdmNode? tf)
+        {
+            if (tf is not null && pendingFuncSigs.Remove(tf, out var info))
+                PreElaborateFunctionSignature(info.Fd, info.Scope, info.Sm);
+        }
+
+        private void PreElaborateFunctionSignature(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
+        {
+            string fname = parentScope.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn &&
+                fd.Prototype.Name is ScopedNameSyntax scoped ? ExtractNameText(scoped.Right) : ExtractNameText(fd.Prototype.Name);
+            var tf = parentScope.LookupFunction(fname);
+            if (tf is null) return;
+            pendingFuncSigs.Remove(tf);
+            if (preBuiltFnScopes.ContainsKey(tf)) return;
+            var fnScope = externalSignatures.TryGetValue(tf, out var declared)
+                ? ElaborateSignature(declared.Prototype, fd.Kind == SyntaxKind.FunctionDeclaration, tf, fname, parentScope, declared.Sm)
+                : ElaborateSignature(fd.Prototype, fd.Kind == SyntaxKind.FunctionDeclaration, tf, fname, parentScope, sm);
+            bool member = tf.Parent?.ObjectType == UhdmObjectType.ClassDefn;
+            fnScope.AutomaticLocals = member || fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword ||
+                fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
+            if (!member) tf.SetBool("VpiAutomatic", fnScope.AutomaticLocals);
+            foreach (var item in fd.Items.Items)
+            {
+                if (item is PortDeclarationSyntax pd)
+                    AddFunctionNonAnsiPorts(pd, fnScope, tf, sm);
+            }
+            preBuiltFnScopes[tf] = fnScope;
         }
 
         private void ElaborateFunctionBody(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)
@@ -1114,19 +1209,29 @@ public sealed partial class UhdmElaborator
             var tf = parentScope.LookupFunction(fname);
             if (tf is null) return;
 
-            // The declaration names the current class's type parameters.
-            // Resolve it in that environment but keep the definition's source
-            // manager for body statements, which may come from another file.
-            var fnScope=externalSignatures.TryGetValue(tf,out var declared)
-                ? ElaborateSignature(declared.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,declared.Sm)
-                : ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
-            // A static class method has no receiver but still defaults to
-            // automatic locals. Only module routines use the lifetime flag
-            // on the subroutine itself as a declaration default.
+            pendingFuncSigs.Remove(tf);
             bool member=tf.Parent?.ObjectType==UhdmObjectType.ClassDefn;
-            fnScope.AutomaticLocals=member || fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
-                fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
-            if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
+            ScopeContext fnScope;
+            bool preBuilt = preBuiltFnScopes.Remove(tf, out var cachedScope);
+            if (preBuilt && cachedScope is not null)
+            {
+                fnScope = cachedScope;
+            }
+            else
+            {
+                // The declaration names the current class's type parameters.
+                // Resolve it in that environment but keep the definition's source
+                // manager for body statements, which may come from another file.
+                fnScope = externalSignatures.TryGetValue(tf,out var declared)
+                    ? ElaborateSignature(declared.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,declared.Sm)
+                    : ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
+                // A static class method has no receiver but still defaults to
+                // automatic locals. Only module routines use the lifetime flag
+                // on the subroutine itself as a declaration default.
+                fnScope.AutomaticLocals=member || fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
+                    fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
+                if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
+            }
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);
@@ -1169,33 +1274,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (item is PortDeclarationSyntax pd)
                 {
-                    long dir = UhdmVpi.VpiInput;
-                    DataTypeSyntax? dt = null;
-                    if (pd.Header is VariablePortHeaderSyntax vph)
-                    {
-                        dir = TokenToVpiDir(vph.Direction.Kind);
-                        dt = vph.DataType;
-                    }
-                    else if (pd.Header is NetPortHeaderSyntax nph)
-                    {
-                        dir = TokenToVpiDir(nph.Direction.Kind);
-                        dt = nph.DataType;
-                    }
-                    var pti = ResolveDataType(dt, fnScope, tf, sm);
-                    foreach (var decl in pd.Declarators.Nodes)
-                    {
-                        string pname = decl.Name.ValueText;
-                        var io = db.Create(UhdmObjectType.IoDecl);
-                        io.Parent = tf;
-                        SetLoc(io, decl, sm);
-                        io.SetString("VpiName", pname);
-                        io.SetInt("VpiDirection", dir);
-                        io.SetInt("VpiSize", pti.Width);
-                        io.SetBool("VpiSigned", pti.IsSigned);
-                        fnScope.DeclTypes[pname] = BindFormalType(io,decl,pti,fnScope,sm);
-                        tf.AddListRef("Io_decls", io);
-                        fnScope.Decls[pname] = io;
-                    }
+                    if (!preBuilt) AddFunctionNonAnsiPorts(pd, fnScope, tf, sm);
                 }
                 else if (item is StatementSyntax st && LowerStmt(st, fnScope, bodyBlk, sm) is { } lowered)
                 {
@@ -1224,6 +1303,13 @@ public sealed partial class UhdmElaborator
                     }
                     if (d.Initializer?.Expr is { } ie)
                     {
+                        if (IsUnboundedExpr(ie, scope))
+                        {
+                            scope.UnboundedParams.Add(pname);
+                            ConstBits? cbOpt = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU) : null;
+                            EmitParameter(scope, gs, pd.Type, d, pname, 0, isLocal, false, sm, cbOpt);
+                            continue;
+                        }
                         if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,gs,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
                         if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
                         {
@@ -1251,6 +1337,7 @@ public sealed partial class UhdmElaborator
 
             if (mem is GenerateBlockSyntax gb)
             {
+                var genFuncs = new List<FunctionDeclarationSyntax>();
                 foreach (var m in gb.Members.Items)
                 {
                     if (m is TypedefDeclarationSyntax td)
@@ -1282,13 +1369,36 @@ public sealed partial class UhdmElaborator
                             EmitTypeParameter(scope, gs, decl, decl.Name.ValueText, ti, isLocal, sm);
                         }
                     }
-                    else if (m is NetDeclarationSyntax nd)
+                    else if (m is FunctionDeclarationSyntax fd)
+                    {
+                        string fname = ExtractNameText(fd.Prototype.Name);
+                        if (fname.Length > 0)
+                        {
+                            scope.FuncDecls[fname] = fd;
+                            bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                            var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                            tf.Parent = gs;
+                            SetLoc(tf, fd, sm);
+                            tf.SetString("VpiName", fname);
+                            tf.SetString("VpiFullName", scope.HierPath + "." + fname);
+                            gs.AddListRef("Task_funcs", tf);
+                            scope.Functions[fname] = tf;
+                            genFuncs.Add(fd);
+                        }
+                    }
+                }
+                foreach (var fd in genFuncs)
+                    PreElaborateFunctionSignature(fd, scope, sm);
+                foreach (var m in gb.Members.Items)
+                {
+                    if (m is NetDeclarationSyntax nd)
                     {
                         var ti = ResolveDataType(nd.Type, scope, gs, sm);
+                        int netType = NetTypeFromToken(nd.NetType.Kind);
                         foreach (var d in nd.Declarators.Nodes)
                         {
                             string n = d.Name.ValueText;
-                            var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm);
+                            var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm, netType: netType);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
                             if (d.Initializer?.Expr is { } ie)
                             {
@@ -1299,6 +1409,8 @@ public sealed partial class UhdmElaborator
                                 ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
                                 gs.AddListRef("Cont_assigns", ca);
                             }
+                            else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
+                                EmitSupplyDriver(gs, net, n, ti, nd.NetType.Kind, d, sm);
                         }
                     }
                     else if (m is DataDeclarationSyntax dd)
@@ -1333,12 +1445,47 @@ public sealed partial class UhdmElaborator
             else if (mem is NetDeclarationSyntax nd)
             {
                 var ti = ResolveDataType(nd.Type, scope, gs, sm);
-                foreach (var d in nd.Declarators.Nodes) EmitSignalDecl(scope, gs, d.Name.ValueText, ti, true, d, false, sm);
+                int netType = NetTypeFromToken(nd.NetType.Kind);
+                foreach (var d in nd.Declarators.Nodes)
+                {
+                    string n = d.Name.ValueText;
+                    var net = EmitSignalDecl(scope, gs, n, ti, true, d, false, sm, netType: netType);
+                    AttachDriverDelay(net, nd.Delay, scope, sm, true);
+                    if (d.Initializer?.Expr is { } ie)
+                    {
+                        var ca = db.Create(UhdmObjectType.ContAssign);
+                        ca.Parent = gs;
+                        ca.SetBool("VpiNetDeclAssign", true);
+                        ca.SetRef("Lhs", MakeRefObj(n, net, ca));
+                        ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
+                        gs.AddListRef("Cont_assigns", ca);
+                    }
+                    else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
+                        EmitSupplyDriver(gs, net, n, ti, nd.NetType.Kind, d, sm);
+                }
             }
             else if (mem is DataDeclarationSyntax dd)
             {
                 var ti = ResolveDataType(dd.Type, scope, gs, sm);
                 foreach (var d in dd.Declarators.Nodes) MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm),dd);
+            }
+            else if (mem is FunctionDeclarationSyntax fd)
+            {
+                string fname = ExtractNameText(fd.Prototype.Name);
+                if (fname.Length > 0)
+                {
+                    scope.FuncDecls[fname] = fd;
+                    bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                    var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                    tf.Parent = gs;
+                    SetLoc(tf, fd, sm);
+                    tf.SetString("VpiName", fname);
+                    tf.SetString("VpiFullName", scope.HierPath + "." + fname);
+                    gs.AddListRef("Task_funcs", tf);
+                    scope.Functions[fname] = tf;
+                    PreElaborateFunctionSignature(fd, scope, sm);
+                    ElaborateFunctionBody(fd, scope, sm);
+                }
             }
             else
             {
@@ -2296,7 +2443,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode,SequenceAxes> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire)
         {
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
@@ -2547,15 +2694,21 @@ public sealed partial class UhdmElaborator
                 // An automatic declaration initializer runs at its lexical
                 // entry. Attach the call to the array so the reader can
                 // materialize the value once and preserve all its elements.
-                if (!rows && owner.ObjectType is UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
+                if (!rows && owner.ObjectType is UhdmObjectType.Begin or UhdmObjectType.NamedBegin or UhdmObjectType.ModuleInst or UhdmObjectType.ForkStmt or UhdmObjectType.NamedFork or UhdmObjectType.Package &&
                     shape!=UhdmVpi.VpiAssocArray && decl.Initializer?.Expr is InvocationExpressionSyntax invocation &&
-                    invocation.Left is IdentifierNameSyntax callee && scope.LookupFunction(callee.Identifier.ValueText)?.GetFieldRef("Return") is { } ret && sequenceResults.TryGetValue(ret,out var source))
+                    invocation.Left is IdentifierNameSyntax callee &&
+                    scope.LookupFunction(callee.Identifier.ValueText) is { } calleeTf)
                 {
-                    if (!scope.AutomaticLocals || shape!=source.AliasKind || source.VarKind!=ti.VarKind ||
-                        source.Width!=ti.Width || source.IsSigned!=ti.IsSigned ||
-                        shape==UhdmVpi.VpiStaticArray && (evalRanges.Count!=1 || source.AliasRange!=evalRanges[0]))
-                        AddError($"VFE_ARRAY_RETURN {arr.File}:{arr.LineNo} expected matching automatic array for {name}");
-                    else arr.SetRef("Expr",LowerExpr(invocation,scope,arr,sm));
+                    EnsureFunctionSignature(calleeTf);
+                    if (calleeTf.GetFieldRef("Return") is { } ret && sequenceResults.TryGetValue(ret,out var source))
+                    {
+                        bool needsAuto = owner.ObjectType is not (UhdmObjectType.ModuleInst or UhdmObjectType.Package);
+                        if ((needsAuto && !scope.AutomaticLocals) || shape!=source.AliasKind || source.VarKind!=ti.VarKind ||
+                            source.Width!=ti.Width || source.IsSigned!=ti.IsSigned ||
+                            shape==UhdmVpi.VpiStaticArray && (evalRanges.Count!=1 || source.AliasRange!=evalRanges[0]))
+                            AddError($"VFE_ARRAY_RETURN {arr.File}:{arr.LineNo} expected matching automatic array for {name}");
+                        else arr.SetRef("Expr",LowerExpr(invocation,scope,arr,sm));
+                    }
                 }
                 // Preserve the unpacked shape even for one item. A scalar
                 // concatenation would collapse it, losing its cardinality.
@@ -2629,7 +2782,7 @@ public sealed partial class UhdmElaborator
                 if (decl is not null) SetLoc(sig, decl, sm);
                 sig.SetString("VpiName", name);
                 sig.SetString("VpiFullName", scope.HierPath + "." + name);
-                sig.SetInt("VpiNetType", UhdmVpi.VpiWire);
+                sig.SetInt("VpiNetType", netType);
                 sig.SetInt("VpiSize", ti.Width);
                 sig.SetBool("VpiSigned", ti.IsSigned);
                 if (ti.Typespec is not null) sig.SetRef("Typespec", WrapRefTypespec(ti.Typespec, sig));
@@ -2775,6 +2928,222 @@ public sealed partial class UhdmElaborator
         }
 
         private readonly HashSet<UhdmNode> foreachStorage = new(ReferenceEqualityComparer.Instance);
+
+        private static int NetTypeFromToken(TokenKind kind) => kind switch
+        {
+            TokenKind.Supply0Keyword => UhdmVpi.VpiSupply0,
+            TokenKind.Supply1Keyword => UhdmVpi.VpiSupply1,
+            _ => UhdmVpi.VpiWire,
+        };
+
+        private void EmitSupplyDriver(UhdmNode owner, UhdmNode net, string name, TypeInfo ti, TokenKind netKind, DeclaratorSyntax decl, SourceManager sm)
+        {
+            uint w = (uint)Math.Max(1, ti.Width);
+            var bits = netKind == TokenKind.Supply1Keyword ? ConstBits.Ones(w, ti.IsSigned) : ConstBits.Zero(w, ti.IsSigned);
+            var ca = db.Create(UhdmObjectType.ContAssign);
+            ca.Parent = owner;
+            ca.SetBool("VpiNetDeclAssign", true);
+            SetLoc(ca, decl, sm);
+            ca.SetRef("Lhs", MakeRefObj(name, net, ca));
+            var rhs = MakeBitsConst(in bits);
+            rhs.Parent = ca;
+            SetLoc(rhs, decl, sm);
+            ca.SetRef("Rhs", rhs);
+            owner.AddListRef(owner.ObjectType == UhdmObjectType.Package ? "Instance_items" : "Cont_assigns", ca);
+        }
+
+        private void LowerNetAlias(NetAliasSyntax na, ScopeContext scope, UhdmNode scopeNode, SourceManager sm)
+        {
+            var items = na.Nets.Nodes.ToArray();
+            if (items.Length < 2)
+            {
+                AddError($"VFE_UNSUPPORTED_NET_ALIAS {scopeNode.File}:{sm.GetLineNumber(na.Keyword.Location)} expected at least two nets");
+                return;
+            }
+            var resolved = new List<UhdmNode>(items.Length);
+            long width = -1;
+            foreach (var expr in items)
+            {
+                ExpressionSyntax inner = expr;
+                while (inner is ParenthesizedExpressionSyntax pe) inner = pe.Expression;
+                if (inner is not IdentifierNameSyntax id)
+                {
+                    var tok = expr.FirstToken() ?? na.Keyword;
+                    AddError($"VFE_UNSUPPORTED_NET_ALIAS {scopeNode.File}:{sm.GetLineNumber(tok.Location)} expected whole net identifier");
+                    return;
+                }
+                EnsureImplicitNetExpr(id, scope, scopeNode, sm);
+                string nm = id.Identifier.ValueText;
+                var target = scope.LookupDecl(nm);
+                if (target is null || target.ObjectType != UhdmObjectType.LogicNet || sequenceAxes.ContainsKey(target))
+                {
+                    AddError($"VFE_UNSUPPORTED_NET_ALIAS {scopeNode.File}:{sm.GetLineNumber(id.Identifier.Location)} '{nm}' is not a scalar/vector logic net");
+                    return;
+                }
+                long nw = Math.Max(1, target.GetFieldInt("VpiSize"));
+                if (width < 0) width = nw;
+                else if (width != nw)
+                {
+                    AddError($"VFE_UNSUPPORTED_NET_ALIAS {scopeNode.File}:{sm.GetLineNumber(id.Identifier.Location)} mismatched net width in alias for '{nm}'");
+                    return;
+                }
+                resolved.Add(target);
+            }
+            for (int i = 0; i + 1 < resolved.Count; i++)
+            {
+                var ca = db.Create(UhdmObjectType.ContAssign);
+                ca.Parent = scopeNode;
+                SetLoc(ca, na, sm);
+                ca.SetString("VpiValue", "alias");
+                var lhs = MakeRefObj(resolved[i].Name, resolved[i], ca);
+                var rhs = MakeRefObj(resolved[i + 1].Name, resolved[i + 1], ca);
+                CheckModportWrite(lhs);
+                CheckModportWrite(rhs);
+                ca.SetRef("Lhs", lhs);
+                ca.SetRef("Rhs", rhs);
+                scopeNode.AddListRef(scopeNode.ObjectType == UhdmObjectType.Package ? "Instance_items" : "Cont_assigns", ca);
+            }
+        }
+
+        private bool IsUnboundedExpr(ExpressionSyntax? expr, ScopeContext scope)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            if (expr is LiteralExpressionSyntax lit &&
+                (lit.Kind == SyntaxKind.WildcardLiteralExpression || lit.Literal.Kind == TokenKind.Dollar))
+                return true;
+            if (expr is IdentifierNameSyntax id)
+                return scope.LookupUnboundedParam(id.Identifier.ValueText);
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym, Separator.Kind: TokenKind.DoubleColon })
+            {
+                string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
+                EnsurePackageElaborated(pn);
+                return pkgUnboundedParams.TryGetValue(pn, out var up) && up.Contains(sn);
+            }
+            return false;
+        }
+
+        private void BindCallArguments(UhdmNode call, UhdmNode? targetTf, ArgumentListSyntax? arguments,
+            ScopeContext scope, SourceManager sm, Func<ExpressionSyntax, UhdmNode>? customActual = null)
+        {
+            if (targetTf is null)
+            {
+                if (arguments is null) return;
+                foreach (var a in arguments.Parameters.Nodes)
+                {
+                    ExpressionSyntax? inner = a switch
+                    {
+                        OrderedArgumentSyntax oa => UnwrapPropExpr(oa.Expr),
+                        NamedArgumentSyntax na => UnwrapPropExpr(na.Expr),
+                        _ => null,
+                    };
+                    if (inner is not null)
+                        call.AddListRef("Tf_call_args", customActual != null ? customActual(inner) : LowerExpr(inner, scope, call, sm));
+                }
+                return;
+            }
+            EnsureFunctionSignature(targetTf);
+            var ioDecls = targetTf.GetFieldList("Io_decls");
+            int formalCount = ioDecls.Count;
+            var boundExpr = new ExpressionSyntax?[formalCount];
+            var boundAssigned = new bool[formalCount];
+            var explicitDefault = new bool[formalCount];
+            if (arguments is not null)
+            {
+                int posIdx = 0;
+                bool sawNamed = false;
+                foreach (var a in arguments.Parameters.Nodes)
+                {
+                    switch (a)
+                    {
+                        case OrderedArgumentSyntax oa:
+                            if (sawNamed)
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} positional argument after named argument");
+                                return;
+                            }
+                            if (posIdx >= formalCount)
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} too many arguments");
+                                return;
+                            }
+                            boundExpr[posIdx] = UnwrapPropExpr(oa.Expr);
+                            boundAssigned[posIdx] = true;
+                            posIdx++;
+                            break;
+                        case EmptyArgumentSyntax:
+                            if (sawNamed)
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} positional argument after named argument");
+                                return;
+                            }
+                            if (posIdx >= formalCount)
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} too many arguments");
+                                return;
+                            }
+                            explicitDefault[posIdx] = true;
+                            boundAssigned[posIdx] = true;
+                            posIdx++;
+                            break;
+                        case NamedArgumentSyntax na:
+                            sawNamed = true;
+                            string fname = na.Name.ValueText;
+                            int matchIdx = -1;
+                            for (int k = 0; k < formalCount; k++)
+                            {
+                                if (ioDecls[k].Name == fname) { matchIdx = k; break; }
+                            }
+                            if (matchIdx < 0)
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} unknown formal argument '{fname}'");
+                                return;
+                            }
+                            if (boundAssigned[matchIdx])
+                            {
+                                AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} duplicate argument for formal '{fname}'");
+                                return;
+                            }
+                            boundAssigned[matchIdx] = true;
+                            if (UnwrapPropExpr(na.Expr) is { } ne)
+                                boundExpr[matchIdx] = ne;
+                            else
+                                explicitDefault[matchIdx] = true;
+                            break;
+                        default:
+                            AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} unsupported argument form");
+                            return;
+                    }
+                }
+            }
+            int lastProvided = -1;
+            for (int i = formalCount - 1; i >= 0; i--)
+            {
+                if (boundAssigned[i]) { lastProvided = i; break; }
+            }
+            for (int i = 0; i < formalCount; i++)
+            {
+                if (boundExpr[i] is { } actualExpr)
+                {
+                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerExpr(actualExpr, scope, call, sm));
+                }
+                else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
+                {
+                    var loweredDefault = sequenceFormals.Contains(ioDecls[i]) && def.Expr is ConcatenationExpressionSyntax values
+                        ? QueueValues(values, def.DefScope, call, def.Sm)
+                        : LowerExpr(def.Expr, def.DefScope, call, def.Sm);
+                    call.AddListRef("Tf_call_args", loweredDefault);
+                }
+                else if (explicitDefault[i] || i < lastProvided)
+                {
+                    AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} missing required argument '{ioDecls[i].Name}'");
+                    return;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
 
         private UhdmNode MakeRefObj(string name, UhdmNode? actual, UhdmNode parent)
         {

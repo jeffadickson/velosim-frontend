@@ -182,6 +182,7 @@ public sealed partial class UhdmElaborator
         // Default null comparer uses devirtualized ordinal string.GetHashCode/Equals in .NET (zero RhpInterfaceDispatch).
         public Dictionary<string, long> Params = [];
         public Dictionary<string, ConstBits> WideParams = [];
+        public HashSet<string> UnboundedParams = [];
         public Dictionary<string, string> StringParams = [];
         public HashSet<string> DynamicTextParameters = [];
 
@@ -392,6 +393,11 @@ public sealed partial class UhdmElaborator
 
         public Dictionary<string, (long Val, ConstBits? Bits)>? LookupIfaceInstParams(string name) =>
             IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
+
+        public bool LookupUnboundedParam(string name) =>
+            UnboundedParams.Contains(name) ||
+            (!Params.ContainsKey(name) && !WideParams.ContainsKey(name) && !Decls.ContainsKey(name) &&
+             (Parent?.LookupUnboundedParam(name) ?? false));
     }
 
     // Ordinals identify positions. Keep each declaration direction so an
@@ -453,6 +459,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, Dictionary<string, SequenceDeclarationSyntax>> pkgSeqDecls = [];
         private readonly Dictionary<string, Dictionary<string, LetDeclarationSyntax>> pkgLetDecls = [];
         private readonly Dictionary<string, HashSet<string>> pkgCheckers = [];
+        private readonly Dictionary<string, HashSet<string>> pkgUnboundedParams = [];
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
         private int letDepth;
         private int evalConstDepth;
@@ -462,6 +469,10 @@ public sealed partial class UhdmElaborator
         private readonly List<PendingNetInit> pendingNetInits = [];
         private readonly List<BindEntry> bindEntries = [];
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, SourceManager Sm)> portDefaults = [];
+        private readonly Dictionary<UhdmNode, ScopeContext> preBuiltFnScopes = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, (FunctionDeclarationSyntax Fd, ScopeContext Scope, SourceManager Sm)> pendingFuncSigs = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, ScopeContext DefScope, SourceManager Sm)> formalDefaultAst = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<UhdmNode> sequenceFormals = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
@@ -578,6 +589,9 @@ public sealed partial class UhdmElaborator
             // references to bases that appear later in the same unit.
             var declaredClasses=DeclareClasses(rootScope,design);
             List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> cuFuncs = [];
+            List<(DataDeclarationSyntax Dd, SourceManager Sm)> cuVars = [];
+            List<(NetDeclarationSyntax Nd, SourceManager Sm)> cuNets = [];
+            List<(NetAliasSyntax Na, SourceManager Sm)> cuAliases = [];
             foreach (var tree in trees)
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
@@ -646,6 +660,14 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
+                                if (IsUnboundedExpr(ie, rootScope))
+                                {
+                                    rootScope.UnboundedParams.Add(pname);
+                                    rootScope.Params[pname] = 0;
+                                    if (explicitWs is (uint ewU, bool esU))
+                                        rootScope.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
+                                    continue;
+                                }
                                 if (EvalConstString(ie, rootScope) is string sv)
                                 {
                                     rootScope.StringParams[pname] = sv;
@@ -677,11 +699,75 @@ public sealed partial class UhdmElaborator
                                 rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
                         }
                     }
+                    else if (m is NetDeclarationSyntax cuNd)
+                    {
+                        cuNets.Add((cuNd, sm));
+                    }
+                    else if (m is DataDeclarationSyntax cuDd)
+                    {
+                        cuVars.Add((cuDd, sm));
+                    }
+                    else if (m is NetAliasSyntax cuNa)
+                    {
+                        cuAliases.Add((cuNa, sm));
+                    }
                 }
             }
             // Class identities are visible in unit declarations. Resolve their
             // fields only after the unit typedefs (including map keys) exist.
             PopulateClasses(rootScope,declaredClasses);
+            foreach (var (cuFd, cuSm) in cuFuncs)
+                PreElaborateFunctionSignature(cuFd, rootScope, cuSm);
+            if (cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0)
+            {
+                var unitPkg = db.Create(UhdmObjectType.Package);
+                unitPkg.Parent = design;
+                unitPkg.SetString("VpiName", "$unit");
+                unitPkg.SetString("VpiFullName", "$unit");
+                unitPkg.SetBool("VpiUnit", true);
+                design.AddListRef("AllPackages", unitPkg);
+                foreach (var (nd, sm) in cuNets)
+                {
+                    var ti = ResolveDataType(nd.Type, rootScope, design, sm);
+                    int netType = NetTypeFromToken(nd.NetType.Kind);
+                    foreach (var decl in nd.Declarators.Nodes)
+                    {
+                        string name = decl.Name.ValueText;
+                        var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
+                        AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
+                        AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
+                        if (decl.Initializer?.Expr is { } ie)
+                            pendingNetInits.Add(new PendingNetInit(unitPkg, net, name, ie, sm));
+                        else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
+                            EmitSupplyDriver(unitPkg, net, name, ti, nd.NetType.Kind, decl, sm);
+                    }
+                }
+                foreach (var (dd, sm) in cuVars)
+                {
+                    var ti = ResolveDataType(dd.Type, rootScope, design, sm);
+                    foreach (var decl in dd.Declarators.Nodes)
+                    {
+                        var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                        MarkConstant(v, dd);
+                        AttachAttributes(v, dd.Attributes, rootScope, sm, out _, out _);
+                    }
+                }
+                foreach (var (na, sm) in cuAliases)
+                    LowerNetAlias(na, rootScope, unitPkg, sm);
+                for (int i = 0; i < pendingNetInits.Count; i++)
+                {
+                    var pni = pendingNetInits[i];
+                    if (!ReferenceEquals(pni.ScopeNode, unitPkg)) continue;
+                    var ca = db.Create(UhdmObjectType.ContAssign);
+                    ca.Parent = unitPkg;
+                    ca.SetBool("VpiNetDeclAssign", true);
+                    SetLoc(ca, pni.RhsExpr, pni.Sm);
+                    ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
+                    ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, rootScope, ca, pni.Sm));
+                    unitPkg.AddListRef("Instance_items", ca);
+                }
+                pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, unitPkg));
+            }
             unitBound=true;
             BindClassBodies();
             foreach (var (cuFd, cuSm) in cuFuncs)

@@ -1278,6 +1278,7 @@ public sealed partial class UhdmElaborator
                 return empty;
             }
             List<FunctionDeclarationSyntax> methods=[];
+            List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> bodyMethods=[];
             // Verilator permits a later class localparam to size a member.
             // Bind these before property layouts, then resolve constraints
             // after all property and method signatures. Each pass is stable.
@@ -1432,8 +1433,8 @@ public sealed partial class UhdmElaborator
                     scope.Functions[key]=function;
                     boundExternalMethods.Add(fullName);
                     externalSignatures.Add(function,(proto.Prototype,sm));
-                    if (unitBound) ElaborateFunctionBody(impl,scope,source.Sm);
-                    else classBodies.Add((impl,scope,source.Sm));
+                    pendingFuncSigs[function]=(impl,scope,source.Sm);
+                    bodyMethods.Add((impl,source.Sm));
                     continue;
                 }
                 if (member is ClassMethodDeclarationSyntax method)
@@ -1468,6 +1469,8 @@ public sealed partial class UhdmElaborator
                         fd.Items.Count==1 && fd.Items[0] is ReturnStatementSyntax)
                         constantGetters[tf]=fd;
                     methods.Add(fd);
+                    pendingFuncSigs[tf]=(fd,scope,sm);
+                    bodyMethods.Add((fd,sm));
                     continue;
                 }
                 var declaredName=member switch {
@@ -1754,10 +1757,12 @@ public sealed partial class UhdmElaborator
             }
             // Retain inherited lookup for scoped inline constraints.
             classEnvironments[cls]=scope;
-            // Register all members before binding method bodies.
-            foreach (var fd in methods)
-                if (unitBound) ElaborateFunctionBody(fd,scope,sm);
-                else classBodies.Add((fd,scope,sm));
+            // Register all members and signatures before binding method bodies.
+            foreach (var (fd,source) in bodyMethods)
+                PreElaborateFunctionSignature(fd,scope,source);
+            foreach (var (fd,source) in bodyMethods)
+                if (unitBound) ElaborateFunctionBody(fd,scope,source);
+                else classBodies.Add((fd,scope,source));
             if (!complete)
                 AddError($"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
             // Never certify a partial class as unconstrained.
@@ -2317,6 +2322,78 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        private static UhdmNode? FindClassMethod(UhdmNode? cls, string name)
+        {
+            for (int hop = 0; hop < 32 && cls != null; hop++)
+            {
+                foreach (var tf in cls.GetFieldList("Task_funcs"))
+                    if (tf.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task && tf.Name == name)
+                        return tf;
+                cls = cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Class_defn");
+            }
+            return null;
+        }
+
+        private UhdmNode? InferReceiverClass(UhdmNode? expr, ScopeContext scope)
+        {
+            if (expr is null) return null;
+            static UhdmNode? UnwrapClassTypespec(UhdmNode? ts, bool allowArrayElem)
+            {
+                for (int hop = 0; hop < 8 && ts != null; hop++)
+                {
+                    if (ts.ObjectType == UhdmObjectType.RefTypespec)
+                        ts = ts.GetFieldRef("Actual_typespec");
+                    else if (ts.ObjectType == UhdmObjectType.ClassTypespec)
+                        return ts.GetFieldRef("Class_defn");
+                    else if (allowArrayElem && ts.ObjectType == UhdmObjectType.ArrayTypespec)
+                        ts = ts.GetFieldRef("Elem_typespec");
+                    else
+                        return null;
+                }
+                return null;
+            }
+            switch (expr.ObjectType)
+            {
+                case UhdmObjectType.RefObj:
+                    if (expr.Name == "this")
+                    {
+                        for (var s = scope; s != null; s = s.Parent)
+                            if (s.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn) return s.ScopeNode;
+                        return null;
+                    }
+                    if (expr.Name == "super")
+                    {
+                        for (var s = scope; s != null; s = s.Parent)
+                            if (s.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn)
+                                return s.ScopeNode.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Class_defn");
+                        return null;
+                    }
+                    return UnwrapClassTypespec(expr.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), false);
+                case UhdmObjectType.FuncCall:
+                case UhdmObjectType.MethodFuncCall:
+                    return UnwrapClassTypespec(expr.GetFieldRef("Function")?.GetFieldRef("Return")?.GetFieldRef("Typespec"), false);
+                case UhdmObjectType.HierPath:
+                    return UnwrapClassTypespec(expr.GetFieldList("Path_elems").LastOrDefault()?.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), false);
+                case UhdmObjectType.IndexedPartSelect:
+                case UhdmObjectType.BitSelect:
+                case UhdmObjectType.VarSelect:
+                    return UnwrapClassTypespec(expr.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), true);
+                default:
+                    return null;
+            }
+        }
+
+        private UhdmNode? FindHierarchicalScopeFn(ExpressionSyntax? targetExpr, string methodName, ScopeContext scope)
+        {
+            if (targetExpr is null) return null;
+            var parts = new List<string>();
+            if (!CollectDottedPartsEval(targetExpr, scope, parts) || parts.Count == 0) return null;
+            ScopeContext? cur = scope.LookupChildScope(parts[0]) ?? scope.ArrayChild(parts[0]);
+            for (int i = 1; i < parts.Count && cur != null; i++)
+                cur = cur.ChildScopes.GetValueOrDefault(parts[i]) ?? cur.ArrayChild(parts[i]);
+            return cur?.Functions.GetValueOrDefault(methodName);
+        }
+
         // Method calls have an evaluated receiver. A string name alone
         // loses both null checks and the instance used for dynamic dispatch.
         private UhdmNode? MethodCall(ExpressionSyntax expression, ArgumentListSyntax? arguments,
@@ -2351,7 +2428,38 @@ public sealed partial class UhdmElaborator
                 result.SetRef("Elem_typespec",WrapRefTypespec(element,result));
                 call.SetRef("Typespec",WrapRefTypespec(result,call));
             }
-            if (arguments!=null)
+            UhdmNode? targetMethod = null;
+            if (method != null && call.Name is not ("randomize" or "srandom" or "get_randstate" or "set_randstate" or
+                "rand_mode" or "constraint_mode" or "pre_randomize" or "post_randomize"))
+            {
+                var recvCls = InferReceiverClass(call.GetFieldRef("Prefix"), scope);
+                targetMethod = recvCls != null
+                    ? FindClassMethod(recvCls, call.Name)
+                    : FindHierarchicalScopeFn(method.Left, call.Name, scope);
+            }
+            UhdmNode LowerMethodActual(ExpressionSyntax value)
+            {
+                var actual=LowerExpr(value,scope,call,sm);
+                // A positional pattern is context typed by its formal or
+                // queue element. A plain concatenation cannot replace it.
+                // Keep legacy concatenation lowering for scalar consumers.
+                if (value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax p} &&
+                    actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp &&
+                    actual.GetFieldList("Operands") is {Count:>1} items && items.Count==p.Items.Nodes.Count())
+                {
+                    var tag=db.Create(UhdmObjectType.Attribute);
+                    tag.Parent=actual;
+                    tag.SetString("VpiName","vfe.pattern.positional.1");
+                    tag.SetString("VpiValue",items.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    actual.AddListRef("Attributes",tag);
+                }
+                return actual;
+            }
+            if (targetMethod != null)
+            {
+                BindCallArguments(call, targetMethod, arguments, scope, sm, LowerMethodActual);
+            }
+            else if (arguments!=null)
                 foreach (var a in arguments.Parameters.Nodes)
                     if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } value)
                     {
@@ -2372,23 +2480,7 @@ public sealed partial class UhdmElaborator
                         else if (call.Name is "exists" or "delete")
                             call.AddListRef("Tf_call_args",MapIndex(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group"),value,scope,call,sm));
                         else
-                        {
-                            var actual=LowerExpr(value,scope,call,sm);
-                            // A positional pattern is context typed by its formal or
-                            // queue element. A plain concatenation cannot replace it.
-                            // Keep legacy concatenation lowering for scalar consumers.
-                            if (value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax p} &&
-                                actual.ObjectType==UhdmObjectType.Operation && actual.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp &&
-                                actual.GetFieldList("Operands") is {Count:>1} items && items.Count==p.Items.Nodes.Count())
-                            {
-                                var tag=db.Create(UhdmObjectType.Attribute);
-                                tag.Parent=actual;
-                                tag.SetString("VpiName","vfe.pattern.positional.1");
-                                tag.SetString("VpiValue",items.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                                actual.AddListRef("Attributes",tag);
-                            }
-                            call.AddListRef("Tf_call_args",actual);
-                        }
+                            call.AddListRef("Tf_call_args",LowerMethodActual(value));
                     }
                     else AddError($"VFE_UNSUPPORTED_METHOD_ARGUMENT {call.File}:{call.LineNo} expected positional argument");
             return call;

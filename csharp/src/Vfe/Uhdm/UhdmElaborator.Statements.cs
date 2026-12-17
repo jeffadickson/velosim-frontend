@@ -431,11 +431,15 @@ public sealed partial class UhdmElaborator
                     SetLoc(node, fl, sm);
                     // A loop introduces a scope, not a new declaration lifetime.
                     var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath, AutomaticLocals = scope.AutomaticLocals };
+                    TypeInfo? lastForVarTi = null;
                     foreach (var initN in fl.Initializers.Nodes)
                     {
                         if (initN is ForVariableDeclarationSyntax fvd)
                         {
-                            var ti = ResolveDataType(fvd.Type, loopScope, node, sm);
+                            var ti = fvd.Type is not null
+                                ? ResolveDataType(fvd.Type, loopScope, node, sm)
+                                : (lastForVarTi ?? TypeInfo.Default);
+                            if (fvd.Type is not null) lastForVarTi = ti;
                             string vname = fvd.Declarator.Name.ValueText;
                             var v = EmitSignalDecl(loopScope, node, vname, ti, false, fvd.Declarator, true, sm);
                             if (fvd.Declarator.Initializer?.Expr is { } ie)
@@ -1312,6 +1316,7 @@ public sealed partial class UhdmElaborator
                 if (target?.ObjectType==UhdmObjectType.Task) call.SetRef("Task",target);
                 else if (target?.ObjectType!=UhdmObjectType.Function)
                     AddError($"VFE_UNRESOLVED_PROCEDURE {call.File}:{call.LineNo} {name}");
+                BindCallArguments(call, target?.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task ? target : null, null, scope, sm);
                 return call;
             }
             if (expr is MemberAccessExpressionSyntax &&
@@ -1329,8 +1334,8 @@ public sealed partial class UhdmElaborator
                 if (fn.Length > 0)
                 {
                     bool isSys = fn.StartsWith('$');
-                    // A discarded function is still a Function in packed UHDM.
-                    var target = isSys ? null : StaticMember(inv.Left,scope,"Task_funcs",sm);
+                    // A discarded static function is still a Function in packed UHDM.
+                    var target = isSys ? null : StaticMember(inv.Left, scope, "Task_funcs", sm);
                     bool isFunction = target?.ObjectType==UhdmObjectType.Function;
                     var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :
                         isFunction ? UhdmObjectType.FuncCall : UhdmObjectType.TaskCall);
@@ -1339,13 +1344,26 @@ public sealed partial class UhdmElaborator
                     call.SetString("VpiName", fn);
                     if (target!=null)
                     {
-                        call.SetRef(isFunction ? "Function" : "Task",target);
+                        call.SetRef(isFunction ? "Function" : "Task", target);
                         if (inv.Left is ScopedNameSyntax {Left:ClassNameSyntax})
                             call.SetString("VpiName",target.Parent!.Name+"::"+target.Name);
                     }
                     else if (!isSys && scope.LookupDecl(fn) is { } td)
                         call.SetRef("Task", td);
-                    if (inv.Arguments is not null)
+                    if (!isSys)
+                    {
+                        var sigTarget = target;
+                        if (sigTarget is null && inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
+                        {
+                            string pn = fp.Identifier.ValueText, snm = fs.Identifier.ValueText;
+                            EnsurePackageElaborated(pn);
+                            if (pkgFunctions.TryGetValue(pn, out var fm) && fm.TryGetValue(snm, out var ptf))
+                                sigTarget = ptf;
+                        }
+                        sigTarget ??= scope.LookupFunction(fn) ?? (scope.LookupDecl(fn) is { ObjectType: UhdmObjectType.Task } td2 ? td2 : null);
+                        BindCallArguments(call, sigTarget, inv.Arguments, scope, sm);
+                    }
+                    else if (inv.Arguments is not null)
                     {
                         foreach (var a in inv.Arguments.Parameters.Nodes)
                         {

@@ -1773,7 +1773,11 @@ public sealed partial class UhdmElaborator
                             call.SetRef("Function", targetFn);
                         }
                     }
-                    if (inv.Arguments is not null)
+                    if (!isSys)
+                    {
+                        BindCallArguments(call, call.GetFieldRef("Function"), inv.Arguments, scope, sm);
+                    }
+                    else if (inv.Arguments is not null)
                     {
                         foreach (var a in inv.Arguments.Parameters.Nodes)
                         {
@@ -1847,20 +1851,43 @@ public sealed partial class UhdmElaborator
                             UhdmNode term;
                             if (item is ValueRangeExpressionSyntax vre)
                             {
-                                var ge = db.Create(UhdmObjectType.Operation);
-                                ge.SetInt("VpiOpType", UhdmVpi.VpiGeOp);
-                                ge.AddListRef("Operands", LowerExpr(ie.Expr, scope, ge, sm));
-                                ge.AddListRef("Operands", LowerExpr(vre.Left, scope, ge, sm));
-                                var le = db.Create(UhdmObjectType.Operation);
-                                le.SetInt("VpiOpType", UhdmVpi.VpiLeOp);
-                                le.AddListRef("Operands", LowerExpr(ie.Expr, scope, le, sm));
-                                le.AddListRef("Operands", LowerExpr(vre.Right, scope, le, sm));
-                                term = db.Create(UhdmObjectType.Operation);
-                                term.SetInt("VpiOpType", UhdmVpi.VpiLogAndOp);
-                                ge.Parent = term;
-                                le.Parent = term;
-                                term.AddListRef("Operands", ge);
-                                term.AddListRef("Operands", le);
+                                bool leftUnb = IsUnboundedExpr(vre.Left, scope);
+                                bool rightUnb = IsUnboundedExpr(vre.Right, scope);
+                                if (leftUnb && rightUnb)
+                                {
+                                    term = MakeUIntConst(1, 1, false);
+                                }
+                                else if (leftUnb)
+                                {
+                                    term = db.Create(UhdmObjectType.Operation);
+                                    term.SetInt("VpiOpType", UhdmVpi.VpiLeOp);
+                                    term.AddListRef("Operands", LowerExpr(ie.Expr, scope, term, sm));
+                                    term.AddListRef("Operands", LowerExpr(vre.Right, scope, term, sm));
+                                }
+                                else if (rightUnb)
+                                {
+                                    term = db.Create(UhdmObjectType.Operation);
+                                    term.SetInt("VpiOpType", UhdmVpi.VpiGeOp);
+                                    term.AddListRef("Operands", LowerExpr(ie.Expr, scope, term, sm));
+                                    term.AddListRef("Operands", LowerExpr(vre.Left, scope, term, sm));
+                                }
+                                else
+                                {
+                                    var ge = db.Create(UhdmObjectType.Operation);
+                                    ge.SetInt("VpiOpType", UhdmVpi.VpiGeOp);
+                                    ge.AddListRef("Operands", LowerExpr(ie.Expr, scope, ge, sm));
+                                    ge.AddListRef("Operands", LowerExpr(vre.Left, scope, ge, sm));
+                                    var le = db.Create(UhdmObjectType.Operation);
+                                    le.SetInt("VpiOpType", UhdmVpi.VpiLeOp);
+                                    le.AddListRef("Operands", LowerExpr(ie.Expr, scope, le, sm));
+                                    le.AddListRef("Operands", LowerExpr(vre.Right, scope, le, sm));
+                                    term = db.Create(UhdmObjectType.Operation);
+                                    term.SetInt("VpiOpType", UhdmVpi.VpiLogAndOp);
+                                    ge.Parent = term;
+                                    le.Parent = term;
+                                    term.AddListRef("Operands", ge);
+                                    term.AddListRef("Operands", le);
+                                }
                             }
                             else
                             {

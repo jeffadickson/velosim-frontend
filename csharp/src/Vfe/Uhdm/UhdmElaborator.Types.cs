@@ -676,6 +676,13 @@ public sealed partial class UhdmElaborator
                             }
                             if (decl.Initializer?.Expr is { } ie)
                             {
+                                if (IsUnboundedExpr(ie, pscope))
+                                {
+                                    pscope.UnboundedParams.Add(pname);
+                                    ConstBits? cbOptU = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU) : null;
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, cbOptU);
+                                    continue;
+                                }
                                 if (EvalConstString(ie, pscope) is string sv)
                                 {
                                     pscope.StringParams[pname] = sv;
@@ -772,6 +779,8 @@ public sealed partial class UhdmElaborator
 
             if (classes.Count!=0) PopulateClasses(pscope,classes);
             foreach (var fd in funcDeclList)
+                PreElaborateFunctionSignature(fd, pscope, def.Sm);
+            foreach (var fd in funcDeclList)
                 ElaborateFunctionBody(fd, pscope, def.Sm);
 
             foreach (var (ename, einfo) in pscope.Enums)
@@ -792,6 +801,7 @@ public sealed partial class UhdmElaborator
             pkgSeqDecls[pkgName] = pseqs;
             pkgLetDecls[pkgName] = plets;
             pkgCheckers[pkgName] = pcheckers;
+            pkgUnboundedParams[pkgName] = pscope.UnboundedParams;
         }
 
         private void ImportPackageInto(string pkgName, string itemName, ScopeContext target)
@@ -806,6 +816,9 @@ public sealed partial class UhdmElaborator
             if (pkgWideParams.TryGetValue(pkgName, out var wm))
                 foreach (var (k, v) in wm)
                     if (all || k == itemName) target.WideParams[k] = v;
+            if (pkgUnboundedParams.TryGetValue(pkgName, out var upm))
+                foreach (var u in upm)
+                    if (all || u == itemName) target.UnboundedParams.Add(u);
             if (pkgStringParams.TryGetValue(pkgName, out var sm))
                 foreach (var (k, v) in sm)
                     if (all || k == itemName) target.StringParams[k] = v;
@@ -1072,13 +1085,13 @@ public sealed partial class UhdmElaborator
             // Interface header nets and body signals share the same view.
             // Direction here is relative to the modport, not the declaration
             // that connects the interface instance to its enclosing module.
-            void Expose(DeclaratorSyntax decl,TypeInfo ti,bool net,int? index,string prefix,ref long ordinal)
+            void Expose(DeclaratorSyntax decl,TypeInfo ti,bool net,int? index,string prefix,ref long ordinal,int netType=UhdmVpi.VpiWire)
             {
                 string name=decl.Name.ValueText;
                 if (filterByMp && (!mpDirs.ContainsKey(name) || aliases.ContainsKey(name))) return;
                 var direction=mpDirs.GetValueOrDefault(name,TokenKind.InOutKeyword);
                 string flatName=$"{prefix}.{name}";
-                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm);
+                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm,netType:netType);
                 var port=CreatePort(modNode,flatName,TokenToVpiDir(direction),sig,ti,ordinal++,locSyn,sm);
                 if (direction==TokenKind.InputKeyword) modportInputs.Add(sig);
                 expanded.Add((index,[name],port));
@@ -1123,7 +1136,8 @@ public sealed partial class UhdmElaborator
                     else if (mem is NetDeclarationSyntax nd)
                     {
                         var ti=ResolveDataType(nd.Type,ifaceScope,modNode,ifaceDef.Sm);
-                        foreach (var decl in nd.Declarators.Nodes) Expose(decl,ti,true,optIdx,pfx,ref portIdx);
+                        int netType=NetTypeFromToken(nd.NetType.Kind);
+                        foreach (var decl in nd.Declarators.Nodes) Expose(decl,ti,true,optIdx,pfx,ref portIdx,netType);
                     }
                     else if (modportName==null && mem is HierarchyInstantiationSyntax hi &&
                         interfaces.TryGetValue(hi.Type.ValueText,out var childDef))

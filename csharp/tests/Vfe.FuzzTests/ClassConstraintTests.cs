@@ -4845,4 +4845,81 @@ public sealed class ClassConstraintTests
             Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
         }, iter: FuzzConfig.IterCount, seed: new PCG(1, 575001).ToString(), threads: 1);
     }
+
+    [Fact]
+    public void PriorityBNamedDefaultAliasAndUnboundedRoundTrip()
+    {
+        var gen = Gen.Select(
+            Gen.Int[-16, 16],
+            Gen.Int[-16, 16],
+            Gen.Int[0, 3],
+            Gen.Int[2, 4],
+            static (a, b, mode, chainLen) => (a, b, mode, chainLen));
+        Check.Sample(gen, sample =>
+        {
+            var (a, b, mode, chainLen) = sample;
+            string callExpr = mode switch
+            {
+                0 => $"calc(.x({a}), .y({b}))",
+                1 => $"calc(.y({b}), .x({a}))",
+                2 => $"calc(.y({b}))",
+                _ => $"calc(, {b})",
+            };
+            int effA = mode <= 1 ? a : 5;
+            int expectedCall = effA * 100 + b;
+            string netDecls = string.Join(", ", Enumerable.Range(0, chainLen).Select(i => $"w{i}"));
+            string aliasChain = string.Join(" = ", Enumerable.Range(0, chainLen).Select(i => $"w{i}"));
+            int badPos = (Math.Abs(a) % 3);
+            string badCall = badPos switch
+            {
+                0 => "req(.y(1))",
+                1 => "req(.x(1), .x(2))",
+                _ => "req(.badname(1))",
+            };
+            string okSrc = $$"""
+                int u_val = {{a}};
+                module t;
+                  wire [7:0] {{netDecls}};
+                  alias {{aliasChain}};
+                  supply1 [3:0] s1;
+                  parameter int U = $;
+                  localparam int CF = {{callExpr}};
+                  localparam int FSUM = cf_for();
+                  localparam logic U_FLAG = $isunbounded(U);
+                  function automatic int calc(int x = 5, int y = 1);
+                    return x * 100 + y;
+                  endfunction
+                  function automatic int cf_for();
+                    int sum = 0;
+                    for (int p = 1, q = 2; p <= 2; p++, q += 2) sum += p + q;
+                    return sum;
+                  endfunction
+                  int rt;
+                  logic ok;
+                  initial begin
+                    rt = {{callExpr}} + u_val;
+                    ok = (rt inside {[{{a}} : $]});
+                  end
+                endmodule
+                """;
+            var okTree = SyntaxTree.FromText(okSrc);
+            Assert.Equal(0, okTree.Diagnostics.Count);
+            var okRes = UhdmElaborator.ElaborateResult([okTree], new ElaborationOptions { TopModule = "t" });
+            Assert.True(okRes.TryGetValue(out var okDb, out var okErr), okErr?.Message);
+            var packed = UhdmDatabase.Load(okDb!.ToPackedBytes());
+            Assert.Equal($"INT:{expectedCall}",
+                Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "CF").GetFieldString("VpiValue"));
+            Assert.Equal("INT:9",
+                Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "FSUM").GetFieldString("VpiValue"));
+            Assert.Equal("HEX:1",
+                Assert.Single(packed.GetFactory(UhdmObjectType.Parameter), p => p.Name == "U_FLAG").GetFieldString("VpiValue"));
+            Assert.Equal(chainLen - 1,
+                packed.GetFactory(UhdmObjectType.ContAssign).Count(c => c.GetFieldString("VpiValue") == "alias"));
+
+            string badSrc = $"module t; function int req(int x, int y = 1); return x + y; endfunction int r; initial r = {badCall}; endmodule";
+            var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badSrc)], new ElaborationOptions { TopModule = "t" });
+            Assert.False(badRes.TryGetValue(out _, out var badErr));
+            Assert.Contains("VFE_INVALID_CALL_ARGUMENT", badErr!.Message);
+        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 576001).ToString(), threads: 1);
+    }
 }

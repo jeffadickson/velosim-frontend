@@ -9884,5 +9884,419 @@ RunTest("constant_function_non_ansi_recursion_block_reinit_and_static_runtime_gu
         "runtime static-local function calls must not be folded");
 });
 
+RunTest("ast_exhaustiveness_audit", () =>
+{
+    var syntaxAsm = typeof(StatementSyntax).Assembly;
+    string[] ConcreteSubclasses(Type baseType) => syntaxAsm.GetTypes()
+        .Where(t => !t.IsAbstract && t.IsSealed && baseType.IsAssignableFrom(t))
+        .Select(t => t.Name)
+        .OrderBy(n => n, StringComparer.Ordinal)
+        .ToArray();
+
+    var stmtClassification = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["BlockStatementSyntax"] = "supported",
+        ["CaseStatementSyntax"] = "supported",
+        ["CheckerInstanceStatementSyntax"] = "deferred",
+        ["ConcurrentAssertionStatementSyntax"] = "supported",
+        ["ConditionalStatementSyntax"] = "supported",
+        ["DisableForkStatementSyntax"] = "supported",
+        ["DisableStatementSyntax"] = "supported",
+        ["DoWhileStatementSyntax"] = "supported",
+        ["EmptyStatementSyntax"] = "supported",
+        ["EventTriggerStatementSyntax"] = "diagnostic",
+        ["ExpressionStatementSyntax"] = "supported",
+        ["ForLoopStatementSyntax"] = "supported",
+        ["ForeachLoopStatementSyntax"] = "supported",
+        ["ForeverStatementSyntax"] = "supported",
+        ["ImmediateAssertionStatementSyntax"] = "supported",
+        ["JumpStatementSyntax"] = "supported",
+        ["LoopStatementSyntax"] = "supported",
+        ["ProceduralAssignStatementSyntax"] = "diagnostic_force_supported",
+        ["ProceduralDeassignStatementSyntax"] = "diagnostic_release_supported",
+        ["RandCaseStatementSyntax"] = "supported",
+        ["RandSequenceStatementSyntax"] = "supported",
+        ["ReturnStatementSyntax"] = "supported",
+        ["TimingControlStatementSyntax"] = "supported",
+        ["VoidCastedCallStatementSyntax"] = "supported",
+        ["WaitForkStatementSyntax"] = "supported",
+        ["WaitOrderStatementSyntax"] = "diagnostic",
+        ["WaitStatementSyntax"] = "supported",
+    };
+
+    var exprClassification = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["ArrayOrRandomizeMethodExpressionSyntax"] = "supported",
+        ["AssignmentPatternExpressionSyntax"] = "supported",
+        ["BadExpressionSyntax"] = "parser_error",
+        ["BinaryExpressionSyntax"] = "supported",
+        ["CastExpressionSyntax"] = "supported",
+        ["ClassNameSyntax"] = "supported",
+        ["ConcatenationExpressionSyntax"] = "supported",
+        ["ConditionalExpressionSyntax"] = "supported",
+        ["CopyClassExpressionSyntax"] = "supported",
+        ["ElementSelectExpressionSyntax"] = "supported",
+        ["EmptyIdentifierNameSyntax"] = "supported",
+        ["EmptyQueueExpressionSyntax"] = "supported",
+        ["EnumTypeSyntax"] = "supported",
+        ["ExpressionOrDistSyntax"] = "supported_constraint",
+        ["IdentifierNameSyntax"] = "supported",
+        ["IdentifierSelectNameSyntax"] = "supported",
+        ["ImplicitTypeSyntax"] = "supported",
+        ["InsideExpressionSyntax"] = "supported",
+        ["IntegerTypeSyntax"] = "supported",
+        ["IntegerVectorExpressionSyntax"] = "supported",
+        ["InvocationExpressionSyntax"] = "supported",
+        ["KeywordNameSyntax"] = "supported",
+        ["KeywordTypeSyntax"] = "supported",
+        ["LiteralExpressionSyntax"] = "supported",
+        ["MemberAccessExpressionSyntax"] = "supported",
+        ["MinTypMaxExpressionSyntax"] = "supported",
+        ["MultipleConcatenationExpressionSyntax"] = "supported",
+        ["NamedTypeSyntax"] = "supported",
+        ["NewArrayExpressionSyntax"] = "supported",
+        ["NewClassExpressionSyntax"] = "supported",
+        ["ParenthesizedExpressionSyntax"] = "supported",
+        ["PostfixUnaryExpressionSyntax"] = "supported",
+        ["PrefixUnaryExpressionSyntax"] = "supported",
+        ["ScopedNameSyntax"] = "supported",
+        ["SignedCastExpressionSyntax"] = "supported",
+        ["StreamingConcatenationExpressionSyntax"] = "supported",
+        ["StructUnionTypeSyntax"] = "supported",
+        ["SuperNewDefaultedArgsExpressionSyntax"] = "supported",
+        ["SystemNameSyntax"] = "supported",
+        ["TaggedUnionExpressionSyntax"] = "deferred",
+        ["TimingControlExpressionSyntax"] = "deferred",
+        ["TypeReferenceSyntax"] = "supported",
+        ["ValueRangeExpressionSyntax"] = "supported_inside",
+        ["VirtualInterfaceTypeSyntax"] = "supported",
+    };
+
+    var primaryClassification = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["AssignmentPatternExpressionSyntax"] = "supported",
+        ["ConcatenationExpressionSyntax"] = "supported",
+        ["EmptyQueueExpressionSyntax"] = "supported",
+        ["IntegerVectorExpressionSyntax"] = "supported",
+        ["LiteralExpressionSyntax"] = "supported",
+        ["MultipleConcatenationExpressionSyntax"] = "supported",
+        ["ParenthesizedExpressionSyntax"] = "supported",
+        ["StreamingConcatenationExpressionSyntax"] = "supported",
+    };
+
+    var memberClassification = new HashSet<string>(new[]
+    {
+        "AnonymousProgramSyntax", "BindDirectiveSyntax", "BinsSelectionSyntax", "CaseGenerateSyntax",
+        "CheckerDataDeclarationSyntax", "CheckerDeclarationSyntax", "CheckerInstantiationSyntax", "ClassDeclarationSyntax",
+        "ClassMethodDeclarationSyntax", "ClassMethodPrototypeSyntax", "ClassPropertyDeclarationSyntax", "ClockingDeclarationSyntax",
+        "ClockingItemSyntax", "ConcurrentAssertionMemberSyntax", "ConditionalPathDeclarationSyntax", "ConfigDeclarationSyntax",
+        "ConstraintDeclarationSyntax", "ConstraintPrototypeSyntax", "ContinuousAssignSyntax", "CoverCrossSyntax",
+        "CoverageBinsSyntax", "CoverageOptionSyntax", "CovergroupDeclarationSyntax", "CoverpointSyntax",
+        "DPIExportSyntax", "DPIImportSyntax", "DataDeclarationSyntax", "DefParamSyntax",
+        "DefaultClockingReferenceSyntax", "DefaultDisableDeclarationSyntax", "DefaultSkewItemSyntax", "ElabSystemTaskSyntax",
+        "EmptyMemberSyntax", "ExplicitAnsiPortSyntax", "ExternInterfaceMethodSyntax", "ExternModuleDeclSyntax",
+        "ExternUdpDeclSyntax", "ForwardTypedefDeclarationSyntax", "FunctionDeclarationSyntax", "GenerateBlockSyntax",
+        "GenerateRegionSyntax", "GenvarDeclarationSyntax", "HierarchyInstantiationSyntax", "IfGenerateSyntax",
+        "IfNonePathDeclarationSyntax", "ImmediateAssertionMemberSyntax", "ImplicitAnsiPortSyntax", "LetDeclarationSyntax",
+        "LibraryDeclarationSyntax", "LibraryIncludeStatementSyntax", "LocalVariableDeclarationSyntax", "LoopGenerateSyntax",
+        "ModportClockingPortSyntax", "ModportDeclarationSyntax", "ModportSimplePortListSyntax", "ModportSubroutinePortListSyntax",
+        "ModuleDeclarationSyntax", "NetAliasSyntax", "NetDeclarationSyntax", "NetTypeDeclarationSyntax",
+        "PackageExportAllDeclarationSyntax", "PackageExportDeclarationSyntax", "PackageImportDeclarationSyntax", "ParameterDeclarationStatementSyntax",
+        "PathDeclarationSyntax", "PortDeclarationSyntax", "PrimitiveInstantiationSyntax", "ProceduralBlockSyntax",
+        "PropertyDeclarationSyntax", "PulseStyleDeclarationSyntax", "SequenceDeclarationSyntax", "SpecifyBlockSyntax",
+        "SpecparamDeclarationSyntax", "SystemTimingCheckSyntax", "TimeUnitsDeclarationSyntax", "TypedefDeclarationSyntax",
+        "UdpDeclarationSyntax", "UserDefinedNetDeclarationSyntax",
+    }, StringComparer.Ordinal);
+
+    var actualStmts = ConcreteSubclasses(typeof(StatementSyntax));
+    var actualExprs = ConcreteSubclasses(typeof(ExpressionSyntax));
+    var actualPrimaries = ConcreteSubclasses(syntaxAsm.GetType("Vfe.Syntax.PrimaryExpressionSyntax")!);
+    var actualMembers = ConcreteSubclasses(typeof(MemberSyntax));
+
+    AssertEq(string.Join(",", actualStmts), string.Join(",", stmtClassification.Keys.OrderBy(x => x, StringComparer.Ordinal)), "StatementSyntax coverage mismatch");
+    AssertEq(string.Join(",", actualExprs), string.Join(",", exprClassification.Keys.OrderBy(x => x, StringComparer.Ordinal)), "ExpressionSyntax coverage mismatch");
+    AssertEq(string.Join(",", actualPrimaries), string.Join(",", primaryClassification.Keys.OrderBy(x => x, StringComparer.Ordinal)), "PrimaryExpressionSyntax coverage mismatch");
+    AssertEq(string.Join(",", actualMembers), string.Join(",", memberClassification.OrderBy(x => x, StringComparer.Ordinal)), "MemberSyntax coverage mismatch");
+});
+
+RunTest("net_alias_and_supply_nets_lowering", () =>
+{
+    const string okSrc = """
+        supply1 unit_s1;
+        module t;
+          wire [31:0] a, b;
+          wire [7:0] p, q, r;
+          supply0 [1:0] s0;
+          supply1 [127:0] s1;
+          alias a = b;
+          alias p = q = r;
+          if (1) begin : g
+            wire [3:0] gx, gy;
+            supply1 [3:0] gs1;
+            alias gx = gy;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(okSrc)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "alias ok");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var aliases = rt.GetFactory(UhdmObjectType.ContAssign)
+        .Where(ca => ca.GetFieldString("VpiValue") == "alias")
+        .ToArray();
+    AssertTrue(aliases.Length == 4, $"expected 4 chained alias pairs (1+2+1), got {aliases.Length}");
+
+    var nets = rt.GetFactory(UhdmObjectType.LogicNet).ToArray();
+    var s0 = nets.Single(n => n.Name == "s0");
+    var s1 = nets.Single(n => n.Name == "s1");
+    var unitS1 = nets.Single(n => n.Name == "unit_s1");
+    var gs1 = nets.Single(n => n.Name == "gs1");
+    AssertTrue(s0.GetFieldInt("VpiNetType") == UhdmVpi.VpiSupply0, "s0 VpiSupply0");
+    AssertTrue(s1.GetFieldInt("VpiNetType") == UhdmVpi.VpiSupply1, "s1 VpiSupply1");
+    AssertTrue(unitS1.GetFieldInt("VpiNetType") == UhdmVpi.VpiSupply1, "unit_s1 VpiSupply1");
+    AssertTrue(gs1.GetFieldInt("VpiNetType") == UhdmVpi.VpiSupply1, "gs1 VpiSupply1");
+
+    var s1Drv = rt.GetFactory(UhdmObjectType.ContAssign)
+        .Single(ca => ca.GetFieldBool("VpiNetDeclAssign") && ca.GetFieldRef("Lhs")?.Name == "s1");
+    AssertTrue(s1Drv.GetFieldRef("Rhs")?.GetFieldInt("VpiSize") == 128, "wide supply1 driver width");
+
+    foreach (var badSnippet in new[]
+    {
+        "wire [7:0] w8; wire [15:0] w16; alias w8 = w16;",
+        "wire [7:0] a, b; alias a[3:0] = b[3:0];",
+        "wire [3:0] a, b; wire [7:0] w8; alias {a, b} = w8;",
+        "logic [7:0] v; wire [7:0] w; alias v = w;",
+    })
+    {
+        var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText($"module t; {badSnippet} endmodule")],
+            new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!badRes.TryGetValue(out _, out var badErr) &&
+            badErr!.Message.Contains("VFE_UNSUPPORTED_NET_ALIAS"), badSnippet);
+    }
+});
+
+RunTest("forward_calls_named_empty_and_dynamic_defaults", () =>
+{
+    const string src = """
+        package P;
+          function automatic int padd(int a = 10, int b = 20);
+            return a + b;
+          endfunction
+        endpackage
+
+        class Box;
+          static int sx;
+          static function int get_sx();
+            return sx;
+          endfunction
+          function int calc(int a = 3, int b = 4);
+            return a * 10 + b;
+          endfunction
+        endclass
+
+        function automatic int unit_dyn(int k = Box::get_sx());
+          return k + 1;
+        endfunction
+
+        module t;
+          import P::*;
+          typedef int str_map_t[string];
+          typedef int int_q_t[$];
+
+          // Declaration initializers calling later-declared functions.
+          int fwd_q[$] = make_seq(.count(2));
+          str_map_t fwd_m = make_map(.v(42));
+          localparam int CF1 = f(.s(1), .j(2));
+          localparam int CF2 = f(, 5);
+          localparam int CF3 = P::padd(.b(7));
+          localparam logic [1:0] CF_ADD2 = add_default();
+          localparam logic [1:0] CF_ADDL = add_local();
+          localparam logic CF_EQW = ((1'b1 + 1'b1) == 2'b10);
+
+          function automatic logic [1:0] add_default(input logic x = 1'b1, input logic y = 1'b1);
+            return x + y;
+          endfunction
+
+          function automatic logic [1:0] add_local(input logic x = 1'b1, input logic y = 1'b1);
+            logic [1:0] s = x + y;
+            return s;
+          endfunction
+
+          function automatic int f(int j = 1, int s = 0);
+            return (j << 16) | s;
+          endfunction
+
+          function automatic int non_ansi_fn;
+            input int a;
+            input int b;
+            return a + b;
+          endfunction
+
+          function automatic int_q_t make_seq(int count = 1, int start = 5);
+            int_q_t q;
+            for (int i = 0; i < count; i++) q.push_back(start + i);
+            return q;
+          endfunction
+
+          function automatic str_map_t make_map(int v = 1);
+            str_map_t m;
+            m["k"] = v;
+            return m;
+          endfunction
+
+          function automatic void side_fn(int p = 2, int q = 7);
+          endfunction
+
+          Box boxes[$];
+          Box b;
+          int r1, r2, r3, r4, qn;
+
+          initial begin
+            b = new;
+            boxes.push_back(b);
+            qn = boxes.size();
+            r1 = f(.s(1), .j(2));
+            r2 = f(, 1);
+            r3 = unit_dyn();
+            r4 = b.calc(.b(9));
+            non_ansi_fn(.b(4), .a(3));
+            side_fn(.q(8));
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "forward_calls");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF1").GetFieldString("VpiValue"), "INT:" + ((2 << 16) | 1));
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF2").GetFieldString("VpiValue"), "INT:" + ((1 << 16) | 5));
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF3").GetFieldString("VpiValue"), "INT:17");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF_ADD2").GetFieldString("VpiValue"), "HEX:2");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF_ADDL").GetFieldString("VpiValue"), "HEX:2");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF_EQW").GetFieldString("VpiValue"), "HEX:1");
+
+    // Sequence formal count/start re-evaluated with default start = 5.
+    var makeSeqCall = rt.GetFactory(UhdmObjectType.FuncCall).Single(c => c.Name == "make_seq");
+    AssertTrue(makeSeqCall.GetFieldList("Tf_call_args").Count == 2, "make_seq should bind count and default start");
+
+    // Dynamic default in unit_dyn() lowers Box::get_sx() at call site.
+    var unitCall = rt.GetFactory(UhdmObjectType.FuncCall).Single(c => c.Name == "unit_dyn");
+    AssertTrue(unitCall.GetFieldList("Tf_call_args").Count == 1 &&
+        unitCall.GetFieldList("Tf_call_args")[0].Name.EndsWith("get_sx"), "unit_dyn dynamic default");
+
+    // Discarded void call preserves TaskCall node kind and binds leading default p = 2.
+    var sideCall = rt.GetFactory(UhdmObjectType.TaskCall).Single(c => c.Name == "side_fn");
+    AssertTrue(sideCall.GetFieldList("Tf_call_args").Count == 2, "side_fn binds p and q");
+
+    // Missing required sequence input still leaves 0 args for downstream check (missingqueue).
+    const string mqSrc = "module t; function int count(input int d[$]); return d.size(); endfunction initial if (count() == 0) $finish; endmodule";
+    var mqRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(mqSrc)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(mqRes.TryGetValue(out var mqDb, out var mqErr), mqErr?.Message ?? "missingqueue");
+    var mqCall = UhdmDatabase.Load(mqDb!.ToPackedBytes()).GetFactory(UhdmObjectType.FuncCall).Single(c => c.Name == "count");
+    AssertTrue(mqCall.GetFieldList("Tf_call_args").Count == 0, "trailing omission keeps missingqueue empty");
+
+    // Negative VFE_INVALID_CALL_ARGUMENT rejections.
+    foreach (var badCall in new[]
+    {
+        "f(.nope(1))",
+        "f(.a(1), .a(2))",
+        "f(1, .a(2))",
+        "f(.a(1), 2)",
+        "f(1, 2, 3)",
+        "f(.b(2))",
+        "f(, 2)",
+        "f(.a())",
+    })
+    {
+        var badSrc = $"module t; function int f(int a, int b = 1); return a + b; endfunction int r; initial r = {badCall}; endmodule";
+        var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badSrc)], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!badRes.TryGetValue(out _, out var badErr) &&
+            badErr!.Message.Contains("VFE_INVALID_CALL_ARGUMENT"), badCall);
+    }
+});
+
+RunTest("unit_storage_for_comma_imply_and_unbounded", () =>
+{
+    const string src = """
+        int u_var = 7;
+        wire [3:0] u_net = 4'd3;
+        package PU;
+          parameter int P_UNB = $;
+        endpackage
+
+        class UC;
+          function int inc();
+            u_var += 1;
+            return u_var;
+          endfunction
+        endclass
+
+        module t;
+          import PU::*;
+          parameter int M_UNB = $;
+          localparam int M_SIX = 6;
+          localparam int CF_FOR = cf_sum();
+          localparam int UB_SZ = $bits($isunbounded(0));
+          localparam logic UB_T = $isunbounded($);
+          localparam logic UB_P = $isunbounded(M_UNB);
+          localparam logic UB_PK = $isunbounded(PU::P_UNB);
+          localparam logic UB_F = $isunbounded(M_SIX);
+
+          function automatic int cf_sum();
+            int acc = 0;
+            for (bit [7:0] x = 8'd1, y = 8'd2; x < 3; x++, y++)
+              acc += int'(x) + int'(y);
+            return acc;
+          endfunction
+
+          UC c;
+          int v;
+          logic r_imp, r_iff, r_in1, r_in2, r_in3;
+
+          initial begin
+            for (int i = 0, j = 10; i < 2; i++, j += 2)
+              v += i + j;
+            r_imp = (1'b0 -> (1'b1));
+            r_iff = (1'b0 <-> 1'b1);
+            r_in1 = (v inside {[$ : 50]});
+            r_in2 = (v inside {[5 : $]});
+            r_in3 = (v inside {[$ : $]});
+            c = new;
+            v += c.inc();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "unit_storage");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var unitPkg = rt.GetFactory(UhdmObjectType.Package).Single(p => p.GetFieldBool("VpiUnit"));
+    AssertTrue(unitPkg.GetFieldList("Variables").Any(v => v.Name == "u_var"), "$unit u_var on unitPkg");
+    AssertTrue(unitPkg.GetFieldList("Nets").Any(n => n.Name == "u_net"), "$unit u_net on unitPkg");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "CF_FOR").GetFieldString("VpiValue"), "INT:8");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "UB_SZ").GetFieldString("VpiValue"), "INT:1");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "UB_T").GetFieldString("VpiValue"), "HEX:1");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "UB_P").GetFieldString("VpiValue"), "HEX:1");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "UB_PK").GetFieldString("VpiValue"), "HEX:1");
+    AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == "UB_F").GetFieldString("VpiValue"), "HEX:0");
+
+    // Both loop variables in for (bit [7:0] x=1, y=2; ...) and for (int i=0, j=10; ...) inherit their type.
+    var yVar = rt.GetFactory(UhdmObjectType.ForStmt)
+        .SelectMany(f => f.GetFieldList("Variables"))
+        .Single(v => v.Name == "y");
+    AssertTrue(yVar.GetFieldInt("VpiSize") == 8 && !yVar.GetFieldBool("VpiSigned"), "inherited y type");
+    var initFor = rt.GetFactory(UhdmObjectType.ForStmt)
+        .Single(f => f.GetFieldList("Variables").Any(v => v.Name == "j"));
+    var jVar = initFor.GetFieldList("Variables").Single(v => v.Name == "j");
+    AssertTrue(jVar.GetFieldInt("VpiSize") == 32 && jVar.GetFieldBool("VpiSigned"), "inherited j type");
+
+    var ops = rt.GetFactory(UhdmObjectType.Operation).ToArray();
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiImplyOp), "VpiImplyOp emitted");
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiIffOp), "VpiIffOp emitted");
+    // Unbounded [$:50] lowers to VpiLeOp; [5:$] lowers to VpiGeOp; [$:$] folds to constant 1'b1.
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiLeOp), "[$:50] VpiLeOp");
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiGeOp), "[5:$] VpiGeOp");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
