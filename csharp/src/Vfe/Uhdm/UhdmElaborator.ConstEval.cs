@@ -428,12 +428,110 @@ public sealed partial class UhdmElaborator
             return TryEvalConstBits(expr, scope, null, 0, out var cb) ? cb.Width : null;
         }
 
+        // A function frame stores bits for arithmetic. Enum operations also
+        // need the nominal type, including across a chain of navigation calls.
+        private readonly record struct EnumResult(ConstBits Value, TypeInfo? Domain, string? Text=null);
+
+        private EnumResult? FrameEnum(ExpressionSyntax expr,ScopeContext scope,ConstEvalFrame frame,int depth)
+        {
+            if (depth>64 || frame.EnumTypes==null) return null;
+            if (expr is ParenthesizedExpressionSyntax paren) return FrameEnum(paren.Expression,scope,frame,depth+1);
+            if (expr is IdentifierNameSyntax id)
+            {
+                string key=id.Identifier.ValueText;
+                return frame.EnumTypes.TryGetValue(key,out var type) && frame.Vars.TryGetValue(key,out var bits)
+                    ? new(bits,type) : null;
+            }
+
+            var invocation=expr as InvocationExpressionSyntax;
+            if ((invocation?.Left ?? expr) is not MemberAccessExpressionSyntax method ||
+                FrameEnum(method.Left,scope,frame,depth+1) is not { Domain:{ } domain } receiver ||
+                domain.Typespec is not { } ts) return null;
+            var labels=ts.GetFieldList("Enum_consts");
+            string name=method.Name.ValueText;
+            int count=invocation?.Arguments?.Parameters.Count ?? 0;
+            if (labels.Count==0 || invocation?.Attributes.Count>0 || count>1 ||
+                count!=0 && name is not ("next" or "prev"))
+            {
+                AddError($"VFE_ENUM_METHOD {ts.File}:{ts.LineNo} invalid constant enum invocation {name}");
+                return null;
+            }
+            if (name=="num") return new(ConstBits.FromI64(labels.Count,32,true),null);
+            if (domain.Width is <1 or >64)
+            {
+                AddError($"VFE_ENUM_METHOD {ts.File}:{ts.LineNo} constant navigation requires a 1..64 bit enum");
+                return null;
+            }
+
+            ConstBits? At(int index)
+            {
+                var raw=labels[index].GetFieldString("VpiValue");
+                if (!raw.StartsWith("UINT:",StringComparison.Ordinal) ||
+                    !long.TryParse(raw.AsSpan(5),NumberStyles.Integer,CultureInfo.InvariantCulture,out var value)) return null;
+                return ConstBits.FromI64(value,(uint)domain.Width,domain.IsSigned);
+            }
+
+            int pos=name=="first" ? 0 : labels.Count-1;
+            if (name is not ("first" or "last"))
+            {
+                if (name is not ("next" or "prev" or "name")) return null;
+                long step=1;
+                if (count==1)
+                {
+                    if (invocation!.Arguments!.Parameters.FirstNode is not OrderedArgumentSyntax argument ||
+                        EvalConstBits(UnwrapPropExpr(argument.Expr),scope,frame,depth+1) is not { } amount)
+                    {
+                        AddError($"VFE_ENUM_METHOD {ts.File}:{ts.LineNo} expected a constant step for {name}");
+                        return null;
+                    }
+                    // The LRM step parameter is an unsigned int. Reduce it
+                    // before adding it to the ordinal, including for prev().
+                    step=(long)(uint)amount.Resize(32,false).Lo % labels.Count;
+                }
+                pos=0;
+                for (;pos<labels.Count;pos++)
+                {
+                    if (At(pos) is not { } member) return null;
+                    if (member.Lo==receiver.Value.Lo) break;
+                }
+                if (name=="name") return new(default,null,pos==labels.Count ? "" : labels[pos].Name);
+                if (pos==labels.Count)
+                {
+                    // Invalid two-state codes return the type's default.
+                    // Unknown four-state values cannot be represented here.
+                    if (domain.IsTwoState) return new(ConstBits.Zero((uint)domain.Width,domain.IsSigned),domain);
+                    AddError($"VFE_ENUM_METHOD {ts.File}:{ts.LineNo} unlisted four-state code in {name}");
+                    return null;
+                }
+                pos=(int)((pos+(name=="prev" ? -step : step)+labels.Count)%labels.Count);
+            }
+            return At(pos) is { } selected ? new(selected,domain) : null;
+        }
+
+        private string? TryFoldStringResult(InvocationExpressionSyntax call,ScopeContext scope)
+        {
+            // Keep strings distinct from numeric return slots. Only a
+            // successful return statement can publish a captured value.
+            if (evalConstDepth>=16) return null;
+            evalConstDepth++;
+            try
+            {
+                string? result=null;
+                TryFoldConstCall(call,scope,null,0,text=>result=text);
+                return result;
+            }
+            finally { evalConstDepth--; }
+        }
+
         private string? EvalConstString(ExpressionSyntax? expr, ScopeContext scope) => expr switch
         {
             null => null,
             ParenthesizedExpressionSyntax pe => EvalConstString(pe.Expression, scope),
             LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.StringLiteralExpression => lit.Literal.ValueText,
             IdentifierNameSyntax id => scope.LookupStringParam(id.Identifier.ValueText),
+            InvocationExpressionSyntax {Left:IdentifierNameSyntax fn} call when
+                scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType
+                => TryFoldStringResult(call,scope),
             ConditionalExpressionSyntax cond =>
                 cond.Predicate.Conditions.FirstNode is { } c0 && EvalConst(c0.Expr, scope) is long cv
                     ? (cv != 0 ? EvalConstString(cond.Left, scope) : EvalConstString(cond.Right, scope))
@@ -495,6 +593,7 @@ public sealed partial class UhdmElaborator
         private sealed class ConstEvalFrame
         {
             public readonly Dictionary<string, ConstBits> Vars = [];
+            public Dictionary<string,TypeInfo>? EnumTypes;
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
             // Array results are committed only after the complete function
             // body terminates normally. A partial frame is never a value.
@@ -1463,6 +1562,12 @@ public sealed partial class UhdmElaborator
             while (expr is not null && expr.Kind == SyntaxKind.ParenthesizedExpression)
                 expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
             if (expr is null || depth > 64) { result = default; return false; }
+            if (frame?.EnumTypes!=null && expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
+                FrameEnum(expr,scope,frame,depth) is {Text:null} query)
+            {
+                result=query.Value;
+                return true;
+            }
             if (frame==null && expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 EnumOrder(expr,scope) is { } order)
             {
@@ -1990,7 +2095,7 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth)
+        private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null)
         {
             if (depth > 16 || inv.Left is SystemNameSyntax) return null;
             FunctionDeclarationSyntax? fdecl = null;
@@ -2007,6 +2112,7 @@ public sealed partial class UhdmElaborator
                 fnOuter = tmp;
             }
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
+            if (capture!=null && fdecl.Prototype.ReturnType?.Kind!=SyntaxKind.StringType) return null;
             List<ConstBits> args = [with(capacity: 4)];
             if (inv.Arguments is not null)
             {
@@ -2022,10 +2128,10 @@ public sealed partial class UhdmElaborator
                     args.Add(av);
                 }
             }
-            return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1);
+            return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1,capture:capture);
         }
 
-        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null)
+        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
             // A fixed unpacked result cannot be interpreted as a single
@@ -2036,9 +2142,16 @@ public sealed partial class UhdmElaborator
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;
             bool hasChildScope = false;
-            void BindStructType(string nm, DataTypeSyntax? dt)
+            var frame = arrayCall ?? new ConstEvalFrame();
+            void BindLocalType(string nm, DataTypeSyntax? dt)
             {
                 if (dt is null) return;
+                if (dt is NamedTypeSyntax named && fscope.LookupTypedef(ExtractNameText(named.Name)) is
+                    { VarKind:UhdmObjectType.EnumVar,AliasKind:null,PackedDims:null,Typespec.ObjectType:UhdmObjectType.EnumTypespec } domain)
+                {
+                    (frame.EnumTypes??=new(StringComparer.Ordinal))[nm]=domain;
+                    return;
+                }
                 if (ResolveStructTypespecNode(dt, fscope) is { } ts)
                 {
                     if (!hasChildScope)
@@ -2049,9 +2162,8 @@ public sealed partial class UhdmElaborator
                     fscope.DeclTypes[nm] = new TypeInfo { Typespec = ts };
                 }
             }
-            var frame = arrayCall ?? new ConstEvalFrame();
             var (retW, retS) = ResolveTypeWidthConst(fd.Prototype.ReturnType, fscope);
-            BindStructType(fname, fd.Prototype.ReturnType);
+            BindLocalType(fname, fd.Prototype.ReturnType);
             frame.Vars[fname] = ConstBits.Zero(retW, retS);
 
             int argIdx = 0;
@@ -2081,7 +2193,7 @@ public sealed partial class UhdmElaborator
                             effW = lastW = pw; effS = lastS = ps; effDt = lastDt = fp.DataType;
                         }
                         string pname = decl.Name.ValueText;
-                        BindStructType(pname, effDt);
+                        BindLocalType(pname, effDt);
                         var val = ConstBits.Zero(effW, effS);
                         if (argIdx < args.Count) val = args[argIdx].Resize(effW, effS);
                         else if (decl.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits dv)
@@ -2479,7 +2591,7 @@ public sealed partial class UhdmElaborator
                         foreach (var d in pd.Declarators.Nodes)
                         {
                             string pname = d.Name.ValueText;
-                            BindStructType(pname, dt);
+                            BindLocalType(pname, dt);
                             var val = argIdx < args.Count ? args[argIdx].Resize(pw, ps) : ConstBits.Zero(pw, ps);
                             frame.Vars[pname] = val;
                             argIdx++;
@@ -2517,7 +2629,7 @@ public sealed partial class UhdmElaborator
                             }
                             else
                             {
-                                BindStructType(vname, dd.Type);
+                                BindLocalType(vname, dd.Type);
                                 var initV = ConstBits.Zero(vw, vs);
                                 // Static initializers run at simulation startup. Each
                                 // constant invocation uses fresh default storage instead.
@@ -2572,6 +2684,13 @@ public sealed partial class UhdmElaborator
                         var rs = Unsafe.As<ReturnStatementSyntax>(item);
                         if (rs.ReturnValue is not null)
                         {
+                            if (capture!=null)
+                            {
+                                if (FrameEnum(rs.ReturnValue,fscope,frame,depth+1)?.Text is not { } text)
+                                    return ConstFlow.Abort;
+                                capture(text);
+                                return ConstFlow.Return;
+                            }
                             if (EvalConstBits(rs.ReturnValue, fscope, frame, depth + 1) is not ConstBits rv) { aborted = true; return ConstFlow.Abort; }
                             retVal = rv.Resize(retW, retS);
                         }

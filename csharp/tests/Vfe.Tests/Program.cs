@@ -3827,6 +3827,29 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("constant_function_enum_type_survives_chains", () =>
+{
+    const string src="module t; typedef enum int {A=17,B=2,C=10} E; function automatic E turn(E e); "+
+        "E v; v=e.prev(5); return v.next; endfunction localparam E out=turn(A); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"steps.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "enum");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var value=graph.GetFactory(UhdmObjectType.Parameter).Single(x=>x.Name=="out").GetFieldRef("Expr")!.GetFieldString("VpiValue");
+    AssertTrue(value.EndsWith(":10"),value);
+    const string names="module t; typedef enum int {Green=7,Yellow=1,Red=8} E; "+
+        "function automatic string tint(E code); return code.next.name; endfunction "+
+        "localparam string stop_name=tint(Yellow); initial $display(stop_name); endmodule";
+    var text=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(names)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(text.TryGetValue(out var strings,out var fail),fail?.Message ?? "enum name");
+    AssertTrue(UhdmDatabase.Load(strings!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant)
+        .Any(c=>c.GetFieldString("VpiValue")=="STRING:Red"),"name did not survive string parameter");
+    foreach(var bad in new[]{"prev(1,2)","first(1)","next(unbound)"})
+    {
+        var malformed=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("prev(5)",bad),"steps.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!malformed.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_ENUM_METHOD"),bad);
+    }
+});
+
 RunTest("enum_order_is_declaration_order", () =>
 {
     const string src="module t; typedef enum int {Top=13,Middle=1,Bottom=7} E; E e; int hist[e.num]; int a,b; string s; "+

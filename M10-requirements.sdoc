@@ -2206,3 +2206,11 @@ TITLE: Enum declaration order for simple variables
 STATEMENT: >>>
 The C# frontend shall evaluate argument-free num, first and last for simple enum variables from the declaration order. Preserve the selected label for chained name queries. Reject a malformed argument in a dimension rather than resizing silently. See VSIM-M10-QUAL-306.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-147
+STATUS: Draft
+TITLE: Enum methods in constant-function frames
+STATEMENT: >>>
+Retain the nominal enum of a constant function's arguments, locals and return during evaluation. Navigate sparse values in declaration order with unsigned steps, propagate labels through chains and diagnose malformed calls. See VSIM-M10-QUAL-307.
+<<<

@@ -695,6 +695,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Compute navigation against an independent sparse ordinal table.</summary>
+    [Fact]
+    public void FrameEnum_Wrap()
+    {
+        var gen=Gen.Select(Gen.Int[0,65535],Gen.Bool,static (step,reverse)=>(step,reverse));
+        Check.Sample(gen,pair=>
+        {
+            var (step,reverse)=pair;
+            string op=reverse ? "prev" : "next";
+            string src="module t; typedef enum int {A=31,B=3,C=50,D=12,E=7} T; "+
+                "function automatic T f(T x); T y; y=x."+op+"("+step+"); return y.next; endfunction "+
+                "localparam T out=f(D); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var value=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),x=>x.Name=="out").GetFieldRef("Expr")!;
+            int[] table={31,3,50,12,7};
+            int position=(4+(reverse ? -step : step)+65535)%5;
+            Assert.EndsWith(":"+table[position],value.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,491001).ToString(),threads:1);
+    }
+
     /// <summary>Permuting the numeric ordering does not change either endpoint name.</summary>
     [Fact]
     public void EnumOrder_Endpoints()
