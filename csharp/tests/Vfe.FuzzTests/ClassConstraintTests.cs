@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Formal bounds belong to the instance, while element order belongs to the actual.</summary>
+    [Fact]
+    public void ArrayActuals_BindInOrder()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,9],Gen.Bool,Gen.Bool,Gen.Int[1,81],static (n,x,y,v)=>(n,x,y,v)),sample=>
+        {
+            var (n,x,y,v)=sample;
+            string axis=x ? $"[{n}:1]" : $"[1:{n}]";
+            string source="module u #(parameter int a"+axis+"='{"+n+"{0}}); localparam int R=a[1]; endmodule "+
+                "module t; localparam int d"+(y ? $"[{n+3}:4]" : $"[4:{n+3}]")+"='{"+
+                string.Join(",",Enumerable.Range(v,n))+"}; u #(.a(d)) x(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var child=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),m=>m.Name=="x");
+            var value=Assert.Single(child.GetFieldList("Parameters"),p=>p.Name=="R");
+            Assert.Equal("INT:"+(x ? v+n-1 : v),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,454001).ToString(),threads:1);
+    }
+
     /// <summary>Changing a single int element changes equality across opposite range directions.</summary>
     [Fact]
     public void StaticRows_CompareByPosition()

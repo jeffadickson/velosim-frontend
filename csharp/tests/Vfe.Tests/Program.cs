@@ -3816,6 +3816,22 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("instance_array_override_rejects_incompatible_actual", () =>
+{
+    const string source="module u #(parameter int v[2]='{3,4},parameter int bias=1); localparam int result=v[1]+bias; endmodule module t; localparam int data[2]='{7,8}; u #(data,6) x(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"bind.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "bind");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var child=graph.GetFactory(UhdmObjectType.ModuleInst).Single(x=>x.Name=="x");
+    AssertEq(child.GetFieldList("Parameters").Single(p=>p.Name=="result").GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:14");
+    foreach (var bad in new[]{"'{3}","'{1,2,3}","'{3{2}}","7","'{missing,2}"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("#(data,6)","#("+bad+",6)"),"bind.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_ACTUAL"),"accepted "+bad);
+    }
+});
+
 RunTest("array_no_ports_never_synthesizes_arguments", () =>
 {
     const string source="module t; typedef int T[2]; function static T f; int a=9; f[0]=a; f[1]=4; endfunction localparam int A[2]=f(); localparam int V=A[0]; endmodule";

@@ -2006,3 +2006,11 @@ TITLE: Portless constant functions returning fixed int arrays
 STATEMENT: >>>
 Distinguish an omitted port list from non-ANSI ports. Require exact invocation arity, use independent frames, reject incomplete returns and compare compatible int arrays by declaration order. Trace UhdmElaborator.ConstEval.cs and Expressions.cs to array_no_ports_never_synthesizes_arguments and StaticRows_CompareByPosition. See VSIM-M10-QUAL-281.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-122
+STATUS: Draft
+TITLE: Instance-specific int array parameters
+STATEMENT: >>>
+Preserve positions for deferred array arguments, resolve bounds inside the target instance and evaluate values in the caller. Reject incompatible extents. Resolve indexed array constants through the actual child scope. Trace UhdmElaborator.ArrayActuals.cs, Modules.cs and Expressions.cs to instance_array_override_rejects_incompatible_actual and ArrayActuals_BindInOrder. See VSIM-M10-QUAL-282.
+<<<

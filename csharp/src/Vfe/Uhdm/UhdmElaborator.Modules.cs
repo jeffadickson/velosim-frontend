@@ -16,13 +16,13 @@ public sealed partial class UhdmElaborator
     private sealed partial class Impl
     {
         private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
-            UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long> orderedOverrides, int depth,
+            UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long?> orderedOverrides, int depth,
             IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
             IReadOnlyDictionary<string, string>? namedStrOverrides = null, List<string?>? orderedStrOverrides = null,
             IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null,
             IReadOnlyDictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifaceParamOverrides = null,
             ScopeContext? callerScope = null,
-            IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null)
+            IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null,ParameterActuals? actuals=null)
         {
             if (depth > options.MaxDepth)
             {
@@ -69,6 +69,7 @@ public sealed partial class UhdmElaborator
                             bool overridden = false;
                             if (!isLocal)
                             {
+                                if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) continue;
                                 if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
                                 if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
@@ -89,9 +90,8 @@ public sealed partial class UhdmElaborator
                                     EmitParameter(scope, inst, pd.Type, decl, pname, ov, isLocal, true, sm, cbOpt);
                                     continue;
                                 }
-                                if (curPos < orderedOverrides.Count)
+                                if (curPos < orderedOverrides.Count && orderedOverrides[curPos] is long ov2)
                                 {
-                                    long ov2 = orderedOverrides[curPos];
                                     ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov2, ew, es) : null;
                                     EmitParameter(scope, inst, pd.Type, decl, pname, ov2, isLocal, true, sm, cbOpt);
                                     continue;
@@ -345,6 +345,7 @@ public sealed partial class UhdmElaborator
 
                             if (!isLocal)
                             {
+                                if (BindArrayActual(pd,decl,actuals,curPos,callerScope,scope,sm)) continue;
                                 if (namedStrOverrides is not null && namedStrOverrides.TryGetValue(pname, out var sov)) { scope.StringParams[pname] = sov; continue; }
                                 if (orderedStrOverrides is not null && curPos < orderedStrOverrides.Count && orderedStrOverrides[curPos] is string osov) { scope.StringParams[pname] = osov; continue; }
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
@@ -365,9 +366,8 @@ public sealed partial class UhdmElaborator
                                     EmitParameter(scope, inst, pd.Type, decl, pname, ov, isLocal, true, sm, cbOpt);
                                     continue;
                                 }
-                                if (curPos < orderedOverrides.Count)
+                                if (curPos < orderedOverrides.Count && orderedOverrides[curPos] is long ov2)
                                 {
-                                    long ov2 = orderedOverrides[curPos];
                                     ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(ov2, ew, es) : null;
                                     EmitParameter(scope, inst, pd.Type, decl, pname, ov2, isLocal, true, sm, cbOpt);
                                     continue;
@@ -1546,7 +1546,8 @@ public sealed partial class UhdmElaborator
             }
 
             var namedOverrides = new Dictionary<string, long>(StringComparer.Ordinal);
-            var orderedOverrides = new List<long>();
+            var orderedOverrides = new List<long?>();
+            var actuals=hi.Parameters==null ? null : new ParameterActuals();
             var namedTypeOverrides = new Dictionary<string, TypeInfo>(StringComparer.Ordinal);
             var orderedTypeOverrides = new List<TypeInfo?>();
             var namedStrOverrides = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1560,6 +1561,7 @@ public sealed partial class UhdmElaborator
                     if (pa is NamedParamAssignmentSyntax npa)
                     {
                         string pname = npa.Name.ValueText;
+                        if (npa.Expr!=null) actuals!.Named[pname]=npa.Expr;
                         if (EvalConstString(npa.Expr, parent) is string sv)
                             namedStrOverrides[pname] = sv;
                         else if (EvalConstBits(npa.Expr, parent, null, 0) is ConstBits bv)
@@ -1574,6 +1576,7 @@ public sealed partial class UhdmElaborator
                     }
                     else if (pa is OrderedParamAssignmentSyntax opa)
                     {
+                        actuals!.Ordered.Add(opa.Expr);
                         if (EvalConstString(opa.Expr, parent) is string sv)
                         {
                             orderedOverrides.Add(0);
@@ -1602,6 +1605,15 @@ public sealed partial class UhdmElaborator
                             orderedStrOverrides.Add(null);
                             orderedBitsOverrides.Add(null);
                         }
+                        else
+                        {
+                            // A deferred array occupies one slot in all four
+                            // projections, including when scalars follow it.
+                            orderedOverrides.Add(null);
+                            orderedTypeOverrides.Add(null);
+                            orderedStrOverrides.Add(null);
+                            orderedBitsOverrides.Add(null);
+                        }
                     }
                 }
             }
@@ -1624,7 +1636,7 @@ public sealed partial class UhdmElaborator
                         var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
                             namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                             namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
-                            null, parent);
+                            null, parent, actuals:actuals);
                         if (subMod is not null) parentNode.AddListRef("Modules", subMod);
                         if (suffix==arrIndices.Suffixes[0] && parent.IfaceInstParams.TryGetValue(elemName,out var values))
                             parent.IfaceInstParams[instName]=values;
@@ -1698,7 +1710,7 @@ public sealed partial class UhdmElaborator
                 var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
                     namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                     namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
-                    ifacePortParamOv, parent, bindings);
+                    ifacePortParamOv, parent, bindings, actuals);
                 if (child is null) continue;
                 parentNode.AddListRef("Modules", child);
 

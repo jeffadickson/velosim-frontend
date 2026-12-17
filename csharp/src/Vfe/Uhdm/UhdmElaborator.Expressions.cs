@@ -1192,6 +1192,10 @@ public sealed partial class UhdmElaborator
                 }
                 case ScopedNameSyntax sc:
                 {
+                    if (sc.Separator.Kind==TokenKind.Dot && sc.Right is IdentifierSelectNameSyntax selectedParam &&
+                        InstanceArray(sc.Left,selectedParam.Identifier.ValueText,scope) is { } instanceArray &&
+                        TryLowerConstArraySelect(instanceArray,selectedParam.Selectors.Items,sc,scope,parent,sm) is { } selectedValue)
+                        return selectedValue;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -2327,6 +2331,8 @@ public sealed partial class UhdmElaborator
             var child=scope.LookupChildScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ChildScopes.GetValueOrDefault(path[i]);
+            if (child!=null && child.ConstArrays.TryGetValue(path[^1],out var constant))
+                return TryLowerConstArraySelect(constant,sels,location,scope,parent,sm);
             if (child==null || !child.Decls.TryGetValue(path[^1],out var array) ||
                 array.ObjectType!=UhdmObjectType.ArrayVar ||
                 !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Count!=shape.Dims.Length ||
