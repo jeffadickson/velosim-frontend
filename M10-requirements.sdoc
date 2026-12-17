@@ -2374,3 +2374,11 @@ TITLE: Pure method contracts on virtual classes
 STATEMENT: >>>
 Expose pure virtual method prototypes, including bound class formals, without executable statements. Distinguish them from concrete virtual methods in packed graphs with a versioned marker. Reject pure declarations outside abstract classes and duplicate method signatures. See VSIM-M10-QUAL-332.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-173
+STATUS: Draft
+TITLE: Qualified nested bases and lexical class types
+STATEMENT: >>>
+Bind qualified nested bases against the named enclosing class and preserve the original member owners. Inherit through extends while keeping the new enclosing class's lexical type scope. A string type actual shall share identity with an equivalent default and remain distinct from int. See VSIM-M10-QUAL-333.
+<<<

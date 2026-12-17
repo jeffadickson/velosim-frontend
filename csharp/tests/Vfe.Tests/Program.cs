@@ -3827,6 +3827,31 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("qualified_inner_base_and_lexical_type", () =>
+{
+    const string src="class Base; class C; int bias; endclass endclass "+
+        "class Child #(type T=string) extends Base; class C extends Base::C; T data; endclass endclass "+
+        "module t; Child#()::C a; Child#(string)::C b; Child#(int)::C c; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"nested.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "nested class");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var types=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    AssertEq(types.Count,6);
+    foreach(string name in new[]{"Child::C","Child#(int)::C"})
+    {
+        var cls=types[name];
+        var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn");
+        AssertTrue(owner==types["Base::C"],"lost enclosing class");
+        AssertEq(cls.GetFieldList("Variables").Single().ObjectType,name=="Child::C" ? UhdmObjectType.StringVar : UhdmObjectType.IntVar);
+    }
+    foreach(string bad in new[]{"Missing::C","Base::Missing","Child::C"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("extends Base::C","extends "+bad),"nested.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_"),bad);
+    }
+});
+
 RunTest("abstract_method_prototype_retains_class_actual", () =>
 {
     const string src="class Row #(type T,int N=0); T x; endclass "+

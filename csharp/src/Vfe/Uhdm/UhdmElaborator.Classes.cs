@@ -150,7 +150,7 @@ public sealed partial class UhdmElaborator
             if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
-                initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
+                initial.Kind!=SyntaxKind.StringType && initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
             typeTemplates.Add(decl,new(cls,parent,sm,formal,initial));
             defaultTemplates.Add(decl);
@@ -212,6 +212,7 @@ public sealed partial class UhdmElaborator
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
+                DataTypeSyntax {Kind:SyntaxKind.StringType} text=>ResolveDataType(text,scope,scope.ScopeNode,sm),
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
                     when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
@@ -237,6 +238,13 @@ public sealed partial class UhdmElaborator
                     template.Parent.LookupTypedef(ExtractNameText(original.Name))?.Typespec==ts;
             }
             else if (resolved.AliasKind!=null || resolved.PackedDims!=null) return null;
+            else if (ts.ObjectType==UhdmObjectType.StringTypespec && resolved.VarKind==UhdmObjectType.StringVar)
+            {
+                typeName="string";
+                matchesDefault=template.Default?.Kind==SyntaxKind.StringType ||
+                    template.Default is NamedTypeSyntax aliasName &&
+                    template.Parent.LookupTypedef(ExtractNameText(aliasName.Name)) is {AliasKind:null,VarKind:UhdmObjectType.StringVar};
+            }
             else if (ts.ObjectType==UhdmObjectType.EnumTypespec && resolved.VarKind==UhdmObjectType.EnumVar)
             {
                 // Typedef aliases can rename a shared typespec. The declaration
@@ -1008,7 +1016,11 @@ public sealed partial class UhdmElaborator
                 TypeInfo? formalBase=clause.BaseName is IdentifierNameSyntax &&
                     scope.Typedefs.TryGetValue(baseName,out var selected) ? selected : null;
                 var valueBase=formalBase==null ? ValueClass(parent,baseName) : null;
-                var resolved=clause.BaseName is ClassNameSyntax use
+                // A nested derived declaration may have the same short name
+                // as its base. Select the base through its enclosing owner.
+                var qualifiedBase=clause.BaseName as ScopedNameSyntax;
+                var resolved=qualifiedBase!=null ? ClassMemberType(qualifiedBase,scope,sm)
+                    : clause.BaseName is ClassNameSyntax use
                     ? valueBase!=null ? SpecializeClass(use,valueBase,sm,scope) : ResolveClassUse(use,scope,sm)
                     : formalBase ?? parent.LookupTypedef(baseName);
                 if (clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
@@ -1025,11 +1037,27 @@ public sealed partial class UhdmElaborator
                         foreach (var entry in source.GetFieldList("Attributes"))
                             if (entry.Name=="vfe.pure_constraint.1") obligations.Add(entry.GetFieldString("VpiValue"));
                     if (baseType.GetFieldRef("Class_defn") is { } baseClass &&
-                        classEnvironments.TryGetValue(baseClass,out var body) && (formalBase!=null || valueBase!=null || typeTemplates.ContainsKey(baseClass)))
+                        classEnvironments.TryGetValue(baseClass,out var body) && (qualifiedBase!=null || formalBase!=null || valueBase!=null || typeTemplates.ContainsKey(baseClass)))
                     {
                         // A specialization supplies its own member types. For
                         // imported bases, keep the derived lexical namespace.
-                        if (body.Parent==parent || inherited.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn)
+                        if (qualifiedBase!=null)
+                        {
+                            // A base's lexical parent is a different enclosing
+                            // class. Import only members on actual extends edges.
+                            var members=new ScopeContext { Parent=inherited,ScopeNode=baseClass,HierPath=baseClass.Name };
+                            for (var at=baseClass; at!=null && classEnvironments.TryGetValue(at,out var env);
+                                at=at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+                            {
+                                foreach (var (key,value) in env.Decls) members.Decls.TryAdd(key,value);
+                                foreach (var (key,value) in env.DeclTypes) members.DeclTypes.TryAdd(key,value);
+                                foreach (var (key,value) in env.Functions) members.Functions.TryAdd(key,value);
+                                foreach (var (key,value) in env.Typedefs) members.Typedefs.TryAdd(key,value);
+                            }
+                            scope.Parent=members;
+                        }
+                        else if (body.Parent==parent || inherited.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn)
                             scope.Parent=body;
                         else
                         {
@@ -1058,7 +1086,8 @@ public sealed partial class UhdmElaborator
                 {
                     string local=nested.Name.ValueText;
                     string qualified=name+"::"+local;
-                    if (nested.Parameters!=null || nested.ExtendsClause!=null ||
+                    if (nested.Parameters!=null || nested.ExtendsClause!=null &&
+                        nested.ExtendsClause.BaseName is not ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} ||
                         scope.Typedefs.ContainsKey(local) || rootScope.Typedefs.ContainsKey(qualified))
                     {
                         AddError($"VFE_UNSUPPORTED_NESTED_CLASS {cls.File}:{cls.LineNo} {qualified}");

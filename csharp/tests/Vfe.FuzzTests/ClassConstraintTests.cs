@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A qualified base selected by its enclosing name cannot capture another nested class.</summary>
+    [Fact]
+    public void NestedBase_DeclaringScope()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src=$"class A; class Item; bit [{n-1}:0] x; endclass endclass "+
+                "class B; class Item; int y; endclass endclass "+
+                "class C extends B; class Item extends A::Item; int z; endclass endclass module t; C::Item data; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="C::Item");
+            var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            Assert.Equal("A::Item",owner.Name);
+            Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,523001).ToString(),threads:1);
+    }
+
     /// <summary>Pure signatures preserve specialized packed widths without executable bodies.</summary>
     [Fact]
     public void PurePrototype_ArgumentWidth()
