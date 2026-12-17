@@ -870,7 +870,7 @@ public sealed partial class UhdmElaborator
                 CheckModportWrite(lhs);
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
-                var rhs = FixedDefaults(bin,scope,asgn,sm) ??
+                var rhs = PackedFields(bin,scope,asgn,sm) ?? FixedDefaults(bin,scope,asgn,sm) ??
                     (bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax} repeated &&
                      lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } dest &&
                      sequenceAxes.ContainsKey(dest) ? RowPattern(repeated,scope,asgn,sm,dest) :

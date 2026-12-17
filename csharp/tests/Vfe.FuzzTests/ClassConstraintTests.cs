@@ -649,6 +649,31 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Map one explicit key into the MSB-first operand order independently of its numeric low end.</summary>
+    [Fact]
+    public void PackedFields_KeyAndWidth()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,9],Gen.Int[2,12],Gen.Bool,Gen.Int[0,99],static (n,m,x,k)=>(n,m,x,k)),sample=>
+        {
+            var (n,m,x,k)=sample;
+            int key=k%n+1;
+            string range=x ? $"[{n}:1]" : $"[1:{n}]";
+            string source="module t; logic "+range+"["+m+":1] a; initial a='{"+key+":1,default:0}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var parts=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!.GetFieldList("Operands");
+            Assert.Equal(n,parts.Count);
+            int expected=x ? n-key : key-1;
+            for (int i=0;i<n;i++)
+            {
+                Assert.Equal(m,(int)parts[i].GetFieldInt("VpiSize"));
+                var value=Assert.Single(parts[i].GetFieldList("Operands")).GetFieldString("VpiValue");
+                Assert.Equal(i==expected ? "1" : "0",value.Split(':').Last());
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,451001).ToString(),threads:1);
+    }
+
     /// <summary>Coordinates map bijectively into low-index-first flattened storage.</summary>
     [Fact]
     public void FixedPatterns_PhysicalSlots()

@@ -3816,6 +3816,23 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("packed_fields_preserve_keys_and_cast_widths", () =>
+{
+    const string source="module t; logic [1:3][3:0] a; initial a='{3:2,1:4,default:5}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"lanes.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "packed");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var parts=graph.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!.GetFieldList("Operands");
+    AssertEq(parts.Count,3);
+    foreach (var cast in parts) AssertEq((int)cast.GetFieldInt("VpiSize"),4);
+    foreach (var bad in new[]{"3:2,3:4,default:0","4:2,default:1","3:2","1,2","default:2,default:4"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("3:2,1:4,default:5",bad),"lanes.sv")],
+            new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_PACKED_PATTERN"),"reject "+bad);
+    }
+});
+
 RunTest("fixed_pattern_plan_is_complete_before_writes", () =>
 {
     const string source="module t; int a[1:0][3:4]; initial a='{2{'{5,9}}}; endmodule";

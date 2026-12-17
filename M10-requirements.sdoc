@@ -1990,3 +1990,11 @@ TITLE: Fixed unpacked patterns and constant slices
 STATEMENT: >>>
 Resolve supported integral module array assignments by declaration position, including reversed ranges, complete key sets, repeated groups and disjoint slice copies. Preserve all untouched cells. Reject mismatched cardinality and duplicate keys. Trace FixedPatterns and Statements to fixed_pattern_plan_is_complete_before_writes and FixedPatterns_PhysicalSlots. See VSIM-M10-QUAL-279.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-120
+STATUS: Draft
+TITLE: Declared packed pattern lanes and keyed array calls
+STATEMENT: >>>
+Bind numeric keys, replication and positional values by declared direction and cast leaves to the target lane width. Carry explicit fixed-array call values once each in declared order. Trace UhdmElaborator.PackedFields.cs to packed_fields_preserve_keys_and_cast_widths and PackedFields_KeyAndWidth. See VSIM-M10-QUAL-280.
+<<<
