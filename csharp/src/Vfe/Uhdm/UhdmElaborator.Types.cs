@@ -620,6 +620,10 @@ public sealed partial class UhdmElaborator
             // package. Populate bodies after binding the package typedefs.
             var classes=DeclareScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
             pkgTypedefs[pkgName]=pscope.Typedefs;
+            // Register definitions before any alias can specialize a class.
+            foreach (var method in def.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>())
+                if (method.Prototype.Name is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} path)
+                    RegisterExternal(pkgName+"::",path,method,def.Sm);
             foreach (var m in def.Syntax.Members.Items)
             {
                 switch (m)
@@ -689,6 +693,9 @@ public sealed partial class UhdmElaborator
                         pscope.Typedefs[tname] = ti;
                         break;
                     }
+                    case FunctionDeclarationSyntax {Prototype.Name:ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon}}:
+                        // An external definition is a class member, never a free function.
+                        break;
                     case FunctionDeclarationSyntax fd:
                     {
                         string fname = ExtractNameText(fd.Prototype.Name);

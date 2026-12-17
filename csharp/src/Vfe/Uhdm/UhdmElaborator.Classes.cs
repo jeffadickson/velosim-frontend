@@ -801,6 +801,15 @@ public sealed partial class UhdmElaborator
             return classes;
         }
 
+        private void RegisterExternal(string prefix,ScopedNameSyntax path,MemberSyntax member,SourceManager sm)
+        {
+            string key=prefix+ExtractNameText(path);
+            var location=path.Right.FirstToken()!.Location;
+            string where=$"{sm.GetFileName(location)}:{sm.GetLineNumber(location)}";
+            if (!externalMembers.TryAdd(key,(member,sm,where)))
+                AddError($"VFE_DUPLICATE_EXTERNAL_MEMBER {where} {key}");
+        }
+
         // Only plain, fully scoped class names are supported here.
         private static string? ExternalOwner(NameSyntax path)
         {
@@ -1145,7 +1154,7 @@ public sealed partial class UhdmElaborator
                 // A nested derived declaration may have the same short name
                 // as its base. Select the base through its enclosing owner.
                 var qualifiedBase=clause.BaseName as ScopedNameSyntax;
-                var resolved=qualifiedBase!=null ? ClassMemberType(qualifiedBase,scope,sm)
+                var resolved=qualifiedBase!=null ? ClassMemberType(qualifiedBase,scope,sm) ?? QualifiedType(qualifiedBase)
                     : clause.BaseName is ClassNameSyntax use
                     ? valueBase!=null ? SpecializeClass(use,valueBase,sm,scope) : ResolveClassUse(use,scope,sm)
                     : formalBase ?? parent.LookupTypedef(baseName);
@@ -1366,12 +1375,14 @@ public sealed partial class UhdmElaborator
                 if (member is ClassMethodPrototypeSyntax proto &&
                     (proto.Qualifiers.Tokens.Length==1 ||
                      proto.Qualifiers.Tokens.Length==2 && proto.Qualifiers.Tokens[1].Kind==TokenKind.StaticKeyword) &&
-                    proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword && parent==rootScope &&
+                    proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword &&
+                    (parent==rootScope || parent.ScopeNode?.ObjectType==UhdmObjectType.Package) &&
                     proto.Prototype.Name is IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName})
                 {
                     var key=ExtractNameText(proto.Prototype.Name);
-                    string owner=syntax.Parameters==null ? name : syntax.Name.ValueText;
-                    string fullName=owner+"::"+key;
+                    bool packaged=parent.ScopeNode?.ObjectType==UhdmObjectType.Package;
+                    string owner=packaged || syntax.Parameters!=null ? syntax.Name.ValueText : name;
+                    string fullName=(packaged ? parent.HierPath+"::" : "")+owner+"::"+key;
                     if (!externalMembers.TryGetValue(fullName,out var source) ||
                         key=="new" && (proto.Qualifiers.Tokens.Length!=1 || proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword ||
                             proto.Prototype.ReturnType is not ImplicitTypeSyntax) ||

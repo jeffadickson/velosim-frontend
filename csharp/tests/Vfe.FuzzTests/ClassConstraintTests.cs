@@ -695,6 +695,22 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Late package elaboration must validate every out-of-block definition.</summary>
+    [Fact]
+    public void PackageMethod_Orphan()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src=$"package p; class C; extern function int f(input bit [{n-1}:0] x); endclass "+
+                $"function int C::f(input bit [{n-1}:0] x); return x; endfunction endpackage module t; p::C c; endmodule";
+            var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+            Assert.True(compile(src).TryGetValue(out _,out var why),why?.Message);
+            var bad=compile(src.Replace("endpackage","task C::extra(); endtask endpackage"));
+            Assert.False(bad.TryGetValue(out _,out var error));
+            Assert.Contains("VFE_UNBOUND_EXTERNAL_MEMBER",error!.Message);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,536001).ToString(),threads:1);
+    }
+
     /// <summary>Qualified and local same-named actuals must keep independent field widths.</summary>
     [Fact]
     public void UnitImport_Shadow()

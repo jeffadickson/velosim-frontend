@@ -3854,6 +3854,27 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("package_external_is_owned_and_checked", () =>
+{
+    const string src="package lib; class Base; int value; endclass endpackage "+
+        "package p; class Child extends lib::Base; extern task set(input int x); endclass "+
+        "task Child::set(input int x); value=x; endtask endpackage module t; p::Child c; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text,"owner.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "external");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var child=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="p::Child");
+    var task=child.GetFieldList("Task_funcs").Single();
+    AssertEq(task.Name,"set");
+    AssertTrue(task.Parent==child,"lost receiver");
+    AssertEq(graph.GetFactory(UhdmObjectType.Package).Single(p=>p.Name=="p").GetFieldList("Task_funcs").Count,0);
+    foreach (var (bad,code) in new[]{
+        (src.Replace("Child::set(input int","Child::set(input byte"),"VFE_INVALID_EXTERNAL_METHOD"),
+        (src.Replace("endtask","endtask task Child::set(input int x); endtask"),"VFE_DUPLICATE_EXTERNAL_MEMBER"),
+        (src.Replace("endtask","endtask task Other::set(); endtask"),"VFE_UNBOUND_EXTERNAL_MEMBER"),
+        (src.Replace("lib::Base","lib::Unknown"),"VFE_UNSUPPORTED_CLASS_BASE")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains(code),code);
+});
+
 RunTest("unit_imports_follow_source_order_and_visibility", () =>
 {
     const string packages="package p; class B; endclass class Wrap #(type T=int); T value; endclass endpackage "+

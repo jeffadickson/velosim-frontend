@@ -510,11 +510,7 @@ public sealed partial class UhdmElaborator
                         Right:IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName}} methodPath &&
                         ExternalOwner(methodPath.Left) is { } owner && declaredClasses.ContainsKey(owner))
                     {
-                        var key=ExtractNameText(methodPath);
-                        var location=methodPath.Right.FirstToken()!.Location;
-                        string where=$"{sm.GetFileName(location)}:{sm.GetLineNumber(location)}";
-                        if (!externalMembers.TryAdd(key,(m,sm,where)))
-                            AddError($"VFE_DUPLICATE_EXTERNAL_MEMBER {where} {key}");
+                        RegisterExternal("",methodPath,m,sm);
                         continue;
                     }
                     if (m is FunctionDeclarationSyntax fd)
@@ -600,9 +596,6 @@ public sealed partial class UhdmElaborator
             // Class identities are visible in unit declarations. Resolve their
             // fields only after the unit typedefs (including map keys) exist.
             PopulateClasses(rootScope,declaredClasses);
-            foreach (var (unbound,source) in externalMembers)
-                if (!boundExternalMethods.Contains(unbound))
-                    AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             unitBound=true;
             BindClassBodies();
             foreach (var (cuFd, cuSm) in cuFuncs)
@@ -670,6 +663,11 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            // Module types may force packages lazily. Check their external
+            // definitions together with the original compilation-unit set.
+            foreach (var (unbound,source) in externalMembers)
+                if (!boundExternalMethods.Contains(unbound))
+                    AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             PublishClasses(design);
             ValidatePairedUses();
             return new ElaborationResult(db, db.Errors);
