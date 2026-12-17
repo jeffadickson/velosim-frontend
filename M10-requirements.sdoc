@@ -2622,3 +2622,11 @@ TITLE: Projected scalar casts and fixed-axis folds
 STATEMENT: >>>
 Keep integral int casts bound to the iterator. Collapse matching reductions over all nonempty flattened fixed axes only with an identity leaf. Reject mixed operators and dropped dimensions. Allow discarded integral sequence locators and complete positional block matrices. Trace ArrayMethods and FixedPatterns to projected_reductions_keep_cast_and_shape and FoldChain_Compatible. See VSIM-M10-QUAL-371.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-212
+STATUS: Draft
+TITLE: Single evaluation of class membership subjects
+STATEMENT: >>>
+Represent signed int handle method membership with one MethodFuncCall subject and literal or closed range alternatives. Keep the call-local class iterator distinct from same-named variables. Trace UhdmElaborator ArrayMethods and Expressions to handle_locator_preserves_single_membership_subject and MethodMembership_OneSubject. See VSIM-M10-QUAL-372.
+<<<

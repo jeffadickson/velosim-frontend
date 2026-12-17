@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Adding alternatives never duplicates the method that produces the subject.</summary>
+    [Fact]
+    public void MethodMembership_OneSubject()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            var alternatives=string.Join(",",Enumerable.Range(1,n%12+1));
+            var src="class C; function int read(); return 2; endfunction endclass "+
+                $"module t; C handle{n}; initial if (handle{n}.read() inside {{[-2:0],{alternatives}}}) $display(1); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),c=>c.Name=="read");
+            var operands=call.Parent!.GetFieldList("Operands");
+            Assert.Equal(n%12+3,operands.Count);
+            Assert.Same(call,operands[0]);
+            Assert.Equal(UhdmObjectType.Range,operands[1].ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,564001).ToString(),threads:1);
+    }
+
     /// <summary>Only complete, identical fold chains can erase a fixed boundary.</summary>
     [Fact]
     public void FoldChain_Compatible()

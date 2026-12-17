@@ -8,6 +8,58 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Preserve one evaluation of a signed int method call across all
+        // alternatives and both endpoints of an inclusive inside range.
+        private UhdmNode? HandleMembership(InsideExpressionSyntax test,ScopeContext scope,
+            UhdmNode owner,SourceManager sm,UhdmNode? iterator=null)
+        {
+            if (test.Expr is not InvocationExpressionSyntax {Attributes.Count:0} invoke ||
+                invoke.Arguments?.Parameters.Count!=0 || test.Ranges.ValueRanges.Count==0) return null;
+            var parts=new List<string>();
+            if (!CollectDottedParts(invoke.Left,parts) || parts.Count!=2) return null;
+            var handle=iterator ?? scope.LookupDecl(parts[0]);
+            if (handle?.ObjectType!=UhdmObjectType.ClassVar || handle.Name!=parts[0] ||
+                handle.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is not { } cls ||
+                cls.GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name==parts[1]) is not
+                    {ObjectType:UhdmObjectType.Function} method ||
+                method.GetFieldList("Io_decls").Count!=0 || !method.GetFieldBool("VpiSigned") ||
+                method.GetFieldRef("Return")?.ObjectType!=UhdmObjectType.IntVar) return null;
+            if (!test.Ranges.ValueRanges.Nodes.All(item=>item is ValueRangeExpressionSyntax span
+                ? SignedDecimalArgument(span.Left)!=null && SignedDecimalArgument(span.Right)!=null
+                : SignedDecimalArgument(item)!=null)) return null;
+            var membership=db.Create(UhdmObjectType.Operation);
+            membership.Parent=owner;
+            SetLoc(membership,test,sm);
+            membership.SetInt("VpiOpType",UhdmVpi.VpiInsideOp);
+            var call=db.Create(UhdmObjectType.MethodFuncCall);
+            call.Parent=membership;
+            SetLoc(call,invoke,sm);
+            call.SetString("VpiName",method.Name);
+            call.SetRef("Prefix",MakeRefObj(handle.Name,handle,call));
+            membership.AddListRef("Operands",call);
+            UhdmNode Bound(ExpressionSyntax expr,UhdmNode parent)
+            {
+                var literal=MakeUIntConst(SignedDecimalArgument(expr)!.Value,32,true);
+                literal.Parent=parent;
+                SetLoc(literal,expr,sm);
+                return literal;
+            }
+            foreach (var item in test.Ranges.ValueRanges.Nodes)
+            {
+                if (item is ValueRangeExpressionSyntax interval)
+                {
+                    var range=db.Create(UhdmObjectType.Range);
+                    range.Parent=membership;
+                    SetLoc(range,item,sm);
+                    range.SetRef("Left_expr",Bound(interval.Left,range));
+                    range.SetRef("Right_expr",Bound(interval.Right,range));
+                    membership.AddListRef("Operands",range);
+                }
+                else membership.AddListRef("Operands",Bound(item,membership));
+            }
+            return membership;
+        }
+
         // A method's argument names its iterator. It is not a value argument.
         // Parent identity is the reader's binding contract, even after packing.
         private UhdmNode? ProjectedMethod(ArrayOrRandomizeMethodExpressionSyntax aw, ScopeContext scope,
@@ -97,8 +149,9 @@ public sealed partial class UhdmElaborator
             }
             bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
+            bool handles=element.VarKind==UhdmObjectType.ClassVar && IsSequence(array) && name=="find";
             if (strings ? !IsSequence(array) || !(locate || locateIndex)
-                        : !record && !Integral(element))
+                        : !handles && !record && !Integral(element))
                 return Reject($"unsupported {name} element type");
 
             call.SetString("VpiName",name);
@@ -293,6 +346,14 @@ public sealed partial class UhdmElaborator
                 op.AddListRef("Operands",left);
                 op.AddListRef("Operands",right);
                 return op;
+            }
+            if (handles)
+            {
+                if (UnwrapIterator(predicate) is not InsideExpressionSyntax membership ||
+                    HandleMembership(membership,scope,call,sm,value) is not { } filter)
+                    return Reject("expected a signed int iterator method inside a literal set");
+                call.SetRef("With",filter);
+                return call;
             }
             if (strings && !(UnwrapIterator(predicate) is BinaryExpressionSyntax
                 {Kind:SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression} cmp &&

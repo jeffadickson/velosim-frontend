@@ -3854,6 +3854,24 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("handle_locator_preserves_single_membership_subject", () =>
+{
+    const string src="class C; int calls; function int read(); calls++; return calls; endfunction endclass "+
+        "module t; C x, a[3], hits[$]; initial begin if (x.read() inside {[-3:1],9}) $display(1); "+
+        "hits=a.find(x) with (x.read() inside {1,3}); end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "handle");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="read").ToArray();
+    AssertTrue(calls.Length==2 && calls.All(c=>c.Parent!.GetFieldList("Operands").First()==c),"exactly one call per subject");
+    var find=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="find");
+    var member=find.GetFieldRef("With")!.GetFieldList("Operands").First();
+    AssertTrue(member.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!.Parent==find,"iterator shadow");
+    foreach(var bad in new[]{"x.read(4)","x.unknown()","a.read()"})
+        AssertTrue(!compile(src.Replace("x.read() inside {1,3}",bad+" inside {1,3}")).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+});
+
 RunTest("projected_reductions_keep_cast_and_shape", () =>
 {
     const string src="module t; int n; int item; byte q[$]; bit [7:0] m[2][3]; initial begin "+
