@@ -31,7 +31,7 @@ public sealed partial class UhdmElaborator
                     IdentifierNameSyntax id when caller!=null=>caller.LookupWideParam(id.Identifier.ValueText),
                     IntegerVectorExpressionSyntax v when !Inferred && ParseIntText(v.Size.RawText) is >=1 and <=64
                         =>ParseVectorLiteralBits(v),
-                    _ when DecimalArgument(expression) is int n=>ConstBits.FromI64(n,32,true),
+                    _ when expression!=null && SignedDecimalArgument(expression) is int n=>ConstBits.FromI64(n,32,true),
                     _=>null
                 };
                 if (bits is not ConstBits source) return null;
@@ -77,32 +77,73 @@ public sealed partial class UhdmElaborator
 
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
+        private sealed record ClassFormal(string Name,TypeAssignmentSyntax? Type,DeclaratorSyntax? Value,
+            DataTypeSyntax? DataType,IntegralLayout Layout,bool IsExtent)
+        {
+            public ExpressionSyntax? Default=>Type?.Assignment?.Type ?? Value?.Initializer?.Expr;
+        }
+
         private sealed record TypeTemplate(ClassDeclarationSyntax Syntax, ScopeContext Parent,
-            SourceManager Sm, TypeAssignmentSyntax Formal, DataTypeSyntax? Default, ParameterDeclarationSyntax? Extent, int Initial,
-            TypeAssignmentSyntax[]? Vector=null);
+            SourceManager Sm, TypeAssignmentSyntax? Formal, DataTypeSyntax? Default, ClassFormal[]? Vector=null);
         private readonly Dictionary<UhdmNode,TypeTemplate> typeTemplates=new(ReferenceEqualityComparer.Instance);
+
+        // Keep the existing bounded width contract for [W-1:0] fields and
+        // method signatures. An unrelated integral tag can be zero or negative.
+        private static bool IsClassExtent(ClassDeclarationSyntax cls,string name)
+        {
+            bool UsesWidth(DataTypeSyntax? type)=>type is IntegerTypeSyntax bits && bits.Dimensions.Items.Any(d=>
+                d.Specifier is RangeDimensionSpecifierSyntax {Selector:RangeSelectSyntax
+                    {Kind:SyntaxKind.SimpleRangeSelect,Left:BinaryExpressionSyntax
+                        {Kind:SyntaxKind.SubtractExpression,Left:IdentifierNameSyntax id} sub} range} &&
+                id.Identifier.ValueText==name && DecimalArgument(sub.Right)==1 && DecimalArgument(range.Right)==0);
+            foreach (var item in cls.Items.Items)
+            {
+                if (item is ClassPropertyDeclarationSyntax {Declaration:DataDeclarationSyntax data} && UsesWidth(data.Type))
+                    return true;
+                if (item is ClassMethodDeclarationSyntax method)
+                {
+                    var prototype=method.Declaration.Prototype;
+                    if (UsesWidth(prototype.ReturnType) ||
+                        prototype.PortList?.Ports.Nodes.OfType<FunctionPortSyntax>().Any(p=>UsesWidth(p.DataType))==true)
+                        return true;
+                }
+            }
+            return false;
+        }
 
         private bool RegisterTypeTemplate(ClassDeclarationSyntax cls,ScopeContext parent,SourceManager sm)
         {
             if (cls.Parameters?.Declarations is not { } list) return false;
-            if (list.Nodes.All(d=>d is TypeParameterDeclarationSyntax {TypeRestriction:null} p &&
-                p.Keyword.Kind!=TokenKind.LocalParamKeyword))
+            var ports=new List<ClassFormal>();
+            foreach (var group in list.Nodes)
             {
-                var ports=list.Nodes.Cast<TypeParameterDeclarationSyntax>().SelectMany(d=>d.Declarators.Nodes).ToArray();
-                if (ports.Length>1 || ports.Length==1 && ports[0].Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax})
+                if (group.Keyword.Kind==TokenKind.LocalParamKeyword) return false;
+                if (group is TypeParameterDeclarationSyntax {TypeRestriction:null} types)
                 {
-                    if (ports.Select(x=>x.Name.ValueText).Distinct(StringComparer.Ordinal).Count()!=ports.Length)
-                        return false;
-                    var owner=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
-                    typeTemplates.Add(owner,new(cls,parent,sm,ports[0],ports[0].Assignment?.Type,null,0,ports));
-                    defaultTemplates.Add(owner);
-                    if (ports.Any(x=>x.Assignment==null)) requiredTemplates.Add(owner);
-                    return true;
+                    foreach (var t in types.Declarators.Nodes)
+                        ports.Add(new(t.Name.ValueText,t,null,null,default,false));
                 }
+                else if (group is ParameterDeclarationSyntax values && ValueLayout(values.Type) is { } layout)
+                {
+                    foreach (var v in values.Declarators.Nodes)
+                    {
+                        if (v.Dimensions.Count!=0) return false;
+                        var name=v.Name.ValueText;
+                        ports.Add(new(name,null,v,values.Type,layout,IsClassExtent(cls,name)));
+                    }
+                }
+                else return false;
             }
-            if (list.Nodes.Count() is not (1 or 2) ||
-                list.FirstNode is not TypeParameterDeclarationSyntax {TypeRestriction:null} p ||
-                p.Declarators.Count!=1 || p.Declarators.FirstNode is not { } formal) return false;
+            if (ports.Count>1 || ports.Count==1 && ports[0].Type?.Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax})
+            {
+                if (ports.Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()!=ports.Count) return false;
+                var owner=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
+                typeTemplates.Add(owner,new(cls,parent,sm,null,null,ports.ToArray()));
+                defaultTemplates.Add(owner);
+                if (ports.Any(x=>x.Default==null)) requiredTemplates.Add(owner);
+                return true;
+            }
+            if (ports.Count!=1 || ports[0].Type is not { } formal) return false;
             var initial=formal.Assignment?.Type;
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
@@ -111,19 +152,7 @@ public sealed partial class UhdmElaborator
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
-            ParameterDeclarationSyntax? width=null;
-            int initialWidth=0;
-            if (list.Nodes.Skip(1).Any())
-            {
-                if (list.Nodes.Last() is not ParameterDeclarationSyntax {Type:IntegerTypeSyntax {Kind:SyntaxKind.IntType} wt} value ||
-                    wt.Signing.Kind==TokenKind.UnsignedKeyword || wt.Dimensions.Count!=0 || value.Declarators.Count!=1 ||
-                    value.Declarators.FirstNode is not { } widthDecl || widthDecl.Dimensions.Count!=0 ||
-                    widthDecl.Name.ValueText==formal.Name.ValueText ||
-                    DecimalArgument(widthDecl.Initializer?.Expr) is not int size || size is <1 or >64) return false;
-                width=value;
-                initialWidth=size;
-            }
-            typeTemplates.Add(decl,new(cls,parent,sm,formal,initial,width,initialWidth));
+            typeTemplates.Add(decl,new(cls,parent,sm,formal,initial));
             defaultTemplates.Add(decl);
             if (initial==null) requiredTemplates.Add(decl);
             return true;
@@ -152,51 +181,24 @@ public sealed partial class UhdmElaborator
             if (template.Vector!=null) return BindTypeVector(use,scope,sm,basic,cls,template);
             var args=use.Parameters.Parameters;
             if (args.Count==0) return template.Default==null ? null : basic;
-            // Resolve forwarding at the use site, before switching back
-            // to the template's lexical environment for its body.
-            ExpressionSyntax? arg=null,extent=null;
-            bool positional=args.FirstNode is OrderedParamAssignmentSyntax;
-            foreach (var param in args.Nodes)
+            if (args.Count!=1) return null;
+            var arg=args.FirstNode switch
             {
-                if (positional && param is OrderedParamAssignmentSyntax ordered)
-                {
-                    if (arg==null) arg=ordered.Expr;
-                    else if (template.Extent!=null && extent==null) extent=ordered.Expr;
-                    else return null;
-                }
-                else if (!positional && param is NamedParamAssignmentSyntax named && named.Expr!=null)
-                {
-                    if (arg==null && named.Name.ValueText==template.Formal.Name.ValueText) arg=named.Expr;
-                    else if (extent==null && named.Name.ValueText==template.Extent?.Declarators.FirstNode?.Name.ValueText) extent=named.Expr;
-                    else return null;
-                }
-                else return null;
-            }
-            if (arg==null && template.Default==null) return null;
-            int width=template.Initial;
-            if (extent!=null)
-            {
-                long? value=extent is IdentifierNameSyntax keyName ? scope.LookupParam(keyName.Identifier.ValueText) : DecimalArgument(extent);
-                if (value is not (>=1 and <=64)) return null;
-                width=(int)value;
-            }
-            // The default determines the omitted argument, not the set of
-            // admissible actuals. Resolve explicit types at the use site,
-            // retaining the caller's source manager for literal vector bounds.
-            if (arg==null && width==template.Initial) return basic;
-            var actual=arg==null ? ResolveDataType(template.Default,template.Parent,template.Parent.ScopeNode,template.Sm)
-                : ResolveTypeArgument(arg,scope,sm);
-            if (actual==null || DescribeArgument(actual.Value,template) is not { } identity) return null;
-            var (typeName,matchesDefault)=identity;
-            if (matchesDefault && width==template.Initial) return basic;
-            string key=name+"#("+typeName+(template.Extent==null ? "" : ","+width.ToString(CultureInfo.InvariantCulture))+")";
+                OrderedParamAssignmentSyntax ordered=>ordered.Expr,
+                NamedParamAssignmentSyntax named when named.Name.ValueText==template.Formal!.Name.ValueText=>named.Expr,
+                _=>null
+            };
+            if (arg==null || ResolveTypeArgument(arg,scope,sm) is not { } actual ||
+                DescribeArgument(actual,template) is not { } identity) return null;
+            if (identity.MatchesDefault) return basic;
+            string key=name+"#("+identity.Name+")";
             if (!template.Parent.Typedefs.TryGetValue(key,out var result))
             {
                 DeclareClass(template.Syntax,template.Parent,rootScope.ScopeNode!,template.Sm,key);
                 result=template.Parent.Typedefs[key];
                 var decl=result.Typespec!.GetFieldRef("Class_defn")!;
                 typeTemplates.Add(decl,template);
-                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,width,typeArgument:actual);
+                PopulateClass(template.Syntax,template.Parent,template.Parent,template.Sm,key,typeArgument:actual);
             }
             return result;
         }
@@ -263,10 +265,11 @@ public sealed partial class UhdmElaborator
             return (typeName,matchesDefault);
         }
 
-        // Multiple type ports and applied defaults share the single-port
+        // Mixed ports and applied defaults share the single-port
         // type resolver. Supplied arguments use caller scope. Each omitted
         // argument sees only the declaration and earlier resolved formals.
-        private sealed record TypeVector(TypeInfo[] Values,string Key);
+        private readonly record struct BoundPort(TypeInfo? Type,ConstBits? Value,bool Supplied);
+        private sealed record TypeVector(BoundPort[] Values,string Key);
         private readonly Dictionary<UhdmNode,TypeVector> boundVectors=new(ReferenceEqualityComparer.Instance);
 
         private TypeVector? TypeArguments(TypeTemplate template,ClassNameSyntax? use,ScopeContext caller,SourceManager sm)
@@ -284,7 +287,7 @@ public sealed partial class UhdmElaborator
                         args[next++]=pos.Expr;
                     else if (!ordered && item is NamedParamAssignmentSyntax named && named.Expr!=null)
                     {
-                        int index=Array.FindIndex(ports,p=>p.Name.ValueText==named.Name.ValueText);
+                        int index=Array.FindIndex(ports,p=>p.Name==named.Name.ValueText);
                         if (index<0 || args[index]!=null) return null;
                         args[index]=named.Expr;
                     }
@@ -293,21 +296,35 @@ public sealed partial class UhdmElaborator
             }
             var local=new ScopeContext {Parent=template.Parent,ScopeNode=template.Parent.ScopeNode};
             var keys=new string[ports.Length];
-            var types=new TypeInfo[ports.Length];
+            var values=new BoundPort[ports.Length];
             for (int i=0;i<ports.Length;i++)
             {
                 var supplied=args[i];
-                var arg=supplied ?? ports[i].Assignment?.Type;
+                var arg=supplied ?? ports[i].Default;
                 if (arg==null) return null;
                 var site=supplied==null ? local : caller;
                 var source=supplied==null ? template.Sm : sm;
-                var type=ResolveTypeArgument(arg,site,source);
-                if (type==null || DescribeArgument(type.Value,template) is not { } identity) return null;
-                types[i]=type.Value;
-                keys[i]=identity.Name;
-                if (!local.Typedefs.TryAdd(ports[i].Name.ValueText,types[i])) return null;
+                var port=ports[i];
+                if (port.Type!=null)
+                {
+                    var type=ResolveTypeArgument(arg,site,source);
+                    if (type==null || DescribeArgument(type.Value,template) is not { } identity) return null;
+                    values[i]=new(type,null,supplied!=null);
+                    keys[i]=identity.Name;
+                    local.Typedefs.Add(port.Name,type.Value);
+                }
+                else
+                {
+                    if (ClassArgument(port.Layout,arg,site,source) is not long value ||
+                        port.IsExtent && value is <1 or >64) return null;
+                    var bits=ConstBits.FromI64(value,port.Layout.Width,port.Layout.Signed);
+                    values[i]=new(null,bits,supplied!=null);
+                    keys[i]=value.ToString(CultureInfo.InvariantCulture);
+                    local.Params.Add(port.Name,value);
+                    local.WideParams.Add(port.Name,bits);
+                }
             }
-            return new(types,string.Join(",",keys));
+            return new(values,string.Join(",",keys));
         }
 
         private TypeInfo? BindTypeVector(ClassNameSyntax use,ScopeContext scope,SourceManager sm,
@@ -390,6 +407,12 @@ public sealed partial class UhdmElaborator
             if (expression is BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression or SyntaxKind.SubtractExpression} b &&
                 KnownWord(b.Left) && KnownWord(b.Right))
                 return EvalConstBits(b,caller,null)?.Resize(layout.Width,layout.Signed).ToI64();
+            // The cast narrows first, then its signedness controls extension
+            // into the declared parameter. Never infer a new layout here.
+            if (!layout.Inferred && expression is CastExpressionSyntax {Left:IntegerTypeSyntax target} cast &&
+                ValueLayout(target) is { } conversion &&
+                conversion.Convert(cast.Right.Expression,caller) is long converted)
+                return ConstBits.FromI64(converted,conversion.Width,conversion.Signed).Resize(layout.Width,layout.Signed).ToI64();
             return layout.Convert(expression,caller);
         }
 
@@ -447,7 +470,7 @@ public sealed partial class UhdmElaborator
                 }
                 return;
             }
-            AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected one supported integral parameter or type parameter with optional int width");
+            AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} unsupported class parameter declaration or default");
         }
 
         // Qualified class uses select a definition in the package, but
@@ -879,7 +902,17 @@ public sealed partial class UhdmElaborator
                     boundVectors.Add(cls,bound);
                 }
                 for (int i=0;i<formals.Length;i++)
-                    EmitTypeParameter(scope,cls,formals[i],formals[i].Name.ValueText,bound.Values[i],false,sm);
+                {
+                    var port=formals[i];
+                    var actual=bound.Values[i];
+                    if (actual.Type is { } type)
+                        EmitTypeParameter(scope,cls,port.Type!,port.Name,type,false,sm);
+                    else
+                    {
+                        var bits=actual.Value!.Value;
+                        EmitParameter(scope,cls,port.DataType,port.Value!,port.Name,bits.ToI64(),false,actual.Supplied,sm,bits);
+                    }
+                }
             }
             else if (typeTemplate!=null)
             {
@@ -892,11 +925,8 @@ public sealed partial class UhdmElaborator
                     AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
                     return scope;
                 }
-                EmitTypeParameter(scope,cls,typeTemplate.Formal,typeTemplate.Formal.Name.ValueText,
+                EmitTypeParameter(scope,cls,typeTemplate.Formal!,typeTemplate.Formal!.Name.ValueText,
                     typeArgument ?? ResolveDataType(typeTemplate.Default!,parent,cls,sm),false,sm);
-                if (typeTemplate.Extent is { } extent && extent.Declarators.FirstNode is { } dimension)
-                    EmitParameter(scope,cls,extent.Type,dimension,dimension.Name.ValueText,
-                        argument ?? typeTemplate.Initial,false,argument.HasValue,sm);
             }
             bool contract=syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword;
             bool complete=syntax.Parameters==null || template!=null || typeTemplate!=null;

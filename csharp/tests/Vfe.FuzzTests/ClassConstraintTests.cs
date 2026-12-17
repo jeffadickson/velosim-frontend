@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Named and positional overrides must agree after signed narrowing and forwarding.</summary>
+    [Fact]
+    public void MixedFormals_ConvertedIdentity()
+    {
+        Check.Sample(Gen.Int[1,255],n=>
+        {
+            int signed=unchecked((sbyte)n);
+            string src="class V #(int A, byte B, int C=B); endclass "+
+                $"module t; V#(.B({n}),.A(0)) p; V#(0,{signed},{signed}) q; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),c=>c.Name!="V");
+            Assert.Equal($"V#(0,{signed},{signed})",cls.Name);
+            Assert.Equal(3,cls.GetFieldList("Parameters").Count);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,517001).ToString(),threads:1);
+    }
+
     /// <summary>Each inherited slot points to its original owner through a chain of applied bases.</summary>
     [Fact]
     public void FormalBase_InheritedStorage()

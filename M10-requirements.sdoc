@@ -2334,3 +2334,11 @@ TITLE: Resolve bases supplied by a formal class type and inherited static slots
 STATEMENT: >>>
 Use a bound class formal in preference to a same-named lexical declaration when resolving extends. Select inherited static methods and properties by the nearest declaration and retain storage identity through the base chain. Reject integral bases. Trace UhdmElaborator.Classes.cs to formal_base_precedes_lexical_name and FormalBase_InheritedStorage. See VSIM-M10-QUAL-327.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-168
+STATUS: Draft
+TITLE: Ordered type and integral class formals
+STATEMENT: >>>
+Bind supported class type and integral overrides by declaration position or name. Convert before resolving dependent defaults and interning. Preserve value widths and signedness through packed UHDM. Reject duplicate, unknown, excess, ill-typed and missing required actuals. Keep direct [W-1:0] masks within the supported width contract without imposing positive widths on unrelated integer tags. See VSIM-M10-QUAL-328.
+<<<

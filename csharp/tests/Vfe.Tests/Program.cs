@@ -3827,6 +3827,27 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("mixed_class_formals_converted_in_declaration_order", () =>
+{
+    const string src="class P #(type T=int, byte A=0, int B=A); T d; endclass "+
+        "module t; P#(.A(255),.T(bit)) p; P#(bit,-1,-1) q; P#(bit,0) r; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"mixed.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "mixed");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var classes=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    AssertEq(classes.Count,3);
+    var ports=classes["P#(bit,-1,-1)"].GetFieldList("Parameters");
+    AssertEq(string.Join(",",ports.Select(p=>p.Name)),"T,A,B");
+    AssertEq(ports[1].GetFieldInt("VpiSize"),8L);
+    AssertEq(ports[2].GetFieldInt("VpiSize"),32L);
+    foreach(string bad in new[]{".T(5)",".A(int)",".A(1),.A(2)",".X(8)","bit,1,2,3","bit,missing"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bit,0",bad),"mixed.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),bad);
+    }
+});
+
 RunTest("formal_base_precedes_lexical_name", () =>
 {
     const string src="class T; int wrong; endclass class Owner; static int word; endclass "+
