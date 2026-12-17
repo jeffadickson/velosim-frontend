@@ -898,6 +898,20 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_CONST_ARRAY_CALL {scope.ScopeNode?.File}:{line} cannot evaluate {id.Identifier.ValueText} for {decl.Name.ValueText}");
                 return null;
             }
+            // Keep ordinary positional patterns on the existing evaluator.
+            // Once a key or splice requires placement, never retry it as a
+            // scalar pattern after a bad bound, overlap or unresolved value.
+            if (dims.Length==1 && elemStructTs==null &&
+                initExpr is AssignmentPatternExpressionSyntax {Type:null} pattern &&
+                (pattern.Pattern is StructuredAssignmentPatternSyntax ||
+                 pattern.Pattern is SimpleAssignmentPatternSyntax list &&
+                 list.Items.Nodes.Any(item=>PatternSource(item,scope,out _)!=null)))
+            {
+                if (PlaceConstantPattern(pattern.Pattern,arr,scope,out var reason)) return arr;
+                long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
+                AddError($"VFE_CONST_ARRAY_PATTERN {scope.ScopeNode?.File}:{line} {decl.Name.ValueText}: {reason}");
+                return null;
+            }
             return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
 

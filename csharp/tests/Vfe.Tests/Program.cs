@@ -3827,6 +3827,22 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("constant_array_pattern_placement", () =>
+{
+    const string src="module t; localparam int A[4:2]='{5,8,9}; localparam int B[1:4]='{2:A[4:3],default:1}; localparam int RESULT=B[1]*1000+B[2]*100+B[3]*10+B[4]; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"placement.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "placement");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var answer=graph.GetFactory(UhdmObjectType.Parameter).Single(v=>v.Name=="RESULT");
+    AssertEq(answer.GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:1851");
+    foreach (var bad in new[]{"2:A[4:3],3:9,default:0","5:7,default:1","4:A,default:2","1:A[5:4],default:1",
+                             "2:A[2:4],default:0","default:3,default:4","1:A","A,1,2"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("2:A[4:3],default:1",bad),"placement.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_CONST_ARRAY_PATTERN"),bad);
+    }
+});
+
 RunTest("record_type_key_precedence", () =>
 {
     const string src="module t; typedef int word_t; typedef struct packed { int a; int b; int unsigned c; byte d; } S; S s; initial s='{word_t:1,a:7,int:2,byte:3,default:4}; endmodule";

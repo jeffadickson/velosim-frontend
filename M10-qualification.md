@@ -2277,3 +2277,7 @@ UhdmElaborator.InterfaceTypes.cs, Modules.cs and ConstEval.cs share the receiver
 ## VFE-M10-INTERVAL-135 | Resolve integral record pattern type keys
 
 UhdmElaborator.PackedFields.cs and ConstEval.cs share BindAtomKeys. Reproduce record_type_key_precedence (including malformed patterns) and RecordKeys_LastMatch with PCG(1,476001), VFE_FUZZ_ITER=256 as INTERVAL-134. Test both layouts. See VSIM-M10-QUAL-295 for end-to-end evidence. Nested and real-valued records remain separate. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-136 | Place constant array keys and spliced ranges
+
+PatternPlacement.cs and ConstEval.cs, constant_array_pattern_placement and ArrayKeys_Ordinal. Reproduce per INTERVAL-135 with PCG(1,479001), 256 samples. Check against Verilator 5.050. Slang rejects arrays in scalar positions. No general language claim for this extension. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

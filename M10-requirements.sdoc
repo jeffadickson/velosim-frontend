@@ -2118,3 +2118,11 @@ TITLE: Resolve integral record pattern type keys
 STATEMENT: >>>
 In flat C# record assignments and typed record constants, choose explicit member keys over the last matching integer atom type over default. Distinguish signedness and type identity from bit count. Reject duplicate explicit keys and incomplete runtime shapes. Count replication expressions independently of separators. See VSIM-M10-QUAL-295.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-136
+STATUS: Draft
+TITLE: Place constant array keys and spliced ranges
+STATEMENT: >>>
+In C# one-dimensional integral parameter patterns, place indexed keys at declared indices, fill gaps by default and reject overlapping, incomplete and invalid ranges. For Verilator extension array items, enumerate equal-width sources by ascending numeric index. Preserve scalar selection and signed assignment coercion. See VSIM-M10-QUAL-296.
+<<<

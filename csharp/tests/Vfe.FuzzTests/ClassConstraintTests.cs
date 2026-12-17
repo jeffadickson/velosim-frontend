@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Destination order is independent of the source's numeric index order.</summary>
+    [Fact]
+    public void ArrayKeys_Ordinal()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,100],Gen.Bool,Gen.Bool,static (n,a,b)=>(n,a,b)),sample=>
+        {
+            var (n,descending,sourceDown)=sample;
+            string bounds=descending ? "7:4" : "4:7";
+            string key=descending ? "6" : "5";
+            string src=sourceDown ? "2:1" : "1:2";
+            string source="module t; localparam int A["+src+"]='{"+n+",0}; localparam int B["+bounds+"]='{"+key+":A, default:9}; "+
+                "localparam int RESULT=B["+(sourceDown==descending?5:6)+"]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var answer=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),v=>v.Name=="RESULT");
+            Assert.Equal("INT:"+n,answer.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,479001).ToString(),threads:1);
+    }
+
     /// <summary>Explicit keys dominate repeated type keys for both record layouts.</summary>
     [Fact]
     public void RecordKeys_LastMatch()
