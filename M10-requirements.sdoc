@@ -2062,3 +2062,11 @@ TITLE: Preserve fill literals in explicit integral contexts
 STATEMENT: >>>
 C# constant evaluation of sized and typed integral casts and fixed pattern leaves shall context-size unbased one literals. A sized one-bit unsigned value shall retain zero extension. See UhdmElaborator.ConstEval.cs, fill_cast_differs_from_explicit_bit and Casts_FillWidth. See VSIM-M10-QUAL-288.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-129
+STATUS: Draft
+TITLE: Fixed array members in record constants and transitive interface types
+STATEMENT: >>>
+C# shall preserve range, signed element context and declaration order in a one-dimensional integral field of a constant unpacked struct across an interface connection. A nested interface type alias shall bind the actual specialization without renaming the original. Trace UhdmElaborator.RecordArrays, Types, ConstEval, Expressions and Modules to constant_record_members_keep_fixed_array_shape, nested_typedef_does_not_rename_actual, RecordArrays_LeftEdge and InterfaceTypes_AliasChain. See VSIM-M10-QUAL-289.
+<<<

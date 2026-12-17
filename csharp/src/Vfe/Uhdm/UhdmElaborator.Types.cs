@@ -211,7 +211,10 @@ public sealed partial class UhdmElaborator
                                 totalWidth+=mti.Width*extent.Right;
                                 arrayRecords[ts]=(mti,decl);
                             }
-                            else tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                            else if (isUnion || !su.Packed.IsEmpty || !mem.RandomQualifier.IsEmpty ||
+                                mem.Type is not IntegerTypeSyntax ||
+                                !AddRecordArray(ts,tm,mti,decl,scope,ref totalWidth))
+                                tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
                             ts.AddListRef("Members", tm);
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }

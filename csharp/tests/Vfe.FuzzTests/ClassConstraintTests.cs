@@ -649,6 +649,42 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Nested aliases retain the computed width of the innermost specialization.</summary>
+    [Fact]
+    public void InterfaceTypes_AliasChain()
+    {
+        Check.Sample(Gen.Int[2,32],width=>
+        {
+            string source="interface leaf #(parameter int W=1)(); typedef logic [W-1:0] lane_t; endinterface "+
+                "interface hub #(parameter int N=1)(); leaf #(N*3) p(); typedef p.lane_t data_t; endinterface "+
+                "module t; hub #("+width+") link(); typedef link.data_t local_t; local_t v; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Equal((long)width*3,Assert.Single(graph.GetFactory(UhdmObjectType.LogicVar),v=>v.Name=="v").GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,466001).ToString(),threads:1);
+    }
+
+    /// <summary>Read a named constant field at the declared left index in either direction.</summary>
+    [Fact]
+    public void RecordArrays_LeftEdge()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,8],Gen.Bool,Gen.Int[1,127],static (n,x,v)=>(n,x,v)),sample=>
+        {
+            var (n,x,v)=sample;
+            int left=x ? n+3 : 4;
+            int right=x ? 4 : n+3;
+            string contents=string.Join(",",Enumerable.Range(v,n));
+            string source=$"typedef struct {{ int id; byte items[{left}:{right}]; }} S; module t; "+
+                "localparam S p='{items:'{"+contents+"},id:3}; localparam int r=p.items["+left+"]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var param=Assert.Single(graph.GetFactory(UhdmObjectType.Parameter),p=>p.Name=="r");
+            Assert.Equal("INT:"+v,param.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,465001).ToString(),threads:1);
+    }
+
     /// <summary>A parameterized sized cast of an unbased one sets every target bit.</summary>
     [Fact]
     public void Casts_FillWidth()

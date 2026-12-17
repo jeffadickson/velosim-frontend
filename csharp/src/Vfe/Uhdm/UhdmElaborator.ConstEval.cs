@@ -1091,6 +1091,14 @@ public sealed partial class UhdmElaborator
                 }
                 else return null;
 
+                if (constantRecordLayouts.Contains(tsNode) &&
+                    (posList.Count!=0 ? posList.Count!=members.Count :
+                        namedMap.Keys.Any(k=>!members.Any(m=>m.Name==k)) ||
+                        defExpr==null && namedMap.Count!=members.Count))
+                {
+                    AddError($"VFE_RECORD_ARRAY {tsNode.File}:{tsNode.LineNo} assignment pattern does not match record members");
+                    return null;
+                }
                 var full = ConstBits.Zero(totalW, false);
                 if (isUnion)
                 {
@@ -1158,10 +1166,28 @@ public sealed partial class UhdmElaborator
                             if (mname.Length > 0) fields.Add(($"{mname}.{sf}", sfb));
                         mbits = subRes.Full.Resize(mw, msg);
                     }
+                    else if (mts!=null && recordAxes.TryGetValue(mts,out var shape))
+                    {
+                        var elems=new ConstBits[shape.Axis.Length];
+                        if (exprOpt==null || !FillConstArrayPattern(exprOpt,shape.Width,shape.Signed,null,
+                            [shape.Axis],0,0,elems,scope,exact:true))
+                        {
+                            var field=members[idx];
+                            AddError($"VFE_RECORD_ARRAY {field.File}:{field.LineNo} expected {elems.Length} constant elements for {mname}");
+                            return null;
+                        }
+                        mbits=ConstBits.Concat(elems);
+                    }
                     else if (exprOpt is not null)
                     {
-                        var bv = EvalConstBits(exprOpt, scope, null, 0) ?? ConstBits.Zero(mw, msg);
-                        mbits = CoerceParamBits(exprOpt, bv, (mw, msg));
+                        var bv = EvalConstBits(exprOpt, scope, null, 0);
+                        if (bv==null && constantRecordLayouts.Contains(tsNode))
+                        {
+                            var field=members[idx];
+                            AddError($"VFE_RECORD_ARRAY {field.File}:{field.LineNo} expected a constant value for {mname}");
+                            return null;
+                        }
+                        mbits = CoerceParamBits(exprOpt, bv ?? ConstBits.Zero(mw,msg), (mw, msg));
                     }
                     else
                     {
@@ -1438,6 +1464,15 @@ public sealed partial class UhdmElaborator
                             result = li is int i ? arr.Elems[i] : ConstBits.Zero(arr.ElemWidth, arr.IsSigned);
                             return true;
                         }
+                    }
+                    if (RecordArrayValue(ese.Left,scope) is { } field)
+                    {
+                        result=default;
+                        if (ese.Select.Selector is not BitSelectSyntax index ||
+                            !TryEvalConstBits(index.Expr,scope,frame,depth+1,out var subscript) ||
+                            field.LinearIndex1D(subscript.ToI64()) is not int offset) return false;
+                        result=field.Elems[offset];
+                        return true;
                     }
                     return TryEvalElementSelectBits(expr, scope, frame, depth, out result);
                 }

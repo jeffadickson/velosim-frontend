@@ -300,10 +300,13 @@ public sealed partial class UhdmElaborator
                     case TypedefDeclarationSyntax td:
                     {
                         string tname = td.Name.ValueText;
+                        var path=(td.Type as NamedTypeSyntax)?.Name as ScopedNameSyntax;
+                        bool imported=path?.Separator.Kind==TokenKind.Dot;
+                        if (imported) RequireInterface(path!,flatMembers,scope,inst,sm,depth);
                         var ti = ResolveAlias(td, scope, inst, sm);
-                        // A class typedef is an alias. Renaming its shared target
-                        // also changes all sibling aliases and parameter bindings.
-                        if (ti.Typespec is not null && ti.VarKind!=UhdmObjectType.ClassVar)
+                        // An imported alias must not rename a shared type owned
+                        // by another instance or change any sibling bindings.
+                        if (!imported && ti.Typespec is not null && ti.VarKind!=UhdmObjectType.ClassVar)
                         {
                             ti.Typespec.SetString("VpiName", tname);
                             inst.AddListRef("Typespecs", ti.Typespec);

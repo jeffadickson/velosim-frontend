@@ -1274,6 +1274,14 @@ public sealed partial class UhdmElaborator
                         cur = e.Left;
                     }
                     sels.Reverse();
+                    if (cur!=null && RecordArrayValue(cur,scope) is { } fieldArray)
+                    {
+                        if (TryLowerConstArraySelect(fieldArray,sels,ese,scope,parent,sm) is { } selected) return selected;
+                        var rejected=db.Create(UhdmObjectType.UnsupportedExpr);
+                        SetLoc(rejected,ese,sm);
+                        AddError($"VFE_RECORD_ARRAY {rejected.File}:{rejected.LineNo} expected a supported field subscript");
+                        return rejected;
+                    }
                     if (cur!=null && HierarchicalArraySelect(cur,sels,ese,scope,parent,sm) is { } selectedArray)
                         return selectedArray;
                     string baseName = string.Empty;
@@ -1660,6 +1668,16 @@ public sealed partial class UhdmElaborator
                 }
                 case AssignmentPatternExpressionSyntax ape:
                 {
+                    // A typed unpacked pattern has per-field context. Treating
+                    // its unsized literals as a concatenation changes the layout.
+                    if (ape.Type!=null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&
+                        constantRecordLayouts.Contains(layout) && EvalConstStructByTs(layout,ape,scope,0) is { } aggregate)
+                    {
+                        var packed=MakeBitsConst(aggregate.Full);
+                        packed.Parent=parent;
+                        SetLoc(packed,ape,sm);
+                        return packed;
+                    }
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                         return LowerConcatList(sp.Items, ape, scope, parent, sm);
                     if (ape.Pattern is ReplicatedAssignmentPatternSyntax rp)

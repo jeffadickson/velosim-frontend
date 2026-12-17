@@ -3827,6 +3827,40 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("nested_typedef_does_not_rename_actual", () =>
+{
+    const string source="interface leaf #(parameter int W=1)(); typedef logic [W-1:0] lane_t; endinterface interface hub; leaf #(9) p(); typedef p.lane_t data_t; endinterface module t; hub link(); typedef link.data_t local_t; local_t v; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"chain.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "chain");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var signal=graph.GetFactory(UhdmObjectType.LogicVar).Single(v=>v.Name=="v");
+    AssertEq(signal.GetFieldInt("VpiSize"),9L);
+    AssertEq(signal.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.Name,"lane_t");
+    AssertEq(graph.GetFactory(UhdmObjectType.ModuleInst).Count(m=>m.Name=="p"),1);
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("p.lane_t","p.other_t"),"chain.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_TYPE"),"missing nested type");
+});
+
+RunTest("constant_record_members_keep_fixed_array_shape", () =>
+{
+    const string source="typedef struct {int tag; byte x[3:1];} S; module t; localparam S p='{42,'{7,-3,11}}; localparam int r=p.x[2]; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"member.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "member");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var parameters=graph.GetFactory(UhdmObjectType.Parameter).ToDictionary(n=>n.Name);
+    AssertEq(parameters["p"].GetFieldInt("VpiSize"),56L);
+    var field=graph.GetFactory(UhdmObjectType.TypespecMember).First(m=>m.Name=="x");
+    var array=field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(array.ObjectType,UhdmObjectType.ArrayTypespec);
+    AssertEq(array.GetFieldList("Ranges").Single().GetFieldInt("VpiSize"),3L);
+    AssertEq(parameters["r"].GetFieldRef("Expr")!.GetFieldString("VpiValue"),"INT:-3");
+    foreach (var bad in new[]{"'{1,2}","'{1,2,3,4}","'{1,missing,3}","'{4{2}}"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("'{7,-3,11}",bad),"member.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_RECORD_ARRAY"),bad);
+    }
+});
+
 RunTest("fill_cast_differs_from_explicit_bit", () =>
 {
     const string source="module t; typedef logic [8:0] T; localparam int a=T'('1); localparam int b=T'(1'b1); localparam int c=9'(('1)); localparam logic [8:0] d[2]='{'1,1'b1}; localparam int e=d[0]-d[1]; endmodule";
