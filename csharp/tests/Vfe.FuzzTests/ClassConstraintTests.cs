@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Pure signatures preserve specialized packed widths without executable bodies.</summary>
+    [Fact]
+    public void PurePrototype_ArgumentWidth()
+    {
+        Check.Sample(Gen.Int[1,64],n=>
+        {
+            string src=$"virtual class Api; pure virtual function int read(bit [{n-1}:0] data); endclass module t; Api a; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var api=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn));
+            var method=Assert.Single(api.GetFieldList("Task_funcs"));
+            Assert.Null(method.GetFieldRef("Stmt"));
+            Assert.Equal((long)n,Assert.Single(method.GetFieldList("Io_decls")).GetFieldInt("VpiSize"));
+            Assert.Contains(api.GetFieldList("Attributes"),a=>a.Name=="vfe.pure_method.1" && a.GetFieldString("VpiValue")==method.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,522001).ToString(),threads:1);
+    }
+
     /// <summary>Qualified value vectors resolve actuals before entering their defining package.</summary>
     [Fact]
     public void PackageClass_FormalWidths()

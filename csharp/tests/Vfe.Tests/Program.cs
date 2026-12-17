@@ -3827,6 +3827,27 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("abstract_method_prototype_retains_class_actual", () =>
+{
+    const string src="class Row #(type T,int N=0); T x; endclass "+
+        "virtual class Base #(type T=int,int N=0); pure virtual function int read(Row#(T,N) item); endclass "+
+        "module t; Base#(bit,9) view; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"proto.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "pure method");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Base#(bit,9)");
+    var method=cls.GetFieldList("Task_funcs").Single();
+    AssertTrue(method.GetFieldBool("VpiVirtual") && method.GetFieldRef("Stmt")==null,"pure prototype");
+    AssertEq(cls.GetFieldList("Attributes").Single(a=>a.Name=="vfe.pure_method.1").GetFieldString("VpiValue"),"read");
+    var parameter=method.GetFieldList("Io_decls").Single();
+    AssertEq(parameter.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!.Name,"Row#(bit,9)");
+    foreach(string bad in new[]{src.Replace("virtual class Base","class Base"),src.Replace("item);","item); pure virtual function int read();")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"proto.sv")],new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_MEMBER"),bad);
+    }
+});
+
 RunTest("package_class_vector_uses_caller_and_lexical_defaults", () =>
 {
     const string src="package bank; typedef bit [2:0] Word; "+

@@ -2366,3 +2366,11 @@ TITLE: Qualified class application with independent actual scope
 STATEMENT: >>>
 Resolve package-qualified class type and integral vectors against their package declaration. Resolve supplied arguments in the caller, omitted arguments under the defining package and preceding bound formals. Reject missing packages, names, unknown values and invalid extents. See VSIM-M10-QUAL-331.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-172
+STATUS: Draft
+TITLE: Pure method contracts on virtual classes
+STATEMENT: >>>
+Expose pure virtual method prototypes, including bound class formals, without executable statements. Distinguish them from concrete virtual methods in packed graphs with a versioned marker. Reject pure declarations outside abstract classes and duplicate method signatures. See VSIM-M10-QUAL-332.
+<<<

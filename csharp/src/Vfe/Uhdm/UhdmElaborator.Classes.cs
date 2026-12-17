@@ -1177,7 +1177,8 @@ public sealed partial class UhdmElaborator
                     }
                     continue;
                 }
-                if (contract)
+                if (contract || abstractClass && member is ClassMethodPrototypeSyntax candidate &&
+                    candidate.Qualifiers.Tokens.Any(q=>q.Kind==TokenKind.PureKeyword))
                 {
                     if (member is not ClassMethodPrototypeSyntax signature ||
                         signature.Qualifiers.Tokens.Length!=2 ||
@@ -1185,7 +1186,9 @@ public sealed partial class UhdmElaborator
                         signature.Qualifiers.Tokens[1].Kind!=TokenKind.VirtualKeyword ||
                         signature.Prototype.Name is not IdentifierNameSyntax id ||
                         !signature.Prototype.Lifetime.IsEmpty || signature.Prototype.Specifiers.Count!=0 ||
-                        scope.Functions.ContainsKey(id.Identifier.ValueText))
+                        scope.Functions.ContainsKey(id.Identifier.ValueText) ||
+                        syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>
+                            ExtractNameText(m.Declaration.Prototype.Name)==id.Identifier.ValueText))
                     {
                         complete=false;
                         continue;
@@ -1198,6 +1201,18 @@ public sealed partial class UhdmElaborator
                     prototypeNode.SetString("VpiFullName",name+"::"+id.Identifier.ValueText);
                     prototypeNode.SetBool("VpiAutomatic",true);
                     prototypeNode.SetBool("VpiVirtual",true);
+                    // VpiVirtual also marks concrete methods. Keep the pure
+                    // declaration explicit rather than inferring it from a
+                    // missing statement, which is legal for an empty body.
+                    if (!contract)
+                    {
+                        var marker=db.Create(UhdmObjectType.Attribute);
+                        marker.Parent=cls;
+                        SetLoc(marker,signature,sm);
+                        marker.SetString("VpiName","vfe.pure_method.1");
+                        marker.SetString("VpiValue",id.Identifier.ValueText);
+                        cls.AddListRef("Attributes",marker);
+                    }
                     cls.AddListRef("Task_funcs",prototypeNode);
                     scope.Functions[id.Identifier.ValueText]=prototypeNode;
                     ElaborateSignature(signature.Prototype,function,prototypeNode,id.Identifier.ValueText,scope,sm);
