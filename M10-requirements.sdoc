@@ -2502,3 +2502,11 @@ TITLE: Fixed axes in constant functions
 STATEMENT: >>>
 The C# constant interpreter shall visit fixed axes in declared order, skip omitted slots, scope signed indices to their foreach and propagate jump outcomes. An unresolved direct module parameter call containing a top-level foreach shall fail with VFE_CONST_FOREACH. See VSIM-M10-QUAL-352.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-193
+STATUS: Draft
+TITLE: Local string bounds and elaboration observations
+STATEMENT: >>>
+The constant interpreter shall traverse the byte indices of literal-initialized local strings, including empty strings. A direct module parameter call shall retain ordered single signed int display events on successful evaluation only. Reopening a packed database shall not replay them. See VSIM-M10-QUAL-353.
+<<<

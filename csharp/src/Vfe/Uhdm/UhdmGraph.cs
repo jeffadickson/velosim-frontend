@@ -342,6 +342,11 @@ public sealed class UhdmDatabase
 
     public IReadOnlyList<string> Errors => elaborationErrors;
 
+    // These are elaboration events. Reopening a packed graph must not replay them.
+    internal readonly List<int> ParameterDisplays = [];
+    /// <summary>Signed integer displays emitted by completed constant calls in source execution order.</summary>
+    public IReadOnlyList<int> ConstantDisplays => ParameterDisplays;
+
     public void AddElaborationError(string message) => elaborationErrors.Add(message);
 
     public IReadOnlyList<UhdmNode> Designs =>

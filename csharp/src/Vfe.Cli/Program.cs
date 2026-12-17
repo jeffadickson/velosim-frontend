@@ -291,6 +291,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
         })
         .Tap(db =>
         {
+            foreach (int value in db.ConstantDisplays)
+                Console.Error.WriteLine(FormattableString.Invariant($"-Info: \"{value,11}\""));
             if (cli.UhdmDump) Console.Write(db.DumpSummary());
         })
         .Bind(db => cli.UhdmOut is not null

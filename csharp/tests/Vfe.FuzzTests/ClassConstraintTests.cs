@@ -695,6 +695,20 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Elaboration emits one integer observation per byte and none for an empty string.</summary>
+    [Fact]
+    public void Foreach_ConstText()
+    {
+        Check.Sample(Gen.Int[0,24],n=>
+        {
+            string src=$"module t; function automatic int f(); string text=\"{new string('x',n)}\"; "+
+                "f=0; foreach(text[i]) begin $display(i); ++f; end endfunction localparam int p=f(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            Assert.Equal(Enumerable.Range(0,n),db!.ConstantDisplays);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,544001).ToString(),threads:1);
+    }
+
     /// <summary>Sum all indices in both directions against a closed triangular sum.</summary>
     [Fact]
     public void Foreach_ConstSum()

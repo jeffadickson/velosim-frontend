@@ -3854,6 +3854,20 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("constant_foreach_reports_elaboration_displays_once", () =>
+{
+    const string src="module t; function automatic int f(); string s=\"a\"; f=0; s=\"abc\"; "+
+        "foreach(s[i]) begin $display(i); f+=i; end endfunction localparam int a=f(); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "display");
+    AssertEq(string.Join(",",db!.ConstantDisplays),"0,1,2");
+    var packed=UhdmDatabase.Load(db.ToPackedBytes());
+    AssertEq(packed.ConstantDisplays.Count,0);
+    AssertEq(packed.GetFactory(UhdmObjectType.ParamAssign).Single().GetFieldRef("Rhs")!.GetFieldString("VpiDecompile"),"3");
+    AssertTrue(!compile(src.Replace("$display(i)","$display(i,i)")).TryGetValue(out _,out var err)
+        && err!.Message.Contains("VFE_CONST_FOREACH"),"unsupported display");
+});
+
 RunTest("constant_foreach_folds_bounds_and_restores_shadow", () =>
 {
     const string src="module t; function automatic int f(); int i; int a[4:2][1:2]; i=15; f=0; "+

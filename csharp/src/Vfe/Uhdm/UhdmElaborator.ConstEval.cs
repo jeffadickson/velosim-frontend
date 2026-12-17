@@ -2109,7 +2109,15 @@ public sealed partial class UhdmElaborator
                             }
                         }
                     }
-                    if (TryFoldConstCall(inv, scope, frame, depth + 1) is ConstBits folded) { result = folded; return true; }
+                    // Buffer observations only for the outer parameter calculation.
+                    // Failed or speculative folds must not print partial traces.
+                    List<int>? displays=depth==0 && frame==null && scope.ParameterSource!=null ? [] : null;
+                    if (TryFoldConstCall(inv, scope, frame, depth + 1,displays:displays) is ConstBits folded)
+                    {
+                        if (displays is {Count:>0}) db.ParameterDisplays.AddRange(displays);
+                        result = folded;
+                        return true;
+                    }
                     if (depth == 0 && frame is null && evalConstDepth == 0 && EvalConst(expr, scope) is long iv2) { result = ConstBits.FromI64(iv2, 32, true); return true; }
                     return false;
                 }
@@ -2118,7 +2126,7 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null)
+        private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 16 || inv.Left is SystemNameSyntax) return null;
             FunctionDeclarationSyntax? fdecl = null;
@@ -2151,10 +2159,10 @@ public sealed partial class UhdmElaborator
                     args.Add(av);
                 }
             }
-            return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1,capture:capture);
+            return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1,capture:capture,displays:displays);
         }
 
-        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null)
+        private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
             // A fixed unpacked result cannot be interpreted as a single
@@ -2189,6 +2197,9 @@ public sealed partial class UhdmElaborator
             BindLocalType(fname, fd.Prototype.ReturnType);
             frame.Vars[fname] = ConstBits.Zero(retW, retS);
 
+            // Strings are byte sequences. Their packed representation cannot
+            // distinguish a zero-length value from a stored zero byte.
+            Dictionary<string,int>? stringLengths=null;
             Dictionary<string,DataTypeSyntax>? localTypes=null;
             int argIdx = 0;
             if (arrayCall==null && fd.Prototype.PortList is not null)
@@ -2514,6 +2525,14 @@ public sealed partial class UhdmElaborator
             bool ExecAssignExpr(ExpressionSyntax? e)
             {
                 if (e is null) return true;
+                if (displays!=null && e is InvocationExpressionSyntax {Left:SystemNameSyntax system,Arguments:{ } argsList} &&
+                    system.SystemIdentifier.ValueText=="$display" && argsList.Parameters.Nodes.Count()==1 &&
+                    argsList.Parameters.FirstNode is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } operand &&
+                    TryEvalConstBits(operand,fscope,frame,depth+1,out var number) && number.Width==32 && number.IsSigned)
+                {
+                    displays.Add((int)number.ToI64());
+                    return true;
+                }
                 SyntaxKind ek = e.Kind;
                 if (ek == SyntaxKind.AssignmentExpression || CompoundAssignOp(ek) != 0)
                 {
@@ -2523,6 +2542,10 @@ public sealed partial class UhdmElaborator
                     if (lk == SyntaxKind.IdentifierName)
                     {
                         var id3 = Unsafe.As<IdentifierNameSyntax>(bin.Left);
+                        if (stringLengths?.ContainsKey(id3.Identifier.ValueText)==true)
+                            stringLengths[id3.Identifier.ValueText]=ek==SyntaxKind.AssignmentExpression &&
+                                bin.Right is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} literal
+                                ? Encoding.UTF8.GetByteCount(literal.Literal.ValueText) : -1;
                         // Never create a shadow local for a nonlocal write.
                         // The return slot, arguments and locals already exist.
                         ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
@@ -2604,7 +2627,13 @@ public sealed partial class UhdmElaborator
                 if (loop.LoopList.ArrayName is not IdentifierNameSyntax id) return ConstFlow.Abort;
                 string name=id.Identifier.ValueText;
                 List<(long Left,long Right)> bounds=[];
-                if (frame.Arrays.TryGetValue(name,out var local))
+                if (stringLengths!=null && stringLengths.TryGetValue(name,out int bytes))
+                {
+                    if (bytes<0 || loop.LoopList.LoopVariables.Nodes.Count()!=1) return ConstFlow.Abort;
+                    if (bytes==0) return ConstFlow.Normal;
+                    bounds.Add((0,bytes-1));
+                }
+                else if (frame.Arrays.TryGetValue(name,out var local))
                 {
                     foreach (var dim in local.Dims) bounds.Add((dim.Left,dim.Right));
                     if (localTypes?.GetValueOrDefault(name) is IntegerTypeSyntax element)
@@ -2725,6 +2754,17 @@ public sealed partial class UhdmElaborator
                             else
                             {
                                 BindLocalType(vname, dd.Type);
+                                if (dd.Type.Kind==SyntaxKind.StringType)
+                                {
+                                    int length=d.Initializer?.Expr switch
+                                    {
+                                        null=>0,
+                                        LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} literal
+                                            =>Encoding.UTF8.GetByteCount(literal.Literal.ValueText),
+                                        _=>-1
+                                    };
+                                    (stringLengths??=new(StringComparer.Ordinal))[vname]=length;
+                                }
                                 var initV = ConstBits.Zero(vw, vs);
                                 // Static initializers run at simulation startup. Each
                                 // constant invocation uses fresh default storage instead.
