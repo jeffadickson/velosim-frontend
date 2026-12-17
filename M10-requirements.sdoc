@@ -2646,3 +2646,11 @@ TITLE: Text and unequal-width sequence membership
 STATEMENT: >>>
 Keep every positional string literal, including empty strings, in module and function queue and dynamic array declarations. Trace UhdmElaborator.Modules to text_sequence_declaration_ownership and TextPattern_Cardinality. See VSIM-M10-QUAL-374.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-216
+STATUS: Draft
+TITLE: Full text projection keys and integral iterator selections
+STATEMENT: >>>
+Resolve case, length, string equality and literal-set projections against the declared string iterator. Bind constant integral iterator bit selects with checked bounds. Trace UhdmElaborator.ArrayMethods to text_projection_domains_and_iterator_bits and TextProjection_Receiver. See VSIM-M10-QUAL-376.
+<<<

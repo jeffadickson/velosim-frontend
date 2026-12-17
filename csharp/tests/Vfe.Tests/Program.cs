@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("text_projection_domains_and_iterator_bits", () =>
+{
+    const string src="module t; string words[$],keys[$]; int q[$],idx[$],n; initial begin "+
+        "keys=words.unique(s) with (s.toupper); n=words.sum with (item.len()); "+
+        "idx=q.find_index(i) with (i[2]==1); end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "text");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var bits=graph.GetFactory(UhdmObjectType.BitSelect).Single();
+    AssertTrue(bits.GetFieldRef("Actual_group")?.Parent?.Name=="find_index","bit owner");
+    foreach(var invalid in new[]{src.Replace("s.toupper","s.len()"),src.Replace("item.len()","item.tolower"),
+        src.Replace("item.len()","item.len(1)"),src.Replace("i[2]","i[32]")})
+        AssertTrue(!compile(invalid).TryGetValue(out _,out var whyBad) &&
+            whyBad!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),invalid);
+});
+
 RunTest("text_sequence_declaration_ownership", () =>
 {
     const string src="module t; string a[]='{\"left\",\"right\"}; function int f(string text); "+

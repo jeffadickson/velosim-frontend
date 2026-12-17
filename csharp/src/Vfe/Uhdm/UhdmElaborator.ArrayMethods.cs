@@ -166,7 +166,8 @@ public sealed partial class UhdmElaborator
             bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
             bool handles=element.VarKind==UhdmObjectType.ClassVar && IsSequence(array) && name=="find";
-            if (strings ? !IsSequence(array) || !(locate || locateIndex)
+            bool reduction=name is "sum" or "product" or "and" or "or" or "xor";
+            if (strings ? !IsSequence(array) || !(locate || locateIndex || reduction || name=="unique")
                         : !handles && !record && !Integral(element))
                 return Reject($"unsupported {name} element type");
 
@@ -186,6 +187,21 @@ public sealed partial class UhdmElaborator
                 MemberAccessExpressionSyntax m => IsIterator(m.Left) && m.Name.ValueText=="index",
                 _ => false
             };
+            // Empty parentheses are optional on these built-in string methods.
+            // Keep value-returning transformations distinct from integer lengths.
+            string? TextMethod(ExpressionSyntax expr)
+            {
+                if (expr is InvocationExpressionSyntax invocation)
+                {
+                    if (invocation.Attributes.Count!=0 || invocation.Arguments?.Parameters.Count!=0) return null;
+                    expr=invocation.Left;
+                }
+                var parts=new List<string>();
+                return CollectDottedParts(expr,parts) && parts.Count==2 && parts[0]==iterator &&
+                    parts[1] is "tolower" or "toupper" or "len" ? parts[1] : null;
+            }
+            bool TextKey(ExpressionSyntax expr)=>IsIterator(expr) || TextMethod(expr) is "toupper" or "tolower";
+
             // Only pure expressions can be evaluated repeatedly in sort comparisons.
             // Keep captured scalars in their lexical scope, outside the iterator.
             UhdmNode? Bind(ExpressionSyntax e,UhdmNode parent,int depth)
@@ -203,6 +219,30 @@ public sealed partial class UhdmElaborator
                     var reference=MakeRefObj(local.Name,local,parent);
                     SetLoc(reference,e,sm);
                     return reference;
+                }
+                if (strings && TextMethod(e) is { } textMethod)
+                {
+                    var methodCall=db.Create(UhdmObjectType.MethodFuncCall);
+                    methodCall.Parent=parent;
+                    SetLoc(methodCall,e,sm);
+                    methodCall.SetString("VpiName",textMethod);
+                    methodCall.SetRef("Prefix",MakeRefObj(iterator,value,methodCall));
+                    return methodCall;
+                }
+                if (Integral(element) && !element.HasExplicitRange &&
+                    e is IdentifierSelectNameSyntax selected && selected.Identifier.ValueText==iterator &&
+                    selected.Selectors.Count==1 && selected.Selectors[0].Selector is BitSelectSyntax bit &&
+                    DecimalArgument(bit.Expr) is int offset && offset<element.Width)
+                {
+                    var select=db.Create(UhdmObjectType.BitSelect);
+                    select.Parent=parent;
+                    SetLoc(select,e,sm);
+                    select.SetString("VpiName",iterator);
+                    select.SetRef("Actual_group",value);
+                    var positionBit=MakeUIntConst(offset,32,false);
+                    positionBit.Parent=select;
+                    select.SetRef("VpiIndex",positionBit);
+                    return select;
                 }
                 // Bind fields to the call-local iterator even when a variable
                 // with the same name is visible outside the projection.
@@ -371,11 +411,46 @@ public sealed partial class UhdmElaborator
                 call.SetRef("With",filter);
                 return call;
             }
-            if (strings && !(UnwrapIterator(predicate) is BinaryExpressionSyntax
-                {Kind:SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression} cmp &&
-                (IsIterator(cmp.Left) && cmp.Right.Kind==SyntaxKind.StringLiteralExpression ||
-                 IsIterator(cmp.Right) && cmp.Left.Kind==SyntaxKind.StringLiteralExpression)))
-                return Reject("expected string iterator comparison with a literal");
+            if (strings)
+            {
+                var expression=UnwrapIterator(predicate);
+                // The subject here is a pure iterator read. Do not duplicate a
+                // general expression across membership alternatives.
+                if (name!="unique" && expression is InsideExpressionSyntax set && IsIterator(set.Expr) &&
+                    set.Ranges.ValueRanges.Count is >0 and <=32 &&
+                    set.Ranges.ValueRanges.Nodes.All(x=>x.Kind==SyntaxKind.StringLiteralExpression))
+                {
+                    UhdmNode? any=null;
+                    foreach (var entry in set.Ranges.ValueRanges.Nodes)
+                    {
+                        var eq=db.Create(UhdmObjectType.Operation);
+                        SetLoc(eq,entry,sm);
+                        eq.SetInt("VpiOpType",UhdmVpi.VpiEqOp);
+                        eq.AddListRef("Operands",MakeRefObj(iterator,value,eq));
+                        eq.AddListRef("Operands",LowerExpr(entry,scope,eq,sm));
+                        if (any==null) any=eq;
+                        else
+                        {
+                            var either=db.Create(UhdmObjectType.Operation);
+                            SetLoc(either,set,sm);
+                            either.SetInt("VpiOpType",UhdmVpi.VpiLogOrOp);
+                            any.Parent=eq.Parent=either;
+                            either.AddListRef("Operands",any);
+                            either.AddListRef("Operands",eq);
+                            any=either;
+                        }
+                    }
+                    any!.Parent=call;
+                    call.SetRef("With",any);
+                    return call;
+                }
+                bool comparison=expression is BinaryExpressionSyntax
+                    {Kind:SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression} cmp &&
+                    (TextKey(cmp.Left) && cmp.Right.Kind==SyntaxKind.StringLiteralExpression ||
+                     TextKey(cmp.Right) && cmp.Left.Kind==SyntaxKind.StringLiteralExpression);
+                if (name=="unique" ? !TextKey(expression) : !comparison && !(reduction && TextMethod(expression)=="len"))
+                    return Reject("expected a text key, literal predicate or length reduction");
+            }
             if (Bind(predicate,call,0) is not { } projection)
                 return Reject($"unsupported {name} expression for iterator {iterator}");
             call.SetRef("With",projection);

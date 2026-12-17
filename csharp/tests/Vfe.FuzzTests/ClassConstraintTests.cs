@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>String methods bind to the iterator even when a numeric local shadows its name.</summary>
+    [Fact]
+    public void TextProjection_Receiver()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            string method=n%2==0?"toupper":"tolower";
+            string suffix=n%4<2?"()":"";
+            string src=$"module t; string q[$]; int k{n}; initial q=q.unique(k{n}) with (k{n}.{method}{suffix}); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),f=>f.Name=="unique");
+            var key=call.GetFieldRef("With")!;
+            Assert.Equal(method,key.Name);
+            var receiver=key.GetFieldRef("Prefix")!.GetFieldRef("Actual_group")!;
+            Assert.Equal(UhdmObjectType.StringVar,receiver.ObjectType);
+            Assert.Same(call,receiver.Parent);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,567001).ToString(),threads:1);
+    }
+
     /// <summary>A text initializer retains every item, even empty strings.</summary>
     [Fact]
     public void TextPattern_Cardinality()
