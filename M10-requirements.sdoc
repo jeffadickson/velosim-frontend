@@ -2310,3 +2310,11 @@ TITLE: Resolve dependent class constants through concrete owners
 STATEMENT: >>>
 Resolve integral parameters, local constants, enum labels and supported static constant getters in the selected specialization through direct and aliased class names. Preserve widths through constant expressions and nested actuals. Reject missing or unbound members. Trace UhdmElaborator.Classes.cs, ConstEval.cs and Modules.cs to typed_class_constant_owners and ClassConstants_SpecializedSum. See VSIM-M10-QUAL-324.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-165
+STATUS: Draft
+TITLE: Forward class layouts and render the dynamic integral object
+STATEMENT: >>>
+Forward supported integral class actuals to bases, nested members, package typedefs and simple self aliases. Use the concrete owner for handle constants, preserve integer versus int and reject growing specialization chains. For Verilator compatibility bind local parameters before property layouts. Trace Classes.cs and Types.cs to class_forwarding_uses_applied_base, package_class_actuals_see_caller and ClassForwarding_LateLocal. See VSIM-M10-QUAL-325.
+<<<

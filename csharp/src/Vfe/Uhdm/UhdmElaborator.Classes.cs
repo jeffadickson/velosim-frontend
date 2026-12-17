@@ -89,7 +89,7 @@ public sealed partial class UhdmElaborator
             var initial=formal.Assignment?.Type;
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
-            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
+            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
@@ -175,7 +175,7 @@ public sealed partial class UhdmElaborator
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
                     when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
-                IntegerTypeSyntax {Kind:SyntaxKind.IntType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} word
+                IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} word
                     =>ResolveDataType(word,scope,scope.ScopeNode,sm),
                 _=>null
             };
@@ -213,10 +213,12 @@ public sealed partial class UhdmElaborator
                 matchesDefault=!resolved.HasExplicitRange && !resolved.IsSigned &&
                     template.Default?.Kind==(logic ? SyntaxKind.LogicType : SyntaxKind.BitType);
             }
-            else if (ts.ObjectType==UhdmObjectType.IntTypespec && resolved.IsSigned && resolved.Width==32)
+            else if (ts.ObjectType is UhdmObjectType.IntTypespec or UhdmObjectType.IntegerTypespec &&
+                     resolved.IsSigned && resolved.Width==32)
             {
-                typeName="int";
-                matchesDefault=template.Default?.Kind==SyntaxKind.IntType;
+                bool fourState=ts.ObjectType==UhdmObjectType.IntegerTypespec;
+                typeName=fourState ? "integer" : "int";
+                matchesDefault=template.Default?.Kind==(fourState ? SyntaxKind.IntegerType : SyntaxKind.IntType);
             }
             else return null;
             if (matchesDefault && width==template.Initial) return basic;
@@ -278,8 +280,10 @@ public sealed partial class UhdmElaborator
                 try { return ClassConstant(expression,caller,sm)?.Resize(layout.Width,layout.Signed).ToI64(); }
                 finally { --classUseDepth; }
             }
+            bool KnownWord(ExpressionSyntax operand) => DecimalArgument(operand)!=null ||
+                operand is IdentifierNameSyntax id && caller.LookupWideParam(id.Identifier.ValueText) is {Width:32,IsSigned:true};
             if (expression is BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression or SyntaxKind.SubtractExpression} b &&
-                DecimalArgument(b.Left)!=null && DecimalArgument(b.Right)!=null)
+                KnownWord(b.Left) && KnownWord(b.Right))
                 return EvalConstBits(b,caller,null)?.Resize(layout.Width,layout.Signed).ToI64();
             return layout.Convert(expression,caller);
         }
@@ -314,14 +318,14 @@ public sealed partial class UhdmElaborator
             if ((ports.Count==1 || derived!=null) && ports.FirstNode is ParameterDeclarationSyntax width &&
                 ValueLayout(width.Type) is { } layout &&
                 width.Declarators.Count==1 && width.Declarators.FirstNode is { } param &&
-                param.Dimensions.Count==0 && syntax.ExtendsClause==null && syntax.ImplementsClause==null &&
+                param.Dimensions.Count==0 && syntax.ImplementsClause==null &&
                 derived?.Name.ValueText!=param.Name.ValueText &&
                 syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
                     item is ParameterDeclarationStatementSyntax {Parameter:ParameterDeclarationSyntax {Keyword.Kind:TokenKind.LocalParamKeyword}} ||
-                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax} ||
+                    item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax}} ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
-                        { Type: IntegerTypeSyntax } data } &&
+                        { Type: IntegerTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax} } data } &&
                         data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))
             {
                 var initial=ClassArgument(layout,param.Initializer?.Expr,parent,sm);
@@ -339,6 +343,23 @@ public sealed partial class UhdmElaborator
                 return;
             }
             AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} expected one supported integral parameter or type parameter with optional int width");
+        }
+
+        // Qualified class uses select a definition in the package, but
+        // actual parameter expressions still belong to the enclosing caller.
+        private TypeInfo? PackageValueClass(ScopedNameSyntax path,ScopeContext caller,SourceManager sm)
+        {
+            if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:ClassNameSyntax use})
+                return null;
+            var source=pkg.Identifier.ValueText;
+            var name=use.Identifier.ValueText;
+            EnsurePackageElaborated(source);
+            if (pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var type) &&
+                type.Typespec?.GetFieldRef("Class_defn") is { } owner &&
+                valueTemplates.TryGetValue(owner,out var template))
+                return SpecializeClass(use,template,sm,caller);
+            AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(use.Identifier.Location)}:{sm.GetLineNumber(use.Identifier.Location)} cannot bind {source}::{name}");
+            return TypeInfo.Default;
         }
 
         // A class alias can point at a non-default specialization. Resolve
@@ -362,6 +383,8 @@ public sealed partial class UhdmElaborator
                     return null;
                 }
             }
+            else if (path.Left is ScopedNameSyntax {Right:ClassNameSyntax} packaged)
+                owner=PackageValueClass(packaged,scope,sm);
             else if (path.Left is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax child} outer)
             {
                 // Each :: after entering a package or class selects only
@@ -421,6 +444,13 @@ public sealed partial class UhdmElaborator
             // Cyclic bases are rejected when the extends edges are installed.
             while (owner!=null && classEnvironments.TryGetValue(owner,out var env))
             {
+                if (env.WideParams.TryGetValue(name,out var parameter))
+                    return MakeWideOrIntConst(in parameter,path,parent,sm);
+                if (env.Params.TryGetValue(name,out var number))
+                {
+                    var value=ConstBits.FromI64(number,32,true);
+                    return MakeWideOrIntConst(in value,path,parent,sm);
+                }
                 if (env.Enums.TryGetValue(name,out var label))
                 {
                     var bits=ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
@@ -447,6 +477,17 @@ public sealed partial class UhdmElaborator
                 try { PopulateClass(early.Syntax,early.Parent,early.Parent,early.Sm); }
                 finally { pendingTypeBodies.Remove(cls); }
             }
+            // Module data can reference a self-specializing alias before
+            // the normal body pass. A simple type template without a base
+            // already has all it needs to build these aliases and fields.
+            if (!classEnvironments.ContainsKey(cls) && typeTemplates.TryGetValue(cls,out var typed) &&
+                typed.Default!=null && typed.Syntax.ExtendsClause==null && typed.Syntax.ImplementsClause==null &&
+                typed.Syntax.Items.Items.All(item=>item is TypedefDeclarationSyntax or ClassPropertyDeclarationSyntax) &&
+                pendingTypeBodies.Add(cls))
+            {
+                try { PopulateClass(typed.Syntax,typed.Parent,typed.Parent,typed.Sm); }
+                finally { pendingTypeBodies.Remove(cls); }
+            }
             if (classEnvironments.TryGetValue(cls,out var body) &&
                 body.Typedefs.TryGetValue(field.Identifier.ValueText,out var type)) return type;
             AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
@@ -456,6 +497,20 @@ public sealed partial class UhdmElaborator
         private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,ValueTemplate template,SourceManager sm,ScopeContext caller)
+        {
+            // A member can request another specialization of this template.
+            // Exact self references hit the cache, growing chains must stop.
+            if (classUseDepth>=64)
+            {
+                AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(use.Identifier.Location)}:{sm.GetLineNumber(use.Identifier.Location)} excessive class specialization depth");
+                return TypeInfo.Default;
+            }
+            ++classUseDepth;
+            try { return BindValueClass(use,template,sm,caller); }
+            finally { --classUseDepth; }
+        }
+
+        private TypeInfo BindValueClass(ClassNameSyntax use,ValueTemplate template,SourceManager sm,ScopeContext caller)
         {
             var parent=template.Parent;
             var name=template.Syntax.Name.ValueText;
@@ -774,8 +829,13 @@ public sealed partial class UhdmElaborator
             if (syntax.ExtendsClause is { } clause)
             {
                 var baseName=BaseKey(clause.BaseName);
-                var resolved=clause.BaseName is ClassNameSyntax use ? ResolveClassUse(use,scope,sm) : parent.LookupTypedef(baseName);
-                if (ValueClass(parent,baseName)!=null || clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
+                // The derived formal is already bound here. A bare parent
+                // lookup would incorrectly reuse the base's default layout.
+                var valueBase=ValueClass(parent,baseName);
+                var resolved=clause.BaseName is ClassNameSyntax use
+                    ? valueBase!=null ? SpecializeClass(use,valueBase,sm,scope) : ResolveClassUse(use,scope,sm)
+                    : parent.LookupTypedef(baseName);
+                if (clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
                     resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
                     baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
                     Reaches(ancestor,cls) || ancestor.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
@@ -789,7 +849,7 @@ public sealed partial class UhdmElaborator
                         foreach (var entry in source.GetFieldList("Attributes"))
                             if (entry.Name=="vfe.pure_constraint.1") obligations.Add(entry.GetFieldString("VpiValue"));
                     if (baseType.GetFieldRef("Class_defn") is { } baseClass &&
-                        classEnvironments.TryGetValue(baseClass,out var body) && typeTemplates.ContainsKey(baseClass))
+                        classEnvironments.TryGetValue(baseClass,out var body) && (valueBase!=null || typeTemplates.ContainsKey(baseClass)))
                     {
                         // A specialization supplies its own member types. For
                         // imported bases, keep the derived lexical namespace.
@@ -860,11 +920,15 @@ public sealed partial class UhdmElaborator
                 return empty;
             }
             List<FunctionDeclarationSyntax> methods=[];
-            // Constraint bodies have class scope. Resolve them once every
-            // property and method signature is available. Keep the original
-            // ordering within both groups for modes and soft preferences.
-            foreach (var member in syntax.Items.Items.OrderBy(item=>
-                item is ConstraintDeclarationSyntax or ConstraintPrototypeSyntax))
+            // Verilator permits a later class localparam to size a member.
+            // Bind these before property layouts, then resolve constraints
+            // after all property and method signatures. Each pass is stable.
+            foreach (var member in syntax.Items.Items.OrderBy(item=>item switch
+            {
+                ParameterDeclarationStatementSyntax=>0,
+                ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>2,
+                _=>1
+            }))
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
                 if (member is ClassDeclarationSyntax nested)
@@ -875,9 +939,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&
-                    p.Keyword.Kind==TokenKind.LocalParamKeyword && p.Type is IntegerTypeSyntax
-                        { Kind: SyntaxKind.IntType } localType && localType.Signing.Kind!=TokenKind.UnsignedKeyword &&
-                    localType.Dimensions.Count==0)
+                    p.Keyword.Kind==TokenKind.LocalParamKeyword && ValueLayout(p.Type) is {Width:32,Signed:true} localLayout)
                 {
                     foreach (var decl in p.Declarators.Nodes)
                     {
@@ -886,7 +948,7 @@ public sealed partial class UhdmElaborator
                         var expr=decl.Initializer?.Expr;
                         if (decl.Dimensions.Count==0 &&
                             (expr is not IdentifierNameSyntax id || scope.Params.ContainsKey(id.Identifier.ValueText)) &&
-                            new IntegralLayout(32,true).Convert(expr,scope) is long value &&
+                            ClassArgument(localLayout,expr,scope,sm) is long value &&
                             !scope.Params.ContainsKey(decl.Name.ValueText))
                             EmitParameter(scope,cls,p.Type,decl,decl.Name.ValueText,value,true,false,sm);
                         else complete=false;

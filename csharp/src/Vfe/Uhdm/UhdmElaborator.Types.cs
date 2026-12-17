@@ -354,6 +354,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (nt.Name is ClassNameSyntax use && ValueClass(scope,use.Identifier.ValueText) is { } template)
                         return SpecializeClass(use,template,sm,scope);
+                    if (nt.Name is ScopedNameSyntax packaged && PackageValueClass(packaged,scope,sm) is { } appliedPackage)
+                        return appliedPackage;
                     if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
                         return nested;
                     IdentifierSelectNameSyntax? selName = null;
@@ -553,6 +555,10 @@ public sealed partial class UhdmElaborator
                 foreach (var item in imp.Items.Nodes)
                     ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
 
+            // Make identities visible to qualified aliases inside the
+            // package. Populate bodies after binding the package typedefs.
+            var classes=DeclareScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
+            pkgTypedefs[pkgName]=pscope.Typedefs;
             foreach (var m in def.Syntax.Members.Items)
             {
                 switch (m)
@@ -684,9 +690,6 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            // Register the classes in the package's type namespace before
-            // importing it. They share the design class index with module types.
-            var classes=DeclareScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
             if (classes.Count!=0) PopulateClasses(pscope,classes);
             foreach (var fd in funcDeclList)
                 ElaborateFunctionBody(fd, pscope, def.Sm);
@@ -702,7 +705,6 @@ public sealed partial class UhdmElaborator
             pkgStringParams[pkgName] = pscope.StringParams;
             pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
             pkgConstArrays[pkgName] = pscope.ConstArrays;
-            pkgTypedefs[pkgName] = pscope.Typedefs;
             pkgEnums[pkgName] = pscope.Enums;
             pkgFuncDecls[pkgName] = pfuncs;
             pkgFunctions[pkgName] = pfuncNodes;

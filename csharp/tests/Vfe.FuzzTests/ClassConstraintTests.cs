@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A later local constant controls a field specialization independently of the parent's default.</summary>
+    [Fact]
+    public void ClassForwarding_LateLocal()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src="class Word #(parameter W=1); bit [W-1:0] data; endclass "+
+                "class Store #(int W); Word#(LAST+1) item; localparam LAST=W-1; endclass "+
+                $"module t; Store#({n}) value; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var store=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Store#("+n+")");
+            var word=Assert.Single(store.GetFieldList("Variables")).GetFieldRef("Typespec")!
+                .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            Assert.Equal((long)n,Assert.Single(word.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,512001).ToString(),threads:1);
+    }
+
     /// <summary>References through aliases and direct class uses must agree independently of other instances.</summary>
     [Fact]
     public void ClassConstants_SpecializedSum()

@@ -3827,6 +3827,49 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("package_class_actuals_see_caller", () =>
+{
+    const string src="package bank; class Cell #(int W=1); bit [W-1:0] data; endclass "+
+        "typedef bank::Cell#(7) Stored; endpackage "+
+        "module t; localparam int W=11; class Cell #(int W=2); int x; endclass "+
+        "bank::Stored a; bank::Cell#(W) b; bank::Cell#(7) c; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"bank.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "qualified class");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.ClassVar).ToDictionary(v=>v.Name);
+    UhdmNode Owner(string key)=>vars[key].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertTrue(Owner("a")==Owner("c") && Owner("a")!=Owner("b"),"package alias identity");
+    AssertEq(Owner("b").GetFieldList("Variables").Single().GetFieldInt("VpiSize"),11L);
+    foreach(string bad in new[]{"missing::Cell#(7)","bank::missing#(7)","bank::Cell#(.X(7))"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bank::Cell#(7) c",bad+" c"),"bank.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),bad);
+    }
+});
+
+RunTest("class_forwarding_uses_applied_base", () =>
+{
+    const string src="class Row #(parameter W=3); bit [W-1:0] data; endclass "+
+        "class Sub #(int N) extends Row#(N); endclass "+
+        "module t; Sub#(11) wide; Sub#(6) narrow; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"row.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "base width");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(int width in new[]{6,11})
+    {
+        var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Sub#("+width+")");
+        var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+        AssertEq(owner.GetFieldList("Variables").Single().GetFieldInt("VpiSize"),(long)width);
+    }
+    foreach(string bad in new[]{"Row#(missing)","Row#(.bad(N))","Row#(N,2)","Sub#(N)"})
+    {
+        var failed=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("Row#(N)",bad),"row.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!failed.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_"),bad);
+    }
+});
+
 RunTest("typed_class_constant_owners", () =>
 {
     const string src="module t; localparam int K=93; virtual class C #(int N); localparam int K=N; "+
