@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Vary length and direction without changing the first character's logical position.</summary>
+    [Fact]
+    public void UnpackedByte_Literal()
+    {
+        Check.Sample(Gen.Int[1,64],n=>
+        {
+            string range=n%2==0 ? $"[2:{n+1}]" : $"[{n+1}:2]";
+            string src="module t; byte unsigned a"+range+"=\"0123456789\"; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var ops=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation);
+            var cells=Assert.Single(ops,o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).GetFieldList("Operands");
+            string expected="0123456789".PadRight(n,'\0')[..n];
+            Assert.Equal(expected.Select(c=>((int)c).ToString()),cells.Select(c=>c.GetFieldString("VpiDecompile")));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,551001).ToString(),threads:1);
+    }
+
     /// <summary>A seek must start at the given owner and include low key zero.</summary>
     [Fact]
     public void Foreach_SparseSeek()

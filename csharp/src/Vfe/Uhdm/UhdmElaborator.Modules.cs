@@ -2427,6 +2427,9 @@ public sealed partial class UhdmElaborator
                         UnwrapToStructTypespec(ti.Typespec)?.GetFieldBool("VpiPacked")==true) &&
                     decl.Initializer?.Expr is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax)
                     BindFixedInitializer(arr,decl.Initializer.Expr,dimensions,scope,sm);
+                else if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
+                    ByteLiteral(arr,decl.Initializer?.Expr,scope,arr,sm) is { } bytes)
+                    arr.SetRef("Expr",bytes);
                 // Static declarations initialize once. Automatic block maps are
                 // reconstructed by the reader on every entry into their scope.
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
@@ -2511,6 +2514,39 @@ public sealed partial class UhdmElaborator
             scope.Decls[name] = sig;
             scope.DeclTypes[name] = ti;
             return sig;
+        }
+
+        // IEEE 1800 5.9: unpacked byte assignments start at the left
+        // endpoint. The reader maps declaration order to storage order.
+        // Preserve embedded NULs and octal bytes from the lexer without
+        // routing the literal through packed integer or runtime string casts.
+        private UhdmNode? ByteLiteral(UhdmNode? array,ExpressionSyntax? value,ScopeContext scope,
+            UhdmNode parent,SourceManager sm)
+        {
+            if (value is not LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} literal ||
+                array?.ObjectType!=UhdmObjectType.ArrayVar ||
+                array.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                array.GetFieldList("Variables").FirstOrDefault()?.ObjectType!=UhdmObjectType.ByteVar)
+                return null;
+
+            var pattern=db.Create(UhdmObjectType.Operation);
+            pattern.Parent=parent;
+            SetLoc(pattern,literal,sm);
+            pattern.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+            string text=literal.Literal.ValueText;
+            if (scope.LookupArrayDims(array.Name) is not {Dims.Length:1,TotalDepth:>0 and <=65536} shape ||
+                text.Any(ch=>ch>byte.MaxValue))
+            {
+                AddError($"VFE_UNSUPPORTED_BYTE_LITERAL {pattern.File}:{pattern.LineNo} expected 8-bit characters and one fixed byte dimension through 65536 elements for {array.Name}");
+                return pattern;
+            }
+            for (int i=0;i<shape.TotalDepth;i++)
+            {
+                var item=MakeUIntConst(i<text.Length ? (byte)text[i] : 0U,8,false);
+                item.Parent=pattern;
+                pattern.AddListRef("Operands",item);
+            }
+            return pattern;
         }
 
         // A rank-one initializer is consumed in declaration order by the

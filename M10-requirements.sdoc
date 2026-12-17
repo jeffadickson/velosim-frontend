@@ -2550,3 +2550,11 @@ TITLE: Independent sparse record member traversal
 STATEMENT: >>>
 For one int-valued unsigned sparse map in a record keyed by unsigned int, foreach on a member shall capture a literal or int owner once, include low key zero, and stop before entering another owner. Reject effectful, ranged and X-bearing literal selectors. See VSIM-M10-QUAL-359.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-200
+STATUS: Draft
+TITLE: Literal conversion for fixed unpacked bytes
+STATEMENT: >>>
+For module declarations and plain blocking assignments to fixed unpacked byte arrays of one dimension through 65536 elements, map the first decoded byte to the left bound. Preserve zero bytes and eight-bit escapes. Pad or truncate at the right. Reject unsupported shapes and wider characters explicitly. See VSIM-M10-QUAL-360.
+<<<

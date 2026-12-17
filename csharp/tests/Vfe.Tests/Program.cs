@@ -3854,6 +3854,20 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("byte_array_literal_uses_declaration_order", () =>
+{
+    const string src="module t; byte a[5:2]=\"AZ\"; initial a=\"\\377\\000ABCD\"; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "bytes");
+    var patterns=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation)
+        .Where(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp)
+        .Select(o=>string.Join(",",o.GetFieldList("Operands").Select(c=>c.GetFieldString("VpiDecompile")))).ToArray();
+    AssertTrue(patterns.Length==2 && patterns.Contains("65,90,0,0") && patterns.Contains("255,0,65,66"),string.Join("/",patterns));
+    foreach (string invalid in new[]{"[3][2]","[65537]"})
+        AssertTrue(!compile(src.Replace("[5:2]",invalid)).TryGetValue(out _,out var error)
+            && error!.Message.Contains("VFE_UNSUPPORTED_BYTE_LITERAL"),invalid);
+});
+
 RunTest("sparse_seek_checks_zero_then_successor", () =>
 {
     const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int s; "+
