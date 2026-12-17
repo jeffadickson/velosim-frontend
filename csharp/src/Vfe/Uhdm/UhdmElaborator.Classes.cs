@@ -209,6 +209,8 @@ public sealed partial class UhdmElaborator
             arg switch
             {
                 NamedTypeSyntax {Name:IdentifierNameSyntax plain}=>scope.LookupTypedef(plain.Identifier.ValueText),
+                NamedTypeSyntax {Name:ScopedNameSyntax path}=>QualifiedType(path),
+                ScopedNameSyntax qualified=>QualifiedType(qualified),
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),

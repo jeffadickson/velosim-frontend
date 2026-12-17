@@ -53,7 +53,7 @@ public sealed partial class UhdmElaborator
             inst.SetString("VpiFullName", hierPath);
             inst.SetBool("VpiTopModule", isTop);
 
-            var scope = new ScopeContext { ScopeNode = inst, Parent = rootScope, HierPath = hierPath };
+            var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath };
 
             // Explicit interface headers and bare named interface ports share
             // the same receiver. Narrow the method view at a declared modport.

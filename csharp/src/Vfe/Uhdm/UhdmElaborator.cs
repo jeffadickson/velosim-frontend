@@ -268,8 +268,11 @@ public sealed partial class UhdmElaborator
         public TypeInfo? LookupDeclType(string name) =>
             DeclTypes.TryGetValue(name, out var t) ? t : Parent?.LookupDeclType(name);
 
+        // Compilation-unit wildcard conflicts are errors only when the
+        // identifier is used and a nearer declaration did not win.
+        public Func<string,TypeInfo?>? UnitType;
         public TypeInfo? LookupTypedef(string name) =>
-            Typedefs.TryGetValue(name, out var t) ? t : Parent?.LookupTypedef(name);
+            Typedefs.TryGetValue(name, out var t) ? t : UnitType?.Invoke(name) ?? Parent?.LookupTypedef(name);
 
         public EnumConstInfo? LookupEnum(string name) =>
             Enums.TryGetValue(name, out var e) ? e : Parent?.LookupEnum(name);
@@ -336,7 +339,8 @@ public sealed partial class UhdmElaborator
     }
 
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);
-    private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm);
+    private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm,
+        PackageImportDeclarationSyntax[]? UnitImports=null);
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
     private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
@@ -418,16 +422,25 @@ public sealed partial class UhdmElaborator
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
                 var sm = tree.SourceManager;
+                // Each source unit starts with an empty list. Snapshot the
+                // immutable prefix so a later import cannot affect a module.
+                List<PackageImportDeclarationSyntax> imports=[];
+                PackageImportDeclarationSyntax[]? prefix=null;
                 foreach (var member in cu.Members.Items)
                 {
-                    if (member is ModuleDeclarationSyntax mod)
+                    if (member is PackageImportDeclarationSyntax import)
+                    {
+                        imports.Add(import);
+                        prefix=null;
+                    }
+                    else if (member is ModuleDeclarationSyntax mod)
                     {
                         string name = mod.Header.Name.ValueText;
                         if (name.Length == 0) continue;
                         if (mod.Kind == SyntaxKind.ModuleDeclaration)
                         {
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                            modules[name] = new ModuleDef(mod, sm);
+                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray());
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {

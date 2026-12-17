@@ -2438,3 +2438,11 @@ TITLE: Unsigned class keys and external factories
 STATEMENT: >>>
 The C# elaborator shall distinguish signed and unsigned int and integer specializations. Typedef and explicit arguments equivalent to the default shall share the same class, including in extends clauses. A single-argument external factory returning its enclosing application shall bind the declaration's actual type and reject a mismatched owner or argument. See VSIM-M10-QUAL-342.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-183
+STATUS: Draft
+TITLE: Compilation-unit package types in modules
+STATEMENT: >>>
+The C# module type resolver shall consider only preceding compilation-unit imports from the same tree. Module declarations shall shadow wildcard candidates. A selective type import shall take priority over wildcard candidates. Reject conflicting wildcard use. Resolve direct package type arguments independently of same-named local declarations. See VSIM-M10-QUAL-343.
+<<<

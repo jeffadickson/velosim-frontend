@@ -3854,6 +3854,29 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("unit_imports_follow_source_order_and_visibility", () =>
+{
+    const string packages="package p; class B; endclass class Wrap #(type T=int); T value; endclass endpackage "+
+        "package q; class B; endclass endpackage package r; import p::*; endpackage ";
+    const string module="module t; class D extends B; endclass D d; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(packages+text)],new ElaborationOptions{TopModule="t"});
+    foreach (var (imports,expected) in new[]{("import p::B; import q::*;","p::B"),
+        ("import p::*; import q::*; import q::B;","q::B"),("import p::*; import p::*;","p::B")})
+    {
+        var result=compile(imports+module);
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? imports);
+        var cls=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="t::D");
+        var parent=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertEq(parent.GetFieldRef("Class_defn")!.Name,expected);
+    }
+    foreach (var bad in new[]{module+" import p::*;","import r::*; "+module,
+        "import p::*; import q::*; "+module,"import p::Wrap; module t; Wrap#(p::Missing) w; endmodule"})
+        AssertTrue(!compile(bad).TryGetValue(out _,out _),bad);
+    var separate=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(packages+"import p::*;","a.sv"),
+        SyntaxTree.FromText(module,"b.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!separate.TryGetValue(out _,out _),"import leaked across source units");
+});
+
 RunTest("external_factory_return_preserves_word_sign", () =>
 {
     const string src="class Box #(type T=int unsigned); T val; extern static function Box#(T) make(T x); endclass "+

@@ -530,6 +530,67 @@ public sealed partial class UhdmElaborator
             _ => string.Empty,
         };
 
+        // Import direct declarations, never the package's own wildcard
+        // imports or synthetic names added by template specialization.
+        private static string? DeclaredTypeName(MemberSyntax member) => member switch
+        {
+            ClassDeclarationSyntax cls=>cls.Name.ValueText,
+            TypedefDeclarationSyntax alias=>alias.Name.ValueText,
+            _=>null
+        };
+
+        private TypeInfo? QualifiedType(ScopedNameSyntax path)
+        {
+            if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:IdentifierNameSyntax type})
+                return null;
+            string source=pkg.Identifier.ValueText, name=type.Identifier.ValueText;
+            if (!packages.TryGetValue(source,out var def) ||
+                !def.Syntax.Members.Items.Any(m=>DeclaredTypeName(m)==name)) return null;
+            EnsurePackageElaborated(source);
+            return pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var result) ? result : null;
+        }
+
+        private ScopeContext ModuleTypeParent(ModuleDef def)
+        {
+            if (def.UnitImports is not {Length:>0} imports) return rootScope;
+            // Keep imports out of the module's local table, where a
+            // declaration can legally hide a wildcard candidate.
+            Dictionary<string,(string Package,bool Explicit,bool Ambiguous)> candidates=[];
+            foreach (var import in imports)
+            foreach (var item in import.Items.Nodes)
+            {
+                string source=item.Package.ValueText, requested=item.Item.ValueText;
+                if (!packages.TryGetValue(source,out var package))
+                {
+                    AddError($"VFE_PACKAGE_IMPORT {def.Sm.GetFileName(item.Package.Location)}:{def.Sm.GetLineNumber(item.Package.Location)} unknown package {source}");
+                    continue;
+                }
+                bool single=requested.Length!=0 && requested!="*";
+                foreach (var member in package.Syntax.Members.Items)
+                {
+                    if (DeclaredTypeName(member) is not { } name || single && requested!=name) continue;
+                    if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
+                        candidates[name]=(source,single,false);
+                    else if (prior.Explicit==single && prior.Package!=source)
+                        candidates[name]=(prior.Package,single,true);
+                }
+            }
+            TypeInfo? Resolve(string name)
+            {
+                if (!candidates.TryGetValue(name,out var entry) ||
+                    !entry.Explicit && rootScope.Typedefs.ContainsKey(name)) return null;
+                if (entry.Ambiguous)
+                {
+                    var token=def.Syntax.Header.Name;
+                    AddError($"VFE_AMBIGUOUS_IMPORT {def.Sm.GetFileName(token.Location)}:{def.Sm.GetLineNumber(token.Location)} ambiguous unit type {name}");
+                    return null;
+                }
+                EnsurePackageElaborated(entry.Package);
+                return pkgTypedefs.TryGetValue(entry.Package,out var types) && types.TryGetValue(name,out var result) ? result : null;
+            }
+            return new ScopeContext {ScopeNode=rootScope.ScopeNode,Parent=rootScope,UnitType=Resolve};
+        }
+
         private void EnsurePackageElaborated(string pkgName)
         {
             if (elaboratedPackages.Contains(pkgName) || !packages.TryGetValue(pkgName, out var def)) return;

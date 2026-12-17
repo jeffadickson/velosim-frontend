@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Qualified and local same-named actuals must keep independent field widths.</summary>
+    [Fact]
+    public void UnitImport_Shadow()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src=$"package keys; typedef bit [{n-1}:0] Key; endpackage package p; import keys::*; class B #(type T=int); T value; endclass endpackage "+
+                "import p::*; module t; typedef bit [63:0] Key; B#(Key) a; B#(keys::Key) b; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var classes=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).Select(c=>c.Name);
+            Assert.Contains("p::B#(bit[63:0])",classes);
+            Assert.Contains($"p::B#(bit[{n-1}:0])",classes);
+            var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("keys::Key","p::Key"))],
+                new ElaborationOptions{TopModule="t"});
+            Assert.False(bad.TryGetValue(out _,out _));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,535001).ToString(),threads:1);
+    }
+
     /// <summary>Factory return types retain their enclosing specialization through serialization.</summary>
     [Fact]
     public void Factory_ReturnIdentity()
