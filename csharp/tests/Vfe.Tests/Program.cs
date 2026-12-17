@@ -3827,6 +3827,56 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
+{
+    foreach (var word in new[]{"int","integer"})
+    {
+        string src=$"typedef {word} unsigned Key; class Map #(type K=Key); int entries[K]; endclass "+
+            $"class Child extends Map#({word} unsigned); endclass "+
+            $"module t; Map a; Map#({word} unsigned) b; Map#({word}) c; Map#(Key) d; endmodule";
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "unsigned key");
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var classes=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+        AssertEq(classes.Count,3);
+        var parent=classes["Child"].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!
+            .GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn");
+        AssertTrue(parent==classes["Map"],"unsigned base detached");
+        foreach (var name in new[]{"Map","Map#("+word+")"})
+        {
+            var cls=classes[name];
+            var map=cls.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            var key=map.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec")!;
+            AssertEq(key.GetFieldBool("VpiSigned"),name!="Map");
+            AssertEq(key.ObjectType,word=="int" ? UhdmObjectType.IntTypespec : UhdmObjectType.IntegerTypespec);
+            AssertTrue(key==cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),name);
+        }
+    }
+});
+
+RunTest("external_factory_return_preserves_word_sign", () =>
+{
+    const string src="class Box #(type T=int unsigned); T val; extern static function Box#(T) make(T x); endclass "+
+        "function Box#(Box::T) Box::make(T x); Box#(T) b=new; b.val=x; return b; endfunction "+
+        "module t; Box a; Box#(int) b; Box#(string) s; endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text,"factory.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "factory");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var owners=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    foreach (string key in new[]{"Box","Box#(int)","Box#(string)"})
+    {
+        var cls=owners[key];
+        var factory=cls.GetFieldList("Task_funcs").Single();
+        AssertTrue(!factory.GetFieldBool("VpiAutomatic"),"lost static qualifier");
+        var returned=factory.GetFieldRef("Return")!.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+        AssertTrue(returned.GetFieldRef("Class_defn")==cls,"wrong return owner "+key);
+        if (key!="Box#(string)") AssertEq(cls.GetFieldList("Variables").Single().GetFieldBool("VpiSigned"),key!="Box");
+    }
+    foreach (var bad in new[]{"Other::T","Box::Missing","int","Box::T, T"})
+        AssertTrue(!compile(src.Replace("Box::T",bad)).TryGetValue(out _,out var error) &&
+            error!.Message.Contains("VFE_INVALID_EXTERNAL_METHOD"),bad);
+});
+
 RunTest("external_constructor_binds_each_specialization", () =>
 {
     const string decl="class Box #(type T=int); T data; extern function new(T x); extern function T get(); endclass ";
@@ -4068,7 +4118,7 @@ RunTest("typedef_key_default_scope_and_identity", () =>
         var key=map.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec");
         AssertTrue(key!=null && key==cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec"),name);
     }
-    foreach(string alias in new[]{"int Key[2]","int Key[string]","int unsigned Key"})
+    foreach(string alias in new[]{"int Key[2]","int Key[string]","int unsigned Key[2]"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("bit [7:0] Key",alias),"keys.sv")],
             new ElaborationOptions{TopModule="t"});
@@ -4466,7 +4516,7 @@ RunTest("class_vector_formal_is_the_associative_index", () =>
         AssertTrue(ReferenceEquals(key,cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),"key detached");
         AssertEq(key!.ObjectType,cls.Name=="Table#(bit[78:0])" ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
     }
-    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0]","int unsigned"})
+    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0]","shortint unsigned"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("logic [64:0]",invalid))],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),invalid);
@@ -7068,7 +7118,7 @@ RunTest("type_parameterized_base_preserves_specialization", () =>
     AssertTrue(ReferenceEquals(types["p::Item"],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
         .GetFieldRef("Class_defn")),"wrong actual handle");
     AssertEq(parent.GetFieldList("Parameters").Single().Name,"T");
-    foreach (var invalid in new[]{"Missing","4","int unsigned",".BAD(Item)","Item,int"})
+    foreach (var invalid in new[]{"Missing","4","shortint unsigned",".BAD(Item)","Item,int"})
     {
         var tree=SyntaxTree.FromText(source.Replace("Base #(Item)","Base #("+invalid+")",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});

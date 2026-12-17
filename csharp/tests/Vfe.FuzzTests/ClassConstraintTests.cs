@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Factory return types retain their enclosing specialization through serialization.</summary>
+    [Fact]
+    public void Factory_ReturnIdentity()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src="class B #(type T=int unsigned); T v; extern static function B#(T) build(); endclass "+
+                "function B#(B::T) B::build(); return null; endfunction "+
+                $"module t; B#(logic [{n-1}:0]) b; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),c=>c.Name==$"B#(logic[{n-1}:0])");
+            var ret=Assert.Single(cls.GetFieldList("Task_funcs")).GetFieldRef("Return")!;
+            Assert.Same(cls,ret.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn"));
+            var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("B::T","Other::T"))],
+                new ElaborationOptions{TopModule="t"});
+            Assert.False(bad.TryGetValue(out _,out _));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,533001).ToString(),threads:1);
+    }
+
     /// <summary>A qualified external return type follows each concrete specialization.</summary>
     [Fact]
     public void ExternalType_ReturnWidth()

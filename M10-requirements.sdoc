@@ -2430,3 +2430,11 @@ TITLE: External constructor and result specialization
 STATEMENT: >>>
 Bind an out-of-block constructor and named result to each specialized declaring class. Resolve the class-owned type from its declaration signature and preserve source locations for implementation statements. Diagnose a different type owner. See VSIM-M10-QUAL-340.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-182
+STATUS: Draft
+TITLE: Unsigned class keys and external factories
+STATEMENT: >>>
+The C# elaborator shall distinguish signed and unsigned int and integer specializations. Typedef and explicit arguments equivalent to the default shall share the same class, including in extends clauses. A single-argument external factory returning its enclosing application shall bind the declaration's actual type and reject a mismatched owner or argument. See VSIM-M10-QUAL-342.
+<<<

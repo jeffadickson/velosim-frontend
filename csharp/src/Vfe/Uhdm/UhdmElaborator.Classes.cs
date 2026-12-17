@@ -147,7 +147,7 @@ public sealed partial class UhdmElaborator
             var initial=formal.Assignment?.Type;
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
-            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} &&
+            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} &&
                 !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
                   scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
                 initial.Kind!=SyntaxKind.StringType && initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
@@ -216,7 +216,7 @@ public sealed partial class UhdmElaborator
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
                     when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
-                IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0,Signing.Kind:not TokenKind.UnsignedKeyword} word
+                IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} word
                     =>ResolveDataType(word,scope,scope.ScopeNode,sm),
                 _=>null
             };
@@ -265,11 +265,13 @@ public sealed partial class UhdmElaborator
                     template.Default?.Kind==(logic ? SyntaxKind.LogicType : SyntaxKind.BitType);
             }
             else if (ts.ObjectType is UhdmObjectType.IntTypespec or UhdmObjectType.IntegerTypespec &&
-                     resolved.IsSigned && resolved.Width==32)
+                     resolved.Width==32)
             {
                 bool fourState=ts.ObjectType==UhdmObjectType.IntegerTypespec;
-                typeName=fourState ? "integer" : "int";
-                matchesDefault=template.Default?.Kind==(fourState ? SyntaxKind.IntegerType : SyntaxKind.IntType);
+                typeName=(fourState ? "integer" : "int")+(resolved.IsSigned ? "" : " unsigned");
+                matchesDefault=template.Default is IntegerTypeSyntax word &&
+                    word.Kind==(fourState ? SyntaxKind.IntegerType : SyntaxKind.IntType) &&
+                    resolved.IsSigned==(word.Signing.Kind!=TokenKind.UnsignedKeyword);
             }
             else return null;
             // A typedef does not create a distinct integral type. Compare the
@@ -819,12 +821,27 @@ public sealed partial class UhdmElaborator
             // default specialization has a different width or object type.
             bool OwnType(DataTypeSyntax? declared,DataTypeSyntax? actual)
             {
-                if (declared is not NamedTypeSyntax {Name:IdentifierNameSyntax local} ||
-                    actual is not NamedTypeSyntax named || !scope.Typedefs.ContainsKey(local.Identifier.ValueText))
+                if (declared is not NamedTypeSyntax left || actual is not NamedTypeSyntax right) return false;
+                // A factory may spell its own result as Box#(T) in the
+                // declaration and Box#(Box::T) outside the class. Compare
+                // the symbolic argument before resolving the prototype.
+                var expected=left.Name;
+                var supplied=right.Name;
+                if (expected is ClassNameSyntax application && supplied is ClassNameSyntax definitionType)
+                {
+                    if (application.Identifier.ValueText!=owner || definitionType.Identifier.ValueText!=owner ||
+                        application.Parameters.Parameters.Count!=1 || definitionType.Parameters.Parameters.Count!=1 ||
+                        application.Parameters.Parameters.FirstNode is not OrderedParamAssignmentSyntax {Expr:IdentifierNameSyntax formal} ||
+                        definitionType.Parameters.Parameters.FirstNode is not OrderedParamAssignmentSyntax {Expr:NameSyntax argument})
+                        return false;
+                    expected=formal;
+                    supplied=argument;
+                }
+                if (expected is not IdentifierNameSyntax local || !scope.Typedefs.ContainsKey(local.Identifier.ValueText))
                     return false;
                 string name=local.Identifier.ValueText;
-                return named.Name is IdentifierNameSyntax id && id.Identifier.ValueText==name ||
-                    named.Name is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
+                return supplied is IdentifierNameSyntax id && id.Identifier.ValueText==name ||
+                    supplied is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
                         Left:IdentifierNameSyntax cls,Right:IdentifierNameSyntax member} &&
                     cls.Identifier.ValueText==owner && member.Identifier.ValueText==name;
             }
