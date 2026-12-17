@@ -2302,3 +2302,11 @@ TITLE: Scoped integral class specializations and factory returns
 STATEMENT: >>>
 Bind one supported integral class formal in its declaration scope. Convert actuals to that width and signedness before identity comparison. Preserve aliasing, shadowing and formal forwarding through static factory returns in packed UHDM. Reject unknown actuals. Trace UhdmElaborator.Classes.cs and Types.cs to value_class_identity_in_lexical_scope and ScopedValueClass_TruncatesBeforeInterning. See VSIM-M10-QUAL-323.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-164
+STATUS: Draft
+TITLE: Resolve dependent class constants through concrete owners
+STATEMENT: >>>
+Resolve integral parameters, local constants, enum labels and supported static constant getters in the selected specialization through direct and aliased class names. Preserve widths through constant expressions and nested actuals. Reject missing or unbound members. Trace UhdmElaborator.Classes.cs, ConstEval.cs and Modules.cs to typed_class_constant_owners and ClassConstants_SpecializedSum. See VSIM-M10-QUAL-324.
+<<<

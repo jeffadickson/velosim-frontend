@@ -1570,6 +1570,13 @@ public sealed partial class UhdmElaborator
             while (expr is not null && expr.Kind == SyntaxKind.ParenthesizedExpression)
                 expr = Unsafe.As<ParenthesizedExpressionSyntax>(expr).Expression;
             if (expr is null || depth > 64) { result = default; return false; }
+            if (frame==null && scope.ParameterSource is { } sm &&
+                expr is ScopedNameSyntax or InvocationExpressionSyntax &&
+                ClassConstant(expr,scope,sm) is ConstBits classBits)
+            {
+                result=classBits;
+                return true;
+            }
             if (frame?.EnumTypes!=null && expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 FrameEnum(expr,scope,frame,depth) is {Text:null} query)
             {

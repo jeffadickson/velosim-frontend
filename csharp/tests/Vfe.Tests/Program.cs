@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("typed_class_constant_owners", () =>
+{
+    const string src="module t; localparam int K=93; virtual class C #(int N); localparam int K=N; "+
+        "static function int read(); return K; endfunction endclass typedef C#(7) A; typedef C#(9) B; "+
+        "localparam int P=A::K+B::read(); localparam int Q=P+A::K; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"owner.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "class parameters");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var mod=graph.GetFactory(UhdmObjectType.ModuleInst).Single();
+    foreach(var (name,value) in new[]{("P",16),("Q",23)})
+        AssertEq(mod.GetFieldList("Parameters").Single(p=>p.Name==name).GetFieldString("VpiValue"),"INT:"+value);
+    foreach(string bad in new[]{"A::missing","A::K2","C#(unbound)::K","A::read(1)"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("B::read()",bad),"owner.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_"),bad);
+    }
+});
+
 RunTest("value_class_identity_in_lexical_scope", () =>
 {
     const string src="class Cell #(int P=2); bit [P-1:0] outer; endclass "+
@@ -3841,7 +3860,7 @@ RunTest("value_class_identity_in_lexical_scope", () =>
     var field=Owner("a").GetFieldList("Variables").Single();
     AssertEq(field.Name,"inner");
     AssertEq(field.GetFieldInt("VpiSize"),6L);
-    foreach(string bad in new[]{"4'bx101","unknown",".Q(3)","2,4","1+2"})
+    foreach(string bad in new[]{"4'bx101","unknown",".Q(3)","2,4","1+unknown"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("Cell#(6)","Cell#("+bad+")"),"cells.sv")],
             new ElaborationOptions{TopModule="t"});

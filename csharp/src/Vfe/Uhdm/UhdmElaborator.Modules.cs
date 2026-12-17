@@ -390,7 +390,13 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                                // Class-qualified actuals need the caller's source
+                                // manager only during parameter evaluation.
+                                ConstBits? evaluated;
+                                scope.ParameterSource=sm;
+                                try { evaluated=EvalConstBits(ie,scope,null); }
+                                finally { scope.ParameterSource=null; }
+                                if (evaluated is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, false, sm, cb);

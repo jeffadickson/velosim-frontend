@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>References through aliases and direct class uses must agree independently of other instances.</summary>
+    [Fact]
+    public void ClassConstants_SpecializedSum()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,1024],Gen.Int[1,1024],static (x,y)=>(x,y)),sample=>
+        {
+            var (x,y)=sample;
+            string src="module t; class A #(int N); localparam int K=N; endclass "+
+                $"typedef A#({x}) X; typedef X Alias; localparam int P=Alias::K+A#({y})::K+X::K; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var mod=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst));
+            Assert.Equal("INT:"+(2*x+y),mod.GetFieldList("Parameters").Single(p=>p.Name=="P").GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,511001).ToString(),threads:1);
+    }
+
     /// <summary>Class actuals differing only in discarded high bits share exactly one specialization.</summary>
     [Fact]
     public void ScopedValueClass_TruncatesBeforeInterning()

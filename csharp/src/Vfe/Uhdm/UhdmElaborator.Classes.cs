@@ -232,6 +232,58 @@ public sealed partial class UhdmElaborator
             return result;
         }
 
+        // A class qualifier is resolved at the use site, but its right hand
+        // side must never search the caller's parameters or a homonymous
+        // package. Restrict constant calls to a static, zero-argument getter
+        // whose single return refers to a member of this specialization.
+        private readonly Dictionary<UhdmNode,FunctionDeclarationSyntax> constantGetters=
+            new(ReferenceEqualityComparer.Instance);
+
+        private ConstBits? ClassConstant(ExpressionSyntax expression,ScopeContext caller,SourceManager sm)
+        {
+            var call=expression as InvocationExpressionSyntax;
+            if ((call?.Left ?? expression) is not ScopedNameSyntax
+                {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax field} path ||
+                path.Left is not (IdentifierNameSyntax or ClassNameSyntax) ||
+                ClassReceiver(path,caller,sm) is not { } cls) return null;
+            var name=field.Identifier.ValueText;
+            if (classEnvironments.TryGetValue(cls,out var body))
+            {
+                if (call==null)
+                {
+                    if (body.WideParams.TryGetValue(name,out var bits)) return bits;
+                    if (body.Params.TryGetValue(name,out var number)) return ConstBits.FromI64(number,32,true);
+                    if (body.Enums.TryGetValue(name,out var label))
+                        return ConstBits.FromI64(label.Value,(uint)Math.Max(1L,label.Width),label.IsSigned);
+                }
+                else if ((call.Arguments?.Parameters.Count ?? 0)==0 &&
+                    body.Functions.TryGetValue(name,out var method) &&
+                    constantGetters.TryGetValue(method,out var getter) &&
+                    getter.Items[0] is ReturnStatementSyntax {ReturnValue:IdentifierNameSyntax id} &&
+                    body.Params.ContainsKey(id.Identifier.ValueText) &&
+                    EvalConstFuncBits(getter,[],body,1) is ConstBits result) return result;
+            }
+            AddError($"VFE_CLASS_CONSTANT {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot evaluate {cls.Name}::{name}");
+            return null;
+        }
+
+        // Keep expression evaluation bounded independently of the number of
+        // specializations. Re-entering via a nested actual starts a fresh
+        // constant evaluation, so the ordinary expression budget is insufficient.
+        private long? ClassArgument(IntegralLayout layout,ExpressionSyntax? expression,ScopeContext caller,SourceManager sm)
+        {
+            if (expression is ScopedNameSyntax && classUseDepth<64)
+            {
+                ++classUseDepth;
+                try { return ClassConstant(expression,caller,sm)?.Resize(layout.Width,layout.Signed).ToI64(); }
+                finally { --classUseDepth; }
+            }
+            if (expression is BinaryExpressionSyntax {Kind:SyntaxKind.AddExpression or SyntaxKind.SubtractExpression} b &&
+                DecimalArgument(b.Left)!=null && DecimalArgument(b.Right)!=null)
+                return EvalConstBits(b,caller,null)?.Resize(layout.Width,layout.Signed).ToI64();
+            return layout.Convert(expression,caller);
+        }
+
         private void RegisterValueTemplate(ClassDeclarationSyntax syntax,ScopeContext parent,SourceManager sm)
         {
             var name=syntax.Name.ValueText;
@@ -263,17 +315,22 @@ public sealed partial class UhdmElaborator
                 ValueLayout(width.Type) is { } layout &&
                 width.Declarators.Count==1 && width.Declarators.FirstNode is { } param &&
                 param.Dimensions.Count==0 && syntax.ExtendsClause==null && syntax.ImplementsClause==null &&
-                (param.Initializer==null || layout.Convert(param.Initializer.Expr,null)!=null) &&
                 derived?.Name.ValueText!=param.Name.ValueText &&
                 syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
+                    item is ParameterDeclarationStatementSyntax {Parameter:ParameterDeclarationSyntax {Keyword.Kind:TokenKind.LocalParamKeyword}} ||
                     item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax} ||
                     item.Kind==SyntaxKind.EmptyMember ||
                     item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
                         { Type: IntegerTypeSyntax } data } &&
                         data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))
             {
-                valueTemplates.Add(cls,new(syntax,parent,sm,param.Name.ValueText,
-                    layout.Convert(param.Initializer?.Expr,null),derived,layout));
+                var initial=ClassArgument(layout,param.Initializer?.Expr,parent,sm);
+                if (param.Initializer!=null && initial==null)
+                {
+                    AddError($"VFE_UNSUPPORTED_CLASS_TEMPLATE {cls.File}:{cls.LineNo} invalid default for {name}");
+                    return;
+                }
+                valueTemplates.Add(cls,new(syntax,parent,sm,param.Name.ValueText,initial,derived,layout));
                 if (param.Initializer==null)
                 {
                     requiredTemplates.Add(cls);
@@ -438,9 +495,9 @@ public sealed partial class UhdmElaborator
             long? value=args.Count switch
             {
                 0 => template.Default,
-                1 when args.FirstNode is OrderedParamAssignmentSyntax arg => template.Layout.Convert(arg.Expr,caller),
+                1 when args.FirstNode is OrderedParamAssignmentSyntax arg => ClassArgument(template.Layout,arg.Expr,caller,sm),
                 1 when args.FirstNode is NamedParamAssignmentSyntax n && n.Name.ValueText==template.Formal =>
-                    template.Layout.Convert(n.Expr,caller),
+                    ClassArgument(template.Layout,n.Expr,caller,sm),
                 _ => null
             };
             if (value==null)
@@ -823,10 +880,17 @@ public sealed partial class UhdmElaborator
                     localType.Dimensions.Count==0)
                 {
                     foreach (var decl in p.Declarators.Nodes)
-                        if (decl.Dimensions.Count==0 && DecimalArgument(decl.Initializer?.Expr) is int value &&
-                            scope.Params.TryAdd(decl.Name.ValueText,value))
-                            scope.WideParams[decl.Name.ValueText]=ConstBits.FromI64(value,32,true);
+                    {
+                        // Only already-bound parameters in this class can
+                        // supply a local value. Never capture a parent name.
+                        var expr=decl.Initializer?.Expr;
+                        if (decl.Dimensions.Count==0 &&
+                            (expr is not IdentifierNameSyntax id || scope.Params.ContainsKey(id.Identifier.ValueText)) &&
+                            new IntegralLayout(32,true).Convert(expr,scope) is long value &&
+                            !scope.Params.ContainsKey(decl.Name.ValueText))
+                            EmitParameter(scope,cls,p.Type,decl,decl.Name.ValueText,value,true,false,sm);
                         else complete=false;
+                    }
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax alias && alias.Dimensions.Count==1 &&
@@ -957,6 +1021,10 @@ public sealed partial class UhdmElaborator
                     }
                     cls.AddListRef("Task_funcs",tf);
                     scope.Functions[key]=tf;
+                    if (!tf.GetFieldBool("VpiAutomatic") && fd.Kind==SyntaxKind.FunctionDeclaration &&
+                        fd.Prototype.ReturnType is IntegerTypeSyntax && (fd.Prototype.PortList?.Ports.Count ?? 0)==0 &&
+                        fd.Items.Count==1 && fd.Items[0] is ReturnStatementSyntax)
+                        constantGetters[tf]=fd;
                     methods.Add(fd);
                     continue;
                 }

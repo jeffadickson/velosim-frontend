@@ -170,6 +170,7 @@ public sealed partial class UhdmElaborator
     private sealed class ScopeContext
     {
         public UhdmNode? ScopeNode;
+        public SourceManager? ParameterSource;
         public ScopeContext? Parent;
         public string HierPath = string.Empty;
         // Default null comparer uses devirtualized ordinal string.GetHashCode/Equals in .NET (zero RhpInterfaceDispatch).
