@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("constant_string_result_is_published_only_on_success", () =>
+{
+    const string src="module t; function automatic string f(input int n); string p=\"data\"; "+
+        "f=$sformatf(\"%s%%\",p); for(int i=-1;i<n;++i) f=$sformatf(\"%s[%0d]\",f,i); endfunction "+
+        "localparam string a=f(2); localparam b=$sformatf(\"%0d\",32'hffffffff); initial $display(a,b); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "formatted");
+    var values=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant)
+        .Select(c=>c.GetFieldString("VpiValue")).ToHashSet();
+    AssertTrue(values.Contains("STRING:data%[-1][0][1]") && values.Contains("STRING:4294967295"),"formatted string lost");
+    foreach(string bad in new[]{"%s[%q]","%s%","%s","%s%0d%0d"})
+        AssertTrue(!compile(src.Replace("%s[%0d]",bad)).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_CONST_STRING"),bad);
+});
+
 RunTest("sparse_record_binds_nested_cursor", () =>
 {
     const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int s; "+

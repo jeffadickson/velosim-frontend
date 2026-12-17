@@ -122,6 +122,12 @@ public sealed partial class UhdmElaborator
                             if (decl.Initializer?.Expr is { } ie)
                             {
                                 if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (IsStringCall(ie,scope))
+                                {
+                                    var location=decl.Name.Location;
+                                    AddError($"VFE_CONST_STRING {sm.GetFileName(location)}:{sm.GetLineNumber(location)} cannot evaluate string initializer for {pname}");
+                                    continue;
+                                }
                                 if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
                                 {
                                     EmitParameter(scope, inst, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, overridden, sm, stVal.Full);
@@ -379,6 +385,12 @@ public sealed partial class UhdmElaborator
                             if (decl.Initializer?.Expr is { } ie)
                             {
                                 if (EvalConstString(ie, scope) is string sv) { scope.StringParams[pname] = sv; continue; }
+                                if (IsStringCall(ie,scope))
+                                {
+                                    var location=decl.Name.Location;
+                                    AddError($"VFE_CONST_STRING {sm.GetFileName(location)}:{sm.GetLineNumber(location)} cannot evaluate string initializer for {pname}");
+                                    continue;
+                                }
                                 if (EvalConstStructParam(pd.Type, ie, scope) is { } stVal)
                                 {
                                     EmitParameter(scope, inst, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, false, sm, stVal.Full);

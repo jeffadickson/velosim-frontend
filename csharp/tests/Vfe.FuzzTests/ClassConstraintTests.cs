@@ -695,6 +695,21 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Minimal decimal formatting must preserve a signed argument across string assignment.</summary>
+    [Fact]
+    public void ConstString_Signed()
+    {
+        Check.Sample(Gen.Int[-100000,100000],n=>
+        {
+            string src="module t; function automatic string f(input int n); f=\"n=\"; "+
+                "f=$sformatf(\"%s%0d\",f,n); endfunction localparam string s=f("+n+"); initial $display(s); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            Assert.Contains(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Constant),
+                c=>c.GetFieldString("VpiValue")==FormattableString.Invariant($"STRING:n={n}"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,549001).ToString(),threads:1);
+    }
+
     /// <summary>Flattening must keep both words in owner then member order.</summary>
     [Fact]
     public void Foreach_SparseWords()

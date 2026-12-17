@@ -2534,3 +2534,11 @@ TITLE: Unsigned associative record row traversal
 STATEMENT: >>>
 The C# frontend shall preserve two unsigned int keys for module associative arrays of records with one int-valued associative member. Iteration shall visit each populated owner once and restrict nested iteration to that owner. Reject partial access, an unrelated row cursor and unsupported selectors. See VSIM-M10-QUAL-357.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-198
+STATUS: Draft
+TITLE: Named string results and constant formatting
+STATEMENT: >>>
+The C# interpreter shall maintain invocation-local string variables and named return values without conversion to 32-bit storage. Constant $sformatf shall evaluate %% and %s, %0s, %d and %0d with integral decimal operands up to 64 bits. Failed direct module string calls shall report VFE_CONST_STRING. See VSIM-M10-QUAL-358.
+<<<

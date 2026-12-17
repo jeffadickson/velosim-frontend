@@ -508,36 +508,103 @@ public sealed partial class UhdmElaborator
             return At(pos) is { } selected ? new(selected,domain) : null;
         }
 
-        private string? TryFoldStringResult(InvocationExpressionSyntax call,ScopeContext scope)
+        // A string value has its own length, including zero. Only publish
+        // a result after the whole invocation has completed successfully.
+        private string? TryFoldStringResult(InvocationExpressionSyntax call,ScopeContext scope,ConstEvalFrame? caller,int depth)
         {
-            // Keep strings distinct from numeric return slots. Only a
-            // successful return statement can publish a captured value.
-            if (evalConstDepth>=16) return null;
+            if (evalConstDepth>=16 || depth>16) return null;
             evalConstDepth++;
             try
             {
                 string? result=null;
-                TryFoldConstCall(call,scope,null,0,text=>result=text);
+                TryFoldConstCall(call,scope,caller,depth,text=>result=text);
                 return result;
             }
             finally { evalConstDepth--; }
         }
 
-        private string? EvalConstString(ExpressionSyntax? expr, ScopeContext scope) => expr switch
+        private static bool IsStringCall(ExpressionSyntax expr,ScopeContext scope)
         {
-            null => null,
-            ParenthesizedExpressionSyntax pe => EvalConstString(pe.Expression, scope),
-            LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.StringLiteralExpression => lit.Literal.ValueText,
-            IdentifierNameSyntax id => scope.LookupStringParam(id.Identifier.ValueText),
-            InvocationExpressionSyntax {Left:IdentifierNameSyntax fn} call when
-                scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType
-                => TryFoldStringResult(call,scope),
-            ConditionalExpressionSyntax cond =>
-                cond.Predicate.Conditions.FirstNode is { } c0 && EvalConst(c0.Expr, scope) is long cv
-                    ? (cv != 0 ? EvalConstString(cond.Left, scope) : EvalConstString(cond.Right, scope))
-                    : null,
-            _ => null,
-        };
+            while (expr is ParenthesizedExpressionSyntax p) expr=p.Expression;
+            return expr is InvocationExpressionSyntax inv && (inv.Left is SystemNameSyntax sys &&
+                sys.SystemIdentifier.ValueText=="$sformatf" || inv.Left is IdentifierNameSyntax fn &&
+                scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType);
+        }
+
+        private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
+        {
+            if (expr==null || depth>32) return null;
+            switch (expr)
+            {
+                case ParenthesizedExpressionSyntax p:
+                    return EvalConstString(p.Expression,scope,frame,depth+1);
+                case LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} lit:
+                    return lit.Literal.ValueText;
+                case IdentifierNameSyntax id:
+                    string key=id.Identifier.ValueText;
+                    if (frame?.Vars.ContainsKey(key)==true) return null;
+                    return frame?.Strings?.GetValueOrDefault(key) ?? scope.LookupStringParam(key);
+                case ConditionalExpressionSyntax cond when cond.Predicate.Conditions.FirstNode is { } predicate:
+                    if (frame==null && EvalConst(predicate.Expr,scope) is long value)
+                        return EvalConstString(value!=0 ? cond.Left : cond.Right,scope,null,depth+1);
+                    return EvalConstBits(predicate.Expr,scope,frame,depth+1) is { } test
+                        ? EvalConstString(test.IsNonZero ? cond.Left : cond.Right,scope,frame,depth+1) : null;
+                case InvocationExpressionSyntax call when IsStringCall(call,scope):
+                    return call.Left is SystemNameSyntax
+                        ? FormatConstText(call,scope,frame,depth+1)
+                        : TryFoldStringResult(call,scope,frame,depth+1);
+                default:
+                    return frame?.EnumTypes!=null ? FrameEnum(expr,scope,frame,depth+1)?.Text : null;
+            }
+        }
+
+        // Constant subset of $sformatf. Require exact argument consumption
+        // and preserve the operand width when computing decimal padding.
+        private string? FormatConstText(InvocationExpressionSyntax call,ScopeContext scope,ConstEvalFrame? frame,int depth)
+        {
+            if (call.Arguments==null) return null;
+            List<ExpressionSyntax> operands=[];
+            foreach (var arg in call.Arguments.Parameters.Nodes)
+            {
+                if (arg is not OrderedArgumentSyntax oa || UnwrapPropExpr(oa.Expr) is not { } operand) return null;
+                operands.Add(operand);
+            }
+            const int MaxChars=1<<20;
+            if (operands.Count==0 || EvalConstString(operands[0],scope,frame,depth) is not string format ||
+                format.Length>MaxChars) return null;
+            var output=new StringBuilder();
+            int next=1;
+            for (int i=0;i<format.Length;i++)
+            {
+                if (output.Length>=MaxChars) return null;
+                if (format[i]!='%') { output.Append(format[i]); continue; }
+                if (++i==format.Length) return null;
+                if (format[i]=='%') { output.Append('%'); continue; }
+                bool minimal=format[i]=='0';
+                if (minimal && ++i==format.Length || next==operands.Count) return null;
+                var arg=operands[next++];
+                if (format[i]=='s')
+                {
+                    if (EvalConstString(arg,scope,frame,depth) is not string text || text.Length>MaxChars-output.Length)
+                        return null;
+                    output.Append(text);
+                }
+                else if (format[i]=='d' && EvalConstBits(arg,scope,frame,depth) is {Width:>0 and <=64} bits)
+                {
+                    var culture=CultureInfo.InvariantCulture;
+                    string digits=bits.IsSigned ? bits.ToI64().ToString(culture) : bits.ToU64().ToString(culture);
+                    if (!minimal)
+                    {
+                        int width=(int)bits.Width;
+                        ulong limit=bits.IsSigned ? 1UL<<(width-1) : ulong.MaxValue>>(64-width);
+                        digits=digits.PadLeft(limit.ToString(culture).Length+(bits.IsSigned ? 1 : 0));
+                    }
+                    output.Append(digits);
+                }
+                else return null;
+            }
+            return next==operands.Count && output.Length<=MaxChars ? output.ToString() : null;
+        }
 
         private static ConstBits? ParseVectorLiteralBits(IntegerVectorExpressionSyntax vec)
         {
@@ -594,6 +661,7 @@ public sealed partial class UhdmElaborator
         {
             public readonly Dictionary<string, ConstBits> Vars = [];
             public Dictionary<string,TypeInfo>? EnumTypes;
+            public Dictionary<string,string>? Strings;
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
             // Array results are committed only after the complete function
             // body terminates normally. A partial frame is never a value.
@@ -1627,6 +1695,11 @@ public sealed partial class UhdmElaborator
                         return ok;
                     }
                     if (frame is not null && frame.Vars.TryGetValue(nm, out result)) return true;
+                    if (frame?.Strings?.TryGetValue(nm,out var localString)==true)
+                    {
+                        result=StringToConstBits(localString);
+                        return true;
+                    }
                     if (frame is null && scope.LookupDecl(nm) is { } decl && decl.ObjectType != UhdmObjectType.Parameter)
                     {
                         result = default;
@@ -1986,7 +2059,7 @@ public sealed partial class UhdmElaborator
                         return true;
                     }
                     if (b.Left.Kind != SyntaxKind.IntegerLiteralExpression && b.Right.Kind != SyntaxKind.IntegerLiteralExpression &&
-                        EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
+                        EvalConstString(b.Left, scope, frame, depth+1) is string ls && EvalConstString(b.Right, scope, frame, depth+1) is string rs)
                     {
                         bool eq = string.Equals(ls, rs, StringComparison.Ordinal);
                         result = ConstBits.FromU64((isEq ? eq : !eq) ? 1UL : 0UL, 1, false);
@@ -2209,11 +2282,12 @@ public sealed partial class UhdmElaborator
             }
             var (retW, retS) = ResolveTypeWidthConst(fd.Prototype.ReturnType, fscope);
             BindLocalType(fname, fd.Prototype.ReturnType);
-            frame.Vars[fname] = ConstBits.Zero(retW, retS);
-
-            // Strings are byte sequences. Their packed representation cannot
-            // distinguish a zero-length value from a stored zero byte.
-            Dictionary<string,int>? stringLengths=null;
+            if (fd.Prototype.ReturnType?.Kind==SyntaxKind.StringType)
+            {
+                if (capture==null) return null;
+                frame.Strings=new(StringComparer.Ordinal) { [fname]=string.Empty };
+            }
+            else frame.Vars[fname] = ConstBits.Zero(retW, retS);
             Dictionary<string,DataTypeSyntax>? localTypes=null;
             int argIdx = 0;
             if (arrayCall==null && fd.Prototype.PortList is not null)
@@ -2563,15 +2637,18 @@ public sealed partial class UhdmElaborator
                         next.CopyTo(array.Elems,0);
                         return true;
                     }
+                    if (bin.Left is IdentifierNameSyntax dest && frame.Strings?.ContainsKey(dest.Identifier.ValueText)==true)
+                    {
+                        if (ek!=SyntaxKind.AssignmentExpression ||
+                            EvalConstString(bin.Right,fscope,frame,depth+1) is not string assigned) return false;
+                        frame.Strings[dest.Identifier.ValueText]=assigned;
+                        return true;
+                    }
                     if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv)) return false;
                     SyntaxKind lk = bin.Left.Kind;
                     if (lk == SyntaxKind.IdentifierName)
                     {
                         var id3 = Unsafe.As<IdentifierNameSyntax>(bin.Left);
-                        if (stringLengths?.ContainsKey(id3.Identifier.ValueText)==true)
-                            stringLengths[id3.Identifier.ValueText]=ek==SyntaxKind.AssignmentExpression &&
-                                bin.Right is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} literal
-                                ? Encoding.UTF8.GetByteCount(literal.Literal.ValueText) : -1;
                         // Never create a shadow local for a nonlocal write.
                         // The return slot, arguments and locals already exist.
                         ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
@@ -2658,9 +2735,10 @@ public sealed partial class UhdmElaborator
                         return ConstFlow.Abort;
                     bounds.AddRange(member);
                 }
-                else if (stringLengths!=null && stringLengths.TryGetValue(name,out int bytes))
+                else if (frame.Strings!=null && frame.Strings.TryGetValue(name,out var content))
                 {
-                    if (bytes<0 || loop.LoopList.LoopVariables.Nodes.Count()!=1) return ConstFlow.Abort;
+                    int bytes=Encoding.UTF8.GetByteCount(content);
+                    if (loop.LoopList.LoopVariables.Nodes.Count()!=1) return ConstFlow.Abort;
                     if (bytes==0) return ConstFlow.Normal;
                     bounds.Add((0,bytes-1));
                 }
@@ -2793,14 +2871,10 @@ public sealed partial class UhdmElaborator
                                 BindLocalType(vname, dd.Type);
                                 if (dd.Type.Kind==SyntaxKind.StringType)
                                 {
-                                    int length=d.Initializer?.Expr switch
-                                    {
-                                        null=>0,
-                                        LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} literal
-                                            =>Encoding.UTF8.GetByteCount(literal.Literal.ValueText),
-                                        _=>-1
-                                    };
-                                    (stringLengths??=new(StringComparer.Ordinal))[vname]=length;
+                                    var text=d.Initializer==null ? string.Empty : EvalConstString(d.Initializer.Expr,fscope,frame,depth+1);
+                                    if (text==null) return ConstFlow.Abort;
+                                    (frame.Strings??=new(StringComparer.Ordinal))[vname]=text;
+                                    continue;
                                 }
                                 var initV = ConstBits.Zero(vw, vs);
                                 // Static initializers run at simulation startup. Each
@@ -2858,15 +2932,15 @@ public sealed partial class UhdmElaborator
                         {
                             if (capture!=null)
                             {
-                                if (FrameEnum(rs.ReturnValue,fscope,frame,depth+1)?.Text is not { } text)
+                                if (EvalConstString(rs.ReturnValue,fscope,frame,depth+1) is not { } text)
                                     return ConstFlow.Abort;
-                                capture(text);
+                                frame.Strings![fname]=text;
                                 return ConstFlow.Return;
                             }
                             if (EvalConstBits(rs.ReturnValue, fscope, frame, depth + 1) is not ConstBits rv) { aborted = true; return ConstFlow.Abort; }
                             retVal = rv.Resize(retW, retS);
                         }
-                        else retVal = frame.Vars[fname];
+                        else if (capture==null) retVal = frame.Vars[fname];
                         return ConstFlow.Return;
                     }
                     case SyntaxKind.CaseStatement:
@@ -3030,7 +3104,12 @@ public sealed partial class UhdmElaborator
                 if (fl==ConstFlow.Abort) return null;
                 if (fl==ConstFlow.Return) break;
             }
-            if (aborted) return null;
+            if (aborted || steps>=MaxSteps && capture!=null) return null;
+            if (capture!=null)
+            {
+                capture(frame.Strings![fname]);
+                return null;
+            }
             if (arrayCall!=null)
             {
                 // This subset accepts whole-element writes to the named
