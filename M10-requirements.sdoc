@@ -2246,3 +2246,11 @@ TITLE: Modport aliases for scalar paths
 STATEMENT: >>>
 Expose explicit modport names separately from their underlying simple or nested signal paths. Use the actual specialization for widths and connect forwarded named views without exposing hidden storage. Retain input write checks and diagnose unsupported expressions. See VSIM-M10-QUAL-313.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-154
+STATUS: Draft
+TITLE: Connect each arrayed interface instance to its actuals
+STATEMENT: >>>
+The C# elaborator shall preserve explicit open ports and ordinal slots, broadcast matching packed inputs, and distribute packed parent references to replicated interface ports in declaration order. Unsupported replicated widths shall diagnose VFE_INSTANCE_PORT_WIDTH. See VSIM-M10-QUAL-314.
+<<<

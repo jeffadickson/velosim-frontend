@@ -1655,16 +1655,21 @@ public sealed partial class UhdmElaborator
                     // Whole arrays carry the common type and parameters. Only a
                     // selected element may provide a concrete subroutine target.
                     parent.IfaceBindings[instName]=new InterfaceBinding(modType,new Dictionary<string,UhdmNode>());
-                    foreach (string suffix in arrIndices.Suffixes)
+                    for (int position=0;position<arrIndices.Suffixes.Length;position++)
                     {
+                        string suffix=arrIndices.Suffixes[position];
                         string elemName = instName+suffix;
                         string ePath = parent.HierPath + "." + elemName;
                         var subMod = ElaborateModule(def, elemName, ePath, isTop: false, parentNode,
                             namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                             namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
                             null, parent, actuals:actuals);
-                        if (subMod is not null) parentNode.AddListRef("Modules", subMod);
-                        if (suffix==arrIndices.Suffixes[0] && parent.IfaceInstParams.TryGetValue(elemName,out var values))
+                        if (subMod is not null)
+                        {
+                            parentNode.AddListRef("Modules",subMod);
+                            ConnectInstancePorts(instSyn,subMod,parent,sm,position,arrIndices.Suffixes.Length);
+                        }
+                        if (position==0 && parent.IfaceInstParams.TryGetValue(elemName,out var values))
                             parent.IfaceInstParams[instName]=values;
                     }
                     continue;
@@ -1755,84 +1760,144 @@ public sealed partial class UhdmElaborator
                 if (child is null) continue;
                 parentNode.AddListRef("Modules", child);
 
-                var childPorts = child.Many(UhdmVpi.VpiPort);
-                var childPortMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
-                foreach (var p in childPorts) childPortMap[p.Name] = p;
-                ifacePorts.TryGetValue(child, out var subIfacePorts);
-                logicalPorts.TryGetValue(child, out var subLogicalPorts);
+                ConnectInstancePorts(instSyn,child,parent,sm,0,1);
+            }
+        }
 
-                int ordIdx = 0;
-                foreach (var conn in instSyn.Connections.Nodes)
+        private void ConnectInstancePorts(HierarchicalInstanceSyntax instSyn,UhdmNode child,
+            ScopeContext parent,SourceManager sm,int position,int count)
+        {
+            var childPorts = child.Many(UhdmVpi.VpiPort);
+            var childPortMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
+            foreach (var p in childPorts) childPortMap[p.Name] = p;
+            ifacePorts.TryGetValue(child, out var subIfacePorts);
+            logicalPorts.TryGetValue(child, out var subLogicalPorts);
+
+            // Explicit opens such as .clk() take priority over .* in
+            // either order. An empty positional slot also consumes a port.
+            var explicitNames=instSyn.Connections.Nodes.OfType<NamedPortConnectionSyntax>()
+                .Select(x=>x.Name.ValueText).ToHashSet(StringComparer.Ordinal);
+            int ordIdx = 0;
+            foreach (var conn in instSyn.Connections.Nodes)
+            {
+                if (conn is EmptyPortConnectionSyntax) { ++ordIdx; continue; }
+                if (conn is NamedPortConnectionSyntax npc)
                 {
-                    if (conn is NamedPortConnectionSyntax npc)
+                    string pname = npc.Name.ValueText;
+                    if (subIfacePorts is not null && subIfacePorts.TryGetValue(pname, out var ifEntry))
                     {
-                        string pname = npc.Name.ValueText;
-                        if (subIfacePorts is not null && subIfacePorts.TryGetValue(pname, out var ifEntry))
-                        {
-                            WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm);
-                        }
-                        else if (childPortMap.TryGetValue(pname, out var port))
-                        {
-                            port.SetBool("VpiConnByName", true);
-                            if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", LowerExpr(e, parent, port, sm));
-                            else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
-                                port.SetRef("High_conn", MakeRefObj(pname, d, port));
-                        }
+                        WireInterfacePortConn(ifEntry, npc.Expr, pname, parent, sm);
                     }
-                    else if (conn is OrderedPortConnectionSyntax opc)
+                    else if (childPortMap.TryGetValue(pname, out var port))
                     {
-                        if (subLogicalPorts is not null)
-                        {
-                            if (ordIdx < subLogicalPorts.Count)
-                            {
-                                var lp = subLogicalPorts[ordIdx];
-                                if (lp.ScalarPort is { } sp)
-                                {
-                                    if (UnwrapPropExpr(opc.Expr) is { } e)
-                                        sp.SetRef("High_conn", LowerExpr(e, parent, sp, sm));
-                                }
-                                else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
-                                {
-                                    WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm);
-                                }
-                            }
-                        }
-                        else if (ordIdx < childPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
-                        {
-                            var p2 = childPorts[ordIdx];
-                            p2.SetRef("High_conn", LowerExpr(e, parent, p2, sm));
-                        }
-                        ordIdx++;
-                    }
-                    else if (conn is WildcardPortConnectionSyntax)
-                    {
-                        if (subIfacePorts is not null)
-                        {
-                            foreach (var (pname, ifEntry) in subIfacePorts)
-                            {
-                                if (ifEntry.Expanded.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
-                                    WireInterfacePortConn(ifEntry, null, pname, parent, sm);
-                            }
-                        }
-                        foreach (var p2 in childPorts)
-                        {
-                            if (p2.One(UhdmVpi.VpiHighConn) is null && parent.LookupDecl(p2.Name) is { } d)
-                            {
-                                p2.SetBool("VpiConnByName", true);
-                                p2.SetRef("High_conn", MakeRefObj(p2.Name, d, p2));
-                            }
-                        }
+                        port.SetBool("VpiConnByName", true);
+                        if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", LowerExpr(e, parent, port, sm));
+                        else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
+                            port.SetRef("High_conn", MakeRefObj(pname, d, port));
                     }
                 }
-
-                foreach (var p2 in childPorts)
+                else if (conn is OrderedPortConnectionSyntax opc)
                 {
-                    if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
+                    if (subLogicalPorts is not null)
                     {
-                        p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
+                        if (ordIdx < subLogicalPorts.Count)
+                        {
+                            var lp = subLogicalPorts[ordIdx];
+                            if (lp.ScalarPort is { } sp)
+                            {
+                                if (UnwrapPropExpr(opc.Expr) is { } e)
+                                    sp.SetRef("High_conn", LowerExpr(e, parent, sp, sm));
+                            }
+                            else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
+                            {
+                                WireInterfacePortConn(ifEntry, opc.Expr, ifName, parent, sm);
+                            }
+                        }
+                    }
+                    else if (ordIdx < childPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
+                    {
+                        var p2 = childPorts[ordIdx];
+                        p2.SetRef("High_conn", LowerExpr(e, parent, p2, sm));
+                    }
+                    ordIdx++;
+                }
+                else if (conn is WildcardPortConnectionSyntax)
+                {
+                    if (subIfacePorts is not null)
+                    {
+                        foreach (var (pname, ifEntry) in subIfacePorts)
+                        {
+                            if (!explicitNames.Contains(pname) && ifEntry.Expanded.All(mp => mp.Port.One(UhdmVpi.VpiHighConn) is null))
+                                WireInterfacePortConn(ifEntry, null, pname, parent, sm);
+                        }
+                    }
+                    foreach (var p2 in childPorts)
+                    {
+                        if (!explicitNames.Contains(p2.Name) && p2.One(UhdmVpi.VpiHighConn) is null && parent.LookupDecl(p2.Name) is { } d)
+                        {
+                            p2.SetBool("VpiConnByName", true);
+                            p2.SetRef("High_conn", MakeRefObj(p2.Name, d, p2));
+                        }
                     }
                 }
             }
+
+            foreach (var p2 in childPorts)
+            {
+                if (count>1 && p2.GetFieldRef("High_conn") is { } actual)
+                    BindInterfaceLane(p2,actual,parent,position,count);
+                if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
+                {
+                    p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
+                }
+            }
+        }
+
+        // The first array element takes the leftmost packed lane, even
+        // for ascending ranges or nonzero bounds. Equal-width inputs are
+        // broadcast. Output slices must remain writable in the parent.
+        private void BindInterfaceLane(UhdmNode port,UhdmNode actual,ScopeContext parent,int position,int count)
+        {
+            long width=port.GetFieldInt("VpiSize");
+            long direction=port.GetFieldInt("VpiDirection");
+            void Reject(string reason)
+            {
+                // Each array uses the same actual and port shape.
+                if (position==0) AddError($"VFE_INSTANCE_PORT_WIDTH {port.File}:{port.LineNo} {port.Name}: {reason}");
+            }
+            if (actual.ObjectType==UhdmObjectType.Constant && direction==UhdmVpi.VpiInput &&
+                width>0 && actual.GetFieldInt("VpiSize")==width) return;
+            if (actual.ObjectType!=UhdmObjectType.RefObj ||
+                actual.GetFieldRef("Actual_group") is not { } decl ||
+                decl.ObjectType==UhdmObjectType.ArrayVar ||
+                parent.LookupDeclType(actual.Name) is not { } shape || shape.AliasKind!=null || width<=0 ||
+                direction is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput))
+            {
+                Reject("expected a packed signal or a matching input literal");
+                return;
+            }
+            if (shape.Width==width && direction==UhdmVpi.VpiInput) return;
+            if ((Int128)width*count!=shape.Width || shape.PackedDims is {Length:>1})
+            {
+                Reject($"expected a {width}-bit broadcast input or {count} packed lanes of {width} bits, got {shape.Width} bits");
+                return;
+            }
+            long first=shape.HasExplicitRange ? shape.Left : shape.Width-1;
+            long step=shape.HasExplicitRange && shape.Left<shape.Right ? 1 : -1;
+            long left=first+step*width*position;
+            long right=left+step*(width-1);
+            var lane=db.Create(UhdmObjectType.PartSelect);
+            lane.Parent=port;
+            lane.SetString("VpiName",actual.Name);
+            lane.SetInt("VpiSize",width);
+            actual.Parent=lane;
+            lane.SetRef("Actual_group",actual);
+            var l=MakeUIntConst(left,32,true);
+            var r=MakeUIntConst(right,32,true);
+            l.Parent=r.Parent=lane;
+            lane.SetRef("Left_range",l);
+            lane.SetRef("Right_range",r);
+            port.SetRef("High_conn",lane);
         }
 
         private static long TokenToVpiDir(TokenKind k) => k switch

@@ -3827,6 +3827,26 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("array_instance_connections_share_scalar_rules", () =>
+{
+    const string src="interface B(input bit clk,input bit [2:0] data);endinterface "+
+        "module t; bit clk; bit [2:0] data; B b[2](.*, .data()); B c[2](,data); B d[2](.clk,.data); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"port.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "array");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(var name in new[]{"b","c","d"})
+        for(int i=0;i<2;i++)
+        {
+            var instance=graph.GetFactory(UhdmObjectType.ModuleInst).Single(x=>x.Name==name+"["+i+"]");
+            UhdmNode? Source(string port)=>instance.GetFieldList("Ports").Single(x=>x.Name==port).GetFieldRef("High_conn");
+            AssertTrue(name=="c" ? Source("clk")==null : Source("clk")?.Name=="clk",instance.Name+" clock");
+            AssertTrue(name=="b" ? Source("data")==null : Source("data")?.Name=="data",instance.Name+" data");
+        }
+    var bad=src.Replace("bit [2:0] data; B","bit [3:0] data; B");
+    var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"width.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_INSTANCE_PORT_WIDTH"),"mismatched width");
+});
+
 RunTest("modport_alias_keeps_storage_path", () =>
 {
     const string src="interface B; logic [6:0] raw; modport mp(input .view(raw)); endinterface "+

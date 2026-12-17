@@ -695,6 +695,34 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Unroll the declared bit order and compare each lane, independent of numeric lower bounds.</summary>
+    [Fact]
+    public void InterfaceLanes_DeclarationOrder()
+    {
+        var gen=Gen.Select(Gen.Int[1,9],Gen.Int[2,6],Gen.Bool,Gen.Bool,static (w,n,a,b)=>(w,n,a,b));
+        Check.Sample(gen,pair=>
+        {
+            var (w,n,ascending,reverse)=pair;
+            var bits=Enumerable.Range(4,w*n).ToArray();
+            var elements=Enumerable.Range(2,n).ToArray();
+            if (!ascending) Array.Reverse(bits);
+            if (reverse) Array.Reverse(elements);
+            string src=$"interface Lane(input bit [{w-1}:0] p); endinterface module t; bit [{bits[0]}:{bits[^1]}] b; "+
+                $"Lane u[{elements[0]}:{elements[^1]}](b); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            for(int i=0;i<n;i++)
+            {
+                var cell=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),x=>x.Name=="u["+elements[i]+"]");
+                var value=Assert.Single(cell.GetFieldList("Ports")).GetFieldRef("High_conn")!;
+                Assert.Equal(UhdmObjectType.PartSelect,value.ObjectType);
+                Assert.EndsWith(":"+bits[i*w],value.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
+                Assert.EndsWith(":"+bits[i*w+w-1],value.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,498001).ToString(),threads:1);
+    }
+
     /// <summary>Check both halves of a forwarded alias while varying the hidden declaration.</summary>
     [Fact]
     public void ModportAlias_Forward()
