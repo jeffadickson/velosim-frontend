@@ -15,6 +15,17 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // A bare generate region has no scope. Conditional and loop generate
+        // constructs still require their own elaboration and instance paths.
+        private static void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
+        {
+            foreach (var mem in mems)
+            {
+                if (mem is GenerateRegionSyntax gr) FlattenGenRegions(gr.Members.Items, dst);
+                else dst.Add(mem);
+            }
+        }
+
         private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
             UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long?> orderedOverrides, int depth,
             IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
@@ -156,14 +167,6 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            static void FlattenGenRegions(IReadOnlyList<MemberSyntax> mems, List<MemberSyntax> dst)
-            {
-                foreach (var mem in mems)
-                {
-                    if (mem is GenerateRegionSyntax gr) FlattenGenRegions(gr.Members.Items, dst);
-                    else dst.Add(mem);
-                }
-            }
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
 
@@ -636,6 +639,9 @@ public sealed partial class UhdmElaborator
             scope.LookupFuncDecl(name) is not null ||
             scope.LookupTypedef(name) is not null ||
             scope.LookupStringParam(name) is not null ||
+            // An enclosing interface is already declared. Synthesizing
+            // an implicit wire in a generate block would hide the receiver.
+            scope.LookupBinding(name) is not null ||
             scope.LookupIfaceArray(name) is not null ||
             interfaces.ContainsKey(name);
 

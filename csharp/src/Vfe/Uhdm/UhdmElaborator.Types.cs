@@ -968,39 +968,42 @@ public sealed partial class UhdmElaborator
             else
                 prefixes.Add((null, pname));
 
+            var members=new List<MemberSyntax>();
+            FlattenGenRegions(ifaceDef.Syntax.Members.Items,members);
+
+            // Interface header nets and body signals share the same view.
+            // Direction here is relative to the modport, not the declaration
+            // that connects the interface instance to its enclosing module.
+            void Expose(DeclaratorSyntax decl,TypeInfo ti,bool net,int? index,string prefix,ref long ordinal)
+            {
+                string name=decl.Name.ValueText;
+                if (filterByMp && !mpDirs.ContainsKey(name)) return;
+                var direction=mpDirs.GetValueOrDefault(name,TokenKind.InOutKeyword);
+                string flatName=$"{prefix}.{name}";
+                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm);
+                var port=CreatePort(modNode,flatName,TokenToVpiDir(direction),sig,ti,ordinal++,locSyn,sm);
+                if (direction==TokenKind.InputKeyword) modportInputs.Add(sig);
+                expanded.Add((index,[name],port));
+            }
+
             foreach (var (optIdx, pfx) in prefixes)
             {
-                foreach (var mem in ifaceDef.Syntax.Members.Items)
+                if (specialization!=null && ifaceDef.Syntax.Header.Ports is AnsiPortListSyntax header)
+                    foreach (var item in header.Ports.Nodes)
+                        if (item is ImplicitAnsiPortSyntax input &&
+                            specialization.DeclTypes.TryGetValue(input.Declarator.Name.ValueText,out var portType))
+                            Expose(input.Declarator,portType,input.Header is NetPortHeaderSyntax,optIdx,pfx,ref portIdx);
+                foreach (var mem in members)
                 {
                     if (mem is DataDeclarationSyntax dd)
                     {
-                        var ti = ResolveDataType(dd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                        foreach (var decl in dd.Declarators.Nodes)
-                        {
-                            string mname = decl.Name.ValueText;
-                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                            string flatName = $"{pfx}.{mname}";
-                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
-                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                            if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
-                            expanded.Add((optIdx, [mname], port));
-                        }
+                        var ti=ResolveDataType(dd.Type,ifaceScope,modNode,ifaceDef.Sm);
+                        foreach (var decl in dd.Declarators.Nodes) Expose(decl,ti,false,optIdx,pfx,ref portIdx);
                     }
                     else if (mem is NetDeclarationSyntax nd)
                     {
-                        var ti = ResolveDataType(nd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                        foreach (var decl in nd.Declarators.Nodes)
-                        {
-                            string mname = decl.Name.ValueText;
-                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                            string flatName = $"{pfx}.{mname}";
-                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
-                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                            if (dirTok==TokenKind.InputKeyword) modportInputs.Add(sig);
-                            expanded.Add((optIdx, [mname], port));
-                        }
+                        var ti=ResolveDataType(nd.Type,ifaceScope,modNode,ifaceDef.Sm);
+                        foreach (var decl in nd.Declarators.Nodes) Expose(decl,ti,true,optIdx,pfx,ref portIdx);
                     }
                     else if (modportName==null && mem is HierarchyInstantiationSyntax hi &&
                         interfaces.TryGetValue(hi.Type.ValueText,out var childDef))

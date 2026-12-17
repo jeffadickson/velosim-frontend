@@ -2070,3 +2070,11 @@ TITLE: Fixed array members in record constants and transitive interface types
 STATEMENT: >>>
 C# shall preserve range, signed element context and declaration order in a one-dimensional integral field of a constant unpacked struct across an interface connection. A nested interface type alias shall bind the actual specialization without renaming the original. Trace UhdmElaborator.RecordArrays, Types, ConstEval, Expressions and Modules to constant_record_members_keep_fixed_array_shape, nested_typedef_does_not_rename_actual, RecordArrays_LeftEdge and InterfaceTypes_AliasChain. See VSIM-M10-QUAL-289.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-130
+STATUS: Draft
+TITLE: Preserve interface storage through modports and generate scopes
+STATEMENT: >>>
+An elaborated C# interface view shall expose named members of the selected modport from the specialized header and bare generate regions, reject hidden members and input writes, and preserve enclosing interface receivers during implicit net inference. See UhdmElaborator.Modules, Types and Expressions, interface_view_resolves_header_and_region, generate_receiver_does_not_create_implicit_net and InterfaceView_RegionWidth / OuterScope. See VSIM-M10-QUAL-290.
+<<<

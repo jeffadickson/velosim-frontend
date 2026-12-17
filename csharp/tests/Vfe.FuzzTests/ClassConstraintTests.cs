@@ -649,6 +649,41 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Generated instances use the parent binding while undeclared scalar actuals still infer nets.</summary>
+    [Fact]
+    public void InterfaceView_OuterScope()
+    {
+        Check.Sample(Gen.Int[1,8],count=>
+        {
+            string source="interface B; logic d; endinterface module sink(B p, input logic a); endmodule "+
+                "module t; B src(); for(genvar i=0;i<"+count+";i++) begin: stage sink s(src,scalar); end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            Assert.Equal(count,graph.GetFactory(UhdmObjectType.LogicNet).Count(n=>n.Name=="scalar"));
+            Assert.DoesNotContain(graph.GetFactory(UhdmObjectType.LogicNet),n=>n.Name=="src");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,468001).ToString(),threads:1);
+    }
+
+    /// <summary>Plain generate wrappers preserve member identity and specialized width.</summary>
+    [Fact]
+    public void InterfaceView_RegionWidth()
+    {
+        Check.Sample(Gen.Int[2,65],width=>
+        {
+            string source="interface B #(parameter int W=1)(input logic [W-1:0] r); generate logic [W:0] d; endgenerate modport mp(input r,d); endinterface "+
+                "module sink(B.mp p); endmodule module t; B #("+width+") b('0); sink s(b); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            foreach (var (name,size) in new[]{("p.r",width),("p.d",width+1)})
+            {
+                var port=Assert.Single(graph.GetFactory(UhdmObjectType.Port),p=>p.Name==name);
+                Assert.Equal((long)size,port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"));
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,467001).ToString(),threads:1);
+    }
+
     /// <summary>Nested aliases retain the computed width of the innermost specialization.</summary>
     [Fact]
     public void InterfaceTypes_AliasChain()

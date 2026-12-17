@@ -2646,6 +2646,21 @@ public sealed partial class UhdmElaborator
             var hp = db.Create(UhdmObjectType.HierPath);
             hp.Parent = parent;
             SetLoc(hp, locSyn, sm);
+            // A named modport member is a view of storage, not a nested
+            // instance. Never collapse explicit aliases or unrelated paths.
+            if (parts.Count==3 && scope.LookupBinding(parts[0]) is { Instance: { } receiver } binding &&
+                interfaces.TryGetValue(binding.Type,out var definition) &&
+                InterfaceHasModport(definition,parts[1]))
+            {
+                var named=definition.Syntax.Members.Items.OfType<ModportDeclarationSyntax>()
+                    .SelectMany(m=>m.Items.Nodes).Where(m=>m.Name.ValueText==parts[1])
+                    .SelectMany(m=>m.Ports.Ports.Nodes).OfType<ModportSimplePortListSyntax>()
+                    .SelectMany(p=>p.Ports.Nodes).OfType<ModportNamedPortSyntax>();
+                if (receiver.Decls.ContainsKey(parts[2]) && named.Any(p=>p.Name.ValueText==parts[2]))
+                    parts=[parts[0],parts[2]];
+                else
+                    AddError($"VFE_MODPORT_MEMBER {hp.File}:{hp.LineNo} unresolved named member {string.Join('.',parts)}");
+            }
             hp.SetString("VpiName", string.Join('.', parts));
             if (parts.Count > 0)
             {

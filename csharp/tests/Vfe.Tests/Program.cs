@@ -3827,6 +3827,35 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("generate_receiver_does_not_create_implicit_net", () =>
+{
+    const string source="interface B; logic d; endinterface module sink(B p); endmodule module t; B link(); for(genvar i=0;i<2;i++) begin: stage sink s(link); end endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "scope");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(graph.GetFactory(UhdmObjectType.Port).Count(p=>p.Name=="p.d"),2);
+    AssertTrue(!graph.GetFactory(UhdmObjectType.LogicNet).Any(n=>n.Name=="link"),"implicit net shadows link");
+});
+
+RunTest("interface_view_resolves_header_and_region", () =>
+{
+    const string src="interface B(input logic r); generate logic [6:0] d; endgenerate logic h; modport rd(input r,d); endinterface module sink(B.rd p); initial if(p.r && p.d==0) $stop; endmodule module t; B b(1'b1); sink s(b); initial if(b.rd.d!=7) $stop; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"port.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "view");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var ports=graph.GetFactory(UhdmObjectType.Port).Where(p=>p.Name.StartsWith("p.",StringComparison.Ordinal)).ToDictionary(p=>p.Name);
+    AssertEq(ports.Count,2);
+    foreach (var name in new[]{"r","d"})
+        AssertEq(ports["p."+name].GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),"b."+name);
+    AssertTrue(graph.GetFactory(UhdmObjectType.HierPath).Any(n=>n.Name=="b.d"),"no view storage");
+    foreach (var (bad,code) in new[]{(src.Replace("b.rd.d","b.rd.h"),"VFE_MODPORT_MEMBER"),
+        (src.Replace("if(p.r && p.d==0) $stop","p.r=0"),"VFE_MODPORT_INPUT_WRITE")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"port.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var err) && err!.Message.Contains(code),code);
+    }
+});
+
 RunTest("nested_typedef_does_not_rename_actual", () =>
 {
     const string source="interface leaf #(parameter int W=1)(); typedef logic [W-1:0] lane_t; endinterface interface hub; leaf #(9) p(); typedef p.lane_t data_t; endinterface module t; hub link(); typedef link.data_t local_t; local_t v; endmodule";
