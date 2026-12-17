@@ -695,6 +695,28 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>The first copied word follows the source's left bound even for reversed destination ranges.</summary>
+    [Fact]
+    public void ConstArraySlice_KeepDeclarationOrder()
+    {
+        var gen=Gen.Select(Gen.Int[2,8],Gen.Int[1,99],Gen.Bool,Gen.Bool,static (w,v,a,b)=>(w,v,a,b));
+        Check.Sample(gen,pair=>
+        {
+            var (w,v,asc,plus)=pair;
+            var dims=asc ? $"[2:{w+3}]" : $"[{w+3}:2]";
+            var dst=asc ? $"[{w-1}:0]" : $"[0:{w-1}]";
+            var select=plus ? $"3+:{w}" : $"{w+2}-:{w}";
+            string src="module t; localparam int a"+dims+"='{"+string.Join(",",Enumerable.Range(v,w+2))+
+                "}; localparam int b"+dst+"=a["+select+"]; localparam int R=b[0]; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var top=Assert.Single(graph.GetFactory(UhdmObjectType.ModuleInst),x=>x.Name=="t");
+            var value=Assert.Single(top.GetFieldList("Parameters"),p=>p.Name=="R");
+            Assert.Equal("INT:"+(asc ? v+w : v+1),value.GetFieldRef("Expr")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,501001).ToString(),threads:1);
+    }
+
     /// <summary>Indexed +: and -: with the same endpoints must yield identical declaration-order lanes.</summary>
     [Fact]
     public void PackedPortSlices_MirrorEquivalent()

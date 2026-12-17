@@ -2270,3 +2270,11 @@ TITLE: Distribute aligned part-selects and concatenated output ports
 STATEMENT: >>>
 The C# graph shall preserve declaration order when distributing constant packed ranges or lane-aligned concatenations to arrayed instances. Reject reversed simple ranges, out-of-range or dynamic endpoints and misaligned fragments. See VSIM-M10-QUAL-316.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-157
+STATUS: Draft
+TITLE: Evaluate unpacked array parameter slices in declaration order
+STATEMENT: >>>
+The C# constant evaluator shall copy single-axis constant unpacked slices to local parameters and actual overrides using the source declaration order, checking simple range direction, indexed width, element compatibility and bounds before copying. Invalid slices shall not select a default value. See VSIM-M10-QUAL-317.
+<<<

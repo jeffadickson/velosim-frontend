@@ -64,6 +64,12 @@ public sealed partial class UhdmElaborator
                 // it by numeric subscript when translating between ranges.
                 elements=(ConstBits[])actual.Elems.Clone();
             }
+            else if (dims.Length==1 && PatternSource(expr,caller,out var slice) is { } input && slice!=null)
+            {
+                elements=new ConstBits[count];
+                if (!CopyArraySlice(input,slice,caller,width,signed,record,elements))
+                    return Invalid("incompatible slice bounds, extent or element type");
+            }
             else if (record==null && expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
             {
                 elements=new ConstBits[count];
@@ -75,6 +81,35 @@ public sealed partial class UhdmElaborator
             {
                 IntElements=pd.Type.Kind==SyntaxKind.IntType
             };
+            return true;
+        }
+
+        // A slice assignment copies words in declaration order. Pattern
+        // splices use a separate extension with numeric index ordering.
+        private bool CopyArraySlice(LocalConstArray input,RangeSelectSyntax slice,ScopeContext scope,
+            uint width,bool signed,UhdmNode? record,ConstBits[] words)
+        {
+            if (input.Dims.Length!=1 || input.ElemWidth!=width || input.IsSigned!=signed ||
+                input.ElemStructTs!=record || EvalConst(slice.Left,scope) is not long start ||
+                EvalConst(slice.Right,scope) is not long bound) return false;
+            bool ascending=input.Dim0Left<=input.Dim0Right;
+            Int128 low,high;
+            if (slice.Kind==SyntaxKind.SimpleRangeSelect)
+            {
+                if (start!=bound && (start<bound)!=ascending) return false;
+                low=Math.Min(start,bound);
+                high=Math.Max(start,bound);
+            }
+            else if (slice.Kind is SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect && bound>0)
+            {
+                low=slice.Kind==SyntaxKind.AscendingRangeSelect ? start : (Int128)start-bound+1;
+                high=low+bound-1;
+            }
+            else return false;
+            if (low<input.Dim0Lo || high>input.Dim0Hi || high-low+1!=words.Length) return false;
+            if (input.LinearIndex1D((long)(ascending ? low : high)) is not int offset ||
+                offset>input.Elems.Length-words.Length) return false;
+            Array.Copy(input.Elems,offset,words,0,words.Length);
             return true;
         }
 

@@ -3827,6 +3827,17 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("parameter_slice_cannot_default_on_bad_bounds", () =>
+{
+    foreach(string range in new[]{"0+:2","4+:2","2+:0","2+:3","3:2","2+:n","4+:64'h7fffffffffffffff"})
+    {
+        string src="module t; int n; localparam int a[1:4]='{1,2,3,4}; localparam int b[2]=a["+range+"]; endmodule";
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"slice.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_CONST_ARRAY_SLICE"),range);
+    }
+});
+
 RunTest("array_connection_rejects_bad_slices", () =>
 {
     string src="module Leaf(input bit [1:0] a); endmodule module t; bit [7:0] bus; int i; Leaf u[2](bus[6:3]); endmodule";

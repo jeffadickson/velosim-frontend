@@ -989,6 +989,13 @@ public sealed partial class UhdmElaborator
             {
                 IntElements=pd.Type is IntegerTypeSyntax {Kind:SyntaxKind.IntType}
             };
+            if (dims.Length==1 && PatternSource(initExpr,scope,out var slice) is { } input && slice!=null)
+            {
+                if (CopyArraySlice(input,slice,scope,ew,es,elemStructTs,elems)) return arr;
+                long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
+                AddError($"VFE_CONST_ARRAY_SLICE {scope.ScopeNode?.File}:{line} {decl.Name.ValueText}: incompatible slice bounds, extent or element type");
+                return null;
+            }
             if (initExpr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
                 scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
                 function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
