@@ -3827,6 +3827,28 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("external_constructor_binds_each_specialization", () =>
+{
+    const string decl="class Box #(type T=int); T data; extern function new(T x); extern function T get(); endclass ";
+    const string body="function Box::new(Box::T x); data=x; endfunction function Box::T Box::get(); return data; endfunction "+
+        "module t; Box a; Box#(bit [8:0]) b; endmodule";
+    var compile=(string definition)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(decl,"decl.sv"),
+        SyntaxTree.FromText(definition,"impl.sv")],new ElaborationOptions{TopModule="t"});
+    var result=compile(body);
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "external");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach(var (name,width) in new[]{("Box",32L),("Box#(bit[8:0])",9L)})
+    {
+        var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name==name);
+        var methods=cls.GetFieldList("Task_funcs").ToDictionary(f=>f.Name);
+        AssertEq(methods["new"].GetFieldList("Io_decls").Single().GetFieldInt("VpiSize"),width);
+        AssertEq(methods["get"].GetFieldInt("VpiSize"),width);
+        AssertTrue(methods["get"].GetFieldRef("Stmt")!=null && methods["new"].GetFieldRef("Stmt")!=null,"empty specialization");
+    }
+    foreach (string bad in new[]{body.Replace("Box::T x","Other::T x"),body.Replace("Box::T Box","int Box")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INVALID_EXTERNAL_METHOD"),bad);
+});
+
 RunTest("external_methods_validate_signatures_and_owners", () =>
 {
     const string src="class A; extern task put(int x); class B; extern static function int twice(int x); "+

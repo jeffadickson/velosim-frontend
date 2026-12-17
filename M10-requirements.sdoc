@@ -2422,3 +2422,11 @@ TITLE: Out-of-block integral class methods
 STATEMENT: >>>
 Collect plain out-of-block task and function definitions under their fully qualified owners. Require matching integral return and input signatures. Preserve instance and static binding and reject inconsistent formal names, widths, directions or method kinds. See VSIM-M10-QUAL-339.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-180
+STATUS: Draft
+TITLE: External constructor and result specialization
+STATEMENT: >>>
+Bind an out-of-block constructor and named result to each specialized declaring class. Resolve the class-owned type from its declaration signature and preserve source locations for implementation statements. Diagnose a different type owner. See VSIM-M10-QUAL-340.
+<<<

@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>A qualified external return type follows each concrete specialization.</summary>
+    [Fact]
+    public void ExternalType_ReturnWidth()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src="class C #(type T=int); T data; extern function T read(); endclass "+
+                "function C::T C::read(); return data; endfunction "+
+                $"module t; C#(bit [{n-1}:0]) a; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var owner=Assert.Single(graph.GetFactory(UhdmObjectType.ClassDefn),c=>c.Name==$"C#(bit[{n-1}:0])");
+            Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Task_funcs")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,531001).ToString(),threads:1);
+    }
+
     /// <summary>Vary the input width on both sides of an out-of-block method contract.</summary>
     [Fact]
     public void ExternalMethod_PortWidth()

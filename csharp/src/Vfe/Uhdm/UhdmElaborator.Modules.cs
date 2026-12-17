@@ -1029,7 +1029,12 @@ public sealed partial class UhdmElaborator
             var tf = parentScope.LookupFunction(fname);
             if (tf is null) return;
 
-            var fnScope=ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
+            // The declaration names the current class's type parameters.
+            // Resolve it in that environment but keep the definition's source
+            // manager for body statements, which may come from another file.
+            var fnScope=externalSignatures.TryGetValue(tf,out var declared)
+                ? ElaborateSignature(declared.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,declared.Sm)
+                : ElaborateSignature(fd.Prototype,fd.Kind==SyntaxKind.FunctionDeclaration,tf,fname,parentScope,sm);
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);

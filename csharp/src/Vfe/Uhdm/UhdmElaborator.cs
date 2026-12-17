@@ -381,6 +381,12 @@ public sealed partial class UhdmElaborator
         // Out-of-block definitions belong to the declaring class, not
         // to the compilation unit's free function table.
         private readonly Dictionary<string,(MemberSyntax Member,SourceManager Sm,string Where)> externalMembers=[];
+        // Template bodies may be requested by specializations introduced
+        // after the unit pass. Keep source syntax reusable and track which
+        // declarations actually consumed a definition independently.
+        private readonly HashSet<string> boundExternalMethods=new(StringComparer.Ordinal);
+        private readonly Dictionary<UhdmNode,(FunctionPrototypeSyntax Prototype,SourceManager Sm)>
+            externalSignatures=new(ReferenceEqualityComparer.Instance);
         private bool unitBound;
         private ulong genCounter;
         private UhdmNode? signedConstTs;
@@ -487,11 +493,13 @@ public sealed partial class UhdmElaborator
                     // Collect out-of-block definitions by their entire owner
                     // path. Registering an inner method as a free function
                     // would lose both its receiver and its lexical fields.
-                    if (memberName is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax id} methodPath &&
+                    if (memberName is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
+                        Right:IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName}} methodPath &&
                         ExternalOwner(methodPath.Left) is { } owner && declaredClasses.ContainsKey(owner))
                     {
                         var key=ExtractNameText(methodPath);
-                        string where=$"{sm.GetFileName(id.Identifier.Location)}:{sm.GetLineNumber(id.Identifier.Location)}";
+                        var location=methodPath.Right.FirstToken()!.Location;
+                        string where=$"{sm.GetFileName(location)}:{sm.GetLineNumber(location)}";
                         if (!externalMembers.TryAdd(key,(m,sm,where)))
                             AddError($"VFE_DUPLICATE_EXTERNAL_MEMBER {where} {key}");
                         continue;
@@ -580,7 +588,8 @@ public sealed partial class UhdmElaborator
             // fields only after the unit typedefs (including map keys) exist.
             PopulateClasses(rootScope,declaredClasses);
             foreach (var (unbound,source) in externalMembers)
-                AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
+                if (!boundExternalMethods.Contains(unbound))
+                    AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             unitBound=true;
             BindClassBodies();
             foreach (var (cuFd, cuSm) in cuFuncs)

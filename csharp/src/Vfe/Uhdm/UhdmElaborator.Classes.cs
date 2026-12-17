@@ -805,20 +805,36 @@ public sealed partial class UhdmElaborator
             return path is IdentifierNameSyntax root ? root.Identifier.ValueText : null;
         }
 
-        // Require matching integral signatures before binding the body.
+        // Match integral types and references to the declaring class's
+        // own type formals before binding the body.
         // Compare each formal separately, including its name and direction.
         // Ignore comments and whitespace. Omitted and empty argument lists
         // both represent an empty signature.
-        private static bool MatchingExternalSignature(FunctionPrototypeSyntax prototype,FunctionDeclarationSyntax body)
+        private static bool MatchingExternalSignature(FunctionPrototypeSyntax prototype,FunctionDeclarationSyntax body,
+            string owner,ScopeContext scope)
         {
             var definition=body.Prototype;
             static string Text(SyntaxNode syntax)=>new SyntaxPrinter {IncludeTrivia=false}.Print(syntax).ToString();
+            // Box::T denotes this specialization's T, even when the
+            // default specialization has a different width or object type.
+            bool OwnType(DataTypeSyntax? declared,DataTypeSyntax? actual)
+            {
+                if (declared is not NamedTypeSyntax {Name:IdentifierNameSyntax local} ||
+                    actual is not NamedTypeSyntax named || !scope.Typedefs.ContainsKey(local.Identifier.ValueText))
+                    return false;
+                string name=local.Identifier.ValueText;
+                return named.Name is IdentifierNameSyntax id && id.Identifier.ValueText==name ||
+                    named.Name is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
+                        Left:IdentifierNameSyntax cls,Right:IdentifierNameSyntax member} &&
+                    cls.Identifier.ValueText==owner && member.Identifier.ValueText==name;
+            }
             static bool Integral(DataTypeSyntax? type)=>type is null or IntegerTypeSyntax or ImplicitTypeSyntax;
             if (prototype.Keyword.Kind!=definition.Keyword.Kind ||
                 !prototype.Lifetime.IsEmpty || !definition.Lifetime.IsEmpty ||
                 prototype.Specifiers.Count!=0 || definition.Specifiers.Count!=0 ||
                 prototype.ReturnType?.Kind!=definition.ReturnType?.Kind ||
-                prototype.ReturnType is { } result && (result.Kind!=SyntaxKind.VoidType && !Integral(result) ||
+                prototype.ReturnType is { } result && !OwnType(result,definition.ReturnType) &&
+                    (result.Kind!=SyntaxKind.VoidType && !Integral(result) ||
                     Text(result)!=Text(definition.ReturnType!))) return false;
             var ports=prototype.PortList?.Ports.Nodes.ToArray() ?? [];
             var actual=definition.PortList?.Ports.Nodes.ToArray() ?? [];
@@ -828,10 +844,12 @@ public sealed partial class UhdmElaborator
                 if (ports[i] is not FunctionPortSyntax a || actual[i] is not FunctionPortSyntax b ||
                     !a.StaticKeyword.IsEmpty || !a.ConstKeyword.IsEmpty ||
                     (!a.Direction.IsEmpty && a.Direction.Kind!=TokenKind.InputKeyword) ||
-                    !Integral(a.DataType) || a.Declarator.Dimensions.Count!=0 || a.Declarator.Initializer!=null ||
+                    !b.StaticKeyword.IsEmpty || !b.ConstKeyword.IsEmpty ||
+                    a.Declarator.Dimensions.Count!=0 || a.Declarator.Initializer!=null ||
+                    b.Declarator.Dimensions.Count!=0 || b.Declarator.Initializer!=null ||
                     a.Declarator.Name.ValueText!=b.Declarator.Name.ValueText ||
                     a.Direction.Kind!=b.Direction.Kind || a.DataType?.Kind!=b.DataType?.Kind ||
-                    Text(a)!=Text(b)) return false;
+                    !OwnType(a.DataType,b.DataType) && (!Integral(a.DataType) || Text(a)!=Text(b))) return false;
             }
             return true;
         }
@@ -1330,15 +1348,19 @@ public sealed partial class UhdmElaborator
                     (proto.Qualifiers.Tokens.Length==1 ||
                      proto.Qualifiers.Tokens.Length==2 && proto.Qualifiers.Tokens[1].Kind==TokenKind.StaticKeyword) &&
                     proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword && parent==rootScope &&
-                    proto.Prototype.Name is IdentifierNameSyntax methodId)
+                    proto.Prototype.Name is IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName})
                 {
-                    var key=methodId.Identifier.ValueText;
-                    if (!externalMembers.Remove(name+"::"+key,out var source) ||
+                    var key=ExtractNameText(proto.Prototype.Name);
+                    string owner=syntax.Parameters==null ? name : syntax.Name.ValueText;
+                    string fullName=owner+"::"+key;
+                    if (!externalMembers.TryGetValue(fullName,out var source) ||
+                        key=="new" && (proto.Qualifiers.Tokens.Length!=1 || proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword ||
+                            proto.Prototype.ReturnType is not ImplicitTypeSyntax) ||
                         source.Member is not FunctionDeclarationSyntax impl ||
-                        !MatchingExternalSignature(proto.Prototype,impl) || scope.Functions.ContainsKey(key) ||
+                        !MatchingExternalSignature(proto.Prototype,impl,owner,scope) || scope.Functions.ContainsKey(key) ||
                         syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>ExtractNameText(m.Declaration.Prototype.Name)==key))
                     {
-                        AddError($"VFE_INVALID_EXTERNAL_METHOD {cls.File}:{sm.GetLineNumber(methodId.Identifier.Location)} {name}.{key}");
+                        AddError($"VFE_INVALID_EXTERNAL_METHOD {cls.File}:{sm.GetLineNumber(proto.Prototype.Name.FirstToken()!.Location)} {name}.{key}");
                         complete=false;
                         continue;
                     }
@@ -1350,7 +1372,10 @@ public sealed partial class UhdmElaborator
                     SetLoc(function,impl,source.Sm);
                     cls.AddListRef("Task_funcs",function);
                     scope.Functions[key]=function;
-                    classBodies.Add((impl,scope,source.Sm));
+                    boundExternalMethods.Add(fullName);
+                    externalSignatures.Add(function,(proto.Prototype,sm));
+                    if (unitBound) ElaborateFunctionBody(impl,scope,source.Sm);
+                    else classBodies.Add((impl,scope,source.Sm));
                     continue;
                 }
                 if (member is ClassMethodDeclarationSyntax method)
