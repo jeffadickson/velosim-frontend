@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("sparse_query_preserves_owner_and_cell_domains", () =>
+{
+    const string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; int i; "+
+        "initial $display(a.num(),a.exists(i),a[i].d.size(),a[i].d.exists(9)); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "sparse queries");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(graph.GetFactory(UhdmObjectType.Attribute).Single(a=>a.Name=="vfe.sparse_rows.1").GetFieldString("VpiValue"),"32,32");
+    var calls=graph.GetFactory(UhdmObjectType.MethodFuncCall);
+    foreach(var (name,arity) in new[]{("owners.count",0),("owners.exists",1),("cells.count",1),("cells.exists",2)})
+        AssertEq(calls.Single(c=>c.Name=="vfe.sparse.1."+name).GetFieldList("Tf_call_args").Count,arity);
+    foreach(string invalid in new[]{"a[i++].d.size()","a[i].d.num(7)","a.exists()","a[i].d.exists(1,2)","a[i].d.exists(32'hx)"})
+        AssertTrue(!compile(src.Replace("a[i].d.exists(9)",invalid)).TryGetValue(out _,out var err)
+            && err!.Message.Contains("VFE_UNSUPPORTED_RECORD_MAP"),invalid);
+});
+
 RunTest("text_parameter_formatting_keeps_dynamic_identity", () =>
 {
     const string src="module t; parameter string dyn=\"\"; parameter raw=\"\"; initial $display(\"%s%s\",dyn,raw); endmodule";

@@ -26,6 +26,13 @@ public sealed partial class UhdmElaborator
             ts.Parent=map;
             var key=new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,VarKind=UhdmObjectType.LongIntVar};
             SetAssociativeType(map,element,key,ts);
+            // A plain longint map has no owner axis. Mark only this projection
+            // so the reader can validate the two independent query domains.
+            var shape=db.Create(UhdmObjectType.Attribute);
+            shape.Parent=map;
+            shape.SetString("VpiName","vfe.sparse_rows.1");
+            shape.SetString("VpiValue","32,32");
+            map.AddListRef("Attributes",shape);
             sparseRows.Add(map);
             pairedKeys.Add(map,(32,32)); // Reject whole-row operations in ValidatePairedUses.
             return true;
@@ -35,13 +42,17 @@ public sealed partial class UhdmElaborator
         // Never duplicate an expression with side effects in a loop header.
         private UhdmNode? SparseWord(ElementSelectSyntax index,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
-            if (index.Selector is not BitSelectSyntax bit) return null;
-            if (bit.Expr is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.IntVar)
-                return LowerExpr(bit.Expr,scope,parent,sm);
-            if ((bit.Expr is LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression} ||
-                bit.Expr is IntegerVectorExpressionSyntax literal &&
+            return index.Selector is BitSelectSyntax bit ? SparseWord(bit.Expr,scope,parent,sm) : null;
+        }
+
+        private UhdmNode? SparseWord(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (expr is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)?.ObjectType==UhdmObjectType.IntVar)
+                return LowerExpr(expr,scope,parent,sm);
+            if ((expr is LiteralExpressionSyntax {Kind:SyntaxKind.IntegerLiteralExpression} ||
+                expr is IntegerVectorExpressionSyntax literal &&
                 literal.Value.RawText.IndexOfAny(['x','X','z','Z','?'])<0) &&
-                EvalConstBits(bit.Expr,scope,null) is { } value)
+                EvalConstBits(expr,scope,null) is { } value)
             {
                 var part=MakeUIntConst(unchecked((uint)value.ToI64()),32,false);
                 part.Parent=parent;
@@ -63,6 +74,50 @@ public sealed partial class UhdmElaborator
                 key.AddListRef("Operands",part);
             }
             return key;
+        }
+
+        // A row and its owner share one physical map, but count different
+        // objects. Preserve the queried axis explicitly. An older consumer
+        // must reject this operation instead of counting flattened cells.
+        private UhdmNode? SparseQuery(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
+        {
+            if (sparseRows.Count==0) return null;
+            var invocation=expr as InvocationExpressionSyntax;
+            if ((invocation?.Left ?? expr) is not MemberAccessExpressionSyntax method ||
+                method.Name.ValueText is not ("size" or "num" or "exists")) return null;
+            var path=ColumnPath(method.Left,scope);
+            var map=path?.Field ?? (method.Left is IdentifierNameSyntax root ? scope.LookupDecl(root.Identifier.ValueText) : null);
+            if (map==null || !sparseRows.Contains(map)) return null;
+
+            var call=db.Create(UhdmObjectType.MethodFuncCall);
+            SetLoc(call,expr,sm);
+            call.Parent=parent;
+            UhdmNode Reject()
+            {
+                AddError($"VFE_UNSUPPORTED_RECORD_MAP {call.File}:{call.LineNo} {method.Name.ValueText} requires a simple int owner and the declared number of keys");
+                return call;
+            }
+            bool exists=method.Name.ValueText=="exists";
+            var args=invocation?.Arguments?.Parameters;
+            if ((args?.Count ?? 0)!=(exists ? 1 : 0) || invocation?.Attributes.Count>0) return Reject();
+            if (path!=null)
+            {
+                if (path is not {Outer.Length:1,Inner.Length:0} ||
+                    SparseWord(path.Outer[0],scope,call,sm) is not { } owner) return Reject();
+                call.AddListRef("Tf_call_args",owner);
+            }
+            if (exists)
+            {
+                if (invocation?.Arguments?.Parameters.FirstNode is not OrderedArgumentSyntax argument ||
+                    UnwrapPropExpr(argument.Expr) is not { } key ||
+                    SparseWord(key,scope,call,sm) is not { } word) return Reject();
+                call.AddListRef("Tf_call_args",word);
+            }
+            var prefix=MakeRefObj(map.Name,map,call);
+            completePairAccess.Add(prefix);
+            call.SetRef("Prefix",prefix);
+            call.SetString("VpiName","vfe.sparse.1."+(path==null ? "owners" : "cells")+(exists ? ".exists" : ".count"));
+            return call;
         }
 
         private bool SparseLoop(ForeachLoopStatementSyntax fe,ScopeContext outer,ScopeContext loop,

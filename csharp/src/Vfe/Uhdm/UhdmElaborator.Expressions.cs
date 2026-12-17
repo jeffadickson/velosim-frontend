@@ -1058,6 +1058,7 @@ public sealed partial class UhdmElaborator
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumPath(expr,scope,parent,sm) is { } pathQuery) return pathQuery;
+            if (SparseQuery(expr,scope,parent,sm) is { } sparseRead) return sparseRead;
             if (BankAccess(expr,scope,parent,sm,false) is { } bankRead) return bankRead;
             if (ColumnPath(expr,scope) is { } column)
             {

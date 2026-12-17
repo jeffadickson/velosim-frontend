@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Cell lookup must preserve both selector words, including complementary keys.</summary>
+    [Fact]
+    public void SparseQuery_WordOrder()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            string src="typedef struct { int d[int unsigned]; } R; module t; R a[int unsigned]; "+
+                $"initial $display(a[{n}].d.exists({65535-n})); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var calls=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.MethodFuncCall);
+            var words=Assert.Single(calls,c=>c.Name=="vfe.sparse.1.cells.exists").GetFieldList("Tf_call_args");
+            Assert.Equal($"{n}",words[0].GetFieldString("VpiDecompile"));
+            Assert.Equal($"{65535-n}",words[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,556001).ToString(),threads:1);
+    }
+
     /// <summary>Equal payloads retain different source types across a packed graph round trip.</summary>
     [Fact]
     public void TextConstant_Domain()

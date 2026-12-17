@@ -2574,3 +2574,11 @@ TITLE: Packed byte fields and dynamic string formatting
 STATEMENT: >>>
 C# parameter constants declared as string shall retain a StringTypespec through serialization. An equal-valued implicit literal shall remain packed, including the empty literal. See VSIM-M10-QUAL-364.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-205
+STATUS: Draft
+TITLE: Sparse associative owner and cell queries
+STATEMENT: >>>
+C# shall preserve the owner or member domain, unsigned 32-bit selector order and source location for size, num and exists on a supported single int map in a module associative record. Reject incorrect arity, effectful and unknown selectors before export. Verify sparse_query_preserves_owner_and_cell_domains and SparseQuery_WordOrder. See VSIM-M10-QUAL-365.
+<<<
