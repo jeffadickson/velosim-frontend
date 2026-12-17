@@ -795,7 +795,7 @@ public sealed partial class UhdmElaborator
             return LowerExpr(value,scope,owner,sm);
         }
 
-        // Unpacked singleton concatenation constructs one queue entry.
+        // Each top-level item constructs one unpacked element, even for a singleton.
         // The ordinary scalar concatenation simplifier drops its braces.
         private UhdmNode QueueValues(ConcatenationExpressionSyntax values,ScopeContext scope,UhdmNode owner,SourceManager sm)
         {
@@ -888,7 +888,14 @@ public sealed partial class UhdmElaborator
                      LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
                     RowPattern(rows,scope,asgn,sm,lhs.ObjectType==UhdmObjectType.RefObj ? lhs.GetFieldRef("Actual_group") : null) :
                     bin.Right is ConcatenationExpressionSyntax values &&
-                    (LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
+                    // A fixed unpacked destination, like a queue, consumes
+                    // each top-level item as one element. Scalar flattening
+                    // would split packed subexpressions into extra elements.
+                    (lhs.ObjectType==UhdmObjectType.RefObj &&
+                     lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} fixedArray &&
+                     fixedArray.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
+                     scope.LookupArrayDims(lhs.Name) is {Dims.Length:1} ||
+                     LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
                      ColumnPath(bin.Left,scope) is {Outer.Length:1,Inner.Length:0} member &&
                      sequenceAxes.ContainsKey(member.Field) &&
                      member.Field.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||

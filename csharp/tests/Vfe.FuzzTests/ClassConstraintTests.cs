@@ -695,6 +695,46 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Each pair of packed components belongs to its own unpacked element, including singleton arrays.</summary>
+    [Fact]
+    public void ArrayAssignments_KeepPackedBoundaries()
+    {
+        Check.Sample(Gen.Int[1,7],n=>
+        {
+            string src="module t; bit [2:0] words["+n+"]; initial words={"+
+                string.Join(",",Enumerable.Range(0,n).Select(i=>"{1'b1,2'd"+(i%4)+"}"))+"}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var rhs=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Rhs")!;
+            var items=rhs.GetFieldList("Operands");
+            Assert.Equal(n,items.Count);
+            Assert.All(items,item=>Assert.Equal(2,item.GetFieldList("Operands").Count));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,504001).ToString(),threads:1);
+    }
+
+    /// <summary>Compare the serialized words with an independent shift-and-OR oracle.</summary>
+    [Fact]
+    public void PackedInitializer_PreservesWords()
+    {
+        var gen=Gen.Select(Gen.Int[1,7],Gen.Int[1,8],Gen.Int[0,255],Gen.Int[0,255],static (w,n,a,b)=>(w,n,a,b));
+        Check.Sample(gen,sample=>
+        {
+            var (w,n,a,b)=sample;
+            int upper=a&((1<<w)-1),lower=b&((1<<n)-1);
+            string word="{"+w+"'d"+upper+","+n+"'d"+lower+"}";
+            string src="module t; bit ["+(n+w-1)+":0] a[2]={"+word+",{1'b0,1'b1}}; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var words=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
+            Assert.Equal(2,words.Count);
+            Assert.Equal(w+n,words[0].GetFieldInt("VpiSize"));
+            Assert.Equal((upper<<n)|lower,Convert.ToInt32(words[0].GetFieldString("VpiValue")[4..],16));
+            Assert.Equal(1,Convert.ToInt32(words[1].GetFieldString("VpiValue")[4..],16));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,502001).ToString(),threads:1);
+    }
+
     /// <summary>The first copied word follows the source's left bound even for reversed destination ranges.</summary>
     [Fact]
     public void ConstArraySlice_KeepDeclarationOrder()

@@ -2278,3 +2278,11 @@ TITLE: Evaluate unpacked array parameter slices in declaration order
 STATEMENT: >>>
 The C# constant evaluator shall copy single-axis constant unpacked slices to local parameters and actual overrides using the source declaration order, checking simple range direction, indexed width, element compatibility and bounds before copying. Invalid slices shall not select a default value. See VSIM-M10-QUAL-317.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-158
+STATUS: Draft
+TITLE: Preserve packed word boundaries under unpacked braces
+STATEMENT: >>>
+The C# elaborator shall distinguish array axes from packed words in a fixed array initializer, including packed records. Preserve sized known literal concatenations at the leaf. A rank-one assignment shall retain one top-level expression per unpacked element, including a singleton. See VSIM-M10-QUAL-318.
+<<<

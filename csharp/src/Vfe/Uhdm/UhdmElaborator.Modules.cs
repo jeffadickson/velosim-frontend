@@ -2357,8 +2357,10 @@ public sealed partial class UhdmElaborator
                 scope.DeclTypes[name] = ti;
                 if (!isPort && !isNet && owner.ObjectType==UhdmObjectType.ModuleInst &&
                     shape==UhdmVpi.VpiStaticArray && scope.ArrayDims.TryGetValue(name,out var dimensions) &&
-                    ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
-                        UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar &&
+                    (ti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or
+                        UhdmObjectType.LongIntVar or UhdmObjectType.IntegerVar or UhdmObjectType.LogicVar or UhdmObjectType.BitVar ||
+                     ti.VarKind is UhdmObjectType.StructVar or UhdmObjectType.UnionVar &&
+                        UnwrapToStructTypespec(ti.Typespec)?.GetFieldBool("VpiPacked")==true) &&
                     decl.Initializer?.Expr is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax)
                     BindFixedInitializer(arr,decl.Initializer.Expr,dimensions,scope,sm);
                 // Static declarations initialize once. Automatic block maps are
@@ -2462,6 +2464,31 @@ public sealed partial class UhdmElaborator
             {
                 if (level==shape.Dims.Length)
                 {
+                    if (item is ConcatenationExpressionSyntax packed)
+                    {
+                        // At the leaf a concatenation forms one packed word,
+                        // even when enclosing braces enumerate unpacked axes.
+                        // Retain self-determined operand widths until the reader
+                        // converts the completed unsigned word to the element type.
+                        var pieces=new List<ConstBits>();
+                        long remaining=65536;
+                        bool Collect(ExpressionSyntax part,int depth)
+                        {
+                            if (depth>64) return false;
+                            if (part is ConcatenationExpressionSyntax nested)
+                                return nested.Expressions.Count>0 && nested.Expressions.Nodes.All(x=>Collect(x,depth+1));
+                            if (part is not IntegerVectorExpressionSyntax vector ||
+                                ParseIntText(vector.Size.RawText) is not long size || size<1 || size>remaining ||
+                                ParseVectorLiteralBits(vector) is not ConstBits bits) return false;
+                            remaining-=size;
+                            pieces.Add(bits);
+                            return true;
+                        }
+                        if (!Collect(packed,0)) return false;
+                        var word=ConstBits.Concat(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pieces));
+                        pattern.AddListRef("Operands",MakeWideOrIntConst(word,item,pattern,sm));
+                        return true;
+                    }
                     // A visible enumerator is an integral constant. Reuse scalar
                     // lowering to retain the declared base width and signedness.
                     bool label=item is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText)==null &&
@@ -2490,7 +2517,7 @@ public sealed partial class UhdmElaborator
                 Visit(init,0) && pattern.GetFieldList("Operands").Count==shape.TotalDepth)
                 array.SetRef("Expr",pattern);
             else
-                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected complete positional integral literals or enumerators for {array.Name}");
+                AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected complete positional integral literals, sized literal concatenations or enumerators for {array.Name}");
         }
 
         private UhdmNode CreatePort(UhdmNode inst, string name, long dir, UhdmNode sig, TypeInfo ti, long index, SyntaxNode syn, SourceManager sm)

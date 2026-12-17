@@ -3827,6 +3827,21 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("array_initializer_distinguishes_words_from_axes", () =>
+{
+    const string src="module t; bit [1:0] a[2]={{1'b1,1'b0},{1'b0,1'b1}}; endmodule";
+    foreach(string bad in new[]{"1","x","1'bz","1'bx"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("1'b1",bad),"init.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),bad);
+    }
+    var ok=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"init.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(ok.TryGetValue(out var db,out var error),error?.Message ?? "packed leaves");
+    var words=UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ArrayVar).Single().GetFieldRef("Expr")!.GetFieldList("Operands");
+    AssertTrue(words.Count==2 && words.All(v=>v.GetFieldInt("VpiSize")==2),"word count and width");
+});
+
 RunTest("parameter_slice_cannot_default_on_bad_bounds", () =>
 {
     foreach(string range in new[]{"0+:2","4+:2","2+:0","2+:3","3:2","2+:n","4+:64'h7fffffffffffffff"})
