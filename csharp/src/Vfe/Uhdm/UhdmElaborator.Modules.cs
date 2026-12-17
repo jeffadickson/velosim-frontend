@@ -960,6 +960,21 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // Validate the source type before scalar lowering loses key identity.
+        private readonly Dictionary<UhdmNode,TypeInfo> mapResults=new(ReferenceEqualityComparer.Instance);
+
+        private bool MatchesMapResult(UhdmNode map,TypeInfo element,UhdmNode call)
+        {
+            if (call.ObjectType!=UhdmObjectType.FuncCall || call.GetFieldRef("Function")?.GetFieldRef("Return") is not { } result ||
+                !mapResults.TryGetValue(result,out var source) || stringAxes.ContainsKey(map)) return false;
+            static bool Same(TypeInfo a,TypeInfo b) => a.VarKind==b.VarKind && a.Width==b.Width &&
+                a.IsSigned==b.IsSigned && a.IsTwoState==b.IsTwoState &&
+                (a.VarKind is UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.ByteVar or
+                    UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar);
+            return Same(source,element) && (source.MapAlias is { } alias
+                ? associativeKeys.TryGetValue(map,out var key) && Same(alias.Key,key) : IsWildcardMap(map));
+        }
+
         // A pure interface method has a real signature, but no Begin
         // node. Share return and formal type resolution with definitions.
         private ScopeContext ElaborateSignature(FunctionPrototypeSyntax prototype,bool function,
@@ -972,6 +987,16 @@ public sealed partial class UhdmElaborator
                 tf.SetInt("VpiSize", rti.Width);
                 tf.SetBool("VpiSigned", rti.IsSigned);
                 var retVar = CreateVarNode(rti, fname, tf);
+                // Keep the scalar kind for the ABI and carry the unpacked
+                // domain on the return variable's typespec, as on formals.
+                if (rti.AliasKind==UhdmVpi.VpiAssocArray)
+                {
+                    SetLoc(retVar,prototype,sm);
+                    if (rti.MapAlias is { } domain)
+                        SetAssociativeType(retVar,rti,domain.Key,domain.Key.Typespec!);
+                    else WriteMapType(retVar,rti,"wildcard",null);
+                    mapResults.Add(retVar,rti);
+                }
                 tf.SetRef("Return", retVar);
                 fnScope.Decls[fname] = retVar;
                 fnScope.DeclTypes[fname] = rti;
@@ -1087,7 +1112,7 @@ public sealed partial class UhdmElaborator
                         // Static on the method controls the receiver. A local
                         // has activation lifetime unless declared static.
                         bool sequence=IsSequence(local) && local.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray;
-                        if (activation && (sequence || sequenceAxes.ContainsKey(local) ||
+                        if (activation && (sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
@@ -2462,6 +2487,12 @@ public sealed partial class UhdmElaborator
                         arr.SetRef("Expr",MapPattern(arr,null,entries,scope,arr,sm));
                     else if (mapInit is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}})
                         arr.SetRef("Expr",EmptyMap(mapInit,arr,sm));
+                    else if (mapInit is InvocationExpressionSyntax invoke)
+                    {
+                        var call=LowerExpr(invoke,scope,arr,sm);
+                        if (MatchesMapResult(arr,ti,call)) arr.SetRef("Expr",call);
+                        else AddError($"VFE_MAP_RESULT_TYPE {arr.File}:{arr.LineNo} expected matching associative index and element for {name}");
+                    }
                     else AddError($"VFE_UNSUPPORTED_MAP_PATTERN {arr.File}:{arr.LineNo} expected keyed initializer for {name}");
                 }
                 // Preserve the unpacked shape even for one item. A scalar

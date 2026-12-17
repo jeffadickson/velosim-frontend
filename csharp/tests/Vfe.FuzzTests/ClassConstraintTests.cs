@@ -695,6 +695,27 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Map function declarations preserve typed and wildcard indices across serialization.</summary>
+    [Fact]
+    public void MapReturn_Domain()
+    {
+        Check.Sample(Gen.Int[1,65535],n=>
+        {
+            var key=new[]{"int","string","*"}[n%3];
+            var src=$"module t; typedef string M[{key}]; function automatic M build{n}(); M m; return m; endfunction "+
+                $"function automatic void f(); for(int i=0;i<2;i++) begin M dst=build{n}(); end endfunction endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var dst=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar),a=>a.Name=="dst");
+            Assert.True(dst.GetFieldBool("VpiAutomatic"));
+            var ret=dst.GetFieldRef("Expr")!.GetFieldRef("Function")!.GetFieldRef("Return")!;
+            var ts=ret.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+            Assert.Equal(key=="*" ? "assoc_wildcard" : "assoc_"+key,ts.Name);
+            Assert.Equal(key=="*",ts.GetFieldRef("Index_typespec")==null);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,570001).ToString(),threads:1);
+    }
+
     /// <summary>Packed iterator fields count from the rightmost bit of the whole value.</summary>
     [Fact]
     public void RecordIterator_Offsets()

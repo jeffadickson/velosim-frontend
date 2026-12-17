@@ -2670,3 +2670,11 @@ TITLE: Nested packed record locators
 STATEMENT: >>>
 Bind each field of a packed sequence iterator by its relative offset in the containing type. Emit a single absolute slice of the call-local value for supported scalar leaves and diagnose invalid paths. Trace UhdmElaborator.ArrayMethods to record_iterator_offsets and RecordIterator_Offsets. See VSIM-M10-QUAL-378.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-219
+STATUS: Draft
+TITLE: Typed associative results at automatic declarations
+STATEMENT: >>>
+Preserve index and element types on an associative function result. Reject incompatible declaration calls, prevent scalar constant folding of unpacked returns and propagate automatic map lifetime into loops. Trace UhdmElaborator.Modules, Statements and ConstEval to map_result_domain and MapReturn_Domain. See VSIM-M10-QUAL-379.
+<<<

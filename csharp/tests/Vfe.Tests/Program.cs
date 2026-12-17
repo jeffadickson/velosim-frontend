@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("map_result_domain", () =>
+{
+    const string src="module t; typedef string M[int]; function automatic M make(); M x; return x; endfunction "+
+        "function automatic void f(); begin string dst[int]=make(); end endfunction endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "result");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var map=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="dst");
+    var result=map.GetFieldRef("Expr")!.GetFieldRef("Function")!.GetFieldRef("Return")!;
+    AssertTrue(result.ObjectType==UhdmObjectType.StringVar &&
+        result.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.Name=="assoc_int","map ABI");
+    foreach(string bad in new[]{"string dst[string]","string dst[*]","int dst[int]","string dst[byte]"})
+        AssertTrue(!compile(src.Replace("string dst[int]",bad)).TryGetValue(out _,out var err) &&
+            err!.Message.Contains("VFE_MAP_RESULT_TYPE"),bad);
+});
+
 RunTest("record_iterator_offsets", () =>
 {
     const string src="module t; typedef struct packed {int x,y;} Pair; typedef struct packed {Pair p; int z;} Entry; "+

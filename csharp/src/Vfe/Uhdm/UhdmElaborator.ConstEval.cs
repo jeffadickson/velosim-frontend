@@ -2269,10 +2269,10 @@ public sealed partial class UhdmElaborator
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 16 || evalConstDepth > 16) return null;
-            // A fixed unpacked result cannot be interpreted as a single
+            // An unpacked result cannot be interpreted as a single
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&
-                outerScope.LookupTypedef(arrayAlias.Identifier.ValueText) is {AliasRange:not null}) return null;
+                outerScope.LookupTypedef(arrayAlias.Identifier.ValueText) is {AliasKind:not null} or {AliasRange:not null}) return null;
             string fname = ExtractNameText(fd.Prototype.Name);
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;

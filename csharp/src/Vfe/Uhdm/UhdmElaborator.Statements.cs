@@ -148,8 +148,8 @@ public sealed partial class UhdmElaborator
                                         {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
                                     variable.SetRef("Expr",RowPattern(pattern,blkScope,variable,sm));
                                 bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
-                                    blkScope.AutomaticLocals && IsSequence(variable) &&
-                                    variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray &&
+                                    blkScope.AutomaticLocals && (HasMapDomain(variable) || IsSequence(variable) &&
+                                    variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray) &&
                                     !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
                                 if (activation && IsSequence(variable) &&
                                     d.Initializer?.Expr is { } init &&
@@ -327,7 +327,8 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(UhdmObjectType.ForStmt);
                     node.Parent = parent;
                     SetLoc(node, fl, sm);
-                    var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath };
+                    // A loop introduces a scope, not a new declaration lifetime.
+                    var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath, AutomaticLocals = scope.AutomaticLocals };
                     foreach (var initN in fl.Initializers.Nodes)
                     {
                         if (initN is ForVariableDeclarationSyntax fvd)
@@ -511,7 +512,7 @@ public sealed partial class UhdmElaborator
                         var node = db.Create(UhdmObjectType.ForStmt);
                         node.Parent = outer;
                         SetLoc(node, fe, sm);
-                        var loopScope = new ScopeContext { ScopeNode = node, Parent = context, HierPath = context.HierPath };
+                        var loopScope = new ScopeContext { ScopeNode = node, Parent = context, HierPath = context.HierPath, AutomaticLocals = context.AutomaticLocals };
                         UhdmNode modOwner = node;
                         for (var sc = context; sc is not null; sc = sc.Parent)
                         {
