@@ -695,6 +695,25 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Look up type actuals in the outer class even when the base has unrelated type ports.</summary>
+    [Fact]
+    public void NestedBase_OuterWidth()
+    {
+        Check.Sample(Gen.Int[2,63],n=>
+        {
+            string src="class Base #(type U); U x; endclass class Owner #(type T=int); "+
+                "class Child extends Base#(T); T y; endclass endclass "+
+                $"module t; Owner#(bit [{n-1}:0])::Child data; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name==$"Owner#(bit[{n-1}:0])::Child");
+            var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+            Assert.Equal((long)n,Assert.Single(owner.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+            Assert.Equal((long)n,Assert.Single(cls.GetFieldList("Variables")).GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,524001).ToString(),threads:1);
+    }
+
     /// <summary>A qualified base selected by its enclosing name cannot capture another nested class.</summary>
     [Fact]
     public void NestedBase_DeclaringScope()

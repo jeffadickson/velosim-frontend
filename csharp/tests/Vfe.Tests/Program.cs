@@ -3827,6 +3827,27 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("inner_applied_base_preserves_outer_formals", () =>
+{
+    const string src="class Parent #(type U); U data; endclass "+
+        "class Box #(type T=int); class Child extends Parent#(T); T extra; endclass endclass "+
+        "module t; Box#(bit [8:0])::Child a; Parent#(bit [8:0]) b; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"applied.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "applied base");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var types=graph.GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    var child=types["Box#(bit[8:0])::Child"];
+    var owner=child.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertTrue(owner==types["Parent#(bit[8:0])"],"lost application");
+    AssertEq(child.GetFieldList("Variables").Single().GetFieldInt("VpiSize"),9L);
+    foreach(string bad in new[]{"Parent#(missing)","Parent#(.Q(int))","Parent#(3)"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("Parent#(T)",bad),"applied.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_BASE"),bad);
+    }
+});
+
 RunTest("qualified_inner_base_and_lexical_type", () =>
 {
     const string src="class Base; class C; int bias; endclass endclass "+

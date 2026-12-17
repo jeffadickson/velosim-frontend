@@ -882,7 +882,7 @@ public sealed partial class UhdmElaborator
         }
 
         private ScopeContext PopulateClass(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
-            string? specialization=null,long? argument=null,TypeInfo? typeArgument=null,ConstBits? configuration=null)
+            string? specialization=null,long? argument=null,TypeInfo? typeArgument=null,ConstBits? configuration=null,bool nestedDeclaration=false)
         {
             var keyName=specialization ?? syntax.Name.ValueText;
             var cls=parent.Typedefs[keyName].Typespec!.GetFieldRef("Class_defn")!;
@@ -1015,7 +1015,8 @@ public sealed partial class UhdmElaborator
                 // falling back to the lexical type namespace.
                 TypeInfo? formalBase=clause.BaseName is IdentifierNameSyntax &&
                     scope.Typedefs.TryGetValue(baseName,out var selected) ? selected : null;
-                var valueBase=formalBase==null ? ValueClass(parent,baseName) : null;
+                var lexical=nestedDeclaration ? inherited : parent;
+                var valueBase=formalBase==null ? ValueClass(lexical,baseName) : null;
                 // A nested derived declaration may have the same short name
                 // as its base. Select the base through its enclosing owner.
                 var qualifiedBase=clause.BaseName as ScopedNameSyntax;
@@ -1041,11 +1042,15 @@ public sealed partial class UhdmElaborator
                     {
                         // A specialization supplies its own member types. For
                         // imported bases, keep the derived lexical namespace.
-                        if (qualifiedBase!=null)
+                        if (!nestedDeclaration && qualifiedBase==null &&
+                            (body.Parent==parent || inherited.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn))
+                            scope.Parent=body;
+                        else
                         {
-                            // A base's lexical parent is a different enclosing
-                            // class. Import only members on actual extends edges.
-                            var members=new ScopeContext { Parent=inherited,ScopeNode=baseClass,HierPath=baseClass.Name };
+                            // A base's lexical parent is not necessarily a
+                            // base. Follow actual extends edges for inheritance
+                            // and then resume lookup in the enclosing scope.
+                            var members=new ScopeContext { Parent=lexical,ScopeNode=baseClass,HierPath=baseClass.Name };
                             for (var at=baseClass; at!=null && classEnvironments.TryGetValue(at,out var env);
                                 at=at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
                                     .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
@@ -1054,20 +1059,6 @@ public sealed partial class UhdmElaborator
                                 foreach (var (key,value) in env.DeclTypes) members.DeclTypes.TryAdd(key,value);
                                 foreach (var (key,value) in env.Functions) members.Functions.TryAdd(key,value);
                                 foreach (var (key,value) in env.Typedefs) members.Typedefs.TryAdd(key,value);
-                            }
-                            scope.Parent=members;
-                        }
-                        else if (body.Parent==parent || inherited.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn)
-                            scope.Parent=body;
-                        else
-                        {
-                            var members=new ScopeContext { Parent=parent, ScopeNode=baseClass, HierPath=baseClass.Name };
-                            for (var at=body; at?.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn; at=at.Parent)
-                            {
-                                foreach (var (key,value) in at.Decls) members.Decls.TryAdd(key,value);
-                                foreach (var (key,value) in at.DeclTypes) members.DeclTypes.TryAdd(key,value);
-                                foreach (var (key,value) in at.Functions) members.Functions.TryAdd(key,value);
-                                foreach (var (key,value) in at.Typedefs) members.Typedefs.TryAdd(key,value);
                             }
                             scope.Parent=members;
                         }
@@ -1087,7 +1078,7 @@ public sealed partial class UhdmElaborator
                     string local=nested.Name.ValueText;
                     string qualified=name+"::"+local;
                     if (nested.Parameters!=null || nested.ExtendsClause!=null &&
-                        nested.ExtendsClause.BaseName is not ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} ||
+                        nested.ExtendsClause.BaseName is not (ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} or ClassNameSyntax) ||
                         scope.Typedefs.ContainsKey(local) || rootScope.Typedefs.ContainsKey(qualified))
                     {
                         AddError($"VFE_UNSUPPORTED_NESTED_CLASS {cls.File}:{cls.LineNo} {qualified}");
@@ -1140,7 +1131,7 @@ public sealed partial class UhdmElaborator
                 {
                     var local=nested.Name.ValueText;
                     if (scope.Typedefs.ContainsKey(local))
-                        PopulateClass(nested,rootScope,scope,sm,name+"::"+local);
+                        PopulateClass(nested,rootScope,scope,sm,name+"::"+local,nestedDeclaration:true);
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&

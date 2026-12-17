@@ -2382,3 +2382,11 @@ TITLE: Qualified nested bases and lexical class types
 STATEMENT: >>>
 Bind qualified nested bases against the named enclosing class and preserve the original member owners. Inherit through extends while keeping the new enclosing class's lexical type scope. A string type actual shall share identity with an equivalent default and remain distinct from int. See VSIM-M10-QUAL-333.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-174
+STATUS: Draft
+TITLE: Applied bases under an enclosing class
+STATEMENT: >>>
+Resolve a nested class's applied base using the enclosing scope. Preserve inherited members and return to the original lexical type namespace for fields of the child. Reject ill-typed, missing and unknown actuals without substituting a default. See VSIM-M10-QUAL-334.
+<<<
