@@ -2014,3 +2014,11 @@ TITLE: Instance-specific int array parameters
 STATEMENT: >>>
 Preserve positions for deferred array arguments, resolve bounds inside the target instance and evaluate values in the caller. Reject incompatible extents. Resolve indexed array constants through the actual child scope. Trace UhdmElaborator.ArrayActuals.cs, Modules.cs and Expressions.cs to instance_array_override_rejects_incompatible_actual and ArrayActuals_BindInOrder. See VSIM-M10-QUAL-282.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-123
+STATUS: Draft
+TITLE: Typed constant array leaves across module parameters
+STATEMENT: >>>
+Preserve full-length strings separately from bit-vectors, bind packed struct arrays by nominal typespec and retain wide bit leaves. Check element count and reject unsupported conversions. Mark string values with an explicit string typespec. Trace UhdmElaborator.ArrayActuals.cs and TextArrays.cs to array_parameters_preserve_typed_text_and_reject_mismatches and ParameterStrings_KeepFullValue. See VSIM-M10-QUAL-283.
+<<<

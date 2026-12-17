@@ -38,7 +38,8 @@ public sealed partial class UhdmElaborator
                 return Invalid("requires a bounded one-dimensional formal");
             int count=(int)Math.Abs(range.Left-range.Right)+1;
             ArrayDim[] dims=[new ArrayDim(range.Left,range.Right,Math.Min(range.Left,range.Right),count,1)];
-            if (pd.Type is not IntegerTypeSyntax)
+            var record=ResolveStructTypespecNode(pd.Type,target);
+            if (pd.Type is not IntegerTypeSyntax && record?.GetFieldBool("VpiPacked")!=true)
                 return Invalid("unsupported element type");
             var (width,signed)=ResolveTypeWidthConst(pd.Type,target);
             if (width is 0 or >65536) return Invalid("invalid element width");
@@ -47,14 +48,14 @@ public sealed partial class UhdmElaborator
             ConstBits[] elements;
             if (expr is IdentifierNameSyntax source && caller.LookupConstArray(source.Identifier.ValueText) is { } actual)
             {
-                if (actual.Dims.Length!=1 || actual.Elems.Length!=count || actual.ElemStructTs!=null ||
+                if (actual.Dims.Length!=1 || actual.Elems.Length!=count || actual.ElemStructTs!=record ||
                     actual.ElemWidth!=width || actual.IsSigned!=signed)
                     return Invalid("incompatible array extent or element type");
                 // The backing array follows declaration order. Do not sort
                 // it by numeric subscript when translating between ranges.
                 elements=(ConstBits[])actual.Elems.Clone();
             }
-            else if (expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
+            else if (record==null && expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
             {
                 long repeat=1;
                 ExpressionSyntax[] group;
@@ -78,7 +79,7 @@ public sealed partial class UhdmElaborator
                 for (int i=group.Length;i<count;i++) elements[i]=elements[i%group.Length];
             }
             else return Invalid("expected an array parameter or assignment pattern");
-            target.ConstArrays[name]=new LocalConstArray(width,signed,dims,elements)
+            target.ConstArrays[name]=new LocalConstArray(width,signed,dims,elements,record)
             {
                 IntElements=pd.Type.Kind==SyntaxKind.IntType
             };

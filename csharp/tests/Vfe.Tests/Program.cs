@@ -3816,6 +3816,21 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("array_parameters_preserve_typed_text_and_reject_mismatches", () =>
+{
+    const string source="module u #(parameter string labels[2]='{\"\",\"\"}); initial $display(labels[0]); endmodule module t; localparam string a[2]='{\"ordinary-long\",\"x\"}; u #(.labels(a)) x(); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"text.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "text");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var text=graph.GetFactory(UhdmObjectType.Constant).Single(c=>c.GetFieldString("VpiValue")=="STRING:ordinary-long");
+    AssertTrue(text.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType==UhdmObjectType.StringTypespec,"expected string");
+    foreach (var bad in new[]{source.Replace("labels[2]","labels[3]"),source.Replace("labels(a)","labels(7)"),source.Replace("string labels","int labels")})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"text.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_ACTUAL"),"accepted "+bad);
+    }
+});
+
 RunTest("instance_array_override_rejects_incompatible_actual", () =>
 {
     const string source="module u #(parameter int v[2]='{3,4},parameter int bias=1); localparam int result=v[1]+bias; endmodule module t; localparam int data[2]='{7,8}; u #(data,6) x(); endmodule";

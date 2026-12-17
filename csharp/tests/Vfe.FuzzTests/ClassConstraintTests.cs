@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Vary length and range direction without allowing a fixed-width suffix to replace a string.</summary>
+    [Fact]
+    public void ParameterStrings_KeepFullValue()
+    {
+        Check.Sample(Gen.Select(Gen.Int[0,120],Gen.Bool,Gen.Bool,static (n,x,y)=>(n,x,y)),sample=>
+        {
+            var (n,x,y)=sample;
+            string prefix=new('k',n);
+            string range=x ? "[3:2]" : "[2:3]";
+            string text="module u #(parameter string s"+range+"='{\"\",\"\"}); initial $display(s["+(y?2:3)+"]); endmodule "+
+                "module t; localparam string a[2]='{\""+prefix+"A12345678\",\""+prefix+"B12345678\"}; u #(a) x(); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            string wanted=prefix+(x==y ? "B" : "A")+"12345678";
+            var value=Assert.Single(graph.GetFactory(UhdmObjectType.Constant),c=>c.GetFieldString("VpiValue")=="STRING:"+wanted);
+            Assert.Equal(UhdmObjectType.StringTypespec,value.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,456001).ToString(),threads:1);
+    }
+
     /// <summary>Formal bounds belong to the instance, while element order belongs to the actual.</summary>
     [Fact]
     public void ArrayActuals_BindInOrder()

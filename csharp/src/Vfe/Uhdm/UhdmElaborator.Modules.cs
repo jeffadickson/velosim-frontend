@@ -65,6 +65,7 @@ public sealed partial class UhdmElaborator
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
                             if (!isLocal) paramPos++;
+                            if (BindTextArray(pd,decl,isLocal ? null : actuals?.Find(pname,curPos),callerScope,scope,sm)) continue;
 
                             bool overridden = false;
                             if (!isLocal)
@@ -342,6 +343,7 @@ public sealed partial class UhdmElaborator
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
                             if (!isLocal) paramPos++;
+                            if (BindTextArray(pd,decl,isLocal ? null : actuals?.Find(pname,curPos),callerScope,scope,sm)) continue;
 
                             if (!isLocal)
                             {

@@ -2331,6 +2331,8 @@ public sealed partial class UhdmElaborator
             var child=scope.LookupChildScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ChildScopes.GetValueOrDefault(path[i]);
+            if (child!=null && child.TextArrays.TryGetValue(path[^1],out var text))
+                return SelectTextArray(text,sels,location,scope,parent,sm);
             if (child!=null && child.ConstArrays.TryGetValue(path[^1],out var constant))
                 return TryLowerConstArraySelect(constant,sels,location,scope,parent,sm);
             if (child==null || !child.Decls.TryGetValue(path[^1],out var array) ||
@@ -2362,6 +2364,8 @@ public sealed partial class UhdmElaborator
                     completePairAccess.Add(access);
                     return access;
                 }
+                if (baseActual==null && scope.LookupTextArray(baseName) is { } text &&
+                    SelectTextArray(text,sels,locSyn,scope,parent,sm) is { } value) return value;
                 if (scope.LookupParamPackedDims(baseName) is { Length: >= 2 } ppDims)
                 {
                     var selArr = sels as ElementSelectSyntax[] ?? [.. sels];

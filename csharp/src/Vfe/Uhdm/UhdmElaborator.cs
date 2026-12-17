@@ -177,6 +177,10 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, ConstBits> WideParams = [];
         public Dictionary<string, string> StringParams = [];
         public Dictionary<string, LocalConstArray> ConstArrays = [];
+        public Dictionary<string,TextArray> TextArrays = [];
+        public TextArray? LookupTextArray(string name) =>
+            TextArrays.TryGetValue(name,out var value) ? value :
+            Decls.ContainsKey(name) || ConstArrays.ContainsKey(name) || Params.ContainsKey(name) ? null : Parent?.LookupTextArray(name);
         public Dictionary<string, (long Left, long Right)[]> ParamPackedDims = [];
         public Dictionary<string, UhdmNode> Decls = [];
         public Dictionary<string, TypeInfo> DeclTypes = [];
