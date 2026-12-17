@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("only_referenced_template_helpers_are_published", () =>
+{
+    const string src="class Source; static int x=3; endclass "+
+        "class Lookup #(type T); static function int read(); return T::x; endfunction endclass "+
+        "class Wrapper #(type S=int); typedef Lookup#(S) helper; static function int read(); return helper::read(); endfunction endclass "+
+        "module t; initial $display(Wrapper#(Source)::read()); endmodule";
+    foreach(bool live in new[]{false,true})
+    {
+        var tree=SyntaxTree.FromText(live ? src.Replace("endmodule","Wrapper#() w; endmodule") : src,"reach.sv");
+        var result=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions{TopModule="t"});
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "reach");
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var classes=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses").Select(c=>c.Name).ToHashSet();
+        AssertTrue(classes.Contains("Wrapper#(Source)") && classes.Contains("Lookup#(Source)"),"lost static call");
+        AssertEq(classes.Contains("Wrapper"),live);
+        AssertEq(classes.Contains("Lookup#(int)"),live);
+    }
+});
+
 RunTest("typedef_key_default_scope_and_identity", () =>
 {
     const string src="typedef bit [7:0] Key; class Map #(type K=Key); int entries[K]; endclass "+

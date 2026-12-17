@@ -2350,3 +2350,11 @@ TITLE: Declaration scope for associative aliases and integral class defaults
 STATEMENT: >>>
 Resolve compilation-unit and package typedef arrays with the declaration-site alias binder before import or class specialization. Preserve the key type and unpacked shape. Canonicalize supported integral typedef defaults against explicit class arguments without conflating different ranges, state domains or signs. Reject array-valued defaults in the scalar path. See VSIM-M10-QUAL-329.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-170
+STATUS: Draft
+TITLE: Reachable class applications through helper typedefs
+STATEMENT: >>>
+Retain specialized class definitions in the packed database. Publish them to the executable design only when reached from design roots, including static calls and transitive helper references. A specialization built inside a default body shall not by itself activate that default. See VSIM-M10-QUAL-330.
+<<<

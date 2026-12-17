@@ -695,6 +695,26 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Only the applied class linked by a static call belongs in the executable graph.</summary>
+    [Fact]
+    public void TemplateReach_StaticCall()
+    {
+        Check.Sample(Gen.Int[2,100],n=>
+        {
+            string src="class Leaf #(int P); static function int read(); return P; endfunction endclass "+
+                "class Root #(int A=1, int B=0); typedef Leaf#(A) link; static function int read(); return link::read(); endfunction endclass "+
+                $"module t; initial $display(Root#({n},0)::read()); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var classes=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses").Select(c=>c.Name).ToHashSet();
+            Assert.Contains($"Root#({n},0)",classes);
+            Assert.Contains($"Leaf#({n})",classes);
+            Assert.DoesNotContain("Root",classes);
+            Assert.DoesNotContain("Leaf#(1)",classes);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,520001).ToString(),threads:1);
+    }
+
     /// <summary>Default typedef and explicit key share identity without merging unequal widths.</summary>
     [Fact]
     public void MapKey_AliasWidth()

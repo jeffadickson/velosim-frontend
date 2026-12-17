@@ -796,9 +796,8 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        // A type template has a declaration even when no one requests
-        // its default body. Keep declarations in the database for tooling,
-        // but publish only instantiated defaults to the executable design.
+        // Keep defaults and specializations in the database for tooling.
+        // Only publish those reached by the executable design.
         private readonly List<UhdmNode> classDeclarations=[];
         private readonly HashSet<UhdmNode> defaultTemplates=new(ReferenceEqualityComparer.Instance);
 
@@ -846,6 +845,10 @@ public sealed partial class UhdmElaborator
             cls.SetString("VpiName",name);
             cls.SetString("VpiFullName",name);
             classDeclarations.Add(cls);
+            // Building an unused default can itself instantiate other classes.
+            // Neither edge of that cycle is an executable root. An actual
+            // variable, base or static call will reach the application below.
+            if (specialization!=null) defaultTemplates.Add(cls);
             // Mark a contract when registering its name so references to
             // a later declaration resolve without order-dependent lookup.
             if (syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword)
