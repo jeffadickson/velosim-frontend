@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Renaming the iterator leaves the member's declaring class intact.</summary>
+    [Fact]
+    public void ClassKey_Identity()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            var src=$"class Key{n}; int id; endclass module t; Key{n} q[$]; int r{n}; "+
+                $"initial q=q.unique(r{n}) with (r{n}.id); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall),f=>f.Name=="unique");
+            var path=call.GetFieldRef("With")!.GetFieldList("Path_elems");
+            Assert.Same(call,path[0].GetFieldRef("Actual_group")!.Parent);
+            Assert.Equal($"Key{n}",path[1].GetFieldRef("Actual_group")!.Parent!.Name);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,568001).ToString(),threads:1);
+    }
+
     /// <summary>String methods bind to the iterator even when a numeric local shadows its name.</summary>
     [Fact]
     public void TextProjection_Receiver()

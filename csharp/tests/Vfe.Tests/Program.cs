@@ -3854,6 +3854,22 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("class_unique_member_identity", () =>
+{
+    const string src="class C; int code; string label; endclass module t; C q[$]; int k[$]; "+
+        "initial k=q.unique_index(row) with (row.code%3); endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "member");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var owner=graph.GetFactory(UhdmObjectType.MethodFuncCall).Single(c=>c.Name=="unique_index");
+    var path=owner.GetFieldRef("With")!.GetFieldList("Operands").First().GetFieldList("Path_elems");
+    AssertTrue(path.Count==2 && path[0].GetFieldRef("Actual_group")!.Parent==owner &&
+        path[1].GetFieldRef("Actual_group")?.Parent?.Name=="C","receiver and field");
+    foreach(string bad in new[]{"row.missing","row.label","row.code++","row"})
+        AssertTrue(!compile(src.Replace("row.code",bad)).TryGetValue(out _,out var err) &&
+            err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+});
+
 RunTest("text_projection_domains_and_iterator_bits", () =>
 {
     const string src="module t; string words[$],keys[$]; int q[$],idx[$],n; initial begin "+

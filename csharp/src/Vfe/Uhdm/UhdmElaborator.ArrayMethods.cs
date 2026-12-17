@@ -165,7 +165,8 @@ public sealed partial class UhdmElaborator
             }
             bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
-            bool handles=element.VarKind==UhdmObjectType.ClassVar && IsSequence(array) && name=="find";
+            bool handles=element.VarKind==UhdmObjectType.ClassVar && IsSequence(array) &&
+                name is "find" or "unique" or "unique_index";
             bool reduction=name is "sum" or "product" or "and" or "or" or "xor";
             if (strings ? !IsSequence(array) || !(locate || locateIndex || reduction || name=="unique")
                         : !handles && !record && !Integral(element))
@@ -213,12 +214,34 @@ public sealed partial class UhdmElaborator
                     ix.Arguments?.Parameters.Count==0 && Index(ix.Left)) ? position : null;
                 if (local!=null)
                 {
+                    if (handles) return null; // Only typed fields can serve as handle keys here.
                     // For a text key the result queue carries the original
                     // key. Numeric expressions cannot coerce it to a rank.
                     if (local==position && key.VarKind==UhdmObjectType.StringVar) return null;
                     var reference=MakeRefObj(local.Name,local,parent);
                     SetLoc(reference,e,sm);
                     return reference;
+                }
+                if (handles && name is "unique" or "unique_index")
+                {
+                    // Select a field on the iterator instance, not on a
+                    // same-named handle from the caller's lexical scope.
+                    var parts=new List<string>();
+                    if (CollectDottedParts(e,parts) && parts.Count==2 && parts[0]==iterator &&
+                        element.Typespec?.GetFieldRef("Class_defn") is { } cls &&
+                        cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==parts[1]) is { } fieldDecl &&
+                        fieldDecl.ObjectType is UhdmObjectType.IntVar or UhdmObjectType.BitVar or
+                            UhdmObjectType.LogicVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar &&
+                        fieldDecl.GetFieldInt("VpiSize") is >=1 and <=64 && fieldDecl.GetFieldBool("VpiAutomatic"))
+                    {
+                        var path=db.Create(UhdmObjectType.HierPath);
+                        path.Parent=parent;
+                        SetLoc(path,e,sm);
+                        path.SetString("VpiName",string.Join('.',parts));
+                        path.AddListRef("Path_elems",MakeRefObj(iterator,value,path));
+                        path.AddListRef("Path_elems",MakeRefObj(parts[1],fieldDecl,path));
+                        return path;
+                    }
                 }
                 if (strings && TextMethod(e) is { } textMethod)
                 {
@@ -403,7 +426,7 @@ public sealed partial class UhdmElaborator
                 op.AddListRef("Operands",right);
                 return op;
             }
-            if (handles)
+            if (handles && name=="find")
             {
                 if (UnwrapIterator(predicate) is not InsideExpressionSyntax membership ||
                     CallMembership(membership,scope,call,sm,value) is not { } filter)

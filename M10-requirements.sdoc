@@ -2654,3 +2654,11 @@ TITLE: Full text projection keys and integral iterator selections
 STATEMENT: >>>
 Resolve case, length, string equality and literal-set projections against the declared string iterator. Bind constant integral iterator bit selects with checked bounds. Trace UhdmElaborator.ArrayMethods to text_projection_domains_and_iterator_bits and TextProjection_Receiver. See VSIM-M10-QUAL-376.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-217
+STATUS: Draft
+TITLE: Class key projection and index identity
+STATEMENT: >>>
+Bind the receiver of a class sequence unique or unique_index projection to its method-local iterator and its integral field to the declaring class. Reject missing and nonintegral members and side effects. Trace UhdmElaborator.ArrayMethods to class_unique_member_identity and ClassKey_Identity. See VSIM-M10-QUAL-377.
+<<<
