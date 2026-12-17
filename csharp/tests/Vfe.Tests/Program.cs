@@ -3827,6 +3827,26 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("formal_base_precedes_lexical_name", () =>
+{
+    const string src="class T; int wrong; endclass class Owner; static int word; endclass "+
+        "class Leaf #(type T=Owner) extends T; endclass "+
+        "module t; Leaf#(Owner) h; initial Leaf#(Owner)::word=7; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"base.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "formal base");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var cls=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Leaf");
+    var owner=cls.GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertEq(owner.Name,"Owner");
+    AssertTrue(graph.GetFactory(UhdmObjectType.RefObj).Any(r=>r.GetFieldRef("Actual_group")==owner.GetFieldList("Variables").Single()),"static link");
+    foreach(string bad in new[]{"int","logic","bit"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("Leaf#(Owner) h","Leaf#("+bad+") h"),"base.sv")],
+            new ElaborationOptions{TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_CLASS_BASE"),bad);
+    }
+});
+
 RunTest("class_type_pairs_are_ordered", () =>
 {
     const string src="class X; endclass class Y; endclass "+

@@ -951,10 +951,15 @@ public sealed partial class UhdmElaborator
                 var baseName=BaseKey(clause.BaseName);
                 // The derived formal is already bound here. A bare parent
                 // lookup would incorrectly reuse the base's default layout.
-                var valueBase=ValueClass(parent,baseName);
+                // An unqualified base can itself be a type formal. Look
+                // only at bindings introduced by this declaration before
+                // falling back to the lexical type namespace.
+                TypeInfo? formalBase=clause.BaseName is IdentifierNameSyntax &&
+                    scope.Typedefs.TryGetValue(baseName,out var selected) ? selected : null;
+                var valueBase=formalBase==null ? ValueClass(parent,baseName) : null;
                 var resolved=clause.BaseName is ClassNameSyntax use
                     ? valueBase!=null ? SpecializeClass(use,valueBase,sm,scope) : ResolveClassUse(use,scope,sm)
-                    : parent.LookupTypedef(baseName);
+                    : formalBase ?? parent.LookupTypedef(baseName);
                 if (clause.Arguments!=null || clause.DefaultedArg!=null || baseName==name ||
                     resolved?.Typespec is not { ObjectType: UhdmObjectType.ClassTypespec } baseType ||
                     baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
@@ -969,7 +974,7 @@ public sealed partial class UhdmElaborator
                         foreach (var entry in source.GetFieldList("Attributes"))
                             if (entry.Name=="vfe.pure_constraint.1") obligations.Add(entry.GetFieldString("VpiValue"));
                     if (baseType.GetFieldRef("Class_defn") is { } baseClass &&
-                        classEnvironments.TryGetValue(baseClass,out var body) && (valueBase!=null || typeTemplates.ContainsKey(baseClass)))
+                        classEnvironments.TryGetValue(baseClass,out var body) && (formalBase!=null || valueBase!=null || typeTemplates.ContainsKey(baseClass)))
                     {
                         // A specialization supplies its own member types. For
                         // imported bases, keep the derived lexical namespace.
@@ -1509,7 +1514,18 @@ public sealed partial class UhdmElaborator
         {
             if (expr is not ScopedNameSyntax {Right:IdentifierNameSyntax member} sc ||
                 ClassReceiver(sc,scope,sm) is not { } cls) return null;
-            var candidate=cls.GetFieldList(list).FirstOrDefault(x=>x.Name==member.Identifier.ValueText);
+            // Look up the nearest declaration before checking staticness.
+            // Keep the original node so writes through a derived qualifier
+            // alias the base class's single slot.
+            UhdmNode? candidate=null;
+            var key=member.Identifier.ValueText;
+            for (var owner=cls;owner!=null;owner=owner.GetFieldRef("Extends")?
+                .GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+            {
+                candidate=owner.GetFieldList(list).FirstOrDefault(x=>x.Name==key);
+                if (candidate!=null || owner.GetFieldList(list=="Variables" ? "Task_funcs" : "Variables").Any(x=>x.Name==key))
+                    break;
+            }
             // Do not let an unbound explicit specialization fall through to a
             // module-level function or a class with the default parameters.
             if (candidate==null && sc.Left is ClassNameSyntax or ScopedNameSyntax)

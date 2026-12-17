@@ -695,6 +695,24 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Each inherited slot points to its original owner through a chain of applied bases.</summary>
+    [Fact]
+    public void FormalBase_InheritedStorage()
+    {
+        Check.Sample(Gen.Int[1,6],n=>
+        {
+            string src="class Root; static int word; endclass "+
+                string.Concat(Enumerable.Range(1,n).Select(i=>$"class C{i} extends "+(i==1?"Root":"C"+(i-1))+"; endclass "))+
+                $"class Top #(type T) extends T; endclass module t; initial Top#(C{n})::word=11; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var root=graph.GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name=="Root");
+            var slot=Assert.Single(root.GetFieldList("Variables"));
+            Assert.Contains(graph.GetFactory(UhdmObjectType.RefObj),r=>r.GetFieldRef("Actual_group")==slot);
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,515001).ToString(),threads:1);
+    }
+
     /// <summary>Position controls layout even when the same two actuals appear in reverse named order.</summary>
     [Fact]
     public void TypePair_Layout()

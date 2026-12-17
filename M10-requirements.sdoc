@@ -2326,3 +2326,11 @@ TITLE: Bind multiple class type ports in declaration order
 STATEMENT: >>>
 Class type argument lists shall preserve declaration order, distinguish nominal types and resolve dependent defaults against preceding bindings. Reject duplicate, unknown, missing or excessive arguments. Trace UhdmElaborator.Classes.cs to class_type_pairs_are_ordered and TypePair_Layout. See VSIM-M10-QUAL-326.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-167
+STATUS: Draft
+TITLE: Resolve bases supplied by a formal class type and inherited static slots
+STATEMENT: >>>
+Use a bound class formal in preference to a same-named lexical declaration when resolving extends. Select inherited static methods and properties by the nearest declaration and retain storage identity through the base chain. Reject integral bases. Trace UhdmElaborator.Classes.cs to formal_base_precedes_lexical_name and FormalBase_InheritedStorage. See VSIM-M10-QUAL-327.
+<<<
