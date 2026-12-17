@@ -3854,6 +3854,24 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("projected_reductions_keep_cast_and_shape", () =>
+{
+    const string src="module t; int n; int item; byte q[$]; bit [7:0] m[2][3]; initial begin "+
+        "n=m.sum with (item.sum with (item)); n=q.sum with (int'(item)); q.find with (item>1); end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "fold");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var sums=graph.GetFactory(UhdmObjectType.MethodFuncCall).Where(c=>c.Name=="sum").ToArray();
+    AssertTrue(sums.Length==2 && graph.GetFactory(UhdmObjectType.MethodTaskCall).Single().Name=="find","call kinds");
+    var typed=sums.Single(s=>s.GetFieldRef("Prefix")!.Name=="q");
+    var cast=typed.GetFieldRef("With")!;
+    AssertTrue(cast.GetFieldInt("VpiSize")==32 &&
+        cast.GetFieldList("Operands").Single().GetFieldRef("Actual_group")?.Parent==typed,"cast binding");
+    foreach(string bad in new[]{"item.xor with (item)","item.sum with (item+1)","item","item.sum with (n)"})
+        AssertTrue(!compile(src.Replace("item.sum with (item)",bad)).TryGetValue(out _,out var err) &&
+            err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
+});
+
 RunTest("query_initializer_lifetime_and_predicate", () =>
 {
     const string src="module t; function bit even(int x); return x%2==0; endfunction "+

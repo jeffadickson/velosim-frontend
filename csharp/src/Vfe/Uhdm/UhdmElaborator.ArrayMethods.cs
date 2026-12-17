@@ -30,7 +30,7 @@ public sealed partial class UhdmElaborator
                 array.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar)
                 return Reject("expected a one-dimensional array receiver");
             var name=method.Name.ValueText;
-            if (task ? name is not ("sort" or "rsort") :
+            if (task ? name is not ("sort" or "rsort" or "find" or "find_first" or "find_last") :
                 name is not ("find" or "find_index" or "find_first" or "find_last" or "find_first_index" or
                     "find_last_index" or "unique" or "unique_index" or "min" or "max" or "map" or
                     "sum" or "product" or "and" or "or" or "xor"))
@@ -54,6 +54,10 @@ public sealed partial class UhdmElaborator
             var key=new TypeInfo {Width=32,IsSigned=true,IsTwoState=true,VarKind=UhdmObjectType.IntVar};
             bool locate=name is "find" or "find_first" or "find_last";
             bool locateIndex=name is "find_index" or "find_first_index" or "find_last_index";
+            // A discarded locator must still walk and evaluate its predicate.
+            // Only integral sequence values have a statement emitter here.
+            if (task && locate && (!IsSequence(array) || !Integral(element)))
+                return Reject("discarded locator requires integral sequence elements");
             bool wildcard=IsWildcardMap(array);
             if (wildcard)
             {
@@ -68,7 +72,29 @@ public sealed partial class UhdmElaborator
             }
             else if (array.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
                 scope.LookupArrayDims(source.Identifier.ValueText) is not {Dims:[{Left:0,Right:>=0}]})
-                return Reject($"{name} requires a zero-based ascending dimension");
+            {
+                // For identical associative reductions with an identity leaf
+                // projection, grouping cannot change the result modulo 2^width.
+                // Each axis needs its own explicit reduction. Mixing operators,
+                // casts between levels and references to a row are different.
+                if (!options.FlattenMultidimArrays || task || !Integral(element) ||
+                    name is not ("sum" or "product" or "and" or "or" or "xor") ||
+                    scope.LookupArrayDims(source.Identifier.ValueText) is not {Dims.Length:>=2} shape ||
+                    shape.Dims.Any(axis=>axis.Length<=0))
+                    return Reject($"{name} requires a zero-based ascending dimension");
+                for (int axis=1;axis<shape.Dims.Length;++axis)
+                {
+                    if (UnwrapIterator(predicate) is not ArrayOrRandomizeMethodExpressionSyntax
+                        {Constraints:null,Method:MemberAccessExpressionSyntax inner,Args.Expressions.Count:1} fold ||
+                        inner.Name.ValueText!=name || inner.Left is not IdentifierNameSyntax row ||
+                        row.Identifier.ValueText!=iterator || fold.Args.Expressions.FirstNode is not { } next)
+                        return Reject($"{name} requires one matching reduction per fixed axis");
+                    predicate=next;
+                    iterator="item";
+                }
+                if (UnwrapIterator(predicate) is not IdentifierNameSyntax leaf || leaf.Identifier.ValueText!=iterator)
+                    return Reject($"expected {iterator} as the leaf of {name}");
+            }
             bool record=!task && IsIteratorRecord(element);
             bool strings=element.VarKind==UhdmObjectType.StringVar;
             if (strings ? !IsSequence(array) || !(locate || locateIndex)
@@ -224,6 +250,23 @@ public sealed partial class UhdmElaborator
                         conditional.AddListRef("Operands",part);
                     }
                     return conditional;
+                }
+                // Resolve the cast type in the enclosing scope but lower
+                // its operand against the call, even if an outer item exists.
+                if (Integral(element) && e is CastExpressionSyntax cast &&
+                    name is "sum" or "product" or "and" or "or" or "xor")
+                {
+                    var converted=db.Create(UhdmObjectType.Operation);
+                    converted.Parent=parent;
+                    SetLoc(converted,e,sm);
+                    if (TryResolveTypeExpr(cast.Left,scope,converted,sm) is not { } targetType ||
+                        targetType.Typespec is not {ObjectType:UhdmObjectType.IntTypespec} ts ||
+                        Bind(cast.Right.Expression,converted,depth+1) is not { } sourceValue) return null;
+                    converted.SetInt("VpiOpType",UhdmVpi.VpiCastOp);
+                    converted.SetInt("VpiSize",targetType.Width);
+                    converted.SetRef("Typespec",ts);
+                    converted.AddListRef("Operands",sourceValue);
+                    return converted;
                 }
                 if (Integral(element) && e is PrefixUnaryExpressionSyntax {Kind:SyntaxKind.UnaryMinusExpression} minus)
                 {

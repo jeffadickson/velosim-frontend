@@ -2614,3 +2614,11 @@ TITLE: Local query initialization and iterator predicates
 STATEMENT: >>>
 Preserve ordered integral queue and dynamic declaration patterns and integer index projections in function scopes. Inherit automatic lifetime in sequential blocks with static override. Bind bare class functions after variable lookup and resolve a single scalar input predicate to its iterator. Reject malformed predicate arguments. Trace UhdmElaborator Modules, Statements, Expressions and ArrayMethods to query_initializer_lifetime_and_predicate and QueryBlock_Lifetime. See VSIM-M10-QUAL-370.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-211
+STATUS: Draft
+TITLE: Projected scalar casts and fixed-axis folds
+STATEMENT: >>>
+Keep integral int casts bound to the iterator. Collapse matching reductions over all nonempty flattened fixed axes only with an identity leaf. Reject mixed operators and dropped dimensions. Allow discarded integral sequence locators and complete positional block matrices. Trace ArrayMethods and FixedPatterns to projected_reductions_keep_cast_and_shape and FoldChain_Compatible. See VSIM-M10-QUAL-371.
+<<<

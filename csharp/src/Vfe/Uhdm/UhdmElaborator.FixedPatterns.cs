@@ -87,11 +87,18 @@ public sealed partial class UhdmElaborator
                 _=>null
             };
             if (name==null || scope.LookupDecl(name) is not {ObjectType:UhdmObjectType.ArrayVar} dest ||
-                dest.Parent?.ObjectType!=UhdmObjectType.ModuleInst || dest.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
+                dest.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
                 dest.GetFieldBool("VpiConstantVariable") || sequenceAxes.ContainsKey(dest) ||
                 scope.LookupDeclType(name) is not TypeInfo type || !Integral(type) ||
                 scope.LookupArrayDims(name) is not ArrayDimInfo shape || shape.Dims.Length is <1 or >2 ||
                 shape.TotalDepth is <1 or >4096) return null;
+            // A complete literal matrix in a sequential block uses the same
+            // declared-axis mapping as a module array. Preserve the tighter
+            // storage rules for slices, aliases and partial writes.
+            bool blockMatrix=dest.Parent?.ObjectType is UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
+                shape.Dims.Length==2 && bin.Left is IdentifierNameSyntax &&
+                bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax};
+            if (dest.Parent?.ObjectType!=UhdmObjectType.ModuleInst && !blockMatrix) return null;
 
             static bool Inside(ArrayDim axis,long i) => i>=axis.Low && i<=Math.Max(axis.Left,axis.Right);
             ArrayDim? Slice(RangeSelectSyntax range,ArrayDim axis)
@@ -219,6 +226,7 @@ public sealed partial class UhdmElaborator
                 if (malformed) AddError($"VFE_FIXED_PATTERN {dest.File}:{sm.GetLineNumber(bin.OperatorToken.Location)} invalid extent or key for {name}");
                 return null;
             }
+            if (blockMatrix && plan.Any(entry=>entry.Item2==null)) return null;
             var block=db.Create(UhdmObjectType.Begin);
             block.Parent=owner;
             SetLoc(block,bin,sm);

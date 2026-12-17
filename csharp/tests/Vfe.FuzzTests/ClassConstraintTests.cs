@@ -695,6 +695,29 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Only complete, identical fold chains can erase a fixed boundary.</summary>
+    [Fact]
+    public void FoldChain_Compatible()
+    {
+        Check.Sample(Gen.Int[0,65535],n=>
+        {
+            string[] methods=["sum","product","and","or","xor"];
+            string outer=methods[n%5],inner=methods[(n/5)%5];
+            string src=$"module t; byte m[{1+n%7}][{1+n%3}]; int x; initial x=m.{outer} with (item.{inner} with (item)); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            bool ok=result.TryGetValue(out var db,out var why);
+            Assert.Equal(outer==inner,ok);
+            if (!ok) Assert.Contains("VFE_UNSUPPORTED_ARRAY_METHOD",why!.Message);
+            else
+            {
+                var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+                var call=Assert.Single(graph.GetFactory(UhdmObjectType.MethodFuncCall));
+                Assert.Equal(outer,call.Name);
+                Assert.Same(call,call.GetFieldRef("With")!.GetFieldRef("Actual_group")!.Parent);
+            }
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,563001).ToString(),threads:1);
+    }
+
     /// <summary>Explicit static storage overrides automatic function lifetime at any block depth.</summary>
     [Fact]
     public void QueryBlock_Lifetime()
