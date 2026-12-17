@@ -1614,6 +1614,12 @@ public sealed partial class UhdmElaborator
                 var type=ResolveDataType(data.Type,scope,cls,sm);
                 foreach (var decl in data.Declarators.Nodes)
                 {
+                    if (type.Typespec!=null && matrixLayouts.TryGetValue(type.Typespec,out var matrices))
+                    {
+                        if (kind!=1 || shared || immutable || decl.Dimensions.Count!=0 ||
+                            !EmitColumns(matrices,decl,type,scope,cls,sm)) complete=false;
+                        continue;
+                    }
                     if (type.Typespec!=null && columnTypes.TryGetValue(type.Typespec,out var columnsSyntax))
                     {
                         if (kind!=2 || shared || immutable || !EmitColumns(columnsSyntax,decl,type,scope,cls,sm)) complete=false;

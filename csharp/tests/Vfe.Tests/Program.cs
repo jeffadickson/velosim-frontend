@@ -3854,6 +3854,21 @@ RunTest("unsigned_typedef_default_and_explicit_map_key", () =>
     }
 });
 
+RunTest("explicit_this_matrix_bypasses_local", () =>
+{
+    const string src="typedef struct { int d[2][3]; } R; class C; R row; function void f(); int row; "+
+        "foreach(this.row.d[i]) foreach(this.row.d[i][j]) this.row.d[i][j]=i+j+row; endfunction endclass "+
+        "module t; C c; initial begin c=new; c.f(); end endmodule";
+    var compile=(string text)=>UhdmElaborator.ElaborateResult([SyntaxTree.FromText(text)],new ElaborationOptions{TopModule="t"});
+    AssertTrue(compile(src).TryGetValue(out var db,out var why),why?.Message ?? "matrix");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(graph.GetFactory(UhdmObjectType.ArrayVar).Count(m=>m.Name=="row.d"),1);
+    AssertEq(graph.GetFactory(UhdmObjectType.ForStmt).Count(),2);
+    AssertTrue(!graph.GetFactory(UhdmObjectType.MethodFuncCall).Any(c=>c.Name=="size"),"size on flattened matrix");
+    AssertTrue(!compile(src.Replace("d[i][j])","d[i++][j])")).TryGetValue(out _,out var err)
+        && err!.Message.Contains("VFE_UNSUPPORTED_FOREACH"),"side-effecting row");
+});
+
 RunTest("constant_foreach_nested_record_order", () =>
 {
     const string src="module t; typedef struct packed { bit [1:0][7:0] f; } S; "+

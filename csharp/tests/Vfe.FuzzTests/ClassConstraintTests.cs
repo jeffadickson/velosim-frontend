@@ -695,6 +695,21 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Selected rows retain their own upper bound under explicit receiver traversal.</summary>
+    [Fact]
+    public void Foreach_ClassMatrix()
+    {
+        Check.Sample(Gen.Int[3,32],n=>
+        {
+            string src="typedef struct { int d[2]["+n+"]; } R; class C; R r; function void f(); "+
+                "foreach(this.r.d[0][j]) this.r.d[0][j]=j; endfunction endclass module t; C c; initial begin c=new; c.f(); end endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var loop=Assert.Single(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ForStmt));
+            Assert.Equal($"{n}",loop.GetFieldRef("VpiCondition")!.GetFieldList("Operands")[1].GetFieldString("VpiDecompile"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,546001).ToString(),threads:1);
+    }
+
     /// <summary>Read both packed lanes through a record after assigning their pattern.</summary>
     [Fact]
     public void Foreach_ConstRecord()

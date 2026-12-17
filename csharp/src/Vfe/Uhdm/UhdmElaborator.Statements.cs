@@ -388,6 +388,19 @@ public sealed partial class UhdmElaborator
                     bool invalidSlots=false;
                     ArrayDim[] unpacked=[];
                     var packed=PackedForeachAxes(fe.LoopList.ArrayName,scope,sm) ?? [];
+                    // Column storage has already flattened both axes. Recover
+                    // the unselected suffix for a row reached via this.field.
+                    if (ColumnPath(fe.LoopList.ArrayName,scope) is {Outer.Length:0} path &&
+                        fieldAxes[path.Field] is {Outer:0,Inner:2} &&
+                        scope.LookupArrayDims(path.Field.Name) is {Dims.Length:2} shapeInfo)
+                    {
+                        if (path.Inner.Length>=2 || path.Inner.Any(s=>s.Selector is not BitSelectSyntax
+                            {Expr:IdentifierNameSyntax or LiteralExpressionSyntax}))
+                        {
+                            AddError($"VFE_UNSUPPORTED_FOREACH {path.Field.File}:{path.Field.LineNo} expected simple matrix row");
+                        }
+                        else unpacked=shapeInfo.Dims[path.Inner.Length..];
+                    }
                     if (fe.LoopList.ArrayName is IdentifierNameSyntax && storage!=null &&
                         !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) &&
                         storage.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&

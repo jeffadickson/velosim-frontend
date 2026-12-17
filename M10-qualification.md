@@ -2487,3 +2487,7 @@ Pin470 .NET 11.0.101 Release. UhdmElaborator.ConstEval.cs, UhdmGraph.cs and CLI 
 ## VFE-M10-INTERVAL-194 | Constant record patterns and selected member iteration
 
 Pin471 .NET 11.0.101 Release. UhdmElaborator.ConstEval.cs and Statements.cs. 300/300 units including constant_foreach_nested_record_order and 173/173 ClassConstraintTests passed, VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* line/branch 59.69/47.53 percent, ConstEval Impl 71.91/60.15, Statements Impl 84.65/69.86. Foreach_ConstRecord PCG(1,545001) detected reversed lanes at seed ckADLZX6gEs1 minimized to 1, observed 1 instead of 256. Targeted mutation only. See VSIM-M10-QUAL-354. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-195 | Fixed class record matrices and explicit receivers
+
+Pin472 .NET 11.0.101 Release. UhdmElaborator.Types.cs, Classes.cs, Columns.cs and Statements.cs. 301/301 units including explicit_this_matrix_bypasses_local and 174/174 ClassConstraintTests passed, VFE_FUZZ_ITER=256. Coverlet 10.1.0 [Vfe]* lines/branches 59.71/47.60 percent, Types Impl 90.48/84.07, Classes 94.12/80.30, Columns 97.29/76.74, Statements 84.80/70.00. Foreach_ClassMatrix PCG(1,546001) detected retaining the selected dimension, seed eSJZnaEjsjl1 shrank to 3. Targeted mutation only. See VSIM-M10-QUAL-355. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

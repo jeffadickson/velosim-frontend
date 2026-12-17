@@ -2518,3 +2518,11 @@ TITLE: Constant record patterns and selected member iteration
 STATEMENT: >>>
 C# constant functions shall assign complete positional patterns to arrays of nested packed records in declared order and traverse selected member lanes. Missing and excess lane values shall fail folding. See VSIM-M10-QUAL-354.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-195
+STATUS: Draft
+TITLE: Fixed class record matrices and explicit receivers
+STATEMENT: >>>
+An explicit this receiver shall resolve a nonrandom class record independently of method locals. A foreach over its fixed two-dimensional int field or a selected row shall use the remaining declaration bounds and reject a side-effecting row selector. See VSIM-M10-QUAL-355.
+<<<

@@ -225,6 +225,11 @@ public sealed partial class UhdmElaborator
                     }
                     info.Typespec = ts;
                     if (strings && names is {Count:>0}) stringRecords.Add(ts);
+                    if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count>0 &&
+                        su.Members.Items.All(m=>m.RandomQualifier.IsEmpty && m.Type.Kind==SyntaxKind.IntType &&
+                            m.Declarators.Nodes.All(d=>d.Initializer==null && d.Dimensions.Count==2 &&
+                                d.Dimensions.Items.All(axis=>EvalDimRange(axis,scope,false)!=null))))
+                        matrixLayouts[ts]=su;
                     BindRecordDefaults(su,ts,scope,totalWidth);
                     if (plain && totalWidth>0) plainStructures.Add(ts);
                     if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);

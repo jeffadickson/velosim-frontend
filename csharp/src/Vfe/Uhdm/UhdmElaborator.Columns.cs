@@ -10,6 +10,9 @@ public sealed partial class UhdmElaborator
     {
         // Unpacked records carry storage per member, including
         // the member's own array axes. Never size this as one packed word.
+        // A fixed matrix inside a nonrandom record has the same physical
+        // layout as a standalone class array. Keep both source bounds.
+        private readonly Dictionary<UhdmNode,StructUnionTypeSyntax> matrixLayouts=new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode,StructUnionTypeSyntax> columnTypes=new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode,Dictionary<string,UhdmNode>> columns=new(ReferenceEqualityComparer.Instance);
 
@@ -129,7 +132,19 @@ public sealed partial class UhdmElaborator
             List<ElementSelectSyntax> outside=[];
             while (owner is ElementSelectExpressionSyntax index) { outside.Add(index.Select); owner=index.Left; }
             string name;
-            if (owner is IdentifierNameSyntax root) name=root.Identifier.ValueText;
+            // Explicit this bypasses block locals and method arguments.
+            if (owner is ScopedNameSyntax {Left.Kind:SyntaxKind.ThisHandle,Separator.Kind:TokenKind.Dot,Right:IdentifierNameSyntax} ||
+                owner is MemberAccessExpressionSyntax {Left.Kind:SyntaxKind.ThisHandle})
+            {
+                while (scope.ScopeNode?.ObjectType!=UhdmObjectType.ClassDefn)
+                {
+                    if (scope.Parent==null) return null;
+                    scope=scope.Parent;
+                }
+                name=owner is ScopedNameSyntax path ? ((IdentifierNameSyntax)path.Right).Identifier.ValueText
+                    : ((MemberAccessExpressionSyntax)owner).Name.ValueText;
+            }
+            else if (owner is IdentifierNameSyntax root) name=root.Identifier.ValueText;
             else if (owner is IdentifierSelectNameSyntax indexed)
             {
                 name=indexed.Identifier.ValueText;
