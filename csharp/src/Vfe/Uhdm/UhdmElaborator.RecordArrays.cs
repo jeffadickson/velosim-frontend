@@ -1,4 +1,5 @@
 using Vfe.Syntax;
+using Vfe.Text;
 
 namespace Vfe.Uhdm;
 
@@ -11,6 +12,57 @@ public sealed partial class UhdmElaborator
         private readonly record struct RecordAxis(ArrayDim Axis,uint Width,bool Signed);
         private readonly Dictionary<UhdmNode,RecordAxis> recordAxes=new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> constantRecordLayouts=new(ReferenceEqualityComparer.Instance);
+
+        // UHDM retains an unpacked range. Only the final storage access is
+        // projected onto the flat record, using the existing multidimensional
+        // select lowering so reads and writes agree about the right-hand lane.
+        private RecordAxis? RecordFieldAxis(ExpressionSyntax? expression,ScopeContext scope)
+        {
+            if (recordAxes.Count==0 || expression is not MemberAccessExpressionSyntax ma ||
+                ResolveExprStructTypespec(ma.Left,scope) is not { } record ||
+                !constantRecordLayouts.Contains(record) ||
+                FindStructMemberRange(record,ma.Name.ValueText) is not (_,_,{ } type) ||
+                UnwrapRefTypespec(type) is not { } array ||
+                !recordAxes.TryGetValue(array,out var field)) return null;
+            return field;
+        }
+
+        // A simple slice must follow the declaration, even for negative
+        // subscripts. Validate before calculating a width or allocating lanes.
+        private ArrayDim? RecordSlice(ArrayDim axis,RangeSelectSyntax range,ScopeContext scope)
+        {
+            if (range.Kind!=SyntaxKind.SimpleRangeSelect ||
+                EvalConst(range.Left,scope) is not long left ||
+                EvalConst(range.Right,scope) is not long right ||
+                Math.Min(left,right)<axis.Low || Math.Max(left,right)>Math.Max(axis.Left,axis.Right) ||
+                left!=right && (left>right)!=(axis.Left>axis.Right)) return null;
+            return new(left,right,Math.Min(left,right),Math.Abs(left-right)+1,1);
+        }
+
+        private UhdmNode? RecordFieldPattern(BinaryExpressionSyntax assignment,ScopeContext scope,
+            UhdmNode owner,SourceManager sm)
+        {
+            if (assignment.Right is not AssignmentPatternExpressionSyntax pattern) return null;
+            var select=assignment.Left as ElementSelectExpressionSyntax;
+            if (RecordFieldAxis(select?.Left ?? assignment.Left,scope) is not { } field) return null;
+            var axis=field.Axis;
+            if (select!=null)
+            {
+                if (select.Select.Selector is not RangeSelectSyntax range ||
+                    RecordSlice(axis,range,scope) is not { } slice) return null;
+                axis=slice;
+            }
+            var values=new ConstBits[axis.Length];
+            if (!FillConstArrayPattern(pattern,field.Width,field.Signed,null,[axis],0,0,values,scope,exact:true))
+            {
+                AddError($"VFE_RECORD_ARRAY {owner.File}:{owner.LineNo} expected {axis.Length} constant elements in field assignment");
+                return null;
+            }
+            var bits=MakeBitsConst(ConstBits.Concat(values));
+            bits.Parent=owner;
+            SetLoc(bits,pattern,sm);
+            return bits;
+        }
 
         private bool AddRecordArray(UhdmNode record,UhdmNode member,TypeInfo leaf,
             DeclaratorSyntax declaration,ScopeContext scope,ref long width)

@@ -3827,6 +3827,25 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("record_field_slice_follows_declared_range", () =>
+{
+    const string source="module t; typedef struct {logic [7:0] v[1:4]; bit tag;} S; S s; initial s.v[2:3]='{257,2}; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"slice.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "slice");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var stmt=graph.GetFactory(UhdmObjectType.Assignment).Single();
+    var lhs=stmt.GetFieldRef("Lhs")!;
+    AssertEq(lhs.ObjectType,UhdmObjectType.PartSelect);
+    AssertEq(lhs.GetFieldRef("Left_range")!.GetFieldString("VpiValue"),"UINT:23");
+    AssertEq(lhs.GetFieldRef("Right_range")!.GetFieldString("VpiValue"),"UINT:8");
+    AssertEq(stmt.GetFieldRef("Rhs")!.GetFieldInt("VpiSize"),16L);
+    foreach (var bad in new[]{"[3:2]='{1,2}","[0:1]='{1,2}","[2:3]='{1}","[2:3]='{1,missing}","[5]=1"})
+    {
+        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[2:3]='{257,2}",bad),"slice.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_RECORD_ARRAY"),bad);
+    }
+});
+
 RunTest("generate_receiver_does_not_create_implicit_net", () =>
 {
     const string source="interface B; logic d; endinterface module sink(B p); endmodule module t; B link(); for(genvar i=0;i<2;i++) begin: stage sink s(link); end endmodule";

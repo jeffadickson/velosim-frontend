@@ -649,6 +649,26 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>A subscript counts whole elements from the declared right endpoint.</summary>
+    [Fact]
+    public void RecordArrays_Subscript()
+    {
+        Check.Sample(Gen.Select(Gen.Int[1,32],Gen.Int[2,8],Gen.Bool,Gen.Int[0,100],static (w,n,f,k)=>(w,n,f,k)),sample=>
+        {
+            var (width,length,forward,draw)=sample;
+            int pos=draw%length, left=forward ? -1 : length-2, right=forward ? length-2 : -1;
+            int sub=forward ? left+pos : left-pos;
+            string source=$"module t; typedef struct {{logic [{width-1}:0] a[{left}:{right}];}} S; S s; initial s.a[{sub}]=1; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var lhs=Assert.Single(graph.GetFactory(UhdmObjectType.Assignment)).GetFieldRef("Lhs")!;
+            int first=width*(length-1-pos);
+            Assert.Equal("UINT:"+first,lhs.GetFieldRef("Right_range")!.GetFieldString("VpiValue"));
+            Assert.Equal("UINT:"+(first+width-1),lhs.GetFieldRef("Left_range")!.GetFieldString("VpiValue"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,469001).ToString(),threads:1);
+    }
+
     /// <summary>Generated instances use the parent binding while undeclared scalar actuals still infer nets.</summary>
     [Fact]
     public void InterfaceView_OuterScope()

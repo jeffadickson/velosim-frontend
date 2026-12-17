@@ -2078,3 +2078,11 @@ TITLE: Preserve interface storage through modports and generate scopes
 STATEMENT: >>>
 An elaborated C# interface view shall expose named members of the selected modport from the specialized header and bare generate regions, reject hidden members and input writes, and preserve enclosing interface receivers during implicit net inference. See UhdmElaborator.Modules, Types and Expressions, interface_view_resolves_header_and_region, generate_receiver_does_not_create_implicit_net and InterfaceView_RegionWidth / OuterScope. See VSIM-M10-QUAL-290.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-131
+STATUS: Draft
+TITLE: Element and slice widths of unpacked record fields
+STATEMENT: >>>
+For a one-dimensional static integral member in a variable record, C# shall use the right endpoint to translate a constant subscript to its storage lane. Simple slices shall follow the declaration. Constant positional pattern writes shall preserve the field element width. Verify UhdmElaborator.RecordArrays, Expressions and Statements with record_field_slice_follows_declared_range and RecordArrays_Subscript. See VSIM-M10-QUAL-291.
+<<<

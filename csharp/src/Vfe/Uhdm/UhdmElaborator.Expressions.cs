@@ -1329,6 +1329,20 @@ public sealed partial class UhdmElaborator
                         baseActual = LowerExpr(cur, scope, parent, sm);
                     }
                     var basePdims = baseName.Length == 0 ? ResolveExprPackedDims(cur, scope) : null;
+                    if (baseName.Length==0 && RecordFieldAxis(cur,scope) is { } field)
+                    {
+                        var axis=field.Axis;
+                        if (sels[0].Selector is RangeSelectSyntax range && RecordSlice(axis,range,scope)==null ||
+                            sels[0].Selector is BitSelectSyntax bit && EvalConst(bit.Expr,scope) is long sub &&
+                            (sub<axis.Low || sub>Math.Max(axis.Left,axis.Right)))
+                        {
+                            var invalid=db.Create(UhdmObjectType.UnsupportedExpr);
+                            SetLoc(invalid,ese,sm);
+                            AddError($"VFE_RECORD_ARRAY {invalid.File}:{invalid.LineNo} invalid or unsupported select on [{axis.Left}:{axis.Right}]");
+                            return invalid;
+                        }
+                        basePdims=[(axis.Left,axis.Right),((long)field.Width-1,0)];
+                    }
                     return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims);
                 }
                 case MemberAccessExpressionSyntax mae:
