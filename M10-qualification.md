@@ -2333,3 +2333,7 @@ UhdmElaborator.Expressions constructs typed method prefixes and shares packed fi
 ## VFE-M10-INTERVAL-149 | Integral sequence input formals and defaults
 
 BindFormalType in UhdmElaborator.Modules keeps the sequence axis separate from the packed element. Unit sequence_input_keeps_default_cardinality exercises an empty dynamic value, a singleton queue and malformed axes. Pin420 passed 261/261 units and 136/136 ClassConstraintTests at VFE_FUZZ_ITER=256. SequenceFormal_Shape PCG (1,493001) killed the scalar folding mutant at (1,1), seed 18bgSOhtNTC1. Coverlet [Vfe]* 58.71% lines and 46.16% branches, Modules Impl 83.46/76.77 percent. See QUAL-309. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-150 | Enum labels and assignment patterns
+
+UhdmElaborator.Expressions attaches each literal's nominal type. Unit literal_format_keeps_enum_declaration includes an equal-valued ordinary number. Pin421 passed 262/262 units and 137/137 ClassConstraintTests at VFE_FUZZ_ITER=256. EnumLiteral_Domain PCG (1,494001) rejected the integer-for-enum mutant at n=0 after five shrinks, seed 1oIyMQuL0VK1. Coverlet [Vfe]* 58.72% lines and 46.16% branches, Expressions Impl 86.06/73.40 percent. See QUAL-310. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

@@ -695,6 +695,23 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,489001).ToString(),threads:1);
     }
 
+    /// <summary>Every emitted literal must refer to its own enum, even for identical encodings.</summary>
+    [Fact]
+    public void EnumLiteral_Domain()
+    {
+        Check.Sample(Gen.Int[0,255],n=>
+        {
+            string src="module t; typedef enum bit[7:0]{A="+n+"} T; typedef enum bit[7:0]{B="+n+
+                "} U; initial $display(\"%p:%p\",B,A); endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var args=Assert.Single(graph.GetFactory(UhdmObjectType.SysTaskCall),x=>x.Name=="$display").GetFieldList("Tf_call_args");
+            Assert.Equal(new[]{"B","A"},args.Skip(1).Select(x=>x.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
+                .GetFieldList("Enum_consts").Single().Name).ToArray());
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,494001).ToString(),threads:1);
+    }
+
     /// <summary>A queue's default arity and its element width are independent.</summary>
     [Fact]
     public void SequenceFormal_Shape()

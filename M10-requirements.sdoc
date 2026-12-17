@@ -2230,3 +2230,11 @@ TITLE: Integral sequence input formals and defaults
 STATEMENT: >>>
 Describe unpacked input queues and dynamic arrays with array and element typespecs for ANSI and body declarations. Retain the cardinality of defaults including singleton braces and distinguish a missing argument from an empty value. Reject unsupported shapes explicitly. See VSIM-M10-QUAL-309.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-150
+STATUS: Draft
+TITLE: Enum labels and assignment patterns
+STATEMENT: >>>
+Retain the actual enum declaration on directly bound literal constants passed into formatting. Equal bits alone cannot establish a label. Preserve width and base signedness. See VSIM-M10-QUAL-310.
+<<<

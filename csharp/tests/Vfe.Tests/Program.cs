@@ -3827,6 +3827,18 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("literal_format_keeps_enum_declaration", () =>
+{
+    const string src="module t; typedef enum bit[3:0]{Apple=6} Fruit; typedef enum bit[3:0]{Rose=6} Flower; "+
+        "initial $display(\"%p:%p:%0d\",Apple,Rose,4'd6); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src,"literal.sv")],new ElaborationOptions{TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "literal");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var args=graph.GetFactory(UhdmObjectType.SysTaskCall).Single(x=>x.Name=="$display").GetFieldList("Tf_call_args");
+    string? Label(int i)=>args[i].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldList("Enum_consts").SingleOrDefault()?.Name;
+    AssertTrue(Label(1)=="Apple" && Label(2)=="Rose" && Label(3)==null,"same bits, separate labels");
+});
+
 RunTest("sequence_input_keeps_default_cardinality", () =>
 {
     const string src="module t; function int f(input bit [3:0] q[$]={4'hf}); return q[0]; endfunction "+

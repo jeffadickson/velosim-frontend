@@ -1274,7 +1274,12 @@ public sealed partial class UhdmElaborator
                     if (scope.LookupEnum(name) is EnumConstInfo ec)
                     {
                         var eb = ConstBits.FromI64(ec.Value, (uint)Math.Max(1L, ec.Width), ec.IsSigned);
-                        return MakeWideOrIntConst(in eb, id, parent, sm);
+                        // Preserve the declaring enum for %p and %s. Identical
+                        // bit patterns can have unrelated labels in other enums.
+                        var literal=MakeWideOrIntConst(in eb,id,parent,sm);
+                        if (ec.Node.Parent is {ObjectType:UhdmObjectType.EnumTypespec} domain)
+                            literal.SetRef("Typespec",WrapRefTypespec(domain,literal));
+                        return literal;
                     }
                     if (scope.TryLookupWideParam(name, out var wb))
                         return MakeWideOrIntConst(in wb, id, parent, sm);
