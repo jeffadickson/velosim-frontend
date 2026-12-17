@@ -2166,3 +2166,11 @@ TITLE: Select the declaring class through nested scopes
 STATEMENT: >>>
 Resolve package and nested class qualifiers before static method and property lookup. Use each direct type dictionary after entering a namespace, even when several owners share a leaf name. Reject an unbound member. See VSIM-M10-QUAL-301.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-142
+STATUS: Draft
+TITLE: Distinguish type template declarations from executable defaults
+STATEMENT: >>>
+Retain the class definition in the packed graph. Publish a type template default in the executable class list only if the elaborated design reaches it. Preserve references through static methods, class properties and explicit default actuals. Retain diagnostics on live bodies. See VSIM-M10-QUAL-302.
+<<<

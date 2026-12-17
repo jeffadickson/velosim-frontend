@@ -2301,3 +2301,7 @@ Classes.cs ClassReceiver supplies Expressions.cs and Statements.cs. Reproduce st
 ## VFE-M10-INTERVAL-141 | Select the declaring class through nested scopes
 
 Classes.cs ClassReceiver, static_member_resolves_qualified_owner and QualifiedClass_Static. Use PCG(1,484001), 256 trials as INTERVAL-140. Test both declaration orders against the graph and verify the independent directed result per VSIM-M10-QUAL-301. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-142 | Distinguish type template declarations from executable defaults
+
+UhdmElaborator.cs and Classes.cs publish the executable root list after module elaboration. Check default_template_only_executable_when_reached and ClassRoots_Default PCG(1,485001), 256 samples as INTERVAL-141. See VSIM-M10-QUAL-302. C++ and Rust verification deferred under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

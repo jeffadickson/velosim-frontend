@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Indirection through a live class property retains a referenced default.</summary>
+    [Fact]
+    public void ClassRoots_Default()
+    {
+        Check.Sample(Gen.Int[1,128],n=>
+        {
+            bool live=n%2==0;
+            string source="class A; endclass class Box #(type T=int); T x; endclass "+
+                "class Owner; Box#(A) item; "+(live?"Box#() b;":"")+" endclass module t; Owner o"+n+"; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var roots=Assert.Single(graph.GetFactory(UhdmObjectType.Design)).GetFieldList("AllClasses");
+            Assert.Equal(live,roots.Any(c=>c.Name=="Box"));
+            Assert.Contains(roots,c=>c.Name=="Box#(A)");
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,485001).ToString(),threads:1);
+    }
+
     /// <summary>Package ordering must not conflate like-named classes.</summary>
     [Fact]
     public void QualifiedClass_Static()

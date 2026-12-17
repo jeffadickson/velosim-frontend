@@ -3827,6 +3827,22 @@ RunTest("interface_typedef_formal_uses_selected_actual", () =>
     AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
 });
 
+RunTest("default_template_only_executable_when_reached", () =>
+{
+    const string src="class Entry; int value; endclass class C #(type T=int); T item; static function int f(); return 7; endfunction endclass "+
+        "module t; C#(Entry) a; int n; initial n=8; endmodule";
+    foreach (var (use,live) in new[]{("int n; initial n=8;",false),("C#() b;",true),("int n; initial n=C::f();",true),("C#(int) c;",true)})
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("int n; initial n=8;",use))],new ElaborationOptions{TopModule="t"});
+        AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "default");
+        var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+        var roots=graph.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllClasses");
+        AssertTrue(graph.GetFactory(UhdmObjectType.ClassDefn).Any(c=>c.Name=="C"),"declaration lost");
+        AssertTrue(roots.Any(c=>c.Name=="C#(Entry)"),"specialization lost");
+        AssertEq(roots.Any(c=>c.Name=="C"),live);
+    }
+});
+
 RunTest("static_member_resolves_qualified_owner", () =>
 {
     const string src="package p; class R; static function int next(); return 3; endfunction endclass endpackage "+

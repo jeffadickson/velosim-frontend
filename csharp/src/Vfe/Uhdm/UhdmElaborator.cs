@@ -642,6 +642,7 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            PublishClasses(design);
             ValidatePairedUses();
             return new ElaborationResult(db, db.Errors);
         }

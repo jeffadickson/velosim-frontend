@@ -51,6 +51,7 @@ public sealed partial class UhdmElaborator
                 initialWidth=size;
             }
             typeTemplates.Add(decl,new(cls,parent,sm,formal,initial,width,initialWidth));
+            defaultTemplates.Add(decl);
             return true;
         }
 
@@ -437,6 +438,40 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        // A type template has a declaration even when no one requests
+        // its default body. Keep declarations in the database for tooling,
+        // but publish only instantiated defaults to the executable design.
+        private readonly List<UhdmNode> classDeclarations=[];
+        private readonly HashSet<UhdmNode> defaultTemplates=new(ReferenceEqualityComparer.Instance);
+
+        private void PublishClasses(UhdmNode design)
+        {
+            if (defaultTemplates.Count!=0)
+            {
+                // Walk before publishing AllClasses, otherwise the index
+                // itself makes every default artificially reachable. Follow
+                // parent edges too: a static call can point directly to a
+                // method without any variable of its declaring class.
+                var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+                var pending=new Stack<UhdmNode>();
+                pending.Push(design);
+                foreach (var cls in classDeclarations)
+                    if (!defaultTemplates.Contains(cls)) pending.Push(cls);
+                while (pending.TryPop(out var node) && defaultTemplates.Count!=0)
+                {
+                    if (!seen.Add(node)) continue;
+                    defaultTemplates.Remove(node);
+                    if (node.Parent!=null) pending.Push(node.Parent);
+                    foreach (ref readonly var slot in node.Slots.AsSpan())
+                        if (slot.Ref is UhdmNode link) pending.Push(link);
+                        else if (slot.Ref is List<UhdmNode> list)
+                            foreach (var child in list) pending.Push(child);
+                }
+            }
+            foreach (var cls in classDeclarations)
+                if (!defaultTemplates.Contains(cls)) design.AddListRef("AllClasses",cls);
+        }
+
         // Preserve the identity chain from each class variable to a shared
         // ClassTypespec and ClassDefn. A packed handle is not a logic vector.
         private void DeclareClass(ClassDeclarationSyntax syntax, ScopeContext parent, UhdmNode design, SourceManager sm, string? specialization=null)
@@ -448,7 +483,7 @@ public sealed partial class UhdmElaborator
             SetLoc(cls,syntax,sm);
             cls.SetString("VpiName",name);
             cls.SetString("VpiFullName",name);
-            design.AddListRef("AllClasses",cls);
+            classDeclarations.Add(cls);
             // Mark a contract when registering its name so references to
             // a later declaration resolve without order-dependent lookup.
             if (syntax.VirtualOrInterface.Kind==TokenKind.InterfaceKeyword)
