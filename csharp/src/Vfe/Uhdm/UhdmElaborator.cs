@@ -203,6 +203,8 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];
         // Concrete definitions belong to instances, including forwarded formals.
         public Dictionary<string,InterfaceBinding> IfaceBindings = [];
+        // A syntax node can recur in different parameter specializations.
+        public HashSet<HierarchyInstantiationSyntax>? EarlyInterfaces;
         public InterfaceBinding? LookupBinding(string name) =>
             IfaceBindings.TryGetValue(name,out var binding) ? binding :
                 Decls.ContainsKey(name) ? null : Parent?.LookupBinding(name);

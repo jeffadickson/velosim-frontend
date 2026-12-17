@@ -379,6 +379,7 @@ public sealed partial class UhdmElaborator
                 {
                     string dotted = string.Join('.', parts);
                     if (scope.LookupDeclType(dotted) is TypeInfo dti) return dti.Width;
+                    if (TryInterfaceConstant(scope,parts,out var value)) return value.Width;
                     if (scope.TryLookupWideParam(dotted, out var wb)) return wb.Width;
                 }
                 if (ResolveExprStructTypespec(ma.Left, scope) is { } ts &&
@@ -533,7 +534,7 @@ public sealed partial class UhdmElaborator
             int bracket=name.IndexOf('[');
             if (bracket>=0) name=name[..bracket];
             if (prefixLength==0) return scope.LookupIfaceArray(name)!=null;
-            var receiver=scope.LookupChildScope(parts[0]);
+            var receiver=scope.LookupChildScope(parts[0]) ?? scope.LookupBinding(parts[0])?.Instance;
             for (int i=1;receiver!=null && i<prefixLength;i++)
                 receiver=receiver.ChildScopes.GetValueOrDefault(parts[i]);
             return receiver!=null && receiver.IfaceArrays.ContainsKey(name);
@@ -1585,6 +1586,7 @@ public sealed partial class UhdmElaborator
                     if (CollectDottedPartsEval(expr, scope, parts) && parts.Count >= 2)
                     {
                         string dotted = string.Join('.', parts);
+                        if (TryInterfaceConstant(scope,parts,out result)) return true;
                         if (scope.TryLookupWideParam(dotted, out result)) return true;
                     }
                     var ma = Unsafe.As<MemberAccessExpressionSyntax>(expr);

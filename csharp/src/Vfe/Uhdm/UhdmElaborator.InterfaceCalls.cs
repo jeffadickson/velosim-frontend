@@ -8,7 +8,8 @@ public sealed partial class UhdmElaborator
 {
     // The subroutine target is an elaborated instance member. Never rebuild
     // a method table from the definition when passing on a restricted view.
-    private sealed record InterfaceBinding(string Type, IReadOnlyDictionary<string,UhdmNode> Methods)
+    private sealed record InterfaceBinding(string Type, IReadOnlyDictionary<string,UhdmNode> Methods, ScopeContext? Instance=null,
+        IReadOnlyList<ScopeContext>? Elements=null)
     {
         public InterfaceBinding Restrict(ModuleDef definition,string? view)
         {
@@ -25,7 +26,7 @@ public sealed partial class UhdmElaborator
                                         if (entry is ModportNamedPortSyntax named &&
                                             Methods.TryGetValue(named.Name.ValueText,out var target))
                                             visible[target.Name]=target;
-            return new(Type,visible);
+            return this with { Methods=visible };
         }
     }
 

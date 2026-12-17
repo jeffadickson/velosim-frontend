@@ -2030,3 +2030,11 @@ TITLE: Fixed-array function results in declaration order
 STATEMENT: >>>
 An argument-free pure fixed-array constructor used in a compatible blocking assignment shall return each established element in declaration order or diagnose the unsupported call with source location. UhdmElaborator.ArrayReturn.cs, ConstEval.cs and Expressions.cs, fixed_return_requires_all_lanes_and_no_external_writes and ArrayReturn_OrderedValues. See VSIM-M10-QUAL-284.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-125
+STATUS: Draft
+TITLE: Specialized interface member types and constants
+STATEMENT: >>>
+The C# elaborator shall bind dotted interface typedefs and parameter fields to the selected specialized instance. Map formal arrays and slices by position, preserve modport restrictions and diagnose an unresolved type at its use. Trace UhdmElaborator.InterfaceTypes.cs, Modules.cs, Types.cs, ConstEval.cs and InterfaceCalls.cs to interface_typedef_requires_exact_specialized_receiver, interface_typedef_formal_uses_selected_actual and InterfaceTypes_SiblingWidths. See VSIM-M10-QUAL-285.
+<<<

@@ -44,6 +44,11 @@ public sealed partial class UhdmElaborator
 
             var scope = new ScopeContext { ScopeNode = inst, Parent = rootScope, HierPath = hierPath };
 
+            // Explicit interface headers and bare named interface ports share
+            // the same receiver. Narrow the method view at a declared modport.
+            if (genericBindings!=null)
+                foreach (var (port,binding) in genericBindings) scope.IfaceBindings[port]=binding;
+
             foreach (var imp in mod.Header.Imports.Items)
                 foreach (var item in imp.Items.Nodes)
                     ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
@@ -142,16 +147,6 @@ public sealed partial class UhdmElaborator
                                 if (namedTypeOverrides is not null && namedTypeOverrides.TryGetValue(pname, out var ov)) { ti = ov; overridden = true; }
                                 else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
                                 paramPos++;
-                            }
-                            // A dotted type needs the actual interface instance's specialization.
-                            // Reject it until this port publishes qualified typedefs.
-                            if (!overridden && decl.Assignment?.Type is NamedTypeSyntax
-                                { Name: ScopedNameSyntax { Separator.Kind: TokenKind.Dot } } memberType)
-                            {
-                                var unresolved = db.Create(UhdmObjectType.UnsupportedExpr);
-                                SetLoc(unresolved, memberType, sm);
-                                AddError($"VFE_INTERFACE_TYPE {unresolved.File}:{unresolved.LineNo} cannot bind interface member type for {pname}");
-                                continue;
                             }
                             if (!overridden && decl.Assignment?.Type is { } dt)
                                 ti = ResolveDataType(dt, scope, inst, sm);
@@ -421,18 +416,12 @@ public sealed partial class UhdmElaborator
                                 else if (orderedTypeOverrides is not null && paramPos < orderedTypeOverrides.Count && orderedTypeOverrides[paramPos] is TypeInfo ovi) { ti = ovi; overridden = true; }
                                 paramPos++;
                             }
-                            // A dotted type needs the actual interface instance's specialization.
-                            // Reject it until this port publishes qualified typedefs.
-                            if (!overridden && decl.Assignment?.Type is NamedTypeSyntax
-                                { Name: ScopedNameSyntax { Separator.Kind: TokenKind.Dot } } memberType)
-                            {
-                                var unresolved = db.Create(UhdmObjectType.UnsupportedExpr);
-                                SetLoc(unresolved, memberType, sm);
-                                AddError($"VFE_INTERFACE_TYPE {unresolved.File}:{unresolved.LineNo} cannot bind interface member type for {pname}");
-                                continue;
-                            }
                             if (!overridden && decl.Assignment?.Type is { } dt)
+                            {
+                                if (dt is NamedTypeSyntax { Name: ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path })
+                                    RequireInterface(path,flatMembers,scope,inst,sm,depth);
                                 ti = ResolveDataType(dt, scope, inst, sm);
+                            }
                             EmitTypeParameter(scope, inst, decl, pname, ti, isLocal, sm);
                         }
                         break;
@@ -450,6 +439,8 @@ public sealed partial class UhdmElaborator
                                     string pname = decl.Name.ValueText;
                                     Dictionary<string, (long Val, ConstBits? Bits)>? pov = null;
                                     ifaceParamOverrides?.TryGetValue(pname, out pov);
+                                    if (genericBindings?.TryGetValue(pname,out var methods)==true)
+                                        scope.IfaceBindings[pname]=methods.Restrict(ifaceDef,modportName);
                                     var info = ElaborateInterfaceAnsiPort(ifaceName, ifaceDef, modportName, pname,
                                         decl.Dimensions, pd, scope, inst, ref nonAnsiIfacePortIdx, sm, pov);
                                     if (!ifacePorts.TryGetValue(inst, out var ifMap))
@@ -637,7 +628,7 @@ public sealed partial class UhdmElaborator
                     foreach (var routine in inst.GetFieldList("Task_funcs"))
                         if (routine.ObjectType is UhdmObjectType.Task or UhdmObjectType.Function)
                             methods[routine.Name]=routine;
-                    callerScope.IfaceBindings[instName]=new InterfaceBinding(defName,methods);
+                    callerScope.IfaceBindings[instName]=new InterfaceBinding(defName,methods,scope);
                 }
                 ifaceInstParamsByHier[hierPath] = iparams;
             }
@@ -903,7 +894,8 @@ public sealed partial class UhdmElaborator
                         ElaborateFunctionBody(fd, scope, sm);
                         break;
                     case HierarchyInstantiationSyntax hi:
-                        ElaborateInstantiation(hi, scope, scopeNode, sm, depth);
+                        if (scope.EarlyInterfaces?.Contains(hi)!=true)
+                            ElaborateInstantiation(hi, scope, scopeNode, sm, depth);
                         break;
                     case GenerateRegionSyntax gr:
                         ElaborateScopeBehavior(gr.Members.Items, scope, scopeNode, sm, depth);
@@ -1679,6 +1671,21 @@ public sealed partial class UhdmElaborator
                             }
                             type=concrete.Type;
                             bindings ??= new(StringComparer.Ordinal);
+                            // Use declaration positions, including slices and
+                            // forwarded formals with different source bounds.
+                            if (parts.Count==1 && parent.LookupIfaceArray(parts[0]) is { } array)
+                            {
+                                var shape=view==null ? array.Shape : SelectInterfaceView(view,array.Shape,parent);
+                                if (shape!=null)
+                                {
+                                    var elements=new List<ScopeContext>(shape.Suffixes.Length);
+                                    foreach (var suffix in shape.Suffixes)
+                                        if (parent.LookupBinding(parts[0]+suffix)?.Instance is { } element)
+                                            elements.Add(element);
+                                    if (elements.Count==shape.Suffixes.Length)
+                                        concrete=concrete with { Elements=elements };
+                                }
+                            }
                             bindings[port]=concrete;
                         }
                         var values=view!=null ? parent.LookupIfaceInstParams(view.Identifier.ValueText) :

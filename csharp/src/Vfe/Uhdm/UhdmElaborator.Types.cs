@@ -354,7 +354,19 @@ public sealed partial class UhdmElaborator
                         return SpecializeClass(use,template,sm);
                     IdentifierSelectNameSyntax? selName = null;
                     TypeInfo? btdSel = null;
-                    if (nt.Name is IdentifierSelectNameSyntax isn)
+                    if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path)
+                    {
+                        if (InterfaceMemberType(path,scope,out selName) is not TypeInfo actual)
+                        {
+                            var missing=db.Create(UhdmObjectType.UnsupportedExpr);
+                            SetLoc(missing,nt,sm);
+                            AddError($"VFE_INTERFACE_TYPE {missing.File}:{missing.LineNo} cannot bind {new SyntaxPrinter().Print(nt.Name).ToString().Trim()} to an interface typedef");
+                            return TypeInfo.Default;
+                        }
+                        if (selName==null) return actual;
+                        btdSel=actual;
+                    }
+                    else if (nt.Name is IdentifierSelectNameSyntax isn)
                     {
                         selName = isn;
                         btdSel = scope.LookupTypedef(isn.Identifier.ValueText);
@@ -930,7 +942,20 @@ public sealed partial class UhdmElaborator
             if (filterByMp)
                 scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
             var indices = EvalUnpackedDimIndices(portDims, scope, modNode, pname);
-            if (indices is not null) scope.IfaceArrays[pname] = (ifaceName, indices);
+            var actual=scope.IfaceBindings[pname];
+            if (indices is not null)
+            {
+                scope.IfaceArrays[pname] = (ifaceName, indices);
+                if (actual.Elements is { } elements && elements.Count==indices.Suffixes.Length)
+                    for (int i=0;i<elements.Count;i++)
+                        scope.IfaceBindings[pname+indices.Suffixes[i]]=actual with { Instance=elements[i], Elements=null };
+            }
+
+            // Data port widths and aliases must use the same specialization.
+            // All elements in a single interface declaration share parameters.
+            var specialization=actual.Instance ?? actual.Elements?.FirstOrDefault();
+            if (specialization!=null)
+                foreach (var (key,type) in specialization.Typedefs) ifaceScope.Typedefs[key]=type;
 
             var expanded = new List<(int? Position, string[] MemberPath, UhdmNode Port)>();
             var prefixes = new List<(int? Position, string Prefix)>();

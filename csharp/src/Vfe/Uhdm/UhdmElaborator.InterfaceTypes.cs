@@ -1,0 +1,74 @@
+using Vfe.Parsing;
+using Vfe.Syntax;
+using Vfe.Text;
+
+namespace Vfe.Uhdm;
+
+public sealed partial class UhdmElaborator
+{
+    private sealed partial class Impl
+    {
+        // Type parameters can depend on instances before the behavior pass.
+        // Materialize only the requested root using normal argument binding.
+        private void RequireInterface(ScopedNameSyntax path,List<MemberSyntax> members,
+            ScopeContext scope,UhdmNode owner,SourceManager sm,int depth)
+        {
+            ExpressionSyntax first=path;
+            while (first is ScopedNameSyntax dotted) first=dotted.Left;
+            string? root=first switch
+            {
+                IdentifierNameSyntax id=>id.Identifier.ValueText,
+                IdentifierSelectNameSyntax array=>array.Identifier.ValueText,
+                _=>null
+            };
+            if (root==null || scope.LookupBinding(root)!=null) return;
+            foreach (var member in members)
+                if (member is HierarchyInstantiationSyntax hi && interfaces.ContainsKey(hi.Type.ValueText))
+                    foreach (var item in hi.Instances.Nodes)
+                        if (item.Decl?.Name.ValueText==root)
+                        {
+                            if ((scope.EarlyInterfaces??=new(ReferenceEqualityComparer.Instance)).Add(hi))
+                                ElaborateInstantiation(hi,scope,owner,sm,depth);
+                            return;
+                        }
+        }
+
+        // Read the selected instance's parameter (possibly a struct field)
+        // without substituting defaults from the interface definition.
+        private static bool TryInterfaceConstant(ScopeContext scope,List<string> parts,out ConstBits value)
+        {
+            value=default;
+            var receiver=scope.LookupBinding(parts[0])?.Instance;
+            if (receiver==null) return false;
+            int index=1;
+            while (index<parts.Count-1 && receiver.IfaceBindings.GetValueOrDefault(parts[index])?.Instance is { } child)
+            {
+                receiver=child;
+                index++;
+            }
+            return receiver.WideParams.TryGetValue(string.Join('.',parts.Skip(index)),out value);
+        }
+
+        // Traverse concrete receivers only. A missing member cannot fall back
+        // to an alias of the same name in the caller or an unrelated sibling.
+        private TypeInfo? InterfaceMemberType(ScopedNameSyntax path,ScopeContext scope,
+            out IdentifierSelectNameSyntax? dimensions)
+        {
+            dimensions=path.Right as IdentifierSelectNameSyntax;
+            string? name=path.Right is IdentifierNameSyntax id ? id.Identifier.ValueText :
+                dimensions?.Identifier.ValueText;
+            var parts=new List<string>();
+            if (name==null || !CollectDottedPartsEval(path.Left,scope,parts) || parts.Count==0)
+                return null;
+            var receiver=scope.LookupBinding(parts[0])?.Instance;
+            for (int i=1;receiver!=null && i<parts.Count;i++)
+                receiver=receiver.IfaceBindings.GetValueOrDefault(parts[i])?.Instance;
+            if (receiver==null || !receiver.Typedefs.TryGetValue(name,out var member)) return null;
+            if (dimensions!=null)
+                foreach (var select in dimensions.Selectors.Items)
+                    if (select.Selector is not RangeSelectSyntax range ||
+                        EvalConst(range.Left,scope)==null || EvalConst(range.Right,scope)==null) return null;
+            return member;
+        }
+    }
+}

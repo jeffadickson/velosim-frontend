@@ -649,6 +649,24 @@ public sealed class ClassConstraintTests
             },iter:FuzzConfig.IterCount,seed:new PCG(1,428001).ToString(),threads:1);
     }
 
+    /// <summary>Specializations and packed dimensions survive serialization independently.</summary>
+    [Fact]
+    public void InterfaceTypes_SiblingWidths()
+    {
+        Check.Sample(Gen.Select(Gen.Int[2,24],Gen.Int[2,24],Gen.Int[2,4],static (a,b,n)=>(a,b,n)),sample=>
+        {
+            var (a,b,n)=sample;
+            string source="interface bus #(parameter int W=1)(); typedef logic [W-1:0] addr_t; endinterface module t; "+
+                $"bus #({a}) p(); bus #(.W({b})) q(); localparam type X=p.addr_t; localparam type Y=q.addr_t[{n-1}:0]; X x; Y y; endmodule";
+            var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions{TopModule="t"});
+            Assert.True(result.TryGetValue(out var db,out var why),why?.Message);
+            var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+            var vars=graph.GetFactory(UhdmObjectType.LogicVar);
+            Assert.Equal((long)a,Assert.Single(vars,v=>v.Name=="x").GetFieldInt("VpiSize"));
+            Assert.Equal((long)b*n,Assert.Single(vars,v=>v.Name=="y").GetFieldInt("VpiSize"));
+        },iter:FuzzConfig.IterCount,seed:new PCG(1,458001).ToString(),threads:1);
+    }
+
     /// <summary>Compare every returned element to its source subscript modulo the leaf width.</summary>
     [Fact]
     public void ArrayReturn_OrderedValues()

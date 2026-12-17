@@ -3816,6 +3816,32 @@ RunTest("queue_singleton_pattern_retains_shape", () =>
     foreach (var item in patterns) AssertEq(item.GetFieldList("Operands").Count,1);
 });
 
+RunTest("interface_typedef_formal_uses_selected_actual", () =>
+{
+    const string source="interface bus #(parameter int W=3)(); typedef logic [W-1:0] addr_t; endinterface module child(bus p[2]); localparam type T=p[1].addr_t; T v; logic [p[0].W:0] w; endmodule module t; bus #(12) a[5:3](); child u(a[4:3]); endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"slice.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "slice");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    var vars=graph.GetFactory(UhdmObjectType.LogicVar);
+    AssertTrue(vars.Single(v=>v.Name=="v").GetFieldInt("VpiSize")==12,"formal element alias");
+    AssertTrue(vars.Single(v=>v.Name=="w").GetFieldInt("VpiSize")==13,"formal element parameter");
+});
+
+RunTest("interface_typedef_requires_exact_specialized_receiver", () =>
+{
+    const string source="interface bus #(parameter int W=3)(); typedef logic [W-1:0] addr_t; endinterface module t; typedef int absent_t; bus #(9) a[2](); localparam type T=a[1].addr_t; T value; endmodule";
+    var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source,"bus.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "interface type");
+    var graph=UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(graph.GetFactory(UhdmObjectType.LogicVar).Single(v=>v.Name=="value").GetFieldInt("VpiSize")==9,"override");
+    AssertTrue(graph.GetFactory(UhdmObjectType.ModuleInst).Count(v=>v.Name.StartsWith("a["))==2,"exactly one elaboration per element");
+    foreach (var path in new[]{"a[2].addr_t","a[1].absent_t","a.addr_t","z.addr_t","a[0].addr_t[missing:0]"})
+    {
+        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("a[1].addr_t",path),"bus.sv")],new ElaborationOptions {TopModule="t"});
+        AssertTrue(!bad.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_INTERFACE_TYPE") && error.Message.Contains("bus.sv:1"),path);
+    }
+});
+
 RunTest("fixed_return_requires_all_lanes_and_no_external_writes", () =>
 {
     const string source="module t; typedef logic [3:0] T[3]; int counter; function automatic T make(); for(int i=0;i<3;i++) make[i]=i+2; endfunction T a; initial a=make(); endmodule";
