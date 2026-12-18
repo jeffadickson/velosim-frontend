@@ -126,7 +126,7 @@ public sealed partial class UhdmElaborator
                         foreach (var decl in pd.Declarators.Nodes)
                         {
                             string pname = decl.Name.ValueText;
-                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                            if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
                             if (!isLocal) paramPos++;
@@ -215,7 +215,14 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                            long? headerVal = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                            if (headerVal is null && decl.Initializer?.Expr is { } ie4 &&
+                                TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm) is { } raw4)
+                            {
+                                EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, overridden, sm, null, raw4);
+                                continue;
+                            }
+                            long val = headerVal ?? 0;
                             ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2) : null;
                             EmitParameter(scope, inst, pd.Type, decl, pname, val, isLocal, overridden, sm, fbOpt);
                         }
@@ -368,7 +375,17 @@ public sealed partial class UhdmElaborator
                     var port = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
                     AttachAttributes(port, iap.Attributes, scope, sm, out _, out _);
                     if (iap.Declarator.Initializer?.Expr is { } defExpr)
-                        portDefaults[port] = (defExpr, sm);
+                    {
+                        if (curDir == UhdmVpi.VpiInput)
+                            portDefaults[port] = (defExpr, sm);
+                        else if (curDir == UhdmVpi.VpiOutput && !curIsNet)
+                        {
+                            if (RecordInitialValue(curTi, iap.Declarator, scope, sig, sm) is { } initVal)
+                                sig.SetRef("Expr", initVal);
+                            else
+                                sig.SetRef("Expr", LowerExpr(defExpr, scope, sig, sm));
+                        }
+                    }
                     portMap[pname] = port;
                     modLogicalPorts.Add(new LogicalPort(port, null));
                 }
@@ -439,7 +456,7 @@ public sealed partial class UhdmElaborator
                                 request.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg &&
                                 UnwrapPropExpr(arg.Expr) is { } operand)
                                 RequireInterface(operand,flatMembers,scope,inst,sm,depth);
-                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                            if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                 scope.ParamPackedDims[pname] = eti2.PackedDims;
                             int curPos = paramPos;
                             if (!isLocal) paramPos++;
@@ -534,6 +551,12 @@ public sealed partial class UhdmElaborator
                                 }
                             }
                             long? fallback = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                            if (fallback is null && decl.Initializer?.Expr is { } ie4 &&
+                                TryLowerFourStateParamConst(ie4, scope, inst, explicitWs, sm) is { } raw4)
+                            {
+                                EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, null, raw4);
+                                continue;
+                            }
                             // A failed constant loop is not a successful zero-valued call.
                             if (fallback==null && decl.Initializer?.Expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax call} &&
                                 scope.LookupFuncDecl(call.Identifier.ValueText) is { } fn &&
@@ -625,6 +648,13 @@ public sealed partial class UhdmElaborator
                                 inst.RemoveListRef("Array_vars", oldSig);
                             }
                             var sig = EmitSignalDecl(scope, inst, pname, ti, isNet, decl, isPort: true, sm);
+                            if (dir == UhdmVpi.VpiOutput && !isNet && decl.Initializer?.Expr is { } outInit)
+                            {
+                                if (RecordInitialValue(ti, decl, scope, sig, sm) is { } initVal)
+                                    sig.SetRef("Expr", initVal);
+                                else
+                                    sig.SetRef("Expr", LowerExpr(outInit, scope, sig, sm));
+                            }
                             if (oldAttrs is { Count: > 0 })
                                 foreach (var oa in oldAttrs)
                                 {
@@ -1111,12 +1141,28 @@ public sealed partial class UhdmElaborator
                         }
                         if (cd.Event is not null)
                             cb.SetRef("Clocking_event", LowerClockingEvent(cd.Event, scope, cb, sm));
+                        static string? FormatClockingSkew(ClockingSkewSyntax? skew) => skew?.Delay switch
+                        {
+                            OneStepDelaySyntax => "#1step",
+                            DelaySyntax ds => "#" + new SyntaxPrinter().Print(ds.DelayValue).ToString().Trim(),
+                            _ => null,
+                        };
+                        string defaultInputSkew = "#1step";
                         foreach (var cmem in cd.Items.Items)
                         {
+                            if (cmem is DefaultSkewItemSyntax dsi)
+                            {
+                                if (FormatClockingSkew(dsi.Direction.InputSkew) is { } dis)
+                                    defaultInputSkew = dis;
+                                continue;
+                            }
                             if (cmem is not ClockingItemSyntax ci) continue;
                             bool hasIn = !ci.Direction.Input.IsEmpty;
                             bool hasOut = !ci.Direction.Output.IsEmpty;
                             int dir = hasIn && hasOut ? UhdmVpi.VpiInout : hasOut ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput;
+                            string? effInputSkew = (dir == UhdmVpi.VpiInput || dir == UhdmVpi.VpiInout)
+                                ? (FormatClockingSkew(ci.Direction.InputSkew) ?? defaultInputSkew)
+                                : null;
                             foreach (var spec in ci.Decls.Nodes)
                             {
                                 string sname = spec.Name.ValueText;
@@ -1126,6 +1172,14 @@ public sealed partial class UhdmElaborator
                                 SetLoc(cio, spec, sm);
                                 cio.SetString("VpiName", sname);
                                 cio.SetInt("VpiDirection", dir);
+                                if (effInputSkew is not null)
+                                {
+                                    var skewDc = db.Create(UhdmObjectType.DelayControl);
+                                    skewDc.Parent = cio;
+                                    SetLoc(skewDc, spec, sm);
+                                    skewDc.SetString("VpiDelay", effInputSkew);
+                                    cio.SetRef("Input_skew", skewDc);
+                                }
                                 var sigExpr = spec.Value?.Expr is { } ve
                                     ? LowerExpr(ve, scope, cio, sm)
                                     : MakeRefObj(sname, scope.LookupDecl(sname), cio);
@@ -1550,7 +1604,7 @@ public sealed partial class UhdmElaborator
                 foreach (var d in pd.Declarators.Nodes)
                 {
                     string pname = d.Name.ValueText;
-                    if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                    if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                         scope.ParamPackedDims[pname] = eti2.PackedDims;
                     if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
                     {
@@ -2769,16 +2823,80 @@ public sealed partial class UhdmElaborator
             scope.Decls[pname] = p;
         }
 
-        private void EmitParameter(ScopeContext scope, UhdmNode owner, DataTypeSyntax? dt, DeclaratorSyntax decl,
-            string pname, long val, bool isLocal, bool overridden, SourceManager sm, ConstBits? wideVal = null)
+        private UhdmNode? TryLowerFourStateParamConst(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
+            (uint Width, bool IsSigned)? explicitWs, SourceManager sm)
         {
-            scope.Params[pname] = val;
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            if (expr is IntegerVectorExpressionSyntax vec &&
+                vec.Value.RawText.IndexOfAny(['x', 'X', 'z', 'Z', '?']) >= 0)
+            {
+                var c = LowerVectorLiteral(vec, parent, sm);
+                if (explicitWs is (uint ew, bool es))
+                {
+                    c.SetInt("VpiSize", ew);
+                    if (es) c.SetRef("Typespec", WrapRefTypespec(GetSignedConstTs(), c));
+                }
+                return c;
+            }
+            if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.UnbasedUnsizedLiteralExpression } lit &&
+                lit.Literal.RawText.Length >= 2)
+            {
+                char ch = char.ToLowerInvariant(lit.Literal.RawText[1]);
+                if (ch is 'x' or 'z' or '?')
+                {
+                    var c = db.Create(UhdmObjectType.Constant);
+                    c.Parent = parent;
+                    SetLoc(c, lit, sm);
+                    c.SetInt("VpiSize", explicitWs?.Width ?? 1);
+                    c.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
+                    c.SetString("VpiValue", "BIN:" + ch);
+                    c.SetString("VpiDecompile", lit.Literal.RawText);
+                    if (explicitWs is { IsSigned: true })
+                        c.SetRef("Typespec", WrapRefTypespec(GetSignedConstTs(), c));
+                    return c;
+                }
+            }
+            if (expr is IdentifierNameSyntax id &&
+                scope.LookupDecl(id.Identifier.ValueText) is { ObjectType: UhdmObjectType.Parameter } p &&
+                p.GetFieldRef("Expr") is { ObjectType: UhdmObjectType.Constant } src)
+            {
+                string val = src.GetFieldString("VpiValue");
+                int colon = val.IndexOf(':');
+                if (colon >= 0 && val.AsSpan(colon + 1).IndexOfAny("xXzZ?") >= 0)
+                {
+                    var c = db.Create(UhdmObjectType.Constant);
+                    c.Parent = parent;
+                    SetLoc(c, id, sm);
+                    c.SetInt("VpiSize", explicitWs?.Width ?? Math.Max(1L, src.GetFieldInt("VpiSize")));
+                    c.SetInt("VpiConstType", src.GetFieldInt("VpiConstType"));
+                    c.SetString("VpiValue", val);
+                    c.SetString("VpiDecompile", src.GetFieldString("VpiDecompile"));
+                    if (src.GetFieldRef("Typespec") is { } ts)
+                        c.SetRef("Typespec", WrapRefTypespec(ts, c));
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        private void EmitParameter(ScopeContext scope, UhdmNode owner, DataTypeSyntax? dt, DeclaratorSyntax decl,
+            string pname, long val, bool isLocal, bool overridden, SourceManager sm, ConstBits? wideVal = null,
+            UhdmNode? rawConstRhs = null)
+        {
             var ti = dt is not null ? ResolveDataType(dt, scope, owner, sm) : TypeInfo.Default;
             long psize;
             bool isSigned;
             UhdmNode rhs;
-            if (wideVal is ConstBits wb)
+            if (rawConstRhs is not null)
             {
+                // Preserve 4-state X/Z constants without poisoning scope.Params or scope.WideParams with 0.
+                rhs = rawConstRhs;
+                psize = Math.Max(1L, rhs.GetFieldInt("VpiSize"));
+                isSigned = rhs.GetFieldInt("VpiConstType") == UhdmVpi.VpiIntConst || rhs.GetFieldRef("Typespec") is not null;
+            }
+            else if (wideVal is ConstBits wb)
+            {
+                scope.Params[pname] = val;
                 scope.WideParams[pname] = wb;
                 psize = wb.Width;
                 isSigned = wb.IsSigned;
@@ -2794,6 +2912,7 @@ public sealed partial class UhdmElaborator
             }
             else
             {
+                scope.Params[pname] = val;
                 scope.WideParams[pname] = ConstBits.FromI64(val, 32, true);
                 psize = 32;
                 isSigned = true;
@@ -2882,8 +3001,9 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode,SequenceAxes> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire, ScopeContext? dimScope=null)
         {
+            var evalScope = dimScope ?? scope;
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
             {
                 var arr = db.Create(UhdmObjectType.ArrayVar);
@@ -2923,7 +3043,7 @@ public sealed partial class UhdmElaborator
                     decl.Dimensions.Count == 1 && decl.Dimensions[0].Specifier is RangeDimensionSpecifierSyntax &&
                     ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray && ti.AliasRange == null &&
                     (rowElement || ti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.EnumVar) &&
-                    EvalDimRange(decl.Dimensions[0], scope, false) is { Left: >= 0 and < 65536, Right: >= 0 and < 65536 };
+                    EvalDimRange(decl.Dimensions[0], evalScope, false) is { Left: >= 0 and < 65536, Right: >= 0 and < 65536 };
                 bool staticAliasMulti = ti.AliasKind == UhdmVpi.VpiStaticArray && decl.Dimensions.Count > 0 &&
                     decl.Dimensions.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax);
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null && !staticAliasMulti && !fixedOuterAlias)
@@ -2939,8 +3059,8 @@ public sealed partial class UhdmElaborator
                 // Fixed axes must be explicit, ascending and zero-based.
                 // Runtime axes use live lengths, never singleton ranges.
                 bool mapRow=owner.ObjectType==UhdmObjectType.ClassDefn && recordColumn &&
-                    decl.Dimensions.Count==2 && EvalDimRange(decl.Dimensions[1],scope,false) is {Left:0,Right:>=0 and <4096} &&
-                    BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
+                    decl.Dimensions.Count==2 && EvalDimRange(decl.Dimensions[1],evalScope,false) is {Left:0,Right:>=0 and <4096} &&
+                    BindAssociativeKey(decl.Dimensions[0],evalScope,arr,ti,sm);
                 // Static-lifetime module and procedural sequences use the same
                 // nested ArrayVar graph as class storage, without imposing
                 // the randomization subsystem's zero-based row restriction.
@@ -2950,10 +3070,10 @@ public sealed partial class UhdmElaborator
                 // A fixed extent and an associative domain are alternatives.
                 // Bind only the outer key and preserve the row as its value.
                 bool fixedOuter = runtimeInner && decl.Initializer==null &&
-                    EvalDimRange(decl.Dimensions[0],scope,false) is {Left:0,Right:>=0 and <65536};
+                    EvalDimRange(decl.Dimensions[0],evalScope,false) is {Left:0,Right:>=0 and <65536};
                 if (runtimeInner && !fixedOuter && !runtimeOuter && decl.Initializer==null)
                 {
-                    mapRow=BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm);
+                    mapRow=BindAssociativeKey(decl.Dimensions[0],evalScope,arr,ti,sm);
                     // A wildcard changes the outer key conversion only.
                     // Never introduce a synthetic typed foreach cursor.
                     if (!mapRow && decl.Dimensions[0].Specifier is WildcardDimensionSpecifierSyntax &&
@@ -2964,7 +3084,7 @@ public sealed partial class UhdmElaborator
                     }
                 }
                 bool localRows = fixedAlias!=null || aliasRow!=null || fixedOuterAlias || fixedOuter || runtimeOuter && patternRows &&
-                    (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
+                    (runtimeInner || EvalDimRange(decl.Dimensions[1],evalScope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
                     (ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar or UhdmObjectType.IntVar ||
@@ -2974,7 +3094,7 @@ public sealed partial class UhdmElaborator
                     decl.Dimensions.Items.All(axis=>
                         axis.Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} ||
                         axis.Specifier is RangeDimensionSpecifierSyntax &&
-                        EvalDimRange(axis,scope,false) is {Left:0,Right:>=0 and <65536}) &&
+                        EvalDimRange(axis,evalScope,false) is {Left:0,Right:>=0 and <65536}) &&
                     // A projected fixed row is allocated in lockstep with
                     // every scalar field in its enclosing record.
                     (decl.Dimensions[1].Specifier is not RangeDimensionSpecifierSyntax ||
@@ -3000,8 +3120,8 @@ public sealed partial class UhdmElaborator
                         if (isPort || isNet || owner.ObjectType is not (UhdmObjectType.ModuleInst or
                                 UhdmObjectType.Begin or UhdmObjectType.NamedBegin))
                             AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unsupported bounded queue owner for {name}");
-                        else if (EvalConst(maximum.Expr,scope)==null ||
-                            EvalConstBits(maximum.Expr,scope,null,0) is not ConstBits bits ||
+                        else if (EvalConst(maximum.Expr,evalScope)==null ||
+                            EvalConstBits(maximum.Expr,evalScope,null,0) is not ConstBits bits ||
                             bits.Width is 0 or >64 || bits.ToI64() is not (>=0 and <int.MaxValue))
                             AddError($"VFE_UNSUPPORTED_QUEUE_BOUND {arr.File}:{arr.LineNo} expected a constant maximum index in 0..2147483646 for local queue {name}");
                         else arr.AddListRef("Ranges",MakeRange(0,bits.ToI64(),arr));
@@ -3009,10 +3129,10 @@ public sealed partial class UhdmElaborator
                     shape=mapRow ? UhdmVpi.VpiAssocArray : axis.Specifier==null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray;
                 }
                 if (!rows && shape==UhdmVpi.VpiStaticArray &&
-                    (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],scope,arr,ti,sm) ||
+                    (decl.Dimensions.Count==1 && BindAssociativeKey(decl.Dimensions[0],evalScope,arr,ti,sm) ||
                      recordColumn && BindSparseRows(decl,arr,ti) ||
-                     BindPairedKey(decl,scope,arr,ti,sm) ||
-                     BindMixedKey(decl,scope,arr,ti,sm) ||
+                     BindPairedKey(decl,evalScope,arr,ti,sm) ||
+                     BindMixedKey(decl,evalScope,arr,ti,sm) ||
                      BindWildcardKey(decl,arr,ti) ||
                      !isPort && !isNet && BindStringAxes(decl,arr,ti)))
                     shape=UhdmVpi.VpiAssocArray;
@@ -3040,7 +3160,7 @@ public sealed partial class UhdmElaborator
                     // A type key or an unresolved bound cannot be safely
                     // represented by singleton storage. Keep the diagnostic
                     // and never publish a partial stride table.
-                    if (EvalDimRange(dim,scope,allowZeroCount:owner.ObjectType!=UhdmObjectType.ClassDefn) is not { } range)
+                    if (EvalDimRange(dim,evalScope,allowZeroCount:owner.ObjectType!=UhdmObjectType.ClassDefn) is not { } range)
                     {
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unresolved dimension or associative key on {name}");
                         evalRanges.Clear();
@@ -3093,7 +3213,7 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    var inner=fixedAlias ?? (fixedOuterAlias || aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false));
+                    var inner=fixedAlias ?? (fixedOuterAlias || aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],evalScope,false));
                     if (inner is { } fixedRow)
                     {
                         container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);

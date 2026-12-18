@@ -253,26 +253,50 @@ static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersio
     return false;
 }
 
-static string ResolveInputPath(string path, IReadOnlyList<string> includeDirs)
+static string ResolveInputPath(string path, IReadOnlyList<string> includeDirs, IReadOnlyList<string> libraryExtensions)
 {
-    if (path == "-" || Path.IsPathRooted(path) || File.Exists(path))
+    if (path == "-")
         return path;
-    foreach (var dir in includeDirs)
+    string? Probe(string candidate)
     {
-        if (string.IsNullOrEmpty(dir)) continue;
-        string candidate = Path.Combine(dir, path);
         if (File.Exists(candidate))
             return candidate;
+        if (!Path.HasExtension(candidate))
+        {
+            foreach (var rawExt in libraryExtensions)
+            {
+                if (string.IsNullOrEmpty(rawExt)) continue;
+                string ext = rawExt.StartsWith('.') ? rawExt : "." + rawExt;
+                if (File.Exists(candidate + ext))
+                    return candidate + ext;
+            }
+            if (File.Exists(candidate + ".v"))
+                return candidate + ".v";
+            if (File.Exists(candidate + ".sv"))
+                return candidate + ".sv";
+        }
+        return null;
+    }
+    if (Probe(path) is { } direct)
+        return direct;
+    if (!Path.IsPathRooted(path))
+    {
+        foreach (var dir in includeDirs)
+        {
+            if (string.IsNullOrEmpty(dir)) continue;
+            if (Probe(Path.Combine(dir, path)) is { } found)
+                return found;
+        }
     }
     return path;
 }
 
-static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path, IReadOnlyList<string> includeDirs) =>
+static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path, IReadOnlyList<string> includeDirs, IReadOnlyList<string> libraryExtensions) =>
     path == "-"
         ? Result.Try(
             () => sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()),
             static ex => (VfeError)new VfeError.SourceRead("<stdin>", ex.Message, ex.GetType().Name))
-        : sm.TryReadSource(ResolveInputPath(path, includeDirs));
+        : sm.TryReadSource(ResolveInputPath(path, includeDirs, libraryExtensions));
 
 static Result<VfeError> RunPreprocess(CliOptions cli)
 {
@@ -282,10 +306,11 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
         List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
         foreach (var f in cli.Files)
         {
-            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
+            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs, cli.LibraryExtensions).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
-        var unitOpts = cli.ParseOptions.ForFile(cli.Files[0]);
+        var firstResolved = ResolveInputPath(cli.Files[0], cli.IncludeDirs, cli.LibraryExtensions);
+        var unitOpts = cli.ParseOptions.ForFile(firstResolved);
         EmitPreprocessed(sm, buffers, unitOpts.Preprocessor);
         return Result.Ok<VfeError>();
     }
@@ -293,8 +318,9 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
     foreach (var f in cli.Files)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
-        if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
-        EmitPreprocessed(sm, [buf], cli.ParseOptions.ForFile(f).Preprocessor);
+        var resolved = ResolveInputPath(f, cli.IncludeDirs, cli.LibraryExtensions);
+        if (!ReadSourceOrStdin(sm, resolved, cli.IncludeDirs, cli.LibraryExtensions).TryGetValue(out var buf, out var err)) return err;
+        EmitPreprocessed(sm, [buf], cli.ParseOptions.ForFile(resolved).Preprocessor);
     }
     return Result.Ok<VfeError>();
 }
@@ -406,10 +432,11 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
         List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
         foreach (var f in cli.Files)
         {
-            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
+            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs, cli.LibraryExtensions).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
-        var unitOpts = cli.ParseOptions.ForFile(cli.Files[0]);
+        var firstResolved = ResolveInputPath(cli.Files[0], cli.IncludeDirs, cli.LibraryExtensions);
+        var unitOpts = cli.ParseOptions.ForFile(firstResolved);
         var tree = SyntaxTree.FromBuffers(buffers, sm, unitOpts);
         EmitTreeOutput(tree, cli.Roundtrip, ref hadErrors);
         trees.Add(tree);
@@ -419,8 +446,9 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
     foreach (var f in cli.Files)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
-        var fopts = cli.ParseOptions.ForFile(f);
-        var treeRes = ReadSourceOrStdin(sm, f, cli.IncludeDirs)
+        var resolved = ResolveInputPath(f, cli.IncludeDirs, cli.LibraryExtensions);
+        var fopts = cli.ParseOptions.ForFile(resolved);
+        var treeRes = ReadSourceOrStdin(sm, resolved, cli.IncludeDirs, cli.LibraryExtensions)
             .Map((sm, fopts), static (buf, state) => SyntaxTree.FromBuffer(buf, state.sm, state.fopts));
         if (!treeRes.TryGetValue(out var tree, out var err)) return err;
 

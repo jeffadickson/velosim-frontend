@@ -1921,7 +1921,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (scope.TryLookupWideParam(bname, out val))
                 {
-                    if (scope.LookupParamPackedDims(bname) is { Length: >= 2 } pd)
+                    if (scope.LookupParamPackedDims(bname) is { Length: >= 1 } pd)
                         packedDimsForBase = pd;
                 }
                 else return false;
@@ -1932,10 +1932,10 @@ public sealed partial class UhdmElaborator
                 {
                     string pn = p.Identifier.ValueText, snm = s.Identifier.ValueText;
                     EnsurePackageElaborated(pn);
-                    if (pkgParamPackedDims.TryGetValue(pn, out var pm) && pm.TryGetValue(snm, out var pd) && pd.Length >= 2)
+                    if (pkgParamPackedDims.TryGetValue(pn, out var pm) && pm.TryGetValue(snm, out var pd) && pd.Length >= 1)
                         packedDimsForBase = pd;
                 }
-                if (packedDimsForBase is null && ResolveExprPackedDims(baseExpr, scope) is { Length: >= 2 } rpd)
+                if (packedDimsForBase is null && ResolveExprPackedDims(baseExpr, scope) is { Length: >= 1 } rpd)
                     packedDimsForBase = rpd;
                 if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
             }
@@ -1961,23 +1961,31 @@ public sealed partial class UhdmElaborator
                     selIdx++;
                     dimI++;
                 }
+                if (dimI + 1 == pdims.Length)
+                    packedDimsForBase = [pdims[^1]];
             }
 
             for (; selIdx < sels.Length; selIdx++)
             {
                 var sel = sels[selIdx].Selector;
+                (long Left, long Right)? dim1 = packedDimsForBase is { Length: 1 } d1 ? d1[0] : null;
+                packedDimsForBase = null;
                 if (sel is BitSelectSyntax bs)
                 {
                     if (!TryEvalConstBits(bs.Expr, scope, frame, depth + 1, out var idxB)) return false;
                     long idx = idxB.ToI64();
-                    bool bit = idx >= 0 && (uint)idx < val.Width && val.GetBit((uint)idx);
+                    long bitPos = dim1 is { } d ? (d.Left >= d.Right ? (idx - d.Right) : (d.Right - idx)) : idx;
+                    bool bit = bitPos >= 0 && (uint)bitPos < val.Width && val.GetBit((uint)bitPos);
                     val = ConstBits.FromU64(bit ? 1UL : 0UL, 1, false);
                 }
                 else if (sel is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srs)
                 {
                     if (!TryEvalConstBits(srs.Left, scope, frame, depth + 1, out var lv) ||
                         !TryEvalConstBits(srs.Right, scope, frame, depth + 1, out var rv)) return false;
-                    long hi = Math.Max(lv.ToI64(), rv.ToI64()), lo = Math.Min(lv.ToI64(), rv.ToI64());
+                    long lvi = lv.ToI64(), rvi = rv.ToI64();
+                    long lp = dim1 is { } d ? (d.Left >= d.Right ? (lvi - d.Right) : (d.Right - lvi)) : lvi;
+                    long rp = dim1 is { } d2 ? (d2.Left >= d2.Right ? (rvi - d2.Right) : (d2.Right - rvi)) : rvi;
+                    long hi = Math.Max(lp, rp), lo = Math.Min(lp, rp);
                     if (lo < 0) return false;
                     val = val.Slice((uint)hi, (uint)lo);
                 }
@@ -1986,8 +1994,20 @@ public sealed partial class UhdmElaborator
                     if (!TryEvalConstBits(irs.Left, scope, frame, depth + 1, out var bv) ||
                         !TryEvalConstBits(irs.Right, scope, frame, depth + 1, out var wv) || wv.ToI64() <= 0) return false;
                     long b0 = bv.ToI64(), sw = wv.ToI64();
-                    long lo = irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1);
-                    long hi = lo + sw - 1;
+                    long lo, hi;
+                    if (dim1 is { } d && d.Left < d.Right)
+                    {
+                        long startI = irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1);
+                        long endI = irs.Kind == SyntaxKind.AscendingRangeSelect ? (b0 + sw - 1) : b0;
+                        lo = d.Right - endI;
+                        hi = d.Right - startI;
+                    }
+                    else
+                    {
+                        long dr = dim1?.Right ?? 0;
+                        lo = (irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1)) - dr;
+                        hi = lo + sw - 1;
+                    }
                     if (lo < 0) return false;
                     val = val.Slice((uint)hi, (uint)lo);
                 }
@@ -2227,8 +2247,7 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ArithmeticShiftRightExpression:
                         result = sl.Shr(sr.ToU64(), true); return true;
                     case SyntaxKind.PowerExpression:
-                        if (EvalPower(sl.ToI64(), sr.ToI64()) is long pv) { result = ConstBits.FromI64(pv, sl.Width, sl.IsSigned); return true; }
-                        result = default; return false;
+                        result = ConstBits.Pow(in sl, in sr); return true;
                 }
             }
             if (b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression

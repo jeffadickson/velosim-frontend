@@ -1558,7 +1558,7 @@ public sealed partial class UhdmElaborator
             { Kind: SyntaxKind.RootScope } => "$root",
             IdentifierNameSyntax id => id.Identifier.ValueText,
             SystemNameSyntax sys => sys.SystemIdentifier.ValueText,
-            ScopedNameSyntax sc => ExtractNameText(sc.Left) + "::" + ExtractNameText(sc.Right),
+            ScopedNameSyntax sc => ExtractNameText(sc.Left) + (sc.Separator.Kind == TokenKind.Dot ? "." : "::") + ExtractNameText(sc.Right),
             _ => string.Empty,
         };
 
@@ -1679,7 +1679,7 @@ public sealed partial class UhdmElaborator
                         foreach (var decl in pd.Declarators.Nodes)
                         {
                             string pname = decl.Name.ValueText;
-                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                            if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                 pscope.ParamPackedDims[pname] = eti2.PackedDims;
                             if (EvalConstArrayParam(pd, decl, pscope) is { } carr)
                             {
@@ -2173,7 +2173,7 @@ public sealed partial class UhdmElaborator
                 if (filterByMp && (!mpDirs.ContainsKey(name) || aliases.ContainsKey(name))) return;
                 var direction=mpDirs.GetValueOrDefault(name,TokenKind.InOutKeyword);
                 string flatName=$"{prefix}.{name}";
-                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm,netType:netType);
+                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm,netType:netType,dimScope:ifaceScope);
                 var port=CreatePort(modNode,flatName,TokenToVpiDir(direction),sig,ti,ordinal++,locSyn,sm);
                 if (direction==TokenKind.InputKeyword) modportInputs.Add(sig);
                 expanded.Add((index,[name],port));

@@ -1486,6 +1486,7 @@ public sealed partial class UhdmElaborator
                         EnsurePackageElaborated(pn);
                         if (pkgWideParams.TryGetValue(pn, out var wm) && wm.TryGetValue(snm, out var wb) &&
                             pkgParamPackedDims.TryGetValue(pn, out var pdm) && pdm.TryGetValue(snm, out var pdims) &&
+                            pdims.Length >= 2 &&
                             BuildPackedParamMux(wb, pdims, isn.Selectors.Items, sc, scope, parent, sm) is { } mux)
                             return mux;
                         if (pkgConstArrays.TryGetValue(pn, out var cam) && cam.TryGetValue(snm, out var carr) &&
@@ -2320,14 +2321,23 @@ public sealed partial class UhdmElaborator
                 {
                     if (b.Kind == SyntaxKind.PowerExpression)
                     {
-                        if (EvalConst(b, scope) is long pcv)
+                        if (b.Left is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } &&
+                            b.Right is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } &&
+                            EvalConst(b.Left, scope) is long lv && EvalConst(b.Right, scope) is long rv &&
+                            lv is >= 0 and <= int.MaxValue && rv is >= 0 and <= 30 &&
+                            (lv <= 1 || rv * Math.Log2(lv) < 31.0) &&
+                            EvalPower(lv, rv) is long pcv && pcv is >= 0 and <= int.MaxValue)
                         {
-                            var c = MakeUIntConst(pcv, 32, pcv < 0);
+                            var c = MakeUIntConst(pcv, 32, false);
                             c.Parent = parent;
                             SetLoc(c, b, sm);
                             return c;
                         }
-                        if (EvalConst(b.Left, scope) == 2)
+                        if (b.Left is LiteralExpressionSyntax { Kind: SyntaxKind.IntegerLiteralExpression } &&
+                            EvalConst(b.Left, scope) == 2 &&
+                            b.Right is not PrefixUnaryExpressionSyntax { Kind: SyntaxKind.UnaryMinusExpression } &&
+                            TryInferExprType(b.Right, scope, parent, sm)?.IsSigned != true &&
+                            EvalConst(b.Right, scope) is null)
                         {
                             var sh = db.Create(UhdmObjectType.Operation);
                             sh.Parent = parent;
@@ -3097,7 +3107,8 @@ public sealed partial class UhdmElaborator
                 }
                 if (baseActual==null && scope.LookupTextArray(baseName) is { } text &&
                     SelectTextArray(text,sels,locSyn,scope,parent,sm) is { } value) return value;
-                if (scope.LookupParamPackedDims(baseName) is { Length: >= 2 } ppDims)
+                if (scope.LookupParamPackedDims(baseName) is { Length: >= 1 } ppDims &&
+                    (ppDims.Length >= 2 || ppDims[0].Right != 0 || ppDims[0].Left < ppDims[0].Right))
                 {
                     var selArr = sels as ElementSelectSyntax[] ?? [.. sels];
                     if (TryEvalSelectChainBits(baseName, null, selArr, scope, null, 0, out var foldedVal))
@@ -3107,7 +3118,7 @@ public sealed partial class UhdmElaborator
                         SetLoc(c, locSyn, sm);
                         return c;
                     }
-                    if (scope.TryLookupWideParam(baseName, out var wb) &&
+                    if (ppDims.Length >= 2 && scope.TryLookupWideParam(baseName, out var wb) &&
                         BuildPackedParamMux(wb, ppDims, sels, locSyn, scope, parent, sm) is { } mux)
                         return mux;
                 }

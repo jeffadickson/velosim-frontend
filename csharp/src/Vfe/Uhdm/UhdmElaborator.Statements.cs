@@ -508,6 +508,15 @@ public sealed partial class UhdmElaborator
                         if (LowerStmt(tcs.Statement, scope, node, sm) is { } body) node.SetRef("Stmt", body);
                         return node;
                     }
+                    if (tcs.TimingControl is OneStepDelaySyntax)
+                    {
+                        var node = db.Create(UhdmObjectType.DelayControl);
+                        node.Parent = parent;
+                        SetLoc(node, tcs, sm);
+                        node.SetString("VpiDelay", "#1step");
+                        if (LowerStmt(tcs.Statement, scope, node, sm) is { } body1s) node.SetRef("Stmt", body1s);
+                        return node;
+                    }
                     var ec = db.Create(UhdmObjectType.EventControl);
                     ec.Parent = parent;
                     SetLoc(ec, tcs, sm);
@@ -1528,13 +1537,15 @@ public sealed partial class UhdmElaborator
                 or SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.LogicalRightShiftAssignmentExpression
                 or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression)
             {
-                if (FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
+                var intraTiming = (bin.Right as TimingControlExpressionSyntax)?.Timing;
+                var rhsSyn = bin.Right is TimingControlExpressionSyntax tce ? tce.Expr : bin.Right;
+                if (intraTiming == null && FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
                 var asgn = db.Create(UhdmObjectType.Assignment);
                 asgn.Parent = parent;
                 SetLoc(asgn, expr, sm);
                 asgn.SetBool("VpiBlocking", bin.Kind != SyntaxKind.NonblockingAssignmentExpression);
                 if (bin.Left is IdentifierNameSyntax simple && scope.LookupDecl(simple.Identifier.ValueText) is { } view &&
-                    recordArrays.Contains(view) && bin.Kind==SyntaxKind.AssignmentExpression && bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax items} &&
+                    recordArrays.Contains(view) && bin.Kind==SyntaxKind.AssignmentExpression && rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax items} &&
                     items.Items.Count==1 && items.Items.FirstNode is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax values0} &&
                     values0.Items.Count==1 && values0.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} defaultItem)
                 {
@@ -1549,14 +1560,15 @@ public sealed partial class UhdmElaborator
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
                 var rhs = (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
-                    ? ByteLiteral(lhs.GetFieldRef("Actual_group"),bin.Right,scope,asgn,sm) : null) ??
-                    RecordFieldPattern(bin,scope,asgn,sm) ??
-                    PackedRecord(bin,scope,asgn,sm) ??
-                    PackedFields(bin,scope,asgn,sm) ?? FixedDefaults(bin,scope,asgn,sm) ??
-                    (bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax} repeated &&
+                    ? ByteLiteral(lhs.GetFieldRef("Actual_group"),rhsSyn,scope,asgn,sm) : null) ??
+                    (intraTiming == null ? RecordFieldPattern(bin,scope,asgn,sm) : null) ??
+                    (intraTiming == null ? PackedRecord(bin,scope,asgn,sm) : null) ??
+                    (intraTiming == null ? PackedFields(bin,scope,asgn,sm) : null) ??
+                    (intraTiming == null ? FixedDefaults(bin,scope,asgn,sm) : null) ??
+                    (rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:ReplicatedAssignmentPatternSyntax} repeated &&
                      lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } dest &&
                      sequenceAxes.ContainsKey(dest) ? RowPattern(repeated,scope,asgn,sm,dest) :
-                    bin.Right is AssignmentPatternExpressionSyntax
+                    rhsSyn is AssignmentPatternExpressionSyntax
                     {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows &&
                     // A one-element or empty queue pattern is still a
                     // sequence. Do not collapse it into a scalar concat.
@@ -1567,7 +1579,7 @@ public sealed partial class UhdmElaborator
                       sequenceAxes.ContainsKey(rowTarget)) ||
                      LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
                     RowPattern(rows,scope,asgn,sm,lhs.ObjectType==UhdmObjectType.RefObj ? lhs.GetFieldRef("Actual_group") : null) :
-                    bin.Right is ConcatenationExpressionSyntax values &&
+                    rhsSyn is ConcatenationExpressionSyntax values &&
                     // A fixed unpacked destination, like a queue, consumes
                     // each top-level item as one element. Scalar flattening
                     // would split packed subexpressions into extra elements.
@@ -1584,13 +1596,13 @@ public sealed partial class UhdmElaborator
                      sequenceAxes.ContainsKey(container) &&
                      container.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray) ?
                     QueueValues(values,scope,asgn,sm) :
-                    bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
+                    rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pattern} &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } map &&
                     HasMapDomain(map) ? MapPattern(map,lhs,pattern,scope,asgn,sm) :
-                    bin.Right is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
+                    rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
-                    LowerExpr(bin.Right, scope, asgn, sm));
+                    LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
                 {
@@ -1609,10 +1621,67 @@ public sealed partial class UhdmElaborator
                     lhs.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.StringVar ||
                     TryInferExprType(bin.Left, scope, asgn, sm)?.VarKind == UhdmObjectType.StringVar) &&
                     bin.Kind==SyntaxKind.AssignmentExpression &&
-                    bin.Right is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} textLiteral &&
+                    rhsSyn is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} textLiteral &&
                     textLiteral.Literal.ValueText.Contains('\0'))
                     rhs.SetString("VpiValue","STRING:"+textLiteral.Literal.ValueText.Replace("\0",string.Empty));
                 asgn.SetRef("Rhs", rhs);
+                if (intraTiming != null)
+                {
+                    switch (intraTiming)
+                    {
+                        case DelaySyntax dc:
+                        {
+                            var dnode = db.Create(UhdmObjectType.DelayControl);
+                            dnode.Parent = asgn;
+                            SetLoc(dnode, dc, sm);
+                            bool isCycle = dc.Kind == SyntaxKind.CycleDelay;
+                            dnode.SetString("VpiDelay", (isCycle ? "##" : "#") + new SyntaxPrinter().Print(dc.DelayValue).ToString());
+                            dnode.SetRef("Delay", LowerExpr(dc.DelayValue, scope, dnode, sm));
+                            if (isCycle)
+                            {
+                                var cdAttr = db.Create(UhdmObjectType.Attribute);
+                                cdAttr.Parent = dnode;
+                                SetLoc(cdAttr, dc, sm);
+                                cdAttr.SetString("VpiName", "vfe.cycle_delay.1");
+                                cdAttr.SetString("VpiValue", "1");
+                                dnode.AddListRef("Attributes", cdAttr);
+                            }
+                            asgn.SetRef("Delay_control", dnode);
+                            break;
+                        }
+                        case OneStepDelaySyntax:
+                        {
+                            var dnode = db.Create(UhdmObjectType.DelayControl);
+                            dnode.Parent = asgn;
+                            SetLoc(dnode, intraTiming, sm);
+                            dnode.SetString("VpiDelay", "#1step");
+                            asgn.SetRef("Delay_control", dnode);
+                            break;
+                        }
+                        case EventControlWithExpressionSyntax ecwe:
+                        {
+                            var ec = db.Create(UhdmObjectType.EventControl);
+                            ec.Parent = asgn;
+                            SetLoc(ec, ecwe, sm);
+                            if (LowerEventExpr(ecwe.Expr, scope, ec, sm) is { } cond)
+                                ec.SetRef("VpiCondition", cond);
+                            asgn.SetRef("Event_control", ec);
+                            break;
+                        }
+                        case EventControlSyntax ecn:
+                        {
+                            var ec = db.Create(UhdmObjectType.EventControl);
+                            ec.Parent = asgn;
+                            SetLoc(ec, ecn, sm);
+                            ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
+                            asgn.SetRef("Event_control", ec);
+                            break;
+                        }
+                        default:
+                            AddError($"VFE_UNSUPPORTED_TIMING_CONTROL {asgn.File}:{asgn.LineNo} unsupported intra-assignment timing control");
+                            break;
+                    }
+                }
                 return WithFixedRow(asgn,lhs,parent,sm,expr);
             }
             if (expr.Kind is SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression

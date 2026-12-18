@@ -3749,7 +3749,7 @@ RunTest("interface_positional_arity_counts_nodes", () =>
         AssertEq(call.GetFieldRef(link)!.Name,name);
         AssertEq(call.GetFieldList("Tf_call_args").Count,2);
     }
-    foreach (var arguments in new[]{"","4","4,7,2","4,",",7","4,,7",".a(4),.b(7)"})
+    foreach (var arguments in new[]{"","4","4,7,2","4,",",7","4,,7",".a(4),.a(7)",".unknown(4),.b(7)",".a(4),7"})
     {
         var bad=source.Replace("pair(4,7)","pair("+arguments+")");
         var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"arity.sv")],options);
@@ -10771,6 +10771,276 @@ RunTest("typename_sysfunc_lowers_to_string_const_without_crash", () =>
         .ToList();
     AssertTrue(constVals.Contains("STRING:int"), "expected STRING:int");
     AssertTrue(constVals.Count(v => v == "STRING:logic[7:0]") >= 2, "expected STRING:logic[7:0]");
+});
+
+RunTest("delay_1step_and_intra_assignment_timing_controls", () =>
+{
+    const string src = """
+        module t(input clk, input [7:0] d);
+          logic [7:0] a, b, c;
+          initial begin
+            #1step;
+            a <= #5 d;
+            b = #2 d;
+            c <= @(posedge clk) d;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "timing.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "timing");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.DelayControl).Any(dc => dc.GetFieldString("VpiDelay") == "#1step"), "expected #1step DelayControl");
+    var asgns = rt.GetFactory(UhdmObjectType.Assignment).ToList();
+    AssertTrue(asgns.Any(x => x.GetFieldRef("Lhs")?.Name == "a" && !x.GetFieldBool("VpiBlocking") &&
+        x.GetFieldRef("Delay_control")?.GetFieldString("VpiDelay") == "#5"), "expected a <= #5 d Delay_control");
+    AssertTrue(asgns.Any(x => x.GetFieldRef("Lhs")?.Name == "b" && x.GetFieldBool("VpiBlocking") &&
+        x.GetFieldRef("Delay_control")?.GetFieldString("VpiDelay") == "#2"), "expected b = #2 d Delay_control");
+    AssertTrue(asgns.Any(x => x.GetFieldRef("Lhs")?.Name == "c" && !x.GetFieldBool("VpiBlocking") &&
+        x.GetFieldRef("Event_control") != null), "expected c <= @(posedge clk) d Event_control");
+
+    const string badRepeat = """
+        module t(input clk, input d);
+          logic q;
+          initial q <= repeat(2) @(posedge clk) d;
+        endmodule
+        """;
+    var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badRepeat, "bad_rep.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(badRes.IsError && badRes.ToString().Contains("VFE_UNSUPPORTED_TIMING_CONTROL"), "expected VFE_UNSUPPORTED_TIMING_CONTROL for repeat intra-assign");
+});
+
+RunTest("config_top_single_and_multitop_resolution", () =>
+{
+    const string src = """
+        module m1; endmodule
+        module m2; endmodule
+        config cfg_single;
+          design m2;
+        endconfig
+        config cfg_multi;
+          design work.m1 m2;
+        endconfig
+        config cfg_missing;
+          design work.nope;
+        endconfig
+        """;
+    var single = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "cfg.sv")], new ElaborationOptions { TopModule = "cfg_single" });
+    AssertTrue(single.TryGetValue(out var db1, out var e1), e1?.Message ?? "cfg_single");
+    var rt1 = UhdmDatabase.Load(db1!.ToPackedBytes());
+    AssertEq(string.Join(",", rt1.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules").Select(m => m.Name)), "m2");
+
+    var multi = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "cfg.sv")], new ElaborationOptions { TopModule = "cfg_multi" });
+    AssertTrue(multi.TryGetValue(out var db2, out var e2), e2?.Message ?? "cfg_multi");
+    var rt2 = UhdmDatabase.Load(db2!.ToPackedBytes());
+    AssertEq(string.Join(",", rt2.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules").Select(m => m.Name)), "m1,m2");
+
+    var missing = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "cfg.sv")], new ElaborationOptions { TopModule = "cfg_missing" });
+    AssertTrue(missing.IsError, "expected error for missing module in config");
+});
+
+RunTest("modport_export_task_binds_and_restricts_by_entry_name", () =>
+{
+    const string src = """
+        interface bus_if;
+          logic [7:0] data;
+          modport provider(output data, export task send(input logic [7:0] val));
+          modport consumer(input data, import task send(input logic [7:0] val));
+        endinterface
+        module driver(bus_if.provider port);
+          task port.send(input logic [7:0] val);
+            port.data = val;
+          endtask
+        endmodule
+        module t;
+          bus_if bif();
+          driver drv(.port(bif.provider));
+          initial bif.consumer.send(8'hAB);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "mp_exp.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "mp_exp");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var call = rt.GetFactory(UhdmObjectType.TaskCall).Single(c => c.Name == "send");
+    AssertEq(call.GetFieldRef("Task")?.Name, "port.send");
+});
+
+RunTest("const_power_ieee_width_signedness_and_runtime_op_preserved", () =>
+{
+    const string src = """
+        module t;
+          localparam [67:0] P68 = 68'he_12345678_9abcdef0 ** 68'h3;
+          localparam [67:0] P68Z = 68'he_12345678_9abcdef0 ** 68'h5_6789abcd_ef012345;
+          localparam [3:0] PNEG_U = -4'd1 ** -4'sd2;
+          localparam signed [7:0] PNEG_E = -8'sh1 ** -8'sh2;
+          localparam signed [7:0] PNEG_O = -8'sh1 ** -8'sh3;
+          logic [63:0] wide_rt;
+          initial wide_rt = 2 ** 40;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "pow.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "pow");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    string ParamVal(string n) => top.GetFieldList("Param_assigns")
+        .Single(p => p.GetFieldRef("Lhs")?.Name == n)
+        .GetFieldRef("Rhs")!.GetFieldString("VpiValue");
+    AssertEq(ParamVal("P68").ToLowerInvariant(), "hex:cee3cb96ce96cf000");
+    AssertEq(ParamVal("P68Z"), "HEX:0");
+    AssertEq(ParamVal("PNEG_U"), "HEX:0");
+    AssertEq(ParamVal("PNEG_E"), "INT:1");
+    AssertEq(ParamVal("PNEG_O"), "INT:-1");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Operation).Any(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiPowerOp),
+        "expected runtime 2 ** 40 to remain VpiPowerOp instead of folding to 32-bit");
+});
+
+RunTest("interface_port_unpacked_array_uses_interface_param_scope", () =>
+{
+    const string src = """
+        interface genbus_if #(parameter DSIZE = 2, parameter NMASTERS = 3, parameter DMSB = (DSIZE << 3) - 1) (input logic clk);
+          logic [DMSB:0] m_sdata[1:NMASTERS];
+          modport master(input clk, m_sdata);
+        endinterface
+        module cpu(genbus_if.master dbus);
+        endmodule
+        module t(input logic clk);
+          genbus_if #(.NMASTERS(2)) dbus(.clk(clk));
+          cpu u(.dbus(dbus.master));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "if_dim.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "if_dim");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var arr = rt.GetFactory(UhdmObjectType.ArrayVar).Single(a => a.Name == "dbus.m_sdata");
+    AssertEq(arr.GetFieldList("Ranges").Count, 1);
+});
+
+RunTest("interface_call_named_and_positional_args_binding", () =>
+{
+    const string src = """
+        interface bus_if;
+          function automatic int combine(input int a, input int b, input int c = 100);
+            return a * 10 + b + c;
+          endfunction
+          modport m(import combine);
+        endinterface
+        module consumer(bus_if.m b, output int y1, output int y2);
+          always_comb begin
+            y1 = b.combine(.b(3), .a(2));
+            y2 = b.combine(4, .c(5), .b(6));
+          end
+        endmodule
+        module t(output int y1, output int y2);
+          bus_if b();
+          consumer u(.b(b.m), .y1(y1), .y2(y2));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "if_named.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "if_named");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls = rt.GetFactory(UhdmObjectType.FuncCall).Where(c => c.Name == "combine").ToList();
+    AssertEq(calls.Count, 2);
+    AssertEq(calls[0].GetFieldList("Tf_call_args").Count, 3);
+    AssertEq(calls[1].GetFieldList("Tf_call_args").Count, 3);
+});
+
+RunTest("output_variable_port_initializers_ansi_and_nonansi", () =>
+{
+    const string src = """
+        module sub_ansi(output reg [1:0] tied = 2'b10);
+        endmodule
+        module sub_nonansi(tied);
+          output reg [3:0] tied = 4'b1010;
+        endmodule
+        module t(output wire [1:0] a, output wire [3:0] b);
+          sub_ansi u1(.tied(a));
+          sub_nonansi u2(.tied(b));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "out_init.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "out_init");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var u1 = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u1");
+    var u2 = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u2");
+    AssertTrue(u1.GetFieldList("Variables").Single(v => v.Name == "tied").GetFieldRef("Expr") != null, "ANSI output reg init missing");
+    AssertTrue(u2.GetFieldList("Variables").Single(v => v.Name == "tied").GetFieldRef("Expr") != null, "non-ANSI output reg init missing");
+});
+
+RunTest("packed_param_1d_nonzero_and_ascending_selects", () =>
+{
+    const string src = """
+        module t;
+          parameter [39:8] T14 = 32'h00_1234_56;
+          parameter [8:39] TASC = 32'h00_1234_56;
+          localparam [8:0] S1 = T14[24:16];
+          localparam [7:0] S2 = TASC[24:31];
+          localparam logic B1 = T14[12];
+          localparam logic B2 = TASC[39];
+          logic [8:0] rt1;
+          initial rt1 = T14[24:16];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "p1d.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "p1d");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    string ParamVal(string n) => top.GetFieldList("Param_assigns")
+        .Single(p => p.GetFieldRef("Lhs")?.Name == n)
+        .GetFieldRef("Rhs")!.GetFieldString("VpiValue");
+    AssertEq(ParamVal("S1"), "HEX:34");
+    AssertEq(ParamVal("S2"), "HEX:34");
+    AssertEq(ParamVal("B1"), "HEX:1");
+    AssertEq(ParamVal("B2"), "HEX:0");
+});
+
+RunTest("clocking_input_skew_explicit_and_default_annotation", () =>
+{
+    const string src = """
+        module t;
+          bit clk, a, b, c;
+          clocking cb1 @(posedge clk);
+            input #0 a;
+            input b;
+          endclocking
+          clocking cb2 @(posedge clk);
+            default input #0;
+            input c;
+          endclocking
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "cb_skew.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "cb_skew");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var cbs = rt.GetFactory(UhdmObjectType.ClockingBlock).ToDictionary(c => c.Name);
+    string Skew(string cbName, string ioName) =>
+        cbs[cbName].GetFieldList("Clocking_io_decls").Single(i => i.Name == ioName)
+            .GetFieldRef("Input_skew")!.GetFieldString("VpiDelay");
+    AssertEq(Skew("cb1", "a"), "#0");
+    AssertEq(Skew("cb1", "b"), "#1step");
+    AssertEq(Skew("cb2", "c"), "#0");
+});
+
+RunTest("four_state_parameter_preserves_xz_literal_and_case_eq", () =>
+{
+    const string src = """
+        module t;
+          parameter XX = 2'bXX;
+          parameter YY = XX;
+          initial if (XX === 0 || YY === 2'bZZ) $stop;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "p4s.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "p4s");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var assigns = top.GetFieldList("Param_assigns").ToDictionary(p => p.GetFieldRef("Lhs")!.Name);
+    foreach (var pname in new[] { "XX", "YY" })
+    {
+        var rhs = assigns[pname].GetFieldRef("Rhs")!;
+        AssertTrue(rhs.GetFieldString("VpiValue").Contains("xx", StringComparison.OrdinalIgnoreCase), $"{pname} value={rhs.GetFieldString("VpiValue")}");
+        AssertEq(rhs.GetFieldInt("VpiSize"), 2L);
+    }
+    var caseEqOps = rt.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiCaseEqOp).ToList();
+    AssertTrue(caseEqOps.Any(op => op.GetFieldList("Operands").Any(x => x.ObjectType == UhdmObjectType.RefObj && x.Name == "XX")),
+        "expected VpiCaseEqOp to preserve RefObj to XX");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

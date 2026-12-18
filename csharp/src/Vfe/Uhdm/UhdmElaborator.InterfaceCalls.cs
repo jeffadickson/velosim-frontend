@@ -31,7 +31,7 @@ public sealed partial class UhdmElaborator
                                             _ => null,
                                         };
                                         if (entryName != null && Methods.TryGetValue(entryName, out var target))
-                                            visible[target.Name] = target;
+                                            visible[entryName] = target;
                                     }
             return this with { Methods=visible };
         }
@@ -60,16 +60,55 @@ public sealed partial class UhdmElaborator
             if (!statement && !function) return Reject("task cannot return a value");
             call.SetRef(function ? "Function" : "Task",target);
             var formals=target.GetFieldList("Io_decls");
-            // The separated list includes comma tokens. Count syntax nodes
-            // so that omitted slots still reach the ordered-argument check.
-            if ((args?.Parameters.Nodes.Count() ?? 0)!=formals.Count) return Reject("expected all positional arguments");
+            var bound=new ExpressionSyntax?[formals.Count];
+            var assigned=new bool[formals.Count];
+            int pos=0;
+            bool sawNamed=false;
             if (args!=null)
+            {
                 foreach (var arg in args.Parameters.Nodes)
                 {
-                    if (arg is not OrderedArgumentSyntax ordered || UnwrapPropExpr(ordered.Expr) is not { } expr)
-                        return Reject("expected positional argument");
+                    if (arg is OrderedArgumentSyntax ordered)
+                    {
+                        if (sawNamed) return Reject("positional argument follows named argument");
+                        if (pos>=formals.Count) return Reject("too many arguments");
+                        if (UnwrapPropExpr(ordered.Expr) is { } expr) bound[pos]=expr;
+                        assigned[pos]=true;
+                        pos++;
+                    }
+                    else if (arg is NamedArgumentSyntax named)
+                    {
+                        sawNamed=true;
+                        string aname=named.Name.ValueText;
+                        int idx=-1;
+                        for (int k=0;k<formals.Count;k++)
+                            if (formals[k].Name==aname) { idx=k; break; }
+                        if (idx<0) return Reject($"unknown named argument '{aname}'");
+                        if (assigned[idx]) return Reject($"duplicate argument '{aname}'");
+                        if (UnwrapPropExpr(named.Expr) is { } expr) bound[idx]=expr;
+                        assigned[idx]=true;
+                    }
+                    else
+                    {
+                        return Reject("unsupported argument syntax");
+                    }
+                }
+            }
+            for (int i=0;i<formals.Count;i++)
+            {
+                if (bound[i] is { } expr)
+                {
                     call.AddListRef("Tf_call_args",LowerExpr(expr,scope,call,sm));
                 }
+                else if (formals[i].GetFieldRef("Expr") is { } defExpr)
+                {
+                    call.AddListRef("Tf_call_args",defExpr);
+                }
+                else
+                {
+                    return Reject($"missing required argument '{formals[i].Name}'");
+                }
+            }
             return call;
         }
     }

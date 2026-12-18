@@ -478,6 +478,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ModuleDef> modules = [];
         private readonly Dictionary<string, ModuleDef> packages = [];
         private readonly Dictionary<string, ModuleDef> interfaces = [];
+        private readonly Dictionary<string, ConfigDeclarationSyntax> configs = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
         private readonly Dictionary<string, Dictionary<string, long>> pkgParams = [];
@@ -759,6 +760,11 @@ public sealed partial class UhdmElaborator
                     {
                         CollectBindDirective(bd, sm);
                     }
+                    else if (member is ConfigDeclarationSyntax cfg)
+                    {
+                        string cname = cfg.Name.ValueText;
+                        if (cname.Length > 0) configs[cname] = cfg;
+                    }
                 }
             }
         }
@@ -969,7 +975,7 @@ public sealed partial class UhdmElaborator
                             foreach (var decl in pd.Declarators.Nodes)
                             {
                                 string pname = decl.Name.ValueText;
-                                if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                                if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                     rootScope.ParamPackedDims[pname] = eti2.PackedDims;
                                 if (EvalConstArrayParam(pd, decl, rootScope,sm) is { } carr)
                                 {
@@ -1148,12 +1154,41 @@ public sealed partial class UhdmElaborator
 
             if (options.TopModule.Length > 0)
             {
-                if (!modules.ContainsKey(options.TopModule))
+                if (modules.ContainsKey(options.TopModule))
+                {
+                    tops.Add(options.TopModule);
+                }
+                else if (configs.TryGetValue(options.TopModule, out var cfg))
+                {
+                    var seenTops = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var cell in cfg.TopCells.Items)
+                    {
+                        string libName = cell.Library.ValueText;
+                        string cellName = cell.Cell.ValueText;
+                        if (cellName.Length == 0) continue;
+                        if (libName.Length > 0 && libName != "work")
+                        {
+                            AddError($"VFE_UNSUPPORTED_CONFIG {cfg.Name.ValueText} unsupported library '{libName}' for cell '{cellName}'");
+                            return new ElaborationResult(db, db.Errors);
+                        }
+                        if (!modules.ContainsKey(cellName) && !TryLoadLibraryDefinition(cellName))
+                        {
+                            AddError($"top module '{cellName}' not found");
+                            return new ElaborationResult(db, db.Errors);
+                        }
+                        if (seenTops.Add(cellName)) tops.Add(cellName);
+                    }
+                    if (tops.Count == 0)
+                    {
+                        AddError($"top module '{options.TopModule}' not found");
+                        return new ElaborationResult(db, db.Errors);
+                    }
+                }
+                else
                 {
                     AddError($"top module '{options.TopModule}' not found");
                     return new ElaborationResult(db, db.Errors);
                 }
-                tops.Add(options.TopModule);
             }
             else
             {
