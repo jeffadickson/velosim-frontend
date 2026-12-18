@@ -20,12 +20,19 @@ public sealed partial class UhdmElaborator
                     foreach (var item in declaration.Items.Nodes)
                         if (item.Name.ValueText==view)
                             foreach (var port in item.Ports.Ports.Nodes)
-                                if (port is ModportSubroutinePortListSyntax imports &&
-                                    imports.ImportExport.Kind==TokenKind.ImportKeyword)
-                                    foreach (var entry in imports.Ports.Nodes)
-                                        if (entry is ModportNamedPortSyntax named &&
-                                            Methods.TryGetValue(named.Name.ValueText,out var target))
-                                            visible[target.Name]=target;
+                                if (port is ModportSubroutinePortListSyntax subList &&
+                                    subList.ImportExport.Kind is TokenKind.ImportKeyword or TokenKind.ExportKeyword)
+                                    foreach (var entry in subList.Ports.Nodes)
+                                    {
+                                        string? entryName = entry switch
+                                        {
+                                            ModportNamedPortSyntax named => named.Name.ValueText,
+                                            ModportSubroutinePortSyntax sub => sub.Prototype.Name is IdentifierNameSyntax sid ? sid.Identifier.ValueText : null,
+                                            _ => null,
+                                        };
+                                        if (entryName != null && Methods.TryGetValue(entryName, out var target))
+                                            visible[target.Name] = target;
+                                    }
             return this with { Methods=visible };
         }
     }

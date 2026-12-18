@@ -26,6 +26,35 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private sealed record PendingDefParam(string[] Path, ExpressionSyntax Expr, ScopeContext SrcScope, SourceManager SrcSm);
+        private readonly Dictionary<UhdmNode, List<PendingDefParam>> pendingDefParamsByParent = new(ReferenceEqualityComparer.Instance);
+
+        private void RegisterDefParams(IReadOnlyList<MemberSyntax> members, ScopeContext scope, UhdmNode scopeNode,
+            SourceManager sm, string? instName = null, string? defName = null, bool isTop = false)
+        {
+            HashSet<string>? childNames = null;
+            foreach (var mem in members)
+            {
+                if (mem is not DefParamSyntax dps) continue;
+                foreach (var assign in dps.Assignments.Nodes)
+                {
+                    if (assign.Setter?.Expr is not { } rhsExpr) continue;
+                    var parts = new List<string>();
+                    if (!CollectDottedParts(assign.Name, parts) || parts.Count < 2) continue;
+                    if (isTop && (parts[0] == instName || parts[0] == defName))
+                    {
+                        childNames ??= new HashSet<string>(StringComparer.Ordinal);
+                        if (childNames.Count == 0) CollectHierInstNames(members, childNames);
+                        if (!childNames.Contains(parts[0]) && parts.Count >= 3)
+                            parts.RemoveAt(0);
+                    }
+                    if (!pendingDefParamsByParent.TryGetValue(scopeNode, out var list))
+                        pendingDefParamsByParent[scopeNode] = list = [];
+                    list.Add(new PendingDefParam([.. parts], rhsExpr, scope, sm));
+                }
+            }
+        }
+
         private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
             UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long?> orderedOverrides, int depth,
             IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
@@ -33,7 +62,8 @@ public sealed partial class UhdmElaborator
             IReadOnlyDictionary<string, ConstBits>? namedBitsOverrides = null, List<ConstBits?>? orderedBitsOverrides = null,
             IReadOnlyDictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifaceParamOverrides = null,
             ScopeContext? callerScope = null,
-            IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null,ParameterActuals? actuals=null)
+            IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null,ParameterActuals? actuals=null,
+            IReadOnlyList<PendingDefParam>? childDefParams = null)
         {
             if (depth > options.MaxDepth)
             {
@@ -52,6 +82,8 @@ public sealed partial class UhdmElaborator
             inst.SetString("VpiName", instName);
             inst.SetString("VpiFullName", hierPath);
             inst.SetBool("VpiTopModule", isTop);
+            if (childDefParams is { Count: > 0 })
+                pendingDefParamsByParent[inst] = [.. childDefParams];
             if (mod.Kind == SyntaxKind.ProgramDeclaration)
             {
                 var progTag = db.Create(UhdmObjectType.Attribute);
@@ -204,6 +236,7 @@ public sealed partial class UhdmElaborator
 
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
+            RegisterDefParams(flatMembers, scope, inst, sm, instName, defName, isTop);
 
             foreach (var m in flatMembers)
             {
@@ -610,6 +643,25 @@ public sealed partial class UhdmElaborator
                         foreach (var decl in nd.Declarators.Nodes)
                         {
                             string name = decl.Name.ValueText;
+                            if (nonAnsiPortSet.Contains(name) && portMap.TryGetValue(name, out var existingPort) &&
+                                scope.Decls.TryGetValue(name, out var prevSig) && prevSig.ObjectType == UhdmObjectType.LogicNet)
+                            {
+                                var oldAttrs = prevSig.GetFieldList("Attributes");
+                                inst.RemoveListRef("Nets", prevSig);
+                                inst.RemoveListRef("Variables", prevSig);
+                                inst.RemoveListRef("Array_vars", prevSig);
+                                var netPort = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: true, sm, netType: netType);
+                                foreach (var oa in oldAttrs) { oa.Parent = netPort; netPort.AddListRef("Attributes", oa); }
+                                AttachAttributes(netPort, nd.Attributes, scope, sm, out _, out _);
+                                existingPort.SetInt("VpiSize", ti.Width);
+                                if (ti.Typespec is not null)
+                                    existingPort.SetRef("Typespec", WrapRefTypespec(ti.Typespec, existingPort));
+                                existingPort.SetRef("Low_conn", MakeRefObj(name, netPort, existingPort));
+                                AttachDriverDelay(netPort, nd.Delay, scope, sm, true);
+                                if (decl.Initializer?.Expr is { } iePort)
+                                    pendingNetInits.Add(new PendingNetInit(inst, netPort, name, iePort, sm));
+                                continue;
+                            }
                             var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
                             AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
@@ -649,6 +701,24 @@ public sealed partial class UhdmElaborator
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
+                            string dname = decl.Name.ValueText;
+                            if (nonAnsiPortSet.Contains(dname) && portMap.TryGetValue(dname, out var existingPort) &&
+                                scope.Decls.TryGetValue(dname, out var prevSig) && prevSig.ObjectType == UhdmObjectType.LogicNet)
+                            {
+                                var oldAttrs = prevSig.GetFieldList("Attributes");
+                                inst.RemoveListRef("Nets", prevSig);
+                                inst.RemoveListRef("Variables", prevSig);
+                                inst.RemoveListRef("Array_vars", prevSig);
+                                var pv = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: true, sm);
+                                foreach (var oa in oldAttrs) { oa.Parent = pv; pv.AddListRef("Attributes", oa); }
+                                MarkConstant(pv, dd);
+                                AttachAttributes(pv, dd.Attributes, scope, sm, out _, out _);
+                                existingPort.SetInt("VpiSize", ti.Width);
+                                if (ti.Typespec is not null)
+                                    existingPort.SetRef("Typespec", WrapRefTypespec(ti.Typespec, existingPort));
+                                existingPort.SetRef("Low_conn", MakeRefObj(dname, pv, existingPort));
+                                continue;
+                            }
                             if (ti.Typespec!=null && sparseLayouts.TryGetValue(ti.Typespec,out var sparse) &&
                                 decl.Dimensions.Count==1 && UnsignedRowAxis(decl.Dimensions[0]))
                             {
@@ -669,7 +739,7 @@ public sealed partial class UhdmElaborator
                                     AddError($"VFE_UNSUPPORTED_RECORD {inst.File}:{sm.GetLineNumber(decl.Name.Location)} unsupported module record {decl.Name.ValueText}");
                                 continue;
                             }
-                            var v = EmitSignalDecl(scope, inst, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            var v = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: false, sm);
                             MarkConstant(v,dd);
                             AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
                         }
@@ -1014,12 +1084,68 @@ public sealed partial class UhdmElaborator
                         }
                         break;
                     case ClockingDeclarationSyntax cd:
+                    {
                         if (cd.GlobalOrDefault.Kind == TokenKind.DefaultKeyword ||
                             (cd.GlobalOrDefault.Kind == TokenKind.GlobalKeyword && scope.DefaultClockingEvent is null))
                         {
                             scope.DefaultClockingEvent = cd.Event;
                         }
+                        var cb = db.Create(UhdmObjectType.ClockingBlock);
+                        cb.Parent = scopeNode;
+                        SetLoc(cb, cd, sm);
+                        string cbName = !cd.BlockName.IsEmpty ? cd.BlockName.ValueText : string.Empty;
+                        if (cbName.Length > 0)
+                        {
+                            cb.SetString("VpiName", cbName);
+                            scope.Decls[cbName] = cb;
+                        }
+                        if (cd.Event is not null)
+                            cb.SetRef("Clocking_event", LowerClockingEvent(cd.Event, scope, cb, sm));
+                        foreach (var cmem in cd.Items.Items)
+                        {
+                            if (cmem is not ClockingItemSyntax ci) continue;
+                            bool hasIn = !ci.Direction.Input.IsEmpty;
+                            bool hasOut = !ci.Direction.Output.IsEmpty;
+                            int dir = hasIn && hasOut ? UhdmVpi.VpiInout : hasOut ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput;
+                            foreach (var spec in ci.Decls.Nodes)
+                            {
+                                string sname = spec.Name.ValueText;
+                                if (string.IsNullOrEmpty(sname)) continue;
+                                var cio = db.Create(UhdmObjectType.ClockingIoDecl);
+                                cio.Parent = cb;
+                                SetLoc(cio, spec, sm);
+                                cio.SetString("VpiName", sname);
+                                cio.SetInt("VpiDirection", dir);
+                                var sigExpr = spec.Value?.Expr is { } ve
+                                    ? LowerExpr(ve, scope, cio, sm)
+                                    : MakeRefObj(sname, scope.LookupDecl(sname), cio);
+                                cio.SetRef("Expr", sigExpr);
+                                cb.AddListRef("Clocking_io_decls", cio);
+                            }
+                        }
+                        scopeNode.AddListRef("Clocking_blocks", cb);
                         break;
+                    }
+                    case DefParamSyntax dps:
+                    {
+                        foreach (var assign in dps.Assignments.Nodes)
+                        {
+                            var parts = new List<string>();
+                            if (!CollectDottedParts(assign.Name, parts) || parts.Count < 2) continue;
+                            var dpNode = db.Create(UhdmObjectType.DefParam);
+                            dpNode.Parent = scopeNode;
+                            SetLoc(dpNode, assign, sm);
+                            ScopeContext? targetScope = scope;
+                            for (int i = 0; i < parts.Count - 1 && targetScope != null; i++)
+                                targetScope = targetScope.ChildScopes.GetValueOrDefault(parts[i]);
+                            if (targetScope?.Decls.GetValueOrDefault(parts[^1]) is { ObjectType: UhdmObjectType.Parameter } targetParam)
+                                dpNode.SetRef("Lhs", targetParam);
+                            if (assign.Setter?.Expr is { } rhsExpr)
+                                dpNode.SetRef("Rhs", LowerExpr(rhsExpr, scope, dpNode, sm));
+                            scopeNode.AddListRef("Def_params", dpNode);
+                        }
+                        break;
+                    }
                     case DefaultDisableDeclarationSyntax dd:
                         scope.DefaultDisableExpr = dd.Expr;
                         break;
@@ -1043,7 +1169,19 @@ public sealed partial class UhdmElaborator
                         proc.Parent = scopeNode;
                         SetLoc(proc, pb, sm);
                         AttachAttributes(proc, pb.Attributes, scope, sm, out _, out _);
-                        if (LowerStmt(pb.Statement, scope, proc, sm) is { } stmt) proc.SetRef("Stmt", stmt);
+                        var prevProcClk = currentProcClock;
+                        if (proc.ObjectType == UhdmObjectType.Always &&
+                            pb.Statement is TimingControlStatementSyntax tcsTop &&
+                            tcsTop.TimingControl is EventControlWithExpressionSyntax or EventControlSyntax)
+                            currentProcClock = tcsTop.TimingControl;
+                        try
+                        {
+                            if (LowerStmt(pb.Statement, scope, proc, sm) is { } stmt) proc.SetRef("Stmt", stmt);
+                        }
+                        finally
+                        {
+                            currentProcClock = prevProcClk;
+                        }
                         scopeNode.AddListRef("Process", proc);
                         break;
                     }
@@ -1640,6 +1778,20 @@ public sealed partial class UhdmElaborator
 
             var child = new ScopeContext { ScopeNode = gs, Parent = parent, HierPath = parent.HierPath + "." + bname };
             parent.ChildScopes[bname]=child;
+            if (pendingDefParamsByParent.TryGetValue(parentNode, out var parentDps))
+            {
+                foreach (var dp in parentDps)
+                {
+                    if (dp.Path.Length >= 2 && dp.Path[0] == bname)
+                    {
+                        if (!pendingDefParamsByParent.TryGetValue(gs, out var gsDps))
+                            pendingDefParamsByParent[gs] = gsDps = [];
+                        gsDps.Add(new PendingDefParam(dp.Path[1..], dp.Expr, dp.SrcScope, dp.SrcSm));
+                    }
+                }
+            }
+            if (gb.Members.Items.Length > 0)
+                RegisterDefParams(gb.Members.Items, child, gs, sm);
             ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
             // Verilator exposes the named loop in a bare, unnamed wrapper.
             // Preserve the actual generated scope. Only add a lookup alias
@@ -2109,6 +2261,7 @@ public sealed partial class UhdmElaborator
 
                 Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>>? ifacePortParamOv = null;
                 Dictionary<string,InterfaceBinding>? bindings = null;
+                Dictionary<string,InterfaceBinding>? unrestrictedBindings = null;
                 if (targetIfacePorts.Count > 0)
                 {
                     // Specialize before the child expands its ports. The same definition
@@ -2126,11 +2279,15 @@ public sealed partial class UhdmElaborator
                         else if (inner==null) parts.Add(port);
                         else if (!CollectDottedPartsEval(inner,parent,parts)) return;
                         var concrete=parent.LookupBinding(string.Join('.',parts));
+                        InterfaceBinding? rootUnrestricted = concrete;
                         // A qualified actual can narrow the interface even if the
                         // formal itself is unqualified. Apply both restrictions.
                         if (concrete==null && parts.Count==2 && parent.LookupBinding(parts[0]) is { } root &&
                             interfaces.TryGetValue(root.Type,out var definition) && InterfaceHasModport(definition,parts[1]))
+                        {
                             concrete=root.Restrict(definition,parts[1]);
+                            rootUnrestricted = root;
+                        }
                         if (concrete!=null)
                         {
                             if (type!="interface" && type!=concrete.Type)
@@ -2140,6 +2297,7 @@ public sealed partial class UhdmElaborator
                             }
                             type=concrete.Type;
                             bindings ??= new(StringComparer.Ordinal);
+                            unrestrictedBindings ??= new(StringComparer.Ordinal);
                             // Use declaration positions, including slices and
                             // forwarded formals with different source bounds.
                             if (parts.Count==1 && parent.LookupIfaceArray(parts[0]) is { } array)
@@ -2156,6 +2314,7 @@ public sealed partial class UhdmElaborator
                                 }
                             }
                             bindings[port]=concrete;
+                            if (rootUnrestricted != null) unrestrictedBindings[port] = rootUnrestricted;
                         }
                         var values=view!=null ? parent.LookupIfaceInstParams(view.Identifier.ValueText) :
                             inner==null ? parent.LookupIfaceInstParams(port) :
@@ -2185,11 +2344,69 @@ public sealed partial class UhdmElaborator
                 }
 
                 string childPath = parent.HierPath + "." + instName;
+                IReadOnlyDictionary<string, long> effNamedOv = namedOverrides;
+                IReadOnlyDictionary<string, ConstBits>? effNamedBitsOv = namedBitsOverrides;
+                IReadOnlyDictionary<string, string>? effNamedStrOv = namedStrOverrides;
+                List<PendingDefParam>? childDefParams = null;
+                if (pendingDefParamsByParent.TryGetValue(parentNode, out var parentDps))
+                {
+                    Dictionary<string, long>? modNum = null;
+                    Dictionary<string, ConstBits>? modBits = null;
+                    Dictionary<string, string>? modStr = null;
+                    foreach (var dp in parentDps)
+                    {
+                        if (dp.Path.Length < 2 || dp.Path[0] != instName) continue;
+                        if (dp.Path.Length == 2)
+                        {
+                            string pName = dp.Path[1];
+                            if (EvalConstString(dp.Expr, dp.SrcScope) is string dsv)
+                            {
+                                modStr ??= namedStrOverrides != null ? new(namedStrOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+                                modStr[pName] = dsv;
+                            }
+                            else if (EvalConstBits(dp.Expr, dp.SrcScope, null, 0) is ConstBits dcb)
+                            {
+                                modBits ??= namedBitsOverrides != null ? new(namedBitsOverrides, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+                                modBits[pName] = dcb;
+                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
+                                modNum[pName] = dcb.ToI64();
+                            }
+                            else if (EvalConst(dp.Expr, dp.SrcScope) is long dv)
+                            {
+                                modNum ??= new(namedOverrides, StringComparer.Ordinal);
+                                modNum[pName] = dv;
+                            }
+                        }
+                        else
+                        {
+                            childDefParams ??= [];
+                            childDefParams.Add(new PendingDefParam(dp.Path[1..], dp.Expr, dp.SrcScope, dp.SrcSm));
+                        }
+                    }
+                    if (modNum != null) effNamedOv = modNum;
+                    if (modBits != null) effNamedBitsOv = modBits;
+                    if (modStr != null) effNamedStrOv = modStr;
+                }
                 var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
-                    namedOverrides, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
-                    namedStrOverrides, orderedStrOverrides, namedBitsOverrides, orderedBitsOverrides,
-                    ifacePortParamOv, parent, bindings, actuals);
+                    effNamedOv, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
+                    effNamedStrOv, orderedStrOverrides, effNamedBitsOv, orderedBitsOverrides,
+                    ifacePortParamOv, parent, bindings, actuals, childDefParams);
                 if (child is null) continue;
+                if (unrestrictedBindings != null)
+                {
+                    foreach (var routine in child.GetFieldList("Task_funcs"))
+                    {
+                        if (routine.ObjectType is not (UhdmObjectType.Task or UhdmObjectType.Function)) continue;
+                        int dot = routine.Name.IndexOf('.');
+                        if (dot <= 0) continue;
+                        string portName = routine.Name[..dot];
+                        string methName = routine.Name[(dot + 1)..];
+                        if (unrestrictedBindings.TryGetValue(portName, out var ub) &&
+                            ub.Methods is Dictionary<string, UhdmNode> mutableMethods &&
+                            !mutableMethods.ContainsKey(methName))
+                            mutableMethods[methName] = routine;
+                    }
+                }
                 parentNode.AddListRef("Modules", child);
 
                 ConnectInstancePorts(instSyn,child,parent,sm,0,1);
@@ -2675,9 +2892,14 @@ public sealed partial class UhdmElaborator
                 int? aliasRow=fixedAlias==null && rowElement && patternRows && decl.Dimensions.Count==1 &&
                     decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax {MaxSizeClause:null} &&
                     ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ? ti.AliasKind : null;
+                bool fixedOuterAlias = fixedAlias == null && !isPort && !isNet && !recordColumn && rowScope &&
+                    decl.Dimensions.Count == 1 && decl.Dimensions[0].Specifier is RangeDimensionSpecifierSyntax &&
+                    ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray && ti.AliasRange == null &&
+                    (rowElement || ti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.EnumVar) &&
+                    EvalDimRange(decl.Dimensions[0], scope, false) is { Left: >= 0 and < 65536, Right: >= 0 and < 65536 };
                 bool staticAliasMulti = ti.AliasKind == UhdmVpi.VpiStaticArray && decl.Dimensions.Count > 0 &&
                     decl.Dimensions.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax);
-                if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null && !staticAliasMulti)
+                if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null && !staticAliasMulti && !fixedOuterAlias)
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
                 if (ti.MapAlias is { } alias)
                 {
@@ -2714,7 +2936,7 @@ public sealed partial class UhdmElaborator
                         mapRow=true;
                     }
                 }
-                bool localRows = fixedAlias!=null || aliasRow!=null || fixedOuter || runtimeOuter && patternRows &&
+                bool localRows = fixedAlias!=null || aliasRow!=null || fixedOuterAlias || fixedOuter || runtimeOuter && patternRows &&
                     (runtimeInner || EvalDimRange(decl.Dimensions[1],scope,false) is {Left:>=0 and <65536,Right:>=0 and <65536});
                 bool rows=localRows || mapRow || owner.ObjectType==UhdmObjectType.ClassDefn && decl.Initializer==null &&
                     ti.AliasKind==null && ti.Width is >0 and <=64 &&
@@ -2802,6 +3024,7 @@ public sealed partial class UhdmElaborator
 
                 if (ti.AliasDims is { Length: > 0 } inheritedDims) evalRanges.AddRange(inheritedDims);
                 else if (ti.AliasRange is { } inherited) evalRanges.Add(inherited);
+                int? innerAliasKind = fixedOuterAlias ? ti.AliasKind : null;
                 // Only the array binding owns the dimension, never its element.
                 ti.AliasDims=null;
                 ti.AliasRange=null;
@@ -2843,14 +3066,14 @@ public sealed partial class UhdmElaborator
                     container=db.Create(UhdmObjectType.ArrayVar);
                     container.Parent=arr;
                     SetLoc(container,decl,sm);
-                    var inner=fixedAlias ?? (aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false));
+                    var inner=fixedAlias ?? (fixedOuterAlias || aliasRow!=null ? null : EvalDimRange(decl.Dimensions[1],scope,false));
                     if (inner is { } fixedRow)
                     {
                         container.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
                         container.AddListRef("Ranges",MakeRange(fixedRow.Left,fixedRow.Right,container));
                     }
-                    else container.SetInt("VpiArrayType",aliasRow ?? (decl.Dimensions[1].Specifier==null ?
-                        UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray));
+                    else container.SetInt("VpiArrayType", innerAliasKind ?? (aliasRow ?? (decl.Dimensions[1].Specifier==null ?
+                        UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray)));
                     sequenceAxes[arr]=new SequenceAxes(evalRanges.Count==1 ? evalRanges[0] : null,inner);
                     arr.AddListRef("Variables",container);
                     if (localRows && decl.Initializer?.Expr is AssignmentPatternExpressionSyntax pattern)

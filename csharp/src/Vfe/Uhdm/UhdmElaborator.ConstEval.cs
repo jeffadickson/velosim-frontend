@@ -783,9 +783,7 @@ public sealed partial class UhdmElaborator
 
         private static ConstBits? ParseVectorLiteralBits(IntegerVectorExpressionSyntax vec)
         {
-            uint width = 32;
-            if (!vec.Size.IsEmpty && ParseIntText(vec.Size.RawText) is long sv && sv > 0)
-                width = (uint)sv;
+            uint width = UnsizedVectorLiteralWidth(vec);
             bool isSigned = false;
             int radix = 10;
             foreach (char ch in vec.Base.RawText)
@@ -843,6 +841,7 @@ public sealed partial class UhdmElaborator
             public bool ArrayComplete;
             public bool[]? ResultWritten;
             public string? DisabledBlock;
+            public bool AllowNonLocalScalars;
         }
 
         private enum ConstFlow { Normal, Return, Break, Continue, Disable, Abort }
@@ -1896,6 +1895,16 @@ public sealed partial class UhdmElaborator
                         return ok;
                     }
                     if (frame is not null && frame.Vars.TryGetValue(nm, out result)) return true;
+                    if (frame is { AllowNonLocalScalars: true } && scope.LookupDeclType(nm) is TypeInfo gti &&
+                        gti.AliasKind == null && gti.Width is > 0 and <= 64 &&
+                        gti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or
+                            UhdmObjectType.LogicVar or UhdmObjectType.BitVar or
+                            UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar)
+                    {
+                        result = ConstBits.Zero((uint)gti.Width, gti.IsSigned);
+                        frame.Vars[nm] = result;
+                        return true;
+                    }
                     if (frame?.Strings?.TryGetValue(nm,out var localString)==true)
                     {
                         result=StringToConstBits(localString);
@@ -2618,6 +2627,20 @@ public sealed partial class UhdmElaborator
                 frame.Strings=new(StringComparer.Ordinal) { [fname]=string.Empty };
             }
             else frame.Vars[fname] = ConstBits.Zero(retW, retS);
+            frame.AllowNonLocalScalars = arrayCall == null && runtimeOpportunisticFold == 0 && capture != null;
+            bool TryEnsureNonLocalScalar(string nm)
+            {
+                if (!frame.AllowNonLocalScalars || frame.Vars.ContainsKey(nm)) return false;
+                if (fscope.LookupDeclType(nm) is TypeInfo sti && sti.AliasKind == null && sti.Width is > 0 and <= 64 &&
+                    sti.VarKind is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or
+                        UhdmObjectType.LogicVar or UhdmObjectType.BitVar or
+                        UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar)
+                {
+                    frame.Vars[nm] = ConstBits.Zero((uint)sti.Width, sti.IsSigned);
+                    return true;
+                }
+                return false;
+            }
             Dictionary<string,DataTypeSyntax>? localTypes=null;
             int argIdx = 0;
             if (arrayCall==null && fd.Prototype.PortList is not null)
@@ -2921,7 +2944,11 @@ public sealed partial class UhdmElaborator
                     post.Operand is IdentifierNameSyntax id1)
                 {
                     ref var cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id1.Identifier.ValueText);
-                    if (Unsafe.IsNullRef(ref cur)) return false;
+                    if (Unsafe.IsNullRef(ref cur))
+                    {
+                        if (!TryEnsureNonLocalScalar(id1.Identifier.ValueText)) return false;
+                        cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id1.Identifier.ValueText);
+                    }
                     var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
                     cur = post.Kind == SyntaxKind.PostincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
                     return true;
@@ -2931,7 +2958,11 @@ public sealed partial class UhdmElaborator
                     pre.Operand is IdentifierNameSyntax id2)
                 {
                     ref var cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id2.Identifier.ValueText);
-                    if (Unsafe.IsNullRef(ref cur)) return false;
+                    if (Unsafe.IsNullRef(ref cur))
+                    {
+                        if (!TryEnsureNonLocalScalar(id2.Identifier.ValueText)) return false;
+                        cur = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id2.Identifier.ValueText);
+                    }
                     var one = ConstBits.FromU64(1, cur.Width, cur.IsSigned);
                     cur = pre.Kind == SyntaxKind.UnaryPreincrementExpression ? ConstBits.Add(cur, one) : ConstBits.Sub(cur, one);
                     return true;
@@ -2983,10 +3014,14 @@ public sealed partial class UhdmElaborator
                     if (lk == SyntaxKind.IdentifierName)
                     {
                         var id3 = Unsafe.As<IdentifierNameSyntax>(bin.Left);
-                        // Never create a shadow local for a nonlocal write.
-                        // The return slot, arguments and locals already exist.
+                        // Never create a shadow local for a nonlocal write
+                        // unless evaluating compile-time string/param logic.
                         ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
-                        if (Unsafe.IsNullRef(ref slot)) return false;
+                        if (Unsafe.IsNullRef(ref slot))
+                        {
+                            if (!TryEnsureNonLocalScalar(id3.Identifier.ValueText)) return false;
+                            slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
+                        }
                         if (ek == SyntaxKind.AssignmentExpression)
                             slot = rv.Resize(slot.Width, slot.IsSigned);
                         else

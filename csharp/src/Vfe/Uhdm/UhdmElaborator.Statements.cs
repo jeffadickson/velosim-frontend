@@ -493,8 +493,18 @@ public sealed partial class UhdmElaborator
                         var node = db.Create(UhdmObjectType.DelayControl);
                         node.Parent = parent;
                         SetLoc(node, tcs, sm);
-                        node.SetString("VpiDelay", "#" + new SyntaxPrinter().Print(dc.DelayValue).ToString());
+                        bool isCycle = dc.Kind == SyntaxKind.CycleDelay;
+                        node.SetString("VpiDelay", (isCycle ? "##" : "#") + new SyntaxPrinter().Print(dc.DelayValue).ToString());
                         node.SetRef("Delay", LowerExpr(dc.DelayValue, scope, node, sm));
+                        if (isCycle)
+                        {
+                            var cdAttr = db.Create(UhdmObjectType.Attribute);
+                            cdAttr.Parent = node;
+                            SetLoc(cdAttr, tcs, sm);
+                            cdAttr.SetString("VpiName", "vfe.cycle_delay.1");
+                            cdAttr.SetString("VpiValue", "1");
+                            node.AddListRef("Attributes", cdAttr);
+                        }
                         if (LowerStmt(tcs.Statement, scope, node, sm) is { } body) node.SetRef("Stmt", body);
                         return node;
                     }
@@ -505,7 +515,18 @@ public sealed partial class UhdmElaborator
                         ec.SetRef("VpiCondition", cond);
                     else if (tcs.TimingControl is EventControlSyntax ecn)
                         ec.SetRef("VpiCondition", LowerExpr(ecn.EventName, scope, ec, sm));
-                    if (LowerStmt(tcs.Statement, scope, ec, sm) is { } body2) ec.SetRef("Stmt", body2);
+                    var prevClock = currentProcClock;
+                    if (parent.ObjectType == UhdmObjectType.Always &&
+                        tcs.TimingControl is EventControlWithExpressionSyntax or EventControlSyntax)
+                        currentProcClock = tcs.TimingControl;
+                    try
+                    {
+                        if (LowerStmt(tcs.Statement, scope, ec, sm) is { } body2) ec.SetRef("Stmt", body2);
+                    }
+                    finally
+                    {
+                        currentProcClock = prevClock;
+                    }
                     return ec;
                 }
                 case RandCaseStatementSyntax weighted:
@@ -1210,7 +1231,7 @@ public sealed partial class UhdmElaborator
                     }
                     else
                     {
-                        AddError($"VFE_UNRESOLVED_DISABLE {sm.GetFileName(ds.Disable.Location)}:{sm.GetLineNumber(ds.Disable.Location)} unresolved disable target '{new SyntaxPrinter().Print(ds.Name)}'");
+                        AddError($"VFE_UNRESOLVED_DISABLE {sm.GetFileName(ds.Disable.Location)}:{sm.GetLineNumber(ds.Disable.Location)} unresolved disable target '{new SyntaxPrinter { IncludeTrivia = false }.Print(ds.Name)}'");
                         var nl = db.Create(UhdmObjectType.NullStmt);
                         nl.Parent = parent;
                         SetLoc(nl, ds, sm);

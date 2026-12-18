@@ -37,6 +37,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     List<string> files = [];
     List<string> includeDirs = [];
     List<string> libraryDirs = [];
+    List<string> libraryFiles = [];
     List<string> libraryExtensions = [];
     List<string> predefines = [];
     List<string> undefines = [];
@@ -95,9 +96,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     return new VfeError.InvalidOption("--uhdm", "", "--uhdm requires an argument");
                 uhdmOut = args[i];
                 break;
-            case "--top":
+            case "--top" or "--top-module":
                 if (++i >= args.Length)
-                    return new VfeError.InvalidOption("--top", "", "--top requires an argument");
+                    return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires an argument");
                 topModule = args[i];
                 break;
             case "-G" or "--param":
@@ -122,6 +123,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case "-y":
                 if (++i < args.Length) libraryDirs.Add(args[i]);
                 break;
+            case "-v":
+                if (++i < args.Length) libraryFiles.Add(args[i]);
+                break;
             case "-D":
                 if (++i < args.Length) predefines.Add(args[i]);
                 break;
@@ -141,6 +145,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case var s when s.StartsWith("-y", StringComparison.Ordinal):
                 libraryDirs.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("-v", StringComparison.Ordinal):
+                libraryFiles.Add(s[2..]);
                 break;
             case var s when s.StartsWith("+libext+", StringComparison.Ordinal):
                 foreach (var ext in s["+libext+".Length..].Split('+', StringSplitOptions.RemoveEmptyEntries))
@@ -168,6 +175,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case var s when s.StartsWith("--top=", StringComparison.Ordinal):
                 topModule = s["--top=".Length..];
+                break;
+            case var s when s.StartsWith("--top-module=", StringComparison.Ordinal):
+                topModule = s["--top-module=".Length..];
                 break;
             case var s when s.StartsWith("--cst-json=", StringComparison.Ordinal):
                 cstJsonOut = s["--cst-json=".Length..];
@@ -207,7 +217,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     return new CliOptions(
         files, includeDirs, libraryDirs, libraryExtensions, paramOverrides, cstJsonOut, uhdmOut, topModule,
-        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds);
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds, libraryFiles);
 }
 
 static string ResolveInputPath(string path, IReadOnlyList<string> includeDirs)
@@ -315,6 +325,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
             LibraryDirs = cli.LibraryDirs.Count > 0 ? cli.LibraryDirs : null,
+            LibraryFiles = cli.LibraryFiles?.Count > 0 ? cli.LibraryFiles : null,
             LibraryExtensions = cli.LibraryExtensions.Count > 0 ? cli.LibraryExtensions : null,
             IncludeDirs = cli.IncludeDirs.Count > 0 ? cli.IncludeDirs : null,
             ParseOptions = cli.ParseOptions,
@@ -522,7 +533,7 @@ static void PrintUsage()
           --cst-json <path>        Write CST JSON to <path> ('-' for stdout)
           --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
           --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>
-          --top <module>           Top module name for UHDM elaboration
+          --top, --top-module <m>  Top module name for UHDM elaboration
           -G, --param <NAME>=<VAL> Override top-module integer parameter
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
@@ -533,6 +544,7 @@ static void PrintUsage()
           -E, --preprocess         Print preprocessed output and exit
           -I <dir>                 Add include search directory
           -y <dir>                 Add library search directory
+          -v <file>                Load library file definitions
           +libext+<ext>[+<ext>...] Add library file extensions
           -D <name>[=<val>]        Predefine macro
           -U <name>                Undefine macro
@@ -560,4 +572,5 @@ internal sealed record CliOptions(
     ParseOptions ParseOptions,
     bool SkipIdentical = true,
     int? ConstraintArrayLimit = null,
-    bool ProtectIds = false);
+    bool ProtectIds = false,
+    List<string>? LibraryFiles = null);

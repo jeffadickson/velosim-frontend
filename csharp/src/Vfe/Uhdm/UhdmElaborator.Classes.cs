@@ -588,11 +588,12 @@ public sealed partial class UhdmElaborator
                 param.Dimensions.Count==0 && syntax.ImplementsClause==null &&
                 derived?.Name.ValueText!=param.Name.ValueText &&
                 syntax.Items.Items.All(item=>item is ConstraintDeclarationSyntax or ClassMethodDeclarationSyntax ||
+                    item is ClassMethodPrototypeSyntax or ConstraintPrototypeSyntax ||
+                    item is ClassDeclarationSyntax { Parameters: null } or ForwardTypedefDeclarationSyntax or CovergroupDeclarationSyntax ||
                     item is ParameterDeclarationStatementSyntax {Parameter:ParameterDeclarationSyntax {Keyword.Kind:TokenKind.LocalParamKeyword}} ||
                     item is TypedefDeclarationSyntax {Dimensions.Count:0,Type:IntegerTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax}} ||
                     item.Kind==SyntaxKind.EmptyMember ||
-                    item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax
-                        { Type: IntegerTypeSyntax or NamedTypeSyntax {Name:ClassNameSyntax} } data } &&
+                    item is ClassPropertyDeclarationSyntax { Declaration: DataDeclarationSyntax data } &&
                         data.Declarators.Nodes.All(d=>d.Name.ValueText!=param.Name.ValueText)))
             {
                 var initial=ClassArgument(layout,param.Initializer?.Expr,parent,sm);
@@ -2525,7 +2526,13 @@ public sealed partial class UhdmElaborator
                 io.SetInt("VpiSize", ft.Width);
                 io.SetBool("VpiSigned", ft.IsSigned);
                 if (ft.Typespec is not null) io.SetRef("Typespec", WrapRefTypespec(ft.Typespec, io));
-                if (defVal is long dv) builtinFormalDefaults[io] = dv;
+                if (defVal is long dv)
+                {
+                    builtinFormalDefaults[io] = dv;
+                    var defConst = MakeUIntConst(dv, ft.Width, ft.IsSigned);
+                    defConst.Parent = io;
+                    io.SetRef("Expr", defConst);
+                }
                 fn.AddListRef("Io_decls", io);
             }
             ownerCls.AddListRef("Task_funcs", fn);
@@ -2793,6 +2800,11 @@ public sealed partial class UhdmElaborator
             if (method?.Left is IdentifierNameSyntax receiver &&
                 scope.LookupBinding(receiver.Identifier.ValueText) is { } binding)
                 return InterfaceCall(binding,method,arguments,scope,owner,sm,task);
+            if (method?.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax rootIf } mpRecv &&
+                scope.LookupBinding(rootIf.Identifier.ValueText) is { } rootBinding &&
+                interfaces.TryGetValue(rootBinding.Type, out var mpDef) &&
+                InterfaceHasModport(mpDef, mpRecv.Name.ValueText))
+                return InterfaceCall(rootBinding.Restrict(mpDef, mpRecv.Name.ValueText), method, arguments, scope, owner, sm, task);
             if (method==null && !(expression is IdentifierNameSyntax bare && bare.Identifier.ValueText=="randomize" &&
                 InClass(scope) && HasCallerInstance(scope) && scope.LookupFunction("randomize")==null &&
                 arguments?.Parameters.Count==1 && arguments.Parameters.FirstNode is OrderedArgumentSyntax single &&

@@ -170,6 +170,8 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private SyntaxNode? currentProcClock;
+
         private UhdmNode LowerConcurrentAssertion(
             ConcurrentAssertionStatementSyntax cas,
             SyntaxList<AttributeInstanceSyntax>? outerAttrs,
@@ -207,7 +209,7 @@ public sealed partial class UhdmElaborator
                 var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
                 if (!UhdmHasDisable(pspec) && scope.LookupDefaultDisableExpr() is { } de)
                     pspec.SetRef("VpiDisableCondition", LowerExpr(de, scope, pspec, sm));
-                if (!UhdmHasClocking(pspec) && scope.LookupDefaultClockingEvent() is { } ev)
+                if (!UhdmHasClocking(pspec) && (currentProcClock ?? scope.LookupDefaultClockingEvent()) is { } ev)
                     pspec.SetRef("VpiClockingEvent", LowerClockingEvent(ev, scope, pspec, sm));
                 node.SetRef("VpiProperty", pspec);
                 if (pspec.One(UhdmVpi.VpiClockingEvent) is { } ce)
@@ -551,6 +553,31 @@ public sealed partial class UhdmElaborator
                     if (cp.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(cp.Expr, scope, op, sm));
                     if (cp.ElseClause?.Expr is not null) op.AddListRef("Operands", LowerPropertyExpr(cp.ElseClause.Expr, scope, op, sm));
                     return op;
+                }
+                case CasePropertyExprSyntax cpExpr:
+                {
+                    var cnode = db.Create(UhdmObjectType.CaseProperty);
+                    cnode.Parent = parent;
+                    SetLoc(cnode, cpExpr, sm);
+                    if (cpExpr.Expr is not null) cnode.SetRef("VpiCondition", LowerExpr(cpExpr.Expr, scope, cnode, sm));
+                    foreach (var pitem in cpExpr.Items.Items)
+                    {
+                        var cpi = db.Create(UhdmObjectType.CasePropertyItem);
+                        cpi.Parent = cnode;
+                        SetLoc(cpi, pitem, sm);
+                        if (pitem is StandardPropertyCaseItemSyntax spci)
+                        {
+                            foreach (var ex in spci.Expressions.Nodes)
+                                cpi.AddListRef("Expressions", LowerExpr(ex, scope, cpi, sm));
+                            cpi.SetRef("Property_expr", LowerPropertyExpr(spci.Expr, scope, cpi, sm));
+                        }
+                        else if (pitem is DefaultPropertyCaseItemSyntax dpci)
+                        {
+                            cpi.SetRef("Property_expr", LowerPropertyExpr(dpci.Expr, scope, cpi, sm));
+                        }
+                        cnode.AddListRef("Case_property_items", cpi);
+                    }
+                    return cnode;
                 }
                 case DelayedSequenceExprSyntax ds:
                 {

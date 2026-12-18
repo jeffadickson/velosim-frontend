@@ -32,6 +32,8 @@ public sealed record ElaborationOptions
     public IReadOnlyDictionary<string, long>? ParamOverrides { get; init; }
     /// <summary>Library search directories (-y) for on-demand module/interface resolution.</summary>
     public IReadOnlyList<string>? LibraryDirs { get; init; }
+    /// <summary>Explicit library source files (-v) whose modules register as library definitions without becoming auto-tops.</summary>
+    public IReadOnlyList<string>? LibraryFiles { get; init; }
     /// <summary>Library file extensions (+libext+) tried when resolving -y definitions.</summary>
     public IReadOnlyList<string>? LibraryExtensions { get; init; }
     /// <summary>Include search directories (-I) used when parsing on-demand library files.</summary>
@@ -312,7 +314,8 @@ public sealed partial class UhdmElaborator
                 if (string.Equals(s.ScopeNode?.GetFieldString("VpiName"), first, StringComparison.Ordinal))
                     return (s, false);
             }
-            if (LookupChildScope(first) is { } cs && cs.ScopeNode?.ObjectType == UhdmObjectType.GenScope)
+            if (LookupChildScope(first) is { } cs &&
+                cs.ScopeNode?.ObjectType is UhdmObjectType.GenScope or UhdmObjectType.ModuleInst or UhdmObjectType.InterfaceInst)
                 return (cs, false);
             return (null, false);
         }
@@ -354,7 +357,7 @@ public sealed partial class UhdmElaborator
                 if (cur.NamedBlockScopes.TryGetValue(parts[i], out var nextNb))
                     cur = nextNb;
                 else if ((cur.ArrayChild(parts[i]) ?? cur.ChildScopes.GetValueOrDefault(parts[i])) is { } nextChild &&
-                         nextChild.ScopeNode?.ObjectType == UhdmObjectType.GenScope)
+                         nextChild.ScopeNode?.ObjectType is UhdmObjectType.GenScope or UhdmObjectType.ModuleInst or UhdmObjectType.InterfaceInst)
                     cur = nextChild;
                 else
                     return null;
@@ -626,8 +629,52 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        private void LoadLibraryFiles()
+        {
+            if (options.LibraryFiles is not { Count: > 0 } libFiles)
+                return;
+            foreach (var rawPath in libFiles)
+            {
+                if (string.IsNullOrWhiteSpace(rawPath)) continue;
+                string resolved = rawPath;
+                if (!Path.IsPathRooted(resolved) && !File.Exists(resolved) && options.IncludeDirs is { Count: > 0 } incDirs)
+                {
+                    foreach (var inc in incDirs)
+                    {
+                        if (string.IsNullOrEmpty(inc)) continue;
+                        string cand = Path.Combine(inc, rawPath);
+                        if (File.Exists(cand)) { resolved = cand; break; }
+                    }
+                }
+                if (!File.Exists(resolved))
+                {
+                    AddError($"library file '{rawPath}' not found");
+                    continue;
+                }
+                var libSm = new SourceManager();
+                if (options.IncludeDirs is { Count: > 0 } inc2)
+                    foreach (var inc in inc2) libSm.AddUserDirectory(inc);
+                if (!libSm.TryReadSource(resolved).TryGetValue(out var buf, out _))
+                    continue;
+                var tree = SyntaxTree.FromBuffer(buf, libSm, options.ParseOptions ?? new ParseOptions());
+                foreach (var cellMod in tree.Metadata.CellDefineModules)
+                    cellDefineModules.Add(cellMod);
+                if (tree.Root is CompilationUnitSyntax cu)
+                {
+                    foreach (var m in cu.Members.Items)
+                    {
+                        if (m is ModuleDeclarationSyntax md && md.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration &&
+                            md.Header.Name.ValueText.Length > 0)
+                            cellDefineModules.Add(md.Header.Name.ValueText);
+                    }
+                    RegisterCompilationUnitMembers(cu, libSm);
+                }
+            }
+        }
+
         public ElaborationResult Run()
         {
+            LoadLibraryFiles();
             foreach (var tree in trees)
             {
                 foreach (var cellMod in tree.Metadata.CellDefineModules)

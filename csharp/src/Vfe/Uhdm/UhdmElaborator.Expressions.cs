@@ -1773,6 +1773,24 @@ public sealed partial class UhdmElaborator
                         _ => string.Empty,
                     };
                     bool isSys = fn.StartsWith('$');
+                    if (!isSys && inv.Left is IdentifierNameSyntax &&
+                        scope.LookupFunction(fn) is null &&
+                        scope.LookupDecl(fn) is null &&
+                        StaticMember(inv.Left, scope, "Task_funcs", sm) is null)
+                    {
+                        string? vamsSys = fn switch
+                        {
+                            "asin" => "$asin", "asinh" => "$asinh",
+                            "atan" => "$atan", "atan2" => "$atan2", "atanh" => "$atanh",
+                            "ceil" => "$ceil", "cos" => "$cos", "cosh" => "$cosh",
+                            "exp" => "$exp", "floor" => "$floor", "hypot" => "$hypot",
+                            "ln" => "$ln", "log" => "$log10",
+                            "pow" => "$pow", "sin" => "$sin", "sinh" => "$sinh",
+                            "sqrt" => "$sqrt", "tan" => "$tan", "tanh" => "$tanh",
+                            _ => null,
+                        };
+                        if (vamsSys is not null) { fn = vamsSys; isSys = true; }
+                    }
                     var call = db.Create(isSys ? UhdmObjectType.SysFuncCall : UhdmObjectType.FuncCall);
                     call.Parent = parent;
                     SetLoc(call, inv, sm);
@@ -1805,6 +1823,23 @@ public sealed partial class UhdmElaborator
                     if (!isSys)
                     {
                         BindCallArguments(call, call.GetFieldRef("Function"), inv.Arguments, scope, sm);
+                    }
+                    else if (fn == "$typename" && inv.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax tnArg &&
+                        UnwrapPropExpr(tnArg.Expr) is { } tnExpr)
+                    {
+                        if (ResolveTypenameString(tnExpr, scope, call, sm) is string tnStr)
+                        {
+                            var tnAttr = db.Create(UhdmObjectType.Attribute);
+                            tnAttr.Parent = call;
+                            SetLoc(tnAttr, inv, sm);
+                            tnAttr.SetString("VpiName", "vfe.typename.1");
+                            tnAttr.SetString("VpiValue", tnStr);
+                            call.AddListRef("Attributes", tnAttr);
+                        }
+                        else
+                        {
+                            call.AddListRef("Tf_call_args", LowerExpr(tnExpr, scope, call, sm));
+                        }
                     }
                     else if (inv.Arguments is not null)
                     {
@@ -3272,7 +3307,18 @@ public sealed partial class UhdmElaborator
                 for (int i = 1; i < parts.Count; i++)
                 {
                     UhdmNode? memberActual = null;
-                    if (curTs is not null && curTs.VpiType is UhdmVpi.VpiStructTypespec or UhdmVpi.VpiUnionTypespec)
+                    if (rootDecl?.ObjectType == UhdmObjectType.ClockingBlock && i == 1)
+                    {
+                        foreach (var cio in rootDecl.GetFieldList("Clocking_io_decls"))
+                        {
+                            if (cio.Name == parts[1])
+                            {
+                                memberActual = cio;
+                                break;
+                            }
+                        }
+                    }
+                    else if (curTs is not null && curTs.VpiType is UhdmVpi.VpiStructTypespec or UhdmVpi.VpiUnionTypespec)
                     {
                         foreach (var tm in curTs.Many(UhdmVpi.VpiTypespecMember))
                         {
@@ -3281,6 +3327,22 @@ public sealed partial class UhdmElaborator
                                 memberActual = tm;
                                 curTs = tm.One(UhdmVpi.VpiTypespec)?.One(UhdmVpi.VpiActual);
                                 break;
+                            }
+                        }
+                    }
+                    else if (curTs is not null && curTs.ObjectType == UhdmObjectType.ClassTypespec)
+                    {
+                        var clsDef = curTs.One(UhdmVpi.VpiClassDefn);
+                        if (clsDef is not null)
+                        {
+                            foreach (var fv in clsDef.GetFieldList("Variables"))
+                            {
+                                if (fv.Name == parts[i])
+                                {
+                                    memberActual = fv;
+                                    curTs = fv.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+                                    break;
+                                }
                             }
                         }
                     }
@@ -3295,7 +3357,7 @@ public sealed partial class UhdmElaborator
             var c = db.Create(UhdmObjectType.Constant);
             c.Parent = parent;
             SetLoc(c, vec, sm);
-            long width = !vec.Size.IsEmpty && ParseIntText(vec.Size.RawText) is long sv ? sv : 32;
+            long width = UnsizedVectorLiteralWidth(vec);
             c.SetInt("VpiSize", width);
 
             // The radix alone cannot communicate a signed exponent or
