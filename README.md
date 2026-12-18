@@ -16,8 +16,11 @@ velosim-frontend/
 │   └── gen_uhdm.py     # Generates UHDM schema & VPI bindings for C++26, Rust, and C#
 ├── cpp/                # Zero-dependency C++26 library (`vfe_cpp`), CLI (`vfe-cpp`), & tests
 ├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`vfe-rs`)
-└── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`vfe-cs`), & tests
+├── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`vfe-cs`), & tests
+└── CPP-RUST-PARITY-PLAN.md # Phased C++ and Rust parity plan against `csharp/` (issue #58)
 ```
+
+> **Parity Plan:** `cpp/` and `rust/` are paused at `58cce485` (`VFE-M10-INTERVAL-016`/`017`) while M10 closure completes on `csharp/`. See [CPP-RUST-PARITY-PLAN.md](CPP-RUST-PARITY-PLAN.md) and issue [#58](https://github.com/jeffadickson/velosim-frontend/issues/58) for the phased catch-up roadmap (`#1`–`#58`).
 
 ## Features (Shared Across Implementations)
 
