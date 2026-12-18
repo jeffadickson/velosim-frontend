@@ -42,6 +42,10 @@ public sealed partial class UhdmElaborator
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:
                     if (lit.Literal.IntValue?.AsUInt64() is ulong u) return unchecked((long)u);
                     return ParseIntText(lit.Literal.RawText);
+                case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.TimeLiteralExpression:
+                    if (EvalTimeLiteral(lit.Literal, scope) is double dt && double.IsFinite(dt) && dt >= long.MinValue && dt <= long.MaxValue)
+                        return (long)Math.Round(dt, MidpointRounding.AwayFromZero);
+                    return null;
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.UnbasedUnsizedLiteralExpression:
                     return lit.Literal.RawText switch { "'0" => 0L, "'1" => 1L, _ => null };
                 case IntegerVectorExpressionSyntax vec:
@@ -670,6 +674,8 @@ public sealed partial class UhdmElaborator
                     return EvalConstReal(mtm.Typ, scope, depth + 1);
                 case LiteralExpressionSyntax { Kind: SyntaxKind.RealLiteralExpression } rlit:
                     return rlit.Literal.RealValue is double rv && double.IsFinite(rv) ? rv : null;
+                case LiteralExpressionSyntax { Kind: SyntaxKind.TimeLiteralExpression } tlit:
+                    return EvalTimeLiteral(tlit.Literal, scope);
                 case IdentifierNameSyntax id:
                     return scope.LookupRealParam(id.Identifier.ValueText);
                 case PrefixUnaryExpressionSyntax pu when pu.Kind is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression:
@@ -756,6 +762,26 @@ public sealed partial class UhdmElaborator
                             if (idx > 0) output.Append(", ");
                             output.Append("'h");
                             output.Append(carr.Elems[idx].ToHexString());
+                            if (output.Length >= MaxChars) return null;
+                        }
+                        output.Append('}');
+                    }
+                    else if (arg is IdentifierNameSyntax stId &&
+                        UnwrapToStructTypespec(scope.LookupDecl(stId.Identifier.ValueText)?.GetFieldRef("Typespec")) is { } structTs &&
+                        structTs.GetFieldList("Members") is { Count: > 0 } members &&
+                        members.All(m => m.Name.Length > 0 && scope.TryLookupWideParam(stId.Identifier.ValueText + "." + m.Name, out _)))
+                    {
+                        output.Append("'{");
+                        for (int mi = 0; mi < members.Count; mi++)
+                        {
+                            if (mi > 0) output.Append(", ");
+                            string mn = members[mi].Name;
+                            scope.TryLookupWideParam(stId.Identifier.ValueText + "." + mn, out var fbits);
+                            output.Append(mn).Append(':');
+                            if (fbits.Width <= 64)
+                                output.Append(fbits.IsSigned ? fbits.ToI64().ToString(culture) : fbits.ToU64().ToString(culture));
+                            else
+                                output.Append("'h").Append(fbits.ToHexString());
                             if (output.Length >= MaxChars) return null;
                         }
                         output.Append('}');
@@ -1929,6 +1955,19 @@ public sealed partial class UhdmElaborator
                         if (d <= 9u) { result = ConstBits.FromI64(d, 32, true); return true; }
                     }
                     return TryEvalIntLiteralSlow(lit, out result);
+                }
+                case SyntaxKind.TimeLiteralExpression:
+                {
+                    var lit = Unsafe.As<LiteralExpressionSyntax>(expr);
+                    if (EvalTimeLiteral(lit.Literal, scope) is double dt && double.IsFinite(dt) &&
+                        dt >= long.MinValue && dt <= long.MaxValue)
+                    {
+                        long lv = (long)Math.Round(dt, MidpointRounding.AwayFromZero);
+                        result = ConstBits.FromI64(lv, 64, false);
+                        return true;
+                    }
+                    result = default;
+                    return false;
                 }
                 case SyntaxKind.IdentifierSelectName:
                 {

@@ -96,6 +96,14 @@ public sealed partial class UhdmElaborator
             var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
                 AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
 
+            ExtractLocalTimeUnits(mod.Members.Items, out var localTu, out var localTp);
+            var (effTu, effTp) = ResolveEffectiveTimeScale(localTu, localTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
+            if (effTu.HasValue || effTp.HasValue)
+            {
+                scope.SetTimescale(effTu, effTp);
+                AttachTimeScale(inst, effTu, effTp, sm, mod);
+            }
+
             // Explicit interface headers and bare named interface ports share
             // the same receiver. Narrow the method view at a declared modport.
             if (genericBindings!=null)
@@ -745,6 +753,8 @@ public sealed partial class UhdmElaborator
                         }
                         break;
                     }
+                    case ForwardTypedefDeclarationSyntax:
+                        break;
                     case FunctionDeclarationSyntax fd:
                         EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
                         break;
@@ -1191,6 +1201,11 @@ public sealed partial class UhdmElaborator
                     case HierarchyInstantiationSyntax hi:
                         if (scope.EarlyInterfaces?.Contains(hi)!=true)
                             ElaborateInstantiation(hi, scope, scopeNode, sm, depth);
+                        break;
+                    case PrimitiveInstantiationSyntax pi:
+                        LowerPrimitiveInstantiation(pi, scope, scopeNode, sm);
+                        break;
+                    case ForwardTypedefDeclarationSyntax:
                         break;
                     case GenerateRegionSyntax gr:
                         ElaborateScopeBehavior(gr.Members.Items, scope, scopeNode, sm, depth);
@@ -2118,8 +2133,15 @@ public sealed partial class UhdmElaborator
                 def = idef;
                 isIface = true;
             }
+            else if (udpDefnNodes.TryGetValue(modType, out var udpDefDirect))
+            {
+                LowerUdpInstances(modType, udpDefDirect, null, hi.Instances, parent, parentNode, sm);
+                return;
+            }
             else if (TryLoadLibraryDefinition(modType))
             {
+                if (!udpDefnNodes.ContainsKey(modType) && udps.ContainsKey(modType) && designNode is not null)
+                    ElaborateUdpDefinitions(designNode);
                 if (modules.TryGetValue(modType, out mdef))
                 {
                     def = mdef;
@@ -2128,6 +2150,11 @@ public sealed partial class UhdmElaborator
                 {
                     def = idef;
                     isIface = true;
+                }
+                else if (udpDefnNodes.TryGetValue(modType, out var udpDefLib))
+                {
+                    LowerUdpInstances(modType, udpDefLib, null, hi.Instances, parent, parentNode, sm);
+                    return;
                 }
                 else
                 {
@@ -3639,6 +3666,97 @@ public sealed partial class UhdmElaborator
                 }
             }
             return r;
+        }
+        private void LowerPrimitiveInstantiation(PrimitiveInstantiationSyntax pi, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            string kindName = pi.Type.ValueText;
+            if (udpDefnNodes.TryGetValue(kindName, out var udpDef))
+            {
+                LowerUdpInstances(kindName, udpDef, pi.Delay, pi.Instances, scope, owner, sm);
+                return;
+            }
+            if (!udpDefnNodes.ContainsKey(kindName) && udps.ContainsKey(kindName) && designNode is not null)
+            {
+                ElaborateUdpDefinitions(designNode);
+                if (udpDefnNodes.TryGetValue(kindName, out var udpDefLoaded))
+                {
+                    LowerUdpInstances(kindName, udpDefLoaded, pi.Delay, pi.Instances, scope, owner, sm);
+                    return;
+                }
+            }
+
+            foreach (var instSyn in pi.Instances.Nodes)
+            {
+                var gate = db.Create(UhdmObjectType.Gate);
+                gate.Parent = owner;
+                SetLoc(gate, instSyn, sm);
+                string instName = instSyn.Decl is { } dn && !dn.Name.IsEmpty ? dn.Name.ValueText : $"_prim_{gate.UhdmId}";
+                gate.SetString("VpiDefName", kindName);
+                gate.SetString("VpiName", instName);
+                gate.SetString("VpiFullName", scope.HierPath + "." + instName);
+                if (pi.Delay is not null) AttachDriverDelay(gate, pi.Delay, scope, sm, false);
+
+                var conns = instSyn.Connections.Nodes;
+                int connCount = 0;
+                foreach (var _ in conns) connCount++;
+                bool multiOutLastIn = kindName is "buf" or "not";
+                bool allOut = kindName is "pullup" or "pulldown";
+                int idx = 0;
+                foreach (var conn in conns)
+                {
+                    ExpressionSyntax? expr = conn is OrderedPortConnectionSyntax opc ? UnwrapPropExpr(opc.Expr) : null;
+                    if (expr is null) { idx++; continue; }
+                    EnsureImplicitNetExpr(expr, scope, owner, sm);
+                    var term = db.Create(UhdmObjectType.PrimTerm);
+                    term.Parent = gate;
+                    SetLoc(term, conn, sm);
+                    term.SetInt("VpiTermIndex", idx);
+                    int dir = allOut
+                        ? UhdmVpi.VpiOutput
+                        : multiOutLastIn
+                            ? (idx == connCount - 1 ? UhdmVpi.VpiInput : UhdmVpi.VpiOutput)
+                            : (idx == 0 ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput);
+                    term.SetInt("VpiDirection", dir);
+                    term.SetRef("Expr", LowerExpr(expr, scope, term, sm));
+                    gate.AddListRef("Prim_terms", term);
+                    idx++;
+                }
+                owner.AddListRef("Primitives", gate);
+            }
+        }
+
+        private void LowerUdpInstances(string udpName, UhdmNode udpDef, TimingControlSyntax? delay,
+            SeparatedSyntaxList<HierarchicalInstanceSyntax> instances, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            foreach (var instSyn in instances.Nodes)
+            {
+                var udp = db.Create(UhdmObjectType.Udp);
+                udp.Parent = owner;
+                SetLoc(udp, instSyn, sm);
+                string instName = instSyn.Decl is { } dn && !dn.Name.IsEmpty ? dn.Name.ValueText : $"_udp_{udp.UhdmId}";
+                udp.SetString("VpiDefName", udpName);
+                udp.SetString("VpiName", instName);
+                udp.SetString("VpiFullName", scope.HierPath + "." + instName);
+                udp.SetRef("Udp_defn", udpDef);
+                if (delay is not null) AttachDriverDelay(udp, delay, scope, sm, false);
+
+                int idx = 0;
+                foreach (var conn in instSyn.Connections.Nodes)
+                {
+                    ExpressionSyntax? expr = conn is OrderedPortConnectionSyntax opc ? UnwrapPropExpr(opc.Expr) : null;
+                    if (expr is null) { idx++; continue; }
+                    EnsureImplicitNetExpr(expr, scope, owner, sm);
+                    var term = db.Create(UhdmObjectType.PrimTerm);
+                    term.Parent = udp;
+                    SetLoc(term, conn, sm);
+                    term.SetInt("VpiTermIndex", idx);
+                    term.SetInt("VpiDirection", idx == 0 ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput);
+                    term.SetRef("Expr", LowerExpr(expr, scope, term, sm));
+                    udp.AddListRef("Prim_terms", term);
+                    idx++;
+                }
+                owner.AddListRef("Primitives", udp);
+            }
         }
     }
 }

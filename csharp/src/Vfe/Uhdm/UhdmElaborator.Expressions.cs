@@ -1235,6 +1235,19 @@ public sealed partial class UhdmElaborator
                     else c.SetString("VpiValue","REAL:"+value.ToString("R",CultureInfo.InvariantCulture));
                     return c;
                 }
+                case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.TimeLiteralExpression:
+                {
+                    var c = db.Create(UhdmObjectType.Constant);
+                    c.Parent = parent;
+                    SetLoc(c, lit, sm);
+                    c.SetInt("VpiConstType", UhdmVpi.VpiRealConst);
+                    c.SetString("VpiDecompile", lit.Literal.RawText);
+                    if (EvalTimeLiteral(lit.Literal, scope) is double tv && double.IsFinite(tv))
+                        c.SetString("VpiValue", "REAL:" + tv.ToString("R", CultureInfo.InvariantCulture));
+                    else
+                        AddError($"VFE_UNSUPPORTED_REAL_LITERAL {c.File}:{c.LineNo} expected finite time literal");
+                    return c;
+                }
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.NullLiteralExpression:
                 {
                     // Preserve the untyped null literal across serialization.
@@ -1453,7 +1466,21 @@ public sealed partial class UhdmElaborator
                     }
                     if (EvalConstBits(sc, scope, null, 0) is ConstBits wbSc)
                         return MakeWideOrIntConst(in wbSc, sc, parent, sm);
-                    if (sc.Left is IdentifierNameSyntax p && sc.Right is IdentifierSelectNameSyntax isn)
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left))
+                    {
+                        if (sc.Right is IdentifierNameSyntax unitId &&
+                            rootScope.LookupDecl(unitId.Identifier.ValueText) is { } unitDecl)
+                        {
+                            var ur = MakeRefObj(unitId.Identifier.ValueText, unitDecl, parent);
+                            SetLoc(ur, sc, sm);
+                            return ur;
+                        }
+                        if (sc.Right is IdentifierSelectNameSyntax unitIsn &&
+                            rootScope.LookupDecl(unitIsn.Identifier.ValueText) is { } unitArrDecl)
+                            return LowerSelectorsOnDecl(unitIsn.Identifier.ValueText, unitArrDecl, unitIsn.Selectors.Items, sc, rootScope, parent, sm);
+                    }
+                    if (sc.Separator.Kind == TokenKind.DoubleColon &&
+                        sc.Left is IdentifierNameSyntax p && sc.Right is IdentifierSelectNameSyntax isn)
                     {
                         string pn = p.Identifier.ValueText, snm = isn.Identifier.ValueText;
                         EnsurePackageElaborated(pn);
@@ -1464,6 +1491,16 @@ public sealed partial class UhdmElaborator
                         if (pkgConstArrays.TryGetValue(pn, out var cam) && cam.TryGetValue(snm, out var carr) &&
                             TryLowerConstArraySelect(carr, isn.Selectors.Items, sc, scope, parent, sm) is { } lutNode)
                             return lutNode;
+                        if (pkgDecls.TryGetValue(pn, out var pdecls) && pdecls.TryGetValue(snm, out var pdecl))
+                        {
+                            var pscopeTmp = new ScopeContext { Parent = scope };
+                            pscopeTmp.Decls[snm] = pdecl;
+                            if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(snm, out var pti))
+                                pscopeTmp.DeclTypes[snm] = pti;
+                            if (pkgArrayDims.TryGetValue(pn, out var padm) && padm.TryGetValue(snm, out var pdim))
+                                pscopeTmp.ArrayDims[snm] = pdim;
+                            return LowerSelectorsOnDecl(pn + "::" + snm, pdecl, isn.Selectors.Items, sc, pscopeTmp, parent, sm);
+                        }
                     }
                     if (EvalConst(sc, scope) is long cv)
                     {
@@ -1472,6 +1509,18 @@ public sealed partial class UhdmElaborator
                         c.Parent = parent;
                         SetLoc(c, sc, sm);
                         return c;
+                    }
+                    if (sc.Separator.Kind == TokenKind.DoubleColon &&
+                        sc.Left is IdentifierNameSyntax vp && sc.Right is IdentifierNameSyntax vs)
+                    {
+                        string pn = vp.Identifier.ValueText, snm = vs.Identifier.ValueText;
+                        EnsurePackageElaborated(pn);
+                        if (pkgDecls.TryGetValue(pn, out var vdm) && vdm.TryGetValue(snm, out var vdecl))
+                        {
+                            var vr = MakeRefObj(pn + "::" + snm, vdecl, parent);
+                            SetLoc(vr, sc, sm);
+                            return vr;
+                        }
                     }
                     var r = MakeRefObj(ExtractNameText(sc), null, parent);
                     SetLoc(r, sc, sm);
@@ -1624,7 +1673,7 @@ public sealed partial class UhdmElaborator
                         return LowerPackedField(mae,scope,parent,sm,hi,lo,memberType);
                     }
                     // Preserve a non-dotted receiver such as a queue
-                    // selection. A bare field loses both owner and index.
+                    // selection or unpacked struct with non-integral leaves.
                     var hp = db.Create(UhdmObjectType.HierPath);
                     hp.Parent = parent;
                     SetLoc(hp, mae, sm);
@@ -1807,6 +1856,14 @@ public sealed partial class UhdmElaborator
                                 if (inv.Left is ScopedNameSyntax)
                                     call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
                             }
+                        }
+                        else if (inv.Left is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitFn } &&
+                                 IsUnitScopeRef(unitLeft))
+                        {
+                            string ufn = unitFn.Identifier.ValueText;
+                            call.SetString("VpiName", ufn);
+                            if (rootScope.LookupFunction(ufn) is { } uTarget)
+                                call.SetRef("Function", uTarget);
                         }
                         else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
                         {
@@ -2659,8 +2716,33 @@ public sealed partial class UhdmElaborator
             return acc;
         }
 
+        private static bool StructHasStringMember(UhdmNode? ts, int depth = 0)
+        {
+            if (ts is null || depth > 16) return false;
+            while (ts is not null && ts.ObjectType == UhdmObjectType.RefTypespec)
+                ts = ts.GetFieldRef("Actual_typespec");
+            if (ts is null) return false;
+            if (ts.ObjectType == UhdmObjectType.StringTypespec) return true;
+            if (ts.ObjectType is not (UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec)) return false;
+            foreach (var m in ts.GetFieldList("Members"))
+                if (StructHasStringMember(m.GetFieldRef("Typespec"), depth + 1)) return true;
+            return false;
+        }
+
+        private static UhdmNode? FindStructMemberTypespec(UhdmNode tsNode, string field)
+        {
+            foreach (var mn in tsNode.GetFieldList("Members"))
+            {
+                if (mn.GetFieldString("VpiName") == field)
+                    return mn.GetFieldRef("Typespec");
+            }
+            return null;
+        }
+
         private static (uint Hi, uint Lo, UhdmNode? MemberTs)? FindStructMemberRange(UhdmNode tsNode, string field)
         {
+            if (!tsNode.GetFieldBool("VpiPacked") && StructHasStringMember(tsNode))
+                return null;
             bool isUnion = tsNode.ObjectType == UhdmObjectType.UnionTypespec;
             var members = tsNode.GetFieldList("Members");
             var widths = new List<(string Name, uint Width, UhdmNode? Ts)>(members.Count);
@@ -2696,7 +2778,7 @@ public sealed partial class UhdmElaborator
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (expr is MemberAccessExpressionSyntax mae &&
                 ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
-                FindStructMemberRange(parentTs, mae.Name.ValueText) is (_, _, { } rawMts))
+                FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } rawMts)
             {
                 var mts = UnwrapRefTypespec(rawMts);
                 if (mts is not null && packedDimsByTs.TryGetValue(mts, out var pdims)) return pdims;
@@ -2751,7 +2833,7 @@ public sealed partial class UhdmElaborator
             if (expr is MemberAccessExpressionSyntax mae)
             {
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
-                    FindStructMemberRange(parentTs, mae.Name.ValueText) is (_, _, { } mts))
+                    FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } mts)
                     return UnwrapToStructTypespec(mts);
             }
             return null;
@@ -3303,9 +3385,10 @@ public sealed partial class UhdmElaborator
             {
                 var rootDecl = scope.LookupDecl(parts[0]);
                 hp.AddListRef("Path_elems", MakeRefObj(parts[0], rootDecl, hp));
-                var curTs = scope.LookupDeclType(parts[0])?.Typespec;
+                var curTs = UnwrapRefTypespec(scope.LookupDeclType(parts[0])?.Typespec);
                 for (int i = 1; i < parts.Count; i++)
                 {
+                    curTs = UnwrapRefTypespec(curTs);
                     UhdmNode? memberActual = null;
                     if (rootDecl?.ObjectType == UhdmObjectType.ClockingBlock && i == 1)
                     {

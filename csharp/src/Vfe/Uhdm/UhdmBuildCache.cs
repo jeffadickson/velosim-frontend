@@ -16,7 +16,8 @@ public sealed record UhdmCacheKey(
     IReadOnlyList<string> IncludeDirs,
     IReadOnlyList<string> Predefines,
     IReadOnlyList<string> Undefines,
-    IReadOnlyDictionary<string, long> ParamOverrides);
+    IReadOnlyDictionary<string, long> ParamOverrides,
+    IReadOnlyDictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)>? ExtensionLanguages = null);
 
 /// <summary>
 /// Content-hashed "skip identical" cache for <c>--uhdm</c> outputs. A sidecar manifest records the option digest, the
@@ -71,6 +72,16 @@ public static class UhdmBuildCache
         var names = key.ParamOverrides.Keys.ToArray();
         Array.Sort(names, StringComparer.Ordinal);
         foreach (var n in names) sb.Append("param=").Append(n).Append('=').Append(key.ParamOverrides[n]).Append('\n');
+        if (key.ExtensionLanguages is { Count: > 0 } extLangs)
+        {
+            var exts = extLangs.Keys.ToArray();
+            Array.Sort(exts, StringComparer.Ordinal);
+            foreach (var e in exts)
+            {
+                var (lv, kv) = extLangs[e];
+                sb.Append("ext=").Append(e).Append('=').Append((int)lv).Append(':').Append((int)kv).Append('\n');
+            }
+        }
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
     }
 

@@ -505,6 +505,9 @@ public sealed partial class UhdmElaborator
                     }
                     string tname = ExtractNameText(nt.Name);
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;
+                    if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitSym } &&
+                        IsUnitScopeRef(unitLeft) && rootScope.LookupTypedef(unitSym.Identifier.ValueText) is TypeInfo utd)
+                        return utd;
                     if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
                     {
                         // During package construction consult earlier local declarations
@@ -787,6 +790,16 @@ public sealed partial class UhdmElaborator
             if (TryResolveTypeExpr(arg, scope, owner, sm) is TypeInfo directType)
                 return FormatTypeNode(directType);
 
+            if (arg is ScopedNameSyntax { Right: IdentifierNameSyntax symU } scUnit &&
+                scUnit.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(scUnit.Left))
+            {
+                string sn = symU.Identifier.ValueText;
+                if (rootScope.LookupTypedef(sn) is { } uti) return FormatTypeNode(uti);
+                if (rootScope.LookupDeclType(sn) is { } uvi) return FormatTypeNode(uvi, rootScope.LookupDecl(sn), rootScope.LookupArrayDims(sn));
+                if (rootScope.LookupStringParam(sn) is not null) return "string";
+                if (rootScope.LookupParam(sn) is not null) return "int";
+            }
+
             if (arg is ScopedNameSyntax { Left: IdentifierNameSyntax pkgS, Right: IdentifierNameSyntax symS } scArg &&
                 scArg.Separator.Kind == TokenKind.DoubleColon)
             {
@@ -794,6 +807,12 @@ public sealed partial class UhdmElaborator
                 EnsurePackageElaborated(pn);
                 if (pkgTypedefs.TryGetValue(pn, out var ptd) && ptd.TryGetValue(sn, out var pti))
                     return FormatTypeNode(pti);
+                if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sn, out var pdv))
+                {
+                    UhdmNode? pdecl = pkgDecls.TryGetValue(pn, out var pdm) ? pdm.GetValueOrDefault(sn) : null;
+                    ArrayDimInfo? pdims = pkgArrayDims.TryGetValue(pn, out var padm) ? padm.GetValueOrDefault(sn) : null;
+                    return FormatTypeNode(pdv, pdecl, pdims);
+                }
                 if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
                     return "string";
                 if (pkgParams.TryGetValue(pn, out var pp) && pp.ContainsKey(sn))
@@ -1244,6 +1263,20 @@ public sealed partial class UhdmElaborator
                 {
                     if ((ClassMemberType(sc, scope, sm) ?? QualifiedType(sc) ?? InterfaceMemberType(sc, scope, out _)) is { Typespec: not null } scoped)
                         return scoped;
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left) &&
+                        sc.Right is IdentifierNameSyntax unitSym &&
+                        TryInferNamedType(unitSym.Identifier.ValueText, rootScope, owner, sm) is { } unitVarTi)
+                        return unitVarTi;
+                    if (sc.Separator.Kind == TokenKind.DoubleColon &&
+                        sc.Left is IdentifierNameSyntax pId && sc.Right is IdentifierNameSyntax mId)
+                    {
+                        string pn = pId.Identifier.ValueText, sn = mId.Identifier.ValueText;
+                        EnsurePackageElaborated(pn);
+                        if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sn, out var pvarTi))
+                            return pvarTi;
+                        if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
+                            return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+                    }
                     if (TryEvalConstBits(sc, scope, null, 0, out var scb) && scb.Width > 0)
                         return MakeVecType(scb.Width, scb.IsSigned, true, owner);
                     return null;
@@ -1321,7 +1354,7 @@ public sealed partial class UhdmElaborator
                     return lit.Kind switch
                     {
                         SyntaxKind.IntegerLiteralExpression => MakeVecType(32, true, false, owner),
-                        SyntaxKind.RealLiteralExpression => CreateRealTypeInfo(owner),
+                        SyntaxKind.RealLiteralExpression or SyntaxKind.TimeLiteralExpression => CreateRealTypeInfo(owner),
                         SyntaxKind.StringLiteralExpression => new TypeInfo
                         {
                             Typespec = CreateStringTs(owner),
@@ -1511,7 +1544,10 @@ public sealed partial class UhdmElaborator
         private static string ExtractNameText(NameSyntax? name) => name switch
         {
             { Kind: SyntaxKind.ConstructorName } => "new",
+            { Kind: SyntaxKind.UnitScope } => "$unit",
+            { Kind: SyntaxKind.RootScope } => "$root",
             IdentifierNameSyntax id => id.Identifier.ValueText,
+            SystemNameSyntax sys => sys.SystemIdentifier.ValueText,
             ScopedNameSyntax sc => ExtractNameText(sc.Left) + "::" + ExtractNameText(sc.Right),
             _ => string.Empty,
         };
@@ -1590,6 +1626,13 @@ public sealed partial class UhdmElaborator
             designNode?.AddListRef("AllPackages", pnode);
 
             var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName };
+            ExtractLocalTimeUnits(def.Syntax.Members.Items, out var pkgLocalTu, out var pkgLocalTp);
+            var (pkgTu, pkgTp) = ResolveEffectiveTimeScale(pkgLocalTu, pkgLocalTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
+            if (pkgTu.HasValue || pkgTp.HasValue)
+            {
+                pscope.SetTimescale(pkgTu, pkgTp);
+                AttachTimeScale(pnode, pkgTu, pkgTp, def.Sm, def.Syntax);
+            }
             var pfuncs = new Dictionary<string, FunctionDeclarationSyntax>(StringComparer.Ordinal);
             var pfuncNodes = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var pprops = new Dictionary<string, PropertyDeclarationSyntax>(StringComparer.Ordinal);
@@ -1722,6 +1765,36 @@ public sealed partial class UhdmElaborator
                         }
                         break;
                     }
+                    case ForwardTypedefDeclarationSyntax:
+                        break;
+                    case DataDeclarationSyntax dd:
+                    {
+                        var ti = ResolveDataType(dd.Type, pscope, pnode, def.Sm);
+                        foreach (var decl in dd.Declarators.Nodes)
+                        {
+                            var v = EmitSignalDecl(pscope, pnode, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, def.Sm);
+                            MarkConstant(v, dd);
+                            AttachAttributes(v, dd.Attributes, pscope, def.Sm, out _, out _);
+                        }
+                        break;
+                    }
+                    case NetDeclarationSyntax nd:
+                    {
+                        var ti = ResolveDataType(nd.Type, pscope, pnode, def.Sm);
+                        int netType = NetTypeFromToken(nd.NetType.Kind);
+                        foreach (var decl in nd.Declarators.Nodes)
+                        {
+                            string nname = decl.Name.ValueText;
+                            var net = EmitSignalDecl(pscope, pnode, nname, ti, isNet: true, decl, isPort: false, def.Sm, netType: netType);
+                            AttachAttributes(net, nd.Attributes, pscope, def.Sm, out _, out _);
+                            AttachDriverDelay(net, nd.Delay, pscope, def.Sm, true);
+                            if (decl.Initializer?.Expr is { } nie)
+                                pendingNetInits.Add(new PendingNetInit(pnode, net, nname, nie, def.Sm));
+                            else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
+                                EmitSupplyDriver(pnode, net, nname, ti, nd.NetType.Kind, decl, def.Sm);
+                        }
+                        break;
+                    }
                     case PropertyDeclarationSyntax propDecl:
                     {
                         string propName = propDecl.Name.ValueText;
@@ -1749,6 +1822,20 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            for (int i = 0; i < pendingNetInits.Count; i++)
+            {
+                var pni = pendingNetInits[i];
+                if (!ReferenceEquals(pni.ScopeNode, pnode)) continue;
+                var ca = db.Create(UhdmObjectType.ContAssign);
+                ca.Parent = pnode;
+                ca.SetBool("VpiNetDeclAssign", true);
+                SetLoc(ca, pni.RhsExpr, pni.Sm);
+                ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
+                ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, pscope, ca, pni.Sm));
+                pnode.AddListRef("Instance_items", ca);
+            }
+            pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, pnode));
+
             if (classes.Count!=0) PopulateClasses(pscope,classes);
             foreach (var fd in funcDeclList)
                 PreElaborateFunctionSignature(fd, pscope, def.Sm);
@@ -1766,6 +1853,10 @@ public sealed partial class UhdmElaborator
             pkgStringParams[pkgName] = pscope.StringParams;
             pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
             pkgConstArrays[pkgName] = pscope.ConstArrays;
+            pkgTypedefs[pkgName] = pscope.Typedefs;
+            pkgDecls[pkgName] = pscope.Decls;
+            pkgDeclTypes[pkgName] = pscope.DeclTypes;
+            pkgArrayDims[pkgName] = pscope.ArrayDims;
             pkgEnums[pkgName] = pscope.Enums;
             pkgFuncDecls[pkgName] = pfuncs;
             pkgFunctions[pkgName] = pfuncNodes;
@@ -1803,6 +1894,15 @@ public sealed partial class UhdmElaborator
             if (pkgTypedefs.TryGetValue(pkgName, out var tm))
                 foreach (var (k, v) in tm)
                     if (all || k == itemName) target.Typedefs[k] = v;
+            if (pkgDecls.TryGetValue(pkgName, out var dm))
+                foreach (var (k, v) in dm)
+                    if (all || k == itemName) target.Decls[k] = v;
+            if (pkgDeclTypes.TryGetValue(pkgName, out var dtm))
+                foreach (var (k, v) in dtm)
+                    if (all || k == itemName) target.DeclTypes[k] = v;
+            if (pkgArrayDims.TryGetValue(pkgName, out var adm))
+                foreach (var (k, v) in adm)
+                    if (all || k == itemName) target.ArrayDims[k] = v;
             if (pkgEnums.TryGetValue(pkgName, out var em))
                 foreach (var (k, v) in em)
                     if (all || k == itemName) target.Enums[k] = v;

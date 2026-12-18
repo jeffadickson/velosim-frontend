@@ -1605,8 +1605,10 @@ public sealed partial class UhdmElaborator
                 }
                 // Dynamic strings discard zero bytes on conversion. Leave
                 // packed values and unpacked byte patterns untouched.
-                if (lhs.ObjectType==UhdmObjectType.RefObj &&
-                    lhs.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.StringVar && bin.Kind==SyntaxKind.AssignmentExpression &&
+                if ((lhs.ObjectType==UhdmObjectType.RefObj &&
+                    lhs.GetFieldRef("Actual_group")?.ObjectType==UhdmObjectType.StringVar ||
+                    TryInferExprType(bin.Left, scope, asgn, sm)?.VarKind == UhdmObjectType.StringVar) &&
+                    bin.Kind==SyntaxKind.AssignmentExpression &&
                     bin.Right is LiteralExpressionSyntax {Kind:SyntaxKind.StringLiteralExpression} textLiteral &&
                     textLiteral.Literal.ValueText.Contains('\0'))
                     rhs.SetString("VpiValue","STRING:"+textLiteral.Literal.ValueText.Replace("\0",string.Empty));
@@ -1639,25 +1641,35 @@ public sealed partial class UhdmElaborator
             if (expr is InvocationExpressionSyntax inv)
             {
                 if (MethodCall(inv.Left,inv.Arguments,scope,parent,sm,true) is { } method) return method;
-                string fn = inv.Left switch
-                {
-                    SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
-                    IdentifierNameSyntax id => id.Identifier.ValueText,
-                    ScopedNameSyntax sc => ExtractNameText(sc),
-                    _ => string.Empty,
-                };
+                bool unitCall = inv.Left is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitL, Right: IdentifierNameSyntax } &&
+                    IsUnitScopeRef(unitL);
+                string fn = unitCall
+                    ? ((IdentifierNameSyntax)((ScopedNameSyntax)inv.Left).Right).Identifier.ValueText
+                    : inv.Left switch
+                    {
+                        SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
+                        IdentifierNameSyntax id => id.Identifier.ValueText,
+                        ScopedNameSyntax sc => ExtractNameText(sc),
+                        _ => string.Empty,
+                    };
                 if (fn.Length > 0)
                 {
                     bool isSys = fn.StartsWith('$');
                     // A discarded static function is still a Function in packed UHDM.
-                    var target = isSys ? null : StaticMember(inv.Left, scope, "Task_funcs", sm);
-                    bool isFunction = target?.ObjectType==UhdmObjectType.Function;
+                    var target = isSys || unitCall ? null : StaticMember(inv.Left, scope, "Task_funcs", sm);
+                    bool isFunction = target?.ObjectType==UhdmObjectType.Function ||
+                        (unitCall && rootScope.LookupFunction(fn)?.ObjectType == UhdmObjectType.Function);
                     var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :
                         isFunction ? UhdmObjectType.FuncCall : UhdmObjectType.TaskCall);
                     call.Parent = parent;
                     SetLoc(call, inv, sm);
                     call.SetString("VpiName", fn);
-                    if (target!=null)
+                    if (unitCall)
+                    {
+                        var uTarget = rootScope.LookupFunction(fn) ?? (rootScope.LookupDecl(fn) is { ObjectType: UhdmObjectType.Task } utd ? utd : null);
+                        if (uTarget != null) call.SetRef(uTarget.ObjectType == UhdmObjectType.Function ? "Function" : "Task", uTarget);
+                    }
+                    else if (target!=null)
                     {
                         call.SetRef(isFunction ? "Function" : "Task", target);
                         if (inv.Left is ScopedNameSyntax)
@@ -1668,7 +1680,9 @@ public sealed partial class UhdmElaborator
                     if (!isSys)
                     {
                         var sigTarget = target;
-                        if (sigTarget is null && inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
+                        if (sigTarget is null && unitCall)
+                            sigTarget = rootScope.LookupFunction(fn) ?? (rootScope.LookupDecl(fn) is { ObjectType: UhdmObjectType.Task } utd2 ? utd2 : null);
+                        if (sigTarget is null && !unitCall && inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
                         {
                             string pn = fp.Identifier.ValueText, snm = fs.Identifier.ValueText;
                             EnsurePackageElaborated(pn);

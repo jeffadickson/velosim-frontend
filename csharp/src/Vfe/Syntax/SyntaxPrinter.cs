@@ -10,6 +10,7 @@ public sealed class SyntaxPrinter
 {
     private readonly SourceManager? _sourceManager;
     private readonly StringBuilder _sb;
+    private readonly Action<Token>? _tokenObserver;
     private bool _checkExpansions;
 
     public bool IncludeTrivia { get; set; } = true;
@@ -28,6 +29,12 @@ public sealed class SyntaxPrinter
             ? initialCapacity
             : sourceManager is { TotalSourceLength: > 0 } sm ? sm.TotalSourceLength : 256;
         _sb = new StringBuilder(cap);
+    }
+
+    internal SyntaxPrinter(Action<Token> tokenObserver)
+    {
+        _tokenObserver = tokenObserver;
+        _sb = new StringBuilder(0);
     }
 
     public SyntaxPrinter Print(SyntaxNode node)
@@ -52,6 +59,11 @@ public sealed class SyntaxPrinter
     public void PrintToken(Token token)
     {
         if (token.IsEmpty) return;
+        if (_tokenObserver is not null)
+        {
+            _tokenObserver(token);
+            return;
+        }
         bool printTok = ShouldPrintToken(token);
         if (IncludeTrivia)
         {
@@ -103,4 +115,7 @@ public sealed class SyntaxPrinter
 
     public static string PrintNode(SyntaxNode node, SourceManager? sm = null) =>
         new SyntaxPrinter(sm).Print(node).ToString();
+
+    internal static void VisitTokens(SyntaxNode node, Action<Token> visitor) =>
+        node.Print(new SyntaxPrinter(visitor));
 }

@@ -264,3 +264,49 @@ public sealed class PackageSelfTypeTests
         Assert.Equal(12L, variable.GetFieldInt("VpiSize"));
     }
 }
+
+/// <summary>Wave 230 package variables, $unit, mixed-string unpacked structs, gates/UDPs, and timescale round-trips.</summary>
+public sealed class Wave230ParityTests
+{
+    /// <summary>Resolve $unit:: calls/variables and package scalars.</summary>
+    [Fact]
+    public void PackageAndUnitVarsRoundTrip()
+    {
+        const string src = "typedef int u_t; int uv = 3; function automatic int uf(int x); return x + 1; endfunction package pkga; int pvar = 5; class C; function int getpvar(); return pvar; endfunction endclass endpackage module t; pkga::C c; initial begin pkga::pvar = $unit::uf($unit::uv); end endmodule";
+        var tree = SyntaxTree.FromText(src, "pkgunit.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Contains(rt.GetFactory(UhdmObjectType.FuncCall), f => f.Name == "uf" && f.GetFieldRef("Function") != null);
+        Assert.Contains(rt.GetFactory(UhdmObjectType.RefObj), r => r.Name == "pkga::pvar" && r.GetFieldRef("Actual_group") != null);
+    }
+
+    /// <summary>Keep non-packed mixed-string structs out of packed PartSelect slicing.</summary>
+    [Fact]
+    public void MixedStringStructUsesHierPath()
+    {
+        const string src = "package pkg; typedef struct { string a, b; struct { bit a, b; } has; } strings; endpackage module t; initial begin pkg::strings s; s.a = \"hi\"; s.has.b = 1'b1; end endmodule";
+        var tree = SyntaxTree.FromText(src, "mix.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Empty(rt.GetFactory(UhdmObjectType.PartSelect));
+        Assert.Contains(rt.GetFactory(UhdmObjectType.HierPath), h => h.Name == "s.a");
+        Assert.Contains(rt.GetFactory(UhdmObjectType.HierPath), h => h.Name == "s.has.b");
+    }
+
+    /// <summary>Lower built-in gates and UDPs to UHDM nodes.</summary>
+    [Fact]
+    public void GatesAndUdpLowering()
+    {
+        const string src = "primitive my_udp(output z, input a, input b); table 0 ? : 0; 1 1 : 1; endtable endprimitive module t; logic a, b, y, u; and g(y, a, b); my_udp(u, a, b); endmodule";
+        var tree = SyntaxTree.FromText(src, "udp.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Single(rt.GetFactory(UhdmObjectType.Gate));
+        Assert.Single(rt.GetFactory(UhdmObjectType.UdpDefn));
+        Assert.Single(rt.GetFactory(UhdmObjectType.Udp));
+    }
+}
+

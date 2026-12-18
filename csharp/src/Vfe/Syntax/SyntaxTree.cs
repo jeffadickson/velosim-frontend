@@ -9,6 +9,8 @@ namespace Vfe.Syntax;
 public sealed class ParseOptions
 {
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
+    public KeywordVersion? InitialKeywordVersion { get; init; }
+    public IReadOnlyDictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)>? ExtensionLanguages { get; init; }
     public PreprocessorOptions Preprocessor { get; init; } = new();
     public ParserOptions Parser { get; init; } = new();
 
@@ -22,6 +24,44 @@ public sealed class ParseOptions
         },
         Parser = new ParserOptions { LanguageVersion = version },
     };
+
+    public ParseOptions ForFile(string? path)
+    {
+        if (ExtensionLanguages is null || ExtensionLanguages.Count == 0 || string.IsNullOrEmpty(path))
+            return this;
+        string ext = Path.GetExtension(path);
+        if (string.IsNullOrEmpty(ext))
+            return this;
+        if (!ExtensionLanguages.TryGetValue(ext, out var mapped) &&
+            !ExtensionLanguages.TryGetValue(ext.TrimStart('.'), out mapped))
+            return this;
+        return new ParseOptions
+        {
+            LanguageVersion = mapped.Lang,
+            InitialKeywordVersion = mapped.Keywords,
+            ExtensionLanguages = ExtensionLanguages,
+            Preprocessor = new PreprocessorOptions
+            {
+                MaxIncludeDepth = Preprocessor.MaxIncludeDepth,
+                Predefines = Preprocessor.Predefines,
+                Undefines = Preprocessor.Undefines,
+                LanguageVersion = mapped.Lang,
+                InitialKeywordVersion = mapped.Keywords,
+                LexerOptions = new LexerOptions
+                {
+                    MaxErrors = Preprocessor.LexerOptions.MaxErrors,
+                    LanguageVersion = mapped.Lang,
+                    EnableLegacyProtect = Preprocessor.LexerOptions.EnableLegacyProtect,
+                    AllowMacroTrailingSpace = Preprocessor.LexerOptions.AllowMacroTrailingSpace,
+                },
+            },
+            Parser = new ParserOptions
+            {
+                MaxRecursionDepth = Parser.MaxRecursionDepth,
+                LanguageVersion = mapped.Lang,
+            },
+        };
+    }
 }
 
 /// <summary>A parsed SystemVerilog Concrete Syntax Tree together with its source manager, diagnostics, and parser metadata.</summary>

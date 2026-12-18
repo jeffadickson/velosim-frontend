@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using RailwayForge;
 using Vfe.Diagnostics;
+using Vfe.Numeric;
 using Vfe.Parsing;
 using Vfe.Syntax;
 using Vfe.Text;
@@ -190,6 +191,16 @@ public sealed partial class UhdmElaborator
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;
         public string HierPath = string.Empty;
+        public int? TimeUnitExp;
+        public int? TimePrecExp;
+
+        public int EffectiveTimeUnitExp() => TimeUnitExp ?? Parent?.EffectiveTimeUnitExp() ?? -12;
+        public int EffectiveTimePrecExp() => TimePrecExp ?? Parent?.EffectiveTimePrecExp() ?? -12;
+        public void SetTimescale(int? unitExp, int? precExp)
+        {
+            if (unitExp is int ue) TimeUnitExp = ue;
+            if (precExp is int pe) TimePrecExp = pe;
+        }
         // Default null comparer uses devirtualized ordinal string.GetHashCode/Equals in .NET (zero RhpInterfaceDispatch).
         public Dictionary<string, long> Params = [];
         public Dictionary<string, ConstBits> WideParams = [];
@@ -454,7 +465,8 @@ public sealed partial class UhdmElaborator
 
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);
     private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm,
-        PackageImportDeclarationSyntax[]? UnitImports=null);
+        PackageImportDeclarationSyntax[]? UnitImports=null,
+        int? CuUnitExp=null, int? CuPrecExp=null, int? DirUnitExp=null, int? DirPrecExp=null);
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
     private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
@@ -474,6 +486,11 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, Dictionary<string, (long Left, long Right)[]>> pkgParamPackedDims = [];
         private readonly Dictionary<string, Dictionary<string, LocalConstArray>> pkgConstArrays = [];
         private readonly Dictionary<string, Dictionary<string, TypeInfo>> pkgTypedefs = [];
+        private readonly Dictionary<string, Dictionary<string, UhdmNode>> pkgDecls = [];
+        private readonly Dictionary<string, Dictionary<string, TypeInfo>> pkgDeclTypes = [];
+        private readonly Dictionary<string, Dictionary<string, ArrayDimInfo>> pkgArrayDims = [];
+        private readonly Dictionary<string, (UdpDeclarationSyntax Syntax, SourceManager Sm)> udps = [];
+        private readonly Dictionary<string, UhdmNode> udpDefnNodes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, EnumConstInfo>> pkgEnums = [];
         private readonly Dictionary<string, Dictionary<string, FunctionDeclarationSyntax>> pkgFuncDecls = [];
         private readonly Dictionary<string, Dictionary<string, UhdmNode>> pkgFunctions = [];
@@ -535,6 +552,122 @@ public sealed partial class UhdmElaborator
             return ts;
         }
 
+        private static int TimeScaleValueToExp(TimeScaleValue v) =>
+            -3 * (int)v.Unit + (v.Magnitude switch
+            {
+                TimeScaleMagnitude.Ten => 1,
+                TimeScaleMagnitude.Hundred => 2,
+                _ => 0,
+            });
+
+        private static bool TryParseTimeScaleTokenExp(Token tok, out int exp)
+        {
+            if (tok.Value is TimeTokenValue tv && TimeScaleValue.FromLiteral(tv.Value, tv.Unit) is { } tsv)
+            {
+                exp = TimeScaleValueToExp(tsv);
+                return true;
+            }
+            exp = -12;
+            return false;
+        }
+
+        private static void ApplyDirectivesFromToken(Token? tok, ref int? dirUnit, ref int? dirPrec)
+        {
+            if (tok is null || tok.TriviaList.Length == 0) return;
+            foreach (var tr in tok.TriviaList)
+            {
+                if (tr.Kind != TriviaKind.Directive || tr.Syntax is null) continue;
+                if (tr.Syntax is TimeScaleDirectiveSyntax tsd)
+                {
+                    if (TryParseTimeScaleTokenExp(tsd.TimeUnit, out int u) &&
+                        TryParseTimeScaleTokenExp(tsd.TimePrecision, out int p))
+                    {
+                        dirUnit = u;
+                        dirPrec = Math.Min(u, p);
+                    }
+                }
+                else if (tr.Syntax is SimpleDirectiveSyntax { Kind: SyntaxKind.ResetAllDirective })
+                {
+                    dirUnit = null;
+                    dirPrec = null;
+                }
+            }
+        }
+
+        private static void ScanDirectivesInNode(SyntaxNode node, ref int? dirUnit, ref int? dirPrec)
+        {
+            int? u = dirUnit;
+            int? p = dirPrec;
+            SyntaxPrinter.VisitTokens(node, tok => ApplyDirectivesFromToken(tok, ref u, ref p));
+            dirUnit = u;
+            dirPrec = p;
+        }
+
+        private static void ExtractLocalTimeUnits(IReadOnlyList<MemberSyntax> members, out int? unitExp, out int? precExp)
+        {
+            unitExp = null;
+            precExp = null;
+            foreach (var m in members)
+            {
+                if (m is not TimeUnitsDeclarationSyntax tud) continue;
+                if (tud.Keyword.Kind == TokenKind.TimeUnitKeyword)
+                {
+                    if (TryParseTimeScaleTokenExp(tud.Time, out int u)) unitExp = u;
+                    if (tud.Divider is { Value: var dt } && TryParseTimeScaleTokenExp(dt, out int p)) precExp = p;
+                }
+                else if (tud.Keyword.Kind == TokenKind.TimePrecisionKeyword)
+                {
+                    if (TryParseTimeScaleTokenExp(tud.Time, out int p)) precExp = p;
+                }
+            }
+        }
+
+        private (int? UnitExp, int? PrecExp) ResolveEffectiveTimeScale(
+            int? localUnit, int? localPrec,
+            int? cuUnit, int? cuPrec,
+            int? dirUnit, int? dirPrec)
+        {
+            int? u = localUnit ?? cuUnit ?? dirUnit;
+            int? p = localPrec ?? cuPrec ?? dirPrec;
+            if (u.HasValue && p.HasValue && p.Value > u.Value)
+                AddError($"VFE_TIMESCALE: timeprecision (1e{p.Value}s) cannot be coarser than timeunit (1e{u.Value}s)");
+            if (u is null && p is null) return (null, null);
+            int effU = u ?? Math.Max(-12, p!.Value);
+            int effP = Math.Min(effU, p ?? -12);
+            return (effU, effP);
+        }
+
+        private void AttachTimeScale(UhdmNode node, int? unitExp, int? precExp, SourceManager sm, SyntaxNode? locNode)
+        {
+            if (unitExp is null && precExp is null) return;
+            int effU = unitExp ?? Math.Max(-12, precExp!.Value);
+            int effP = Math.Min(effU, precExp ?? -12);
+            if (node.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.InterfaceInst
+                or UhdmObjectType.Program or UhdmObjectType.Package)
+            {
+                node.SetInt("VpiTimeUnit", effU);
+                node.SetInt("VpiTimePrecision", effP);
+            }
+            var attr = db.Create(UhdmObjectType.Attribute);
+            attr.Parent = node;
+            if (locNode is not null) SetLoc(attr, locNode, sm);
+            attr.SetString("VpiName", "vfe.timescale.1");
+            attr.SetString("VpiValue", FormattableString.Invariant($"{effU}/{effP}"));
+            node.AddListRef("Attributes", attr);
+        }
+
+        private static double? EvalTimeLiteral(Token tok, ScopeContext scope)
+        {
+            if (tok.Value is not TimeTokenValue tv || !double.IsFinite(tv.Value)) return null;
+            int litExp = -3 * (int)tv.Unit;
+            int scopeU = scope.EffectiveTimeUnitExp();
+            int scopeP = scope.EffectiveTimePrecExp();
+            double inUnits = tv.Value * Math.Pow(10.0, litExp - scopeU);
+            double precSteps = Math.Pow(10.0, scopeU - scopeP);
+            if (!double.IsFinite(inUnits) || !double.IsFinite(precSteps) || precSteps <= 0.0) return null;
+            return Math.Round(inUnits * precSteps, MidpointRounding.AwayFromZero) / precSteps;
+        }
+
         private readonly HashSet<string> attemptedLibNames = new(StringComparer.Ordinal);
         private readonly HashSet<string> cellDefineModules = new(StringComparer.Ordinal);
 
@@ -544,53 +677,88 @@ public sealed partial class UhdmElaborator
             // immutable prefix so a later import cannot affect a module.
             List<PackageImportDeclarationSyntax> imports = [];
             PackageImportDeclarationSyntax[]? prefix = null;
+            int? cuUnitExp = null;
+            int? cuPrecExp = null;
+            int? dirUnitExp = null;
+            int? dirPrecExp = null;
             foreach (var member in cu.Members.Items)
             {
-                if (member is PackageImportDeclarationSyntax import)
+                if (member is TimeUnitsDeclarationSyntax tud)
                 {
+                    ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp);
+                    if (tud.Keyword.Kind == TokenKind.TimeUnitKeyword)
+                    {
+                        if (TryParseTimeScaleTokenExp(tud.Time, out int u)) cuUnitExp = u;
+                        if (tud.Divider is { Value: var dt } && TryParseTimeScaleTokenExp(dt, out int p)) cuPrecExp = p;
+                    }
+                    else if (tud.Keyword.Kind == TokenKind.TimePrecisionKeyword)
+                    {
+                        if (TryParseTimeScaleTokenExp(tud.Time, out int p)) cuPrecExp = p;
+                    }
+                }
+                else if (member is PackageImportDeclarationSyntax import)
+                {
+                    ScanDirectivesInNode(import, ref dirUnitExp, ref dirPrecExp);
                     imports.Add(import);
                     prefix = null;
                 }
                 else if (member is ModuleDeclarationSyntax mod)
                 {
+                    ApplyDirectivesFromToken(mod.FirstToken(), ref dirUnitExp, ref dirPrecExp);
                     string name = mod.Header.Name.ValueText;
-                    if (name.Length == 0) continue;
-                    if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
+                    if (name.Length > 0)
                     {
-                        if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                        modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray());
+                        if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
+                        {
+                            if (!modules.ContainsKey(name)) moduleOrder.Add(name);
+                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                        }
+                        else if (mod.Kind == SyntaxKind.PackageDeclaration)
+                        {
+                            packages[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                        }
+                        else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
+                        {
+                            interfaces[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                        }
+                        else
+                        {
+                            knownNonModules.Add(name);
+                        }
                     }
-                    else if (mod.Kind == SyntaxKind.PackageDeclaration)
+                    ScanDirectivesInNode(mod, ref dirUnitExp, ref dirPrecExp);
+                }
+                else
+                {
+                    ScanDirectivesInNode(member, ref dirUnitExp, ref dirPrecExp);
+                    if (member is ClassDeclarationSyntax cls)
                     {
-                        packages[name] = new ModuleDef(mod, sm);
+                        string name = cls.Name.ValueText;
+                        if (name.Length > 0) knownNonModules.Add(name);
                     }
-                    else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
+                    else if (member is UdpDeclarationSyntax udp)
                     {
-                        interfaces[name] = new ModuleDef(mod, sm);
+                        string name = udp.Name.ValueText;
+                        if (name.Length > 0)
+                        {
+                            knownNonModules.Add(name);
+                            udps[name] = (udp, sm);
+                        }
                     }
-                    else
+                    else if (member is CheckerDeclarationSyntax chk)
                     {
-                        knownNonModules.Add(name);
+                        string name = chk.Name.ValueText;
+                        if (name.Length > 0) knownNonModules.Add(name);
                     }
-                }
-                else if (member is UdpDeclarationSyntax udp)
-                {
-                    string name = udp.Name.ValueText;
-                    if (name.Length > 0) knownNonModules.Add(name);
-                }
-                else if (member is CheckerDeclarationSyntax chk)
-                {
-                    string name = chk.Name.ValueText;
-                    if (name.Length > 0) knownNonModules.Add(name);
-                }
-                else if (member is LetDeclarationSyntax ld)
-                {
-                    string name = ld.Identifier.ValueText;
-                    if (name.Length > 0) rootScope.LetDecls[name] = ld;
-                }
-                else if (member is BindDirectiveSyntax bd)
-                {
-                    CollectBindDirective(bd, sm);
+                    else if (member is LetDeclarationSyntax ld)
+                    {
+                        string name = ld.Identifier.ValueText;
+                        if (name.Length > 0) rootScope.LetDecls[name] = ld;
+                    }
+                    else if (member is BindDirectiveSyntax bd)
+                    {
+                        CollectBindDirective(bd, sm);
+                    }
                 }
             }
         }
@@ -617,7 +785,7 @@ public sealed partial class UhdmElaborator
                     libSm.AddUserDirectory(rawDir);
                     if (!libSm.TryReadSource(candidate).TryGetValue(out var buf, out _))
                         continue;
-                    var tree = SyntaxTree.FromBuffer(buf, libSm, options.ParseOptions ?? new ParseOptions());
+                    var tree = SyntaxTree.FromBuffer(buf, libSm, (options.ParseOptions ?? new ParseOptions()).ForFile(candidate));
                     foreach (var cellMod in tree.Metadata.CellDefineModules)
                         cellDefineModules.Add(cellMod);
                     if (tree.Root is CompilationUnitSyntax cu)
@@ -656,7 +824,7 @@ public sealed partial class UhdmElaborator
                     foreach (var inc in inc2) libSm.AddUserDirectory(inc);
                 if (!libSm.TryReadSource(resolved).TryGetValue(out var buf, out _))
                     continue;
-                var tree = SyntaxTree.FromBuffer(buf, libSm, options.ParseOptions ?? new ParseOptions());
+                var tree = SyntaxTree.FromBuffer(buf, libSm, (options.ParseOptions ?? new ParseOptions()).ForFile(resolved));
                 foreach (var cellMod in tree.Metadata.CellDefineModules)
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is CompilationUnitSyntax cu)
@@ -697,137 +865,197 @@ public sealed partial class UhdmElaborator
             // Allocate canonical class identities first, including forward
             // references to bases that appear later in the same unit.
             var declaredClasses=DeclareClasses(rootScope,design);
-            List<(FunctionDeclarationSyntax Fd, SourceManager Sm)> cuFuncs = [];
+            List<(FunctionDeclarationSyntax Fd, UhdmNode FnNode, SourceManager Sm, int? UnitExp, int? PrecExp)> cuFuncs = [];
             List<(DataDeclarationSyntax Dd, SourceManager Sm)> cuVars = [];
             List<(NetDeclarationSyntax Nd, SourceManager Sm)> cuNets = [];
             List<(NetAliasSyntax Na, SourceManager Sm)> cuAliases = [];
+            int? unitPkgTu = null;
+            int? unitPkgTp = null;
             foreach (var tree in trees)
             {
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
                 var sm = tree.SourceManager;
-                foreach (var m in cu.Members.Items)
+                int? cuUnitExp = null;
+                int? cuPrecExp = null;
+                int? dirUnitExp = null;
+                int? dirPrecExp = null;
+                rootScope.TimeUnitExp = null;
+                rootScope.TimePrecExp = null;
+                try
                 {
-                    NameSyntax? memberName=m switch {
-                        FunctionDeclarationSyntax method=>method.Prototype.Name,
-                        ConstraintDeclarationSyntax constraint=>constraint.Name,
-                        _=>null
-                    };
-                    // Collect out-of-block definitions by their entire owner
-                    // path. Registering an inner method as a free function
-                    // would lose both its receiver and its lexical fields.
-                    if (memberName is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
-                        Right:IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName}} methodPath &&
-                        ExternalOwner(methodPath.Left) is { } owner && declaredClasses.ContainsKey(owner))
+                    foreach (var m in cu.Members.Items)
                     {
-                        RegisterExternal("",methodPath,m,sm);
-                        continue;
-                    }
-                    if (m is FunctionDeclarationSyntax fd)
-                    {
-                        string fname = ExtractNameText(fd.Prototype.Name);
-                        if (fname.Length > 0)
+                        if (m is TimeUnitsDeclarationSyntax tud)
                         {
-                            bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
-                            var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
-                            tf.Parent = design;
-                            SetLoc(tf, fd, sm);
-                            tf.SetString("VpiName", fname);
-                            tf.SetString("VpiFullName", fname);
-                            design.AddListRef("Task_funcs", tf);
-                            rootScope.Functions[fname] = tf;
-                            rootScope.FuncDecls[fname] = fd;
-                            cuFuncs.Add((fd, sm));
-                        }
-                    }
-                    else if (m is TypedefDeclarationSyntax td)
-                    {
-                        string tname = td.Name.ValueText;
-                        // Use the same declaration-site shape and key binding
-                        // as module aliases. Dropping unpacked dimensions here
-                        // can make an array look like a scalar class formal.
-                        var ti = ResolveAlias(td,rootScope,design,sm);
-                        if (ti.VarKind!=UhdmObjectType.ClassVar && ti.Typespec is not null)
-                        {
-                            if (ti.Typespec.Name.Length==0) ti.Typespec.SetString("VpiName",tname);
-                            design.AddListRef("Typespecs", ti.Typespec);
-                        }
-                        rootScope.Typedefs[tname] = ti;
-                    }
-                    else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
-                    {
-                        var explicitTypeInfo = ResolveExplicitParamType(pd.Type, rootScope);
-                        (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
-                        foreach (var decl in pd.Declarators.Nodes)
-                        {
-                            string pname = decl.Name.ValueText;
-                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
-                                rootScope.ParamPackedDims[pname] = eti2.PackedDims;
-                            if (EvalConstArrayParam(pd, decl, rootScope,sm) is { } carr)
+                            ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp);
+                            if (tud.Keyword.Kind == TokenKind.TimeUnitKeyword)
                             {
-                                rootScope.ConstArrays[pname] = carr;
-                                continue;
+                                if (TryParseTimeScaleTokenExp(tud.Time, out int u)) cuUnitExp = u;
+                                if (tud.Divider is { Value: var dt } && TryParseTimeScaleTokenExp(dt, out int p)) cuPrecExp = p;
                             }
-                            if (decl.Initializer?.Expr is { } ie)
+                            else if (tud.Keyword.Kind == TokenKind.TimePrecisionKeyword)
                             {
-                                if (IsUnboundedExpr(ie, rootScope))
+                                if (TryParseTimeScaleTokenExp(tud.Time, out int p)) cuPrecExp = p;
+                            }
+                            var (tu, tp) = ResolveEffectiveTimeScale(cuUnitExp, cuPrecExp, null, null, dirUnitExp, dirPrecExp);
+                            rootScope.TimeUnitExp = tu;
+                            rootScope.TimePrecExp = tp;
+                            if (tu.HasValue) unitPkgTu = tu;
+                            if (tp.HasValue) unitPkgTp = tp;
+                            continue;
+                        }
+                        if (m is ModuleDeclarationSyntax modDecl)
+                        {
+                            ApplyDirectivesFromToken(modDecl.FirstToken(), ref dirUnitExp, ref dirPrecExp);
+                            ScanDirectivesInNode(modDecl, ref dirUnitExp, ref dirPrecExp);
+                            continue;
+                        }
+                        ScanDirectivesInNode(m, ref dirUnitExp, ref dirPrecExp);
+                        var (effTu, effTp) = ResolveEffectiveTimeScale(cuUnitExp, cuPrecExp, null, null, dirUnitExp, dirPrecExp);
+                        rootScope.TimeUnitExp = effTu;
+                        rootScope.TimePrecExp = effTp;
+                        NameSyntax? memberName=m switch {
+                            FunctionDeclarationSyntax method=>method.Prototype.Name,
+                            ConstraintDeclarationSyntax constraint=>constraint.Name,
+                            _=>null
+                        };
+                        // Collect out-of-block definitions by their entire owner
+                        // path. Registering an inner method as a free function
+                        // would lose both its receiver and its lexical fields.
+                        if (memberName is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
+                            Right:IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName}} methodPath &&
+                            ExternalOwner(methodPath.Left) is { } owner && declaredClasses.ContainsKey(owner))
+                        {
+                            RegisterExternal("",methodPath,m,sm);
+                            continue;
+                        }
+                        if (m is FunctionDeclarationSyntax fd)
+                        {
+                            string fname = ExtractNameText(fd.Prototype.Name);
+                            if (fname.Length > 0)
+                            {
+                                bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                                var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                                tf.Parent = design;
+                                SetLoc(tf, fd, sm);
+                                tf.SetString("VpiName", fname);
+                                tf.SetString("VpiFullName", fname);
+                                design.AddListRef("Task_funcs", tf);
+                                rootScope.Functions[fname] = tf;
+                                rootScope.FuncDecls[fname] = fd;
+                                cuFuncs.Add((fd, tf, sm, effTu, effTp));
+                                if (effTu.HasValue) unitPkgTu ??= effTu;
+                                if (effTp.HasValue) unitPkgTp ??= effTp;
+                            }
+                        }
+                        else if (m is TypedefDeclarationSyntax td)
+                        {
+                            string tname = td.Name.ValueText;
+                            // Use the same declaration-site shape and key binding
+                            // as module aliases. Dropping unpacked dimensions here
+                            // can make an array look like a scalar class formal.
+                            var ti = ResolveAlias(td,rootScope,design,sm);
+                            if (ti.VarKind!=UhdmObjectType.ClassVar && ti.Typespec is not null)
+                            {
+                                if (ti.Typespec.Name.Length==0) ti.Typespec.SetString("VpiName",tname);
+                                design.AddListRef("Typespecs", ti.Typespec);
+                            }
+                            rootScope.Typedefs[tname] = ti;
+                        }
+                        else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
+                        {
+                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, rootScope);
+                            (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                            foreach (var decl in pd.Declarators.Nodes)
+                            {
+                                string pname = decl.Name.ValueText;
+                                if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                                    rootScope.ParamPackedDims[pname] = eti2.PackedDims;
+                                if (EvalConstArrayParam(pd, decl, rootScope,sm) is { } carr)
                                 {
-                                    rootScope.UnboundedParams.Add(pname);
-                                    rootScope.Params[pname] = 0;
-                                    if (explicitWs is (uint ewU, bool esU))
-                                        rootScope.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
+                                    rootScope.ConstArrays[pname] = carr;
                                     continue;
                                 }
-                                if (EvalConstString(ie, rootScope) is string sv)
+                                if (decl.Initializer?.Expr is { } ie)
                                 {
-                                    rootScope.StringParams[pname] = sv;
-                                    continue;
-                                }
-                                if (EvalConstStructParam(pd.Type, ie, rootScope) is { } stVal)
-                                {
-                                    rootScope.Params[pname] = stVal.Full.ToI64();
-                                    rootScope.WideParams[pname] = stVal.Full;
-                                    foreach (var (fname, fb) in stVal.Fields)
+                                    if (IsUnboundedExpr(ie, rootScope))
                                     {
-                                        string fk = $"{pname}.{fname}";
-                                        rootScope.Params[fk] = fb.ToI64();
-                                        rootScope.WideParams[fk] = fb;
+                                        rootScope.UnboundedParams.Add(pname);
+                                        rootScope.Params[pname] = 0;
+                                        if (explicitWs is (uint ewU, bool esU))
+                                            rootScope.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
+                                        continue;
                                     }
-                                    continue;
+                                    if (EvalConstString(ie, rootScope) is string sv)
+                                    {
+                                        rootScope.StringParams[pname] = sv;
+                                        continue;
+                                    }
+                                    if (EvalConstStructParam(pd.Type, ie, rootScope) is { } stVal)
+                                    {
+                                        rootScope.Params[pname] = stVal.Full.ToI64();
+                                        rootScope.WideParams[pname] = stVal.Full;
+                                        foreach (var (fname, fb) in stVal.Fields)
+                                        {
+                                            string fk = $"{pname}.{fname}";
+                                            rootScope.Params[fk] = fb.ToI64();
+                                            rootScope.WideParams[fk] = fb;
+                                        }
+                                        continue;
+                                    }
+                                    if (EvalConstBits(ie, rootScope, null, 0) is ConstBits bv)
+                                    {
+                                        var cb = CoerceParamBits(ie, bv, explicitWs);
+                                        rootScope.Params[pname] = cb.ToI64();
+                                        rootScope.WideParams[pname] = cb;
+                                        continue;
+                                    }
                                 }
-                                if (EvalConstBits(ie, rootScope, null, 0) is ConstBits bv)
-                                {
-                                    var cb = CoerceParamBits(ie, bv, explicitWs);
-                                    rootScope.Params[pname] = cb.ToI64();
-                                    rootScope.WideParams[pname] = cb;
-                                    continue;
-                                }
+                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? 0 : 0;
+                                rootScope.Params[pname] = val;
+                                if (explicitWs is (uint ew, bool es))
+                                    rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? 0 : 0;
-                            rootScope.Params[pname] = val;
-                            if (explicitWs is (uint ew, bool es))
-                                rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
+                        }
+                        else if (m is NetDeclarationSyntax cuNd)
+                        {
+                            cuNets.Add((cuNd, sm));
+                            if (effTu.HasValue) unitPkgTu ??= effTu;
+                            if (effTp.HasValue) unitPkgTp ??= effTp;
+                        }
+                        else if (m is DataDeclarationSyntax cuDd)
+                        {
+                            cuVars.Add((cuDd, sm));
+                            if (effTu.HasValue) unitPkgTu ??= effTu;
+                            if (effTp.HasValue) unitPkgTp ??= effTp;
+                        }
+                        else if (m is NetAliasSyntax cuNa)
+                        {
+                            cuAliases.Add((cuNa, sm));
+                            if (effTu.HasValue) unitPkgTu ??= effTu;
+                            if (effTp.HasValue) unitPkgTp ??= effTp;
                         }
                     }
-                    else if (m is NetDeclarationSyntax cuNd)
-                    {
-                        cuNets.Add((cuNd, sm));
-                    }
-                    else if (m is DataDeclarationSyntax cuDd)
-                    {
-                        cuVars.Add((cuDd, sm));
-                    }
-                    else if (m is NetAliasSyntax cuNa)
-                    {
-                        cuAliases.Add((cuNa, sm));
-                    }
+                }
+                finally
+                {
+                    rootScope.TimeUnitExp = null;
+                    rootScope.TimePrecExp = null;
                 }
             }
             // Class identities are visible in unit declarations. Resolve their
             // fields only after the unit typedefs (including map keys) exist.
             PopulateClasses(rootScope,declaredClasses);
-            foreach (var (cuFd, cuSm) in cuFuncs)
-                PreElaborateFunctionSignature(cuFd, rootScope, cuSm);
-            if (cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0)
+            foreach (var (cuFd, _, cuSm, fnTu, fnTp) in cuFuncs)
+            {
+                rootScope.TimeUnitExp = fnTu;
+                rootScope.TimePrecExp = fnTp;
+                try { PreElaborateFunctionSignature(cuFd, rootScope, cuSm); }
+                finally { rootScope.TimeUnitExp = null; rootScope.TimePrecExp = null; }
+            }
+            bool needUnitPkg = cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0 ||
+                (cuFuncs.Count > 0 && (unitPkgTu.HasValue || unitPkgTp.HasValue));
+            if (needUnitPkg)
             {
                 var unitPkg = db.Create(UhdmObjectType.Package);
                 unitPkg.Parent = design;
@@ -835,52 +1063,76 @@ public sealed partial class UhdmElaborator
                 unitPkg.SetString("VpiFullName", "$unit");
                 unitPkg.SetBool("VpiUnit", true);
                 design.AddListRef("AllPackages", unitPkg);
-                foreach (var (nd, sm) in cuNets)
+                if (unitPkgTu.HasValue || unitPkgTp.HasValue)
+                    AttachTimeScale(unitPkg, unitPkgTu, unitPkgTp, trees.Count > 0 ? trees[0].SourceManager : cuFuncs[0].Sm, trees.Count > 0 ? trees[0].Root : null);
+                foreach (var (_, fnNode, _, fnTu, fnTp) in cuFuncs)
                 {
-                    var ti = ResolveDataType(nd.Type, rootScope, design, sm);
-                    int netType = NetTypeFromToken(nd.NetType.Kind);
-                    foreach (var decl in nd.Declarators.Nodes)
+                    if (fnTu.HasValue || fnTp.HasValue)
+                        fnNode.SetRef("Instance", unitPkg);
+                }
+                rootScope.TimeUnitExp = unitPkgTu;
+                rootScope.TimePrecExp = unitPkgTp;
+                try
+                {
+                    foreach (var (nd, sm) in cuNets)
                     {
-                        string name = decl.Name.ValueText;
-                        var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
-                        AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
-                        AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
-                        if (decl.Initializer?.Expr is { } ie)
-                            pendingNetInits.Add(new PendingNetInit(unitPkg, net, name, ie, sm));
-                        else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
-                            EmitSupplyDriver(unitPkg, net, name, ti, nd.NetType.Kind, decl, sm);
+                        var ti = ResolveDataType(nd.Type, rootScope, design, sm);
+                        int netType = NetTypeFromToken(nd.NetType.Kind);
+                        foreach (var decl in nd.Declarators.Nodes)
+                        {
+                            string name = decl.Name.ValueText;
+                            var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
+                            AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
+                            AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
+                            if (decl.Initializer?.Expr is { } ie)
+                                pendingNetInits.Add(new PendingNetInit(unitPkg, net, name, ie, sm));
+                            else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
+                                EmitSupplyDriver(unitPkg, net, name, ti, nd.NetType.Kind, decl, sm);
+                        }
                     }
-                }
-                foreach (var (dd, sm) in cuVars)
-                {
-                    var ti = ResolveDataType(dd.Type, rootScope, design, sm);
-                    foreach (var decl in dd.Declarators.Nodes)
+                    foreach (var (dd, sm) in cuVars)
                     {
-                        var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
-                        MarkConstant(v, dd);
-                        AttachAttributes(v, dd.Attributes, rootScope, sm, out _, out _);
+                        var ti = ResolveDataType(dd.Type, rootScope, design, sm);
+                        foreach (var decl in dd.Declarators.Nodes)
+                        {
+                            var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
+                            MarkConstant(v, dd);
+                            AttachAttributes(v, dd.Attributes, rootScope, sm, out _, out _);
+                        }
                     }
+                    foreach (var (na, sm) in cuAliases)
+                        LowerNetAlias(na, rootScope, unitPkg, sm);
+                    for (int i = 0; i < pendingNetInits.Count; i++)
+                    {
+                        var pni = pendingNetInits[i];
+                        if (!ReferenceEquals(pni.ScopeNode, unitPkg)) continue;
+                        var ca = db.Create(UhdmObjectType.ContAssign);
+                        ca.Parent = unitPkg;
+                        ca.SetBool("VpiNetDeclAssign", true);
+                        SetLoc(ca, pni.RhsExpr, pni.Sm);
+                        ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
+                        ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, rootScope, ca, pni.Sm));
+                        unitPkg.AddListRef("Instance_items", ca);
+                    }
+                    pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, unitPkg));
                 }
-                foreach (var (na, sm) in cuAliases)
-                    LowerNetAlias(na, rootScope, unitPkg, sm);
-                for (int i = 0; i < pendingNetInits.Count; i++)
+                finally
                 {
-                    var pni = pendingNetInits[i];
-                    if (!ReferenceEquals(pni.ScopeNode, unitPkg)) continue;
-                    var ca = db.Create(UhdmObjectType.ContAssign);
-                    ca.Parent = unitPkg;
-                    ca.SetBool("VpiNetDeclAssign", true);
-                    SetLoc(ca, pni.RhsExpr, pni.Sm);
-                    ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
-                    ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, rootScope, ca, pni.Sm));
-                    unitPkg.AddListRef("Instance_items", ca);
+                    rootScope.TimeUnitExp = null;
+                    rootScope.TimePrecExp = null;
                 }
-                pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, unitPkg));
             }
             unitBound=true;
             BindClassBodies();
-            foreach (var (cuFd, cuSm) in cuFuncs)
-                ElaborateFunctionBody(cuFd, rootScope, cuSm);
+            foreach (var (cuFd, _, cuSm, fnTu, fnTp) in cuFuncs)
+            {
+                rootScope.TimeUnitExp = fnTu;
+                rootScope.TimePrecExp = fnTp;
+                try { ElaborateFunctionBody(cuFd, rootScope, cuSm); }
+                finally { rootScope.TimeUnitExp = null; rootScope.TimePrecExp = null; }
+            }
+
+            ElaborateUdpDefinitions(design);
 
             List<string> tops = [];
             List<string> bindWrappers = [];
@@ -1156,6 +1408,131 @@ public sealed partial class UhdmElaborator
 
         private static ExpressionSyntax? UnwrapPropExpr(PropertyExprSyntax? p) =>
             p is SimplePropertyExprSyntax { Expr: SimpleSequenceExprSyntax seq } ? seq.Expr : null;
+
+        private static bool IsUnitScopeRef(NameSyntax? name) => name switch
+        {
+            KeywordNameSyntax { Kind: SyntaxKind.UnitScope } => true,
+            SystemNameSyntax { SystemIdentifier.ValueText: "$unit" } => true,
+            _ => false,
+        };
+
+        private static string FormatUdpField(UdpFieldBaseSyntax? field) => field switch
+        {
+            UdpSimpleFieldSyntax sf => sf.Field.RawText,
+            UdpEdgeFieldSyntax ef => "(" + ef.First.RawText + ef.Second.RawText + ")",
+            _ => string.Empty,
+        };
+
+        private void ElaborateUdpDefinitions(UhdmNode design)
+        {
+            foreach (var (uname, (syntax, sm)) in udps)
+            {
+                var defn = db.Create(UhdmObjectType.UdpDefn);
+                defn.Parent = design;
+                SetLoc(defn, syntax, sm);
+                defn.SetString("VpiDefName", uname);
+
+                var portOrder = new List<(string Name, bool IsOutput, bool IsReg, EqualsValueClauseSyntax? Init)>();
+                var body = syntax.Body;
+                if (syntax.PortList is AnsiUdpPortListSyntax ansi)
+                {
+                    foreach (var decl in ansi.Ports.Nodes)
+                    {
+                        if (decl is UdpOutputPortDeclSyntax outDecl)
+                        {
+                            portOrder.Add((outDecl.Name.ValueText, true, !outDecl.Reg.IsEmpty, outDecl.Initializer));
+                        }
+                        else if (decl is UdpInputPortDeclSyntax inDecl)
+                        {
+                            foreach (var id in inDecl.Names.Nodes)
+                                portOrder.Add((id.Identifier.ValueText, false, false, null));
+                        }
+                    }
+                }
+                else if (syntax.PortList is NonAnsiUdpPortListSyntax nonAnsi)
+                {
+                    var declInfo = new Dictionary<string, (bool IsOutput, bool IsReg, EqualsValueClauseSyntax? Init)>(StringComparer.Ordinal);
+                    foreach (var decl in body.PortDecls.Nodes)
+                    {
+                        if (decl is UdpOutputPortDeclSyntax outDecl)
+                            declInfo[outDecl.Name.ValueText] = (true, !outDecl.Reg.IsEmpty, outDecl.Initializer);
+                        else if (decl is UdpInputPortDeclSyntax inDecl)
+                            foreach (var id in inDecl.Names.Nodes)
+                                declInfo[id.Identifier.ValueText] = (false, false, null);
+                    }
+                    foreach (var pid in nonAnsi.Ports.Nodes)
+                    {
+                        string pname = pid.Identifier.ValueText;
+                        if (declInfo.TryGetValue(pname, out var info))
+                            portOrder.Add((pname, info.IsOutput, info.IsReg, info.Init));
+                        else
+                            portOrder.Add((pname, portOrder.Count == 0, false, null));
+                    }
+                }
+
+                UhdmNode? outIo = null;
+                bool outIsReg = false;
+                EqualsValueClauseSyntax? outInit = null;
+                foreach (var (pname, isOutput, isReg, initClause) in portOrder)
+                {
+                    var io = db.Create(UhdmObjectType.IoDecl);
+                    io.Parent = defn;
+                    io.SetString("VpiName", pname);
+                    io.SetInt("VpiDirection", isOutput ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput);
+                    defn.AddListRef("Io_decls", io);
+                    if (isOutput)
+                    {
+                        outIo ??= io;
+                        outIsReg |= isReg;
+                        outInit ??= initClause;
+                    }
+                }
+
+                bool hasEdgeOrState = outIsReg || body.InitialStmt != null || outInit != null ||
+                    body.Entries.Items.Any(e => e.Current != null || e.Inputs.Items.Any(f =>
+                        f is UdpEdgeFieldSyntax ||
+                        (f is UdpSimpleFieldSyntax sf && sf.Field.RawText is "r" or "f" or "p" or "n" or "*" or "R" or "F" or "P" or "N")));
+                defn.SetInt("VpiPrimType", hasEdgeOrState ? 2 : 1);
+
+                var initExpr = body.InitialStmt?.Value ?? outInit?.Expr;
+                string? initTarget = body.InitialStmt is { } initS && !initS.Name.IsEmpty
+                    ? initS.Name.ValueText
+                    : outIo?.Name;
+                if (initExpr is not null)
+                {
+                    var initNode = db.Create(UhdmObjectType.Initial);
+                    initNode.Parent = defn;
+                    if (body.InitialStmt is not null) SetLoc(initNode, body.InitialStmt, sm);
+                    else SetLoc(initNode, initExpr, sm);
+                    var assign = db.Create(UhdmObjectType.Assignment);
+                    assign.Parent = initNode;
+                    SetLoc(assign, initExpr, sm);
+                    assign.SetBool("VpiBlocking", true);
+                    assign.SetRef("Lhs", MakeRefObj(initTarget ?? string.Empty, outIo, assign));
+                    assign.SetRef("Rhs", LowerExpr(initExpr, rootScope, assign, sm));
+                    initNode.SetRef("Stmt", assign);
+                    defn.SetRef("Initial", initNode);
+                }
+
+                foreach (var entry in body.Entries.Items)
+                {
+                    var row = db.Create(UhdmObjectType.TableEntry);
+                    row.Parent = defn;
+                    SetLoc(row, entry, sm);
+                    string ins = string.Join(',', entry.Inputs.Items.Select(FormatUdpField));
+                    string nextVal = FormatUdpField(entry.Next);
+                    string val = entry.Current is not null
+                        ? $"{ins}:{FormatUdpField(entry.Current)}:{nextVal}"
+                        : $"{ins}:{nextVal}";
+                    row.SetString("VpiValue", val);
+                    row.SetInt("VpiSize", entry.Inputs.Items.Length);
+                    defn.AddListRef("Table_entrys", row);
+                }
+
+                design.AddListRef("AllUdps", defn);
+                udpDefnNodes[uname] = defn;
+            }
+        }
 
     }
 }

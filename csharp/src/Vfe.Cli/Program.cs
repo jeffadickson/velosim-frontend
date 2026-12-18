@@ -42,6 +42,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     List<string> predefines = [];
     List<string> undefines = [];
     Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
+    Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> langExtMap = new(StringComparer.Ordinal);
     string? cstJsonOut = null;
     string? uhdmOut = null;
     string topModule = string.Empty;
@@ -140,6 +141,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     langVer = v;
                 }
                 break;
+            case var s when TryParseLangExtOption(s, langExtMap):
+                break;
             case var s when s.StartsWith("-I", StringComparison.Ordinal):
                 includeDirs.Add(s[2..]);
                 break;
@@ -205,6 +208,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     var parseOptions = new ParseOptions
     {
         LanguageVersion = langVer,
+        ExtensionLanguages = langExtMap.Count > 0 ? langExtMap : null,
         Preprocessor = new PreprocessorOptions
         {
             LanguageVersion = langVer,
@@ -218,6 +222,35 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     return new CliOptions(
         files, includeDirs, libraryDirs, libraryExtensions, paramOverrides, cstJsonOut, uhdmOut, topModule,
         uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds, libraryFiles);
+}
+
+static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
+{
+    (string Prefix, LanguageVersion Lang, KeywordVersion Keywords)[] specs =
+    [
+        ("+1364-1995ext+", LanguageVersion.V1364_2005, KeywordVersion.V1364_1995),
+        ("+verilog1995ext+", LanguageVersion.V1364_2005, KeywordVersion.V1364_1995),
+        ("+1364-2001ext+", LanguageVersion.V1364_2005, KeywordVersion.V1364_2001),
+        ("+verilog2001ext+", LanguageVersion.V1364_2005, KeywordVersion.V1364_2001),
+        ("+1364-2005ext+", LanguageVersion.V1364_2005, KeywordVersion.V1364_2005),
+        ("+1800-2005ext+", LanguageVersion.V1800_2017, KeywordVersion.V1800_2005),
+        ("+1800-2009ext+", LanguageVersion.V1800_2017, KeywordVersion.V1800_2009),
+        ("+1800-2012ext+", LanguageVersion.V1800_2017, KeywordVersion.V1800_2012),
+        ("+1800-2017ext+", LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
+        ("+systemverilogext+", LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
+        ("+1800-2023ext+", LanguageVersion.V1800_2023, KeywordVersion.V1800_2023),
+    ];
+    foreach (var (prefix, lang, kw) in specs)
+    {
+        if (!arg.StartsWith(prefix, StringComparison.Ordinal)) continue;
+        foreach (var rawExt in arg[prefix.Length..].Split('+', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string ext = rawExt.StartsWith('.') ? rawExt : "." + rawExt;
+            map[ext] = (lang, kw);
+        }
+        return true;
+    }
+    return false;
 }
 
 static string ResolveInputPath(string path, IReadOnlyList<string> includeDirs)
@@ -252,7 +285,8 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
             if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
-        EmitPreprocessed(sm, buffers, cli.ParseOptions.Preprocessor);
+        var unitOpts = cli.ParseOptions.ForFile(cli.Files[0]);
+        EmitPreprocessed(sm, buffers, unitOpts.Preprocessor);
         return Result.Ok<VfeError>();
     }
 
@@ -260,7 +294,7 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
         if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
-        EmitPreprocessed(sm, [buf], cli.ParseOptions.Preprocessor);
+        EmitPreprocessed(sm, [buf], cli.ParseOptions.ForFile(f).Preprocessor);
     }
     return Result.Ok<VfeError>();
 }
@@ -293,7 +327,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
     UhdmCacheKey? cacheKey = cli.ConstraintArrayLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
-            cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides)
+            cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
+            cli.ParseOptions.ExtensionLanguages)
         : null;
     if (cacheKey is not null && UhdmBuildCache.TryCheckHit(cli.UhdmOut!, cacheKey))
         return Result.Ok<VfeError>();
@@ -374,7 +409,8 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
             if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
-        var tree = SyntaxTree.FromBuffers(buffers, sm, cli.ParseOptions);
+        var unitOpts = cli.ParseOptions.ForFile(cli.Files[0]);
+        var tree = SyntaxTree.FromBuffers(buffers, sm, unitOpts);
         EmitTreeOutput(tree, cli.Roundtrip, ref hadErrors);
         trees.Add(tree);
         return (trees, hadErrors);
@@ -383,8 +419,9 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
     foreach (var f in cli.Files)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
+        var fopts = cli.ParseOptions.ForFile(f);
         var treeRes = ReadSourceOrStdin(sm, f, cli.IncludeDirs)
-            .Map((sm, cli.ParseOptions), static (buf, state) => SyntaxTree.FromBuffer(buf, state.sm, state.ParseOptions));
+            .Map((sm, fopts), static (buf, state) => SyntaxTree.FromBuffer(buf, state.sm, state.fopts));
         if (!treeRes.TryGetValue(out var tree, out var err)) return err;
 
         EmitTreeOutput(tree, cli.Roundtrip, ref hadErrors);

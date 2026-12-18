@@ -10497,6 +10497,127 @@ RunTest("impure_inside_inline_assign_and_lhs_stream", () =>
     AssertEq(lrLhs.GetFieldRef("Lhs")!.GetFieldList("Operands").Single().Name, "dout2");
 });
 
+RunTest("wave230_langext_macro_and_timescale", () =>
+{
+    var opts = new ParseOptions
+    {
+        ExtensionLanguages = new Dictionary<string, (LanguageVersion, KeywordVersion)>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".v"] = (LanguageVersion.V1364_2005, KeywordVersion.V1364_2001),
+            [".sv"] = (LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
+        },
+    };
+    AssertEq(opts.ForFile("legacy/foo.v").InitialKeywordVersion, KeywordVersion.V1364_2001);
+    AssertEq(opts.ForFile("modern/bar.sv").InitialKeywordVersion, KeywordVersion.V1800_2017);
+
+    string ppSrc = """
+        `define EMPTY
+        `define SOMEP(x) pre_``x
+        `define REC(x) `REC(x)
+        `define STR(x) `"x`"
+        module m;
+          int XXE_``EMPTY;
+          int XYS_``SOMEP(foo);
+          string s1 = `STR(hello `UNDEFINED world);
+          string s2 = `REC(1);
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(ppSrc, "pp.sv");
+    var members = tree.Root is CompilationUnitSyntax cu ? cu.Members.Items : [];
+    AssertTrue(members.Any(m => m is ModuleDeclarationSyntax), "preprocessed module");
+
+    string tsSrc = """
+        module t;
+          timeunit 1s;
+          timeprecision 1ms;
+          time d = 2ms;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(tsSrc, "ts.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "timescale 1s");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var topMod = rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules").Single();
+    AssertEq(topMod.GetFieldInt("VpiTimeUnit"), 0L);
+    AssertEq(topMod.GetFieldInt("VpiTimePrecision"), -3L);
+    AssertTrue(topMod.GetFieldList("Attributes").Any(a => a.Name == "vfe.timescale.1" && a.GetFieldString("VpiValue") == "0/-3"), "vfe.timescale.1");
+
+    var badTs = UhdmElaborator.ElaborateResult([SyntaxTree.FromText("module bad; timeunit 1ms; timeprecision 1s; endmodule", "badts.sv")],
+        new ElaborationOptions { TopModule = "bad" });
+    AssertTrue(!badTs.TryGetValue(out _, out var tsErr) && tsErr!.Message.Length > 0, "precision > unit error");
+});
+
+RunTest("wave230_pkg_unit_vars_and_mixed_string_struct", () =>
+{
+    string src = """
+        typedef int u_t;
+        int u_var = 9;
+        function automatic int u_fn(int x); return x + 1; endfunction
+        package p;
+          int pvar = 41;
+          typedef struct {
+            string a, b;
+            struct {
+              bit a, b;
+            } has;
+          } strings;
+        endpackage
+        module t;
+          u_t x;
+          p::strings stct;
+          initial begin
+            x = $unit::u_fn($unit::u_var) + p::pvar;
+            stct.a = "hello";
+            stct.has.a = 1'b1;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "pkg_struct.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "pkg/struct");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.RefObj).Any(r => r.Name == "p::pvar" && r.GetFieldRef("Actual_group") != null), "p::pvar ref");
+    AssertTrue(rt.GetFactory(UhdmObjectType.FuncCall).Any(c => c.Name == "u_fn" && c.GetFieldRef("Function") != null), "$unit::u_fn call");
+    AssertEq(rt.GetFactory(UhdmObjectType.PartSelect).Count, 0);
+    var paths = rt.GetFactory(UhdmObjectType.HierPath).Select(h => h.Name).ToArray();
+    AssertTrue(paths.Contains("stct.a") && paths.Contains("stct.has.a"), "mixed struct HierPath preserved");
+});
+
+RunTest("wave230_gates_udp_and_const_p_struct", () =>
+{
+    string src = """
+        primitive udp_mux2(z, a, b, sel);
+          output z;
+          input a, b, sel;
+          table
+            ? 1 1 : 1;
+            0 0 x \
+                  : 0 ;
+          endtable
+        endprimitive
+        module t;
+          typedef struct packed { int f, s; } s_t;
+          parameter s_t S = '{f: 10, s: 20};
+          parameter string SS = $sformatf(">%p<", S);
+          function integer infofunc();
+            $info("%p", S);
+            return 0;
+          endfunction
+          localparam integer RV = infofunc();
+          logic a, b, sel, g_y, n_y, b_y, en, u_y;
+          and g1(g_y, a, b);
+          not n1(n_y, a);
+          bufif1 bf1(b_y, a, en);
+          udp_mux2(u_y, a, b, sel);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "gates_udp.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "gates/udp");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.UdpDefn).Count, 1);
+    AssertEq(rt.GetFactory(UhdmObjectType.Udp).Count, 1);
+    AssertEq(rt.GetFactory(UhdmObjectType.Gate).Count, 3);
+    AssertTrue(rt.GetFactory(UhdmObjectType.Constant).Any(c => c.GetFieldString("VpiValue") == "STRING:>'{f:10, s:20}<"), "const %p struct");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
