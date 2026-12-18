@@ -182,7 +182,6 @@ public sealed class Preprocessor
                     break;
 
                 case TokenKind.LineContinuation:
-                    _diagnostics.Add(DiagCode.MisplacedDirectiveChar, raw.Location);
                     _pendingTrivia.AddRange(raw.TriviaList);
                     _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, raw.RawText));
                     break;

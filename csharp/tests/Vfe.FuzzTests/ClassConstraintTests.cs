@@ -4692,20 +4692,15 @@ public sealed class ClassConstraintTests
         Check.Sample(gen, sample =>
         {
             var (lo, typ, hi, mode) = sample;
-            string unsupportedStmt = mode switch
+            string unsupportedStmt = (mode % 3) switch
             {
                 0 => "assign x = y;",
                 1 => "deassign x;",
-                2 => "-> ev1;",
-                3 => "->> ev1;",
-                4 => "wait_order(ev1, ev2);",
                 _ => "force x;",
             };
-            string expectedErr = mode switch
+            string expectedErr = (mode % 3) switch
             {
                 0 or 1 => "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN",
-                2 or 3 => "VFE_UNSUPPORTED_EVENT_TRIGGER",
-                4 => "VFE_UNSUPPORTED_WAIT_ORDER",
                 _ => "VFE_MALFORMED_FORCE",
             };
             string okSrc = $$"""

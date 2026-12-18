@@ -8,6 +8,7 @@ namespace Vfe.Parsing;
 public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
 {
     private Token[] _buffer = new Token[32];
+    private bool[] _inCellDefine = new bool[32];
     private int _head;
     private int _count;
     private int _mask = 31;
@@ -51,7 +52,9 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
 
         while (_count < needed)
         {
-            _buffer[(_head + _count) & _mask] = preprocessor.Next();
+            int slot = (_head + _count) & _mask;
+            _buffer[slot] = preprocessor.Next();
+            _inCellDefine[slot] = preprocessor.InCellDefine;
             _count++;
         }
     }
@@ -61,9 +64,15 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
         int newCap = _buffer.Length * 2;
         while (newCap < minCapacity) newCap *= 2;
         var next = new Token[newCap];
+        var nextCell = new bool[newCap];
         for (int i = 0; i < _count; i++)
-            next[i] = _buffer[(_head + i) & _mask];
+        {
+            int idx = (_head + i) & _mask;
+            next[i] = _buffer[idx];
+            nextCell[i] = _inCellDefine[idx];
+        }
         _buffer = next;
+        _inCellDefine = nextCell;
         _head = 0;
         _mask = newCap - 1;
     }
@@ -73,6 +82,13 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
     {
         if (_count == 0) FillBuffer(0);
         return _buffer[_head];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool PeekInCellDefine()
+    {
+        if (_count == 0) FillBuffer(0);
+        return _inCellDefine[_head];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -155,6 +171,7 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
 
     public void SplitAndPushTrailing(Token tok, int offset)
     {
+        bool wasInCell = _count > 0 && _inCellDefine[_head];
         List<Token> trailing = [];
         Lexer.SplitTokens(preprocessor.Options.LexerOptions, preprocessor.CurrentKeywordVersion, tok, offset, preprocessor.Diagnostics, trailing);
         if (trailing.Count == 0) return;
@@ -166,6 +183,7 @@ public sealed class ParserBase(Preprocessor preprocessor, int maxDepth = 1024)
         {
             _head = (_head - 1) & _mask;
             _buffer[_head] = trailing[i];
+            _inCellDefine[_head] = wasInCell;
             _count++;
         }
     }

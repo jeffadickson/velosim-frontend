@@ -162,12 +162,25 @@ public sealed partial class Parser
                     return ParseHierarchyInstantiation(attributes);
                 if (IsScopedCheckerInstantiation(0))
                     return ParseCheckerInstantiation(attributes);
-                if (kind == TokenKind.Identifier
-                    && Base.PeekKindAt(1) == TokenKind.OpenParenthesis
-                    && SyntaxFacts.IsDriveStrength(Base.PeekKindAt(2))
-                    && Base.PeekKindAt(3) == TokenKind.Comma)
+                if (kind == TokenKind.Identifier)
                 {
-                    return ParsePrimitiveInstantiation(attributes);
+                    if (Base.PeekKindAt(1) == TokenKind.OpenParenthesis)
+                    {
+                        if ((SyntaxFacts.IsDriveStrength(Base.PeekKindAt(2)) && Base.PeekKindAt(3) == TokenKind.Comma) ||
+                            (ScanBalancedParens(1) is int afterP && Base.PeekKindAt(afterP) is TokenKind.Semicolon or TokenKind.Comma))
+                        {
+                            return ParsePrimitiveInstantiation(attributes);
+                        }
+                    }
+                    else if (Base.PeekKindAt(1) == TokenKind.Hash)
+                    {
+                        int dIdx = Base.PeekKindAt(2) == TokenKind.OpenParenthesis
+                            ? (ScanBalancedParens(2) ?? -1)
+                            : (Base.PeekKindAt(2) is TokenKind.IntegerLiteral or TokenKind.RealLiteral
+                                or TokenKind.TimeLiteral or TokenKind.Identifier ? 3 : -1);
+                        if (dIdx > 0 && Base.PeekKindAt(dIdx) == TokenKind.OpenParenthesis)
+                            return ParsePrimitiveInstantiation(attributes);
+                    }
                 }
                 if (kind == TokenKind.Identifier
                     && Base.PeekKindAt(1) == TokenKind.Dot
@@ -195,6 +208,7 @@ public sealed partial class Parser
 
     private ModuleDeclarationSyntax ParseModuleDeclaration(SyntaxList<AttributeInstanceSyntax> attributes)
     {
+        bool inCellDefine = Base.PeekInCellDefine();
         var startKw = Base.PeekKind();
         var declKind = SyntaxFacts.GetModuleDeclarationKind(startKw);
         var endKind = SyntaxFacts.GetModuleEndKind(startKw);
@@ -203,7 +217,11 @@ public sealed partial class Parser
         if (declKind == SyntaxKind.PackageDeclaration)
             Meta.PackageNames.Add(header.Name.ValueText);
         else
+        {
             Meta.ModuleNames.Add(header.Name.ValueText);
+            if (declKind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration && inCellDefine)
+                Meta.CellDefineModules.Add(header.Name.ValueText);
+        }
 
         List<MemberSyntax> members = [];
         while (!Base.IsAtEnd && Base.PeekKind() != endKind)
@@ -276,31 +294,54 @@ public sealed partial class Parser
     private bool IsAnsiPortList()
     {
         int idx = 1;
-        while (Base.PeekKindAt(idx) == TokenKind.OpenParenthesis && Base.PeekKindAt(idx + 1) == TokenKind.Star)
+        while (!Base.IsAtEnd)
         {
-            if (ScanBalancedParens(idx) is not int after) break;
-            idx = after;
-        }
-        var k = Base.PeekKindAt(idx);
-        if (SyntaxFacts.IsPortDirection(k)
-            || SyntaxFacts.IsNetType(k)
-            || k is TokenKind.VarKeyword or TokenKind.InterfaceKeyword or TokenKind.ConstKeyword
-            || SyntaxFacts.GetIntegerType(k) != SyntaxKind.Unknown
-            || SyntaxFacts.GetKeywordType(k) != SyntaxKind.Unknown
-            || k is TokenKind.StructKeyword or TokenKind.UnionKeyword or TokenKind.EnumKeyword)
-        {
-            return true;
-        }
+            while (Base.PeekKindAt(idx) == TokenKind.OpenParenthesis && Base.PeekKindAt(idx + 1) == TokenKind.Star)
+            {
+                if (ScanBalancedParens(idx) is not int after) break;
+                idx = after;
+            }
+            var k = Base.PeekKindAt(idx);
+            if (SyntaxFacts.IsPortDirection(k)
+                || SyntaxFacts.IsNetType(k)
+                || k is TokenKind.VarKeyword or TokenKind.InterfaceKeyword or TokenKind.ConstKeyword
+                || SyntaxFacts.GetIntegerType(k) != SyntaxKind.Unknown
+                || SyntaxFacts.GetKeywordType(k) != SyntaxKind.Unknown
+                || k is TokenKind.StructKeyword or TokenKind.UnionKeyword or TokenKind.EnumKeyword)
+            {
+                return true;
+            }
 
-        if (k is TokenKind.Identifier or TokenKind.UnitSystemName && ScanQualifiedName(idx) is int afterQ)
-        {
-            var next = Base.PeekKindAt(afterQ);
-            if (next == TokenKind.Dot
-                && Base.PeekKindAt(afterQ + 1) == TokenKind.Identifier
-                && Base.PeekKindAt(afterQ + 2) == TokenKind.Identifier)
-                return true;
-            if (next == TokenKind.Identifier)
-                return true;
+            if ((IsIdentKind(k, idx) || k == TokenKind.UnitSystemName) && ScanQualifiedName(idx) is int afterQ)
+            {
+                var next = Base.PeekKindAt(afterQ);
+                if (next == TokenKind.Dot
+                    && IsIdentKind(Base.PeekKindAt(afterQ + 1), afterQ + 1)
+                    && IsIdentKind(Base.PeekKindAt(afterQ + 2), afterQ + 2))
+                    return true;
+                if (IsIdentKind(next, afterQ))
+                    return true;
+            }
+
+            int depth = 0;
+            bool nextItem = false;
+            while (!Base.IsAtEnd)
+            {
+                var pk = Base.PeekKindAt(idx++);
+                if (pk == TokenKind.EndOfFile) return false;
+                if (pk is TokenKind.OpenParenthesis or TokenKind.OpenBracket or TokenKind.OpenBrace) depth++;
+                else if (pk is TokenKind.CloseParenthesis or TokenKind.CloseBracket or TokenKind.CloseBrace)
+                {
+                    if (depth == 0) return false;
+                    depth--;
+                }
+                else if (pk == TokenKind.Comma && depth == 0)
+                {
+                    nextItem = true;
+                    break;
+                }
+            }
+            if (!nextItem) return false;
         }
         return false;
     }
@@ -436,7 +477,7 @@ public sealed partial class Parser
 
     private PortReferenceSyntax ParsePortReference()
     {
-        var name = Base.Expect(TokenKind.Identifier);
+        var name = ExpectIdent();
         ElementSelectSyntax? sel = Base.PeekKind() == TokenKind.OpenBracket ? ParseElementSelect() : null;
         return new PortReferenceSyntax(name, sel);
     }
@@ -1772,13 +1813,14 @@ public sealed partial class Parser
             var attrs = ParseAttributes();
             var local = Base.ConsumeIfOrEmpty(TokenKind.LocalKeyword);
             Token dir = SyntaxFacts.IsPortDirection(Base.PeekKind()) ? Base.Consume() : Token.Empty;
+            var varKw = Base.ConsumeIfOrEmpty(TokenKind.VarKeyword);
             var dt = ParsePortDataType();
-            var name = Base.Expect(TokenKind.Identifier);
+            var name = ExpectIdent();
             var dims = ParseVariableDimensions();
             EqualsAssertionArgClauseSyntax? defVal = Base.PeekKind() == TokenKind.Equals
                 ? new EqualsAssertionArgClauseSyntax(Base.Consume(), ParsePropertyExpr())
                 : null;
-            ports.Add(new AssertionItemPortSyntax(attrs, local, dir, dt, name, dims, defVal));
+            ports.Add(new AssertionItemPortSyntax(attrs, local, dir, varKw, dt, name, dims, defVal));
             if (Base.ConsumeIf(TokenKind.Comma) is Token comma) ports.Add(comma);
             else break;
         }

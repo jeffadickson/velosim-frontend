@@ -331,6 +331,27 @@ public sealed partial class UhdmElaborator
                 if (scope.LookupTypedef(nm) is TypeInfo tdi)
                 {
                     if (tdi.VarKind == UhdmObjectType.StringVar) return null;
+                    if (tdi.AliasKind == UhdmVpi.VpiStaticArray)
+                    {
+                        if (tdi.AliasDims is { Length: > 0 } adims)
+                        {
+                            long total = tdi.Width;
+                            foreach (var (l, r) in adims)
+                            {
+                                long len = Math.Abs(l - r) + 1;
+                                if (total > long.MaxValue / len) return null;
+                                total *= len;
+                            }
+                            return total;
+                        }
+                        if (tdi.AliasRange is (long al, long ar))
+                        {
+                            long len = Math.Abs(al - ar) + 1;
+                            return tdi.Width <= long.MaxValue / len ? tdi.Width * len : null;
+                        }
+                        return null;
+                    }
+                    if (tdi.AliasKind != null) return null;
                     return tdi.Width;
                 }
                 if (scope.LookupWideParam(nm) is ConstBits wb) return wb.Width;
@@ -446,6 +467,27 @@ public sealed partial class UhdmElaborator
             {
                 var tmpScope = new ScopeContext { Parent = scope };
                 var ti = ResolveDataType(dt, tmpScope, null, new SourceManager());
+                if (ti.AliasKind == UhdmVpi.VpiStaticArray)
+                {
+                    if (ti.AliasDims is { Length: > 0 } adims)
+                    {
+                        long total = ti.Width;
+                        foreach (var (l, r) in adims)
+                        {
+                            long len = Math.Abs(l - r) + 1;
+                            if (total > long.MaxValue / len) return null;
+                            total *= len;
+                        }
+                        return total;
+                    }
+                    if (ti.AliasRange is (long al, long ar))
+                    {
+                        long len = Math.Abs(al - ar) + 1;
+                        return ti.Width <= long.MaxValue / len ? ti.Width * len : null;
+                    }
+                    return null;
+                }
+                if (ti.AliasKind != null) return null;
                 return ti.Width;
             }
             if (expr is ParenthesizedExpressionSyntax pe)
@@ -602,8 +644,55 @@ public sealed partial class UhdmElaborator
                     return call.Left is SystemNameSyntax
                         ? FormatConstText(call,scope,frame,depth+1)
                         : TryFoldStringResult(call,scope,frame,depth+1);
+                case ConcatenationExpressionSyntax concat:
+                {
+                    var sb = new StringBuilder();
+                    foreach (var item in concat.Expressions.Nodes)
+                    {
+                        if (EvalConstString(item, scope, frame, depth + 1) is not string part) return null;
+                        sb.Append(part);
+                    }
+                    return sb.ToString();
+                }
                 default:
                     return frame?.EnumTypes!=null ? FrameEnum(expr,scope,frame,depth+1)?.Text : null;
+            }
+        }
+
+        private double? EvalConstReal(ExpressionSyntax? expr, ScopeContext scope, int depth = 0)
+        {
+            if (expr is null || depth > 32) return null;
+            switch (expr)
+            {
+                case ParenthesizedExpressionSyntax p:
+                    return EvalConstReal(p.Expression, scope, depth + 1);
+                case MinTypMaxExpressionSyntax mtm:
+                    return EvalConstReal(mtm.Typ, scope, depth + 1);
+                case LiteralExpressionSyntax { Kind: SyntaxKind.RealLiteralExpression } rlit:
+                    return rlit.Literal.RealValue is double rv && double.IsFinite(rv) ? rv : null;
+                case IdentifierNameSyntax id:
+                    return scope.LookupRealParam(id.Identifier.ValueText);
+                case PrefixUnaryExpressionSyntax pu when pu.Kind is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression:
+                    return EvalConstReal(pu.Operand, scope, depth + 1) is double uv
+                        ? (pu.Kind == SyntaxKind.UnaryMinusExpression ? -uv : uv)
+                        : null;
+                case BinaryExpressionSyntax bin:
+                {
+                    double? lv = EvalConstReal(bin.Left, scope, depth + 1) ?? (EvalConst(bin.Left, scope) is long li ? (double)li : null);
+                    double? rv2 = EvalConstReal(bin.Right, scope, depth + 1) ?? (EvalConst(bin.Right, scope) is long ri ? (double)ri : null);
+                    if (lv is null || rv2 is null) return null;
+                    double res = bin.Kind switch
+                    {
+                        SyntaxKind.AddExpression => lv.Value + rv2.Value,
+                        SyntaxKind.SubtractExpression => lv.Value - rv2.Value,
+                        SyntaxKind.MultiplyExpression => lv.Value * rv2.Value,
+                        SyntaxKind.DivideExpression when rv2.Value != 0.0 => lv.Value / rv2.Value,
+                        _ => double.NaN
+                    };
+                    return double.IsFinite(res) ? res : null;
+                }
+                default:
+                    return null;
             }
         }
 
@@ -649,6 +738,43 @@ public sealed partial class UhdmElaborator
                         digits=digits.PadLeft(limit.ToString(culture).Length+(bits.IsSigned ? 1 : 0));
                     }
                     output.Append(digits);
+                }
+                else if (format[i]=='p')
+                {
+                    var culture = CultureInfo.InvariantCulture;
+                    if (EvalConstString(arg, scope, frame, depth) is string stext)
+                    {
+                        string quoted = "\"" + stext + "\"";
+                        if (quoted.Length > MaxChars - output.Length) return null;
+                        output.Append(quoted);
+                    }
+                    else if (arg is IdentifierNameSyntax arrId && scope.LookupConstArray(arrId.Identifier.ValueText) is { } carr)
+                    {
+                        output.Append("'{");
+                        for (int idx = 0; idx < carr.Elems.Length; idx++)
+                        {
+                            if (idx > 0) output.Append(", ");
+                            output.Append("'h");
+                            output.Append(carr.Elems[idx].ToHexString());
+                            if (output.Length >= MaxChars) return null;
+                        }
+                        output.Append('}');
+                    }
+                    else if (EvalConstReal(arg, scope, depth) is double rv)
+                    {
+                        output.Append(rv.ToString("G", culture));
+                    }
+                    else if (EvalConstBits(arg, scope, frame, depth) is { Width: > 0 } pbits)
+                    {
+                        if (pbits.Width <= 64)
+                            output.Append(pbits.IsSigned ? pbits.ToI64().ToString(culture) : pbits.ToU64().ToString(culture));
+                        else
+                        {
+                            output.Append("'h");
+                            output.Append(pbits.ToHexString());
+                        }
+                    }
+                    else return null;
                 }
                 else return null;
             }
@@ -716,7 +842,10 @@ public sealed partial class UhdmElaborator
             // body terminates normally. A partial frame is never a value.
             public bool ArrayComplete;
             public bool[]? ResultWritten;
+            public string? DisabledBlock;
         }
+
+        private enum ConstFlow { Normal, Return, Break, Continue, Disable, Abort }
 
         private (uint Width, bool IsSigned) ResolveTypeWidthConst(DataTypeSyntax? dt, ScopeContext scope) => dt switch
         {
@@ -763,8 +892,6 @@ public sealed partial class UhdmElaborator
             }
             return ((uint)Math.Max(1L, w), isSigned);
         }
-
-        private enum ConstFlow { Normal, Return, Break, Continue, Abort }
 
         // A literal or implicit text parameter in an integral comparison
         // is zero-extended on the left. A string operand instead converts
@@ -1243,7 +1370,8 @@ public sealed partial class UhdmElaborator
                 case UhdmObjectType.ByteTypespec: return 8;
                 case UhdmObjectType.ShortIntTypespec: return 16;
                 case UhdmObjectType.IntTypespec:
-                case UhdmObjectType.IntegerTypespec: return 32;
+                case UhdmObjectType.IntegerTypespec:
+                case UhdmObjectType.ShortRealTypespec: return 32;
                 case UhdmObjectType.LongIntTypespec:
                 case UhdmObjectType.TimeTypespec: return 64;
                 case UhdmObjectType.EnumTypespec:
@@ -1386,7 +1514,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (ap.Pattern is SimpleAssignmentPatternSyntax smp)
                 {
-                    foreach (var item in smp.Items.Nodes) posList.Add(item);
+                    if (!ExpandPatternItems(smp.Items.Nodes, scope, posList, members.Count)) return null;
                 }
                 else return null;
 
@@ -3198,6 +3326,7 @@ public sealed partial class UhdmElaborator
                                 var bf = Exec(lp.Statement);
                                 if (bf == ConstFlow.Abort) return ConstFlow.Abort;
                                 if (bf == ConstFlow.Return) return ConstFlow.Return;
+                                if (bf == ConstFlow.Disable) return ConstFlow.Disable;
                                 if (bf == ConstFlow.Break) break;
                             }
                         }
@@ -3209,6 +3338,7 @@ public sealed partial class UhdmElaborator
                                 var bf = Exec(lp.Statement);
                                 if (bf == ConstFlow.Abort) return ConstFlow.Abort;
                                 if (bf == ConstFlow.Return) return ConstFlow.Return;
+                                if (bf == ConstFlow.Disable) return ConstFlow.Disable;
                                 if (bf == ConstFlow.Break) break;
                             }
                         }
@@ -3222,10 +3352,17 @@ public sealed partial class UhdmElaborator
                             var bf = Exec(dw.Statement);
                             if (bf == ConstFlow.Abort) return ConstFlow.Abort;
                             if (bf == ConstFlow.Return) return ConstFlow.Return;
+                            if (bf == ConstFlow.Disable) return ConstFlow.Disable;
                             if (bf == ConstFlow.Break) break;
                             if (EvalCondBool(dw.Expr) <= 0) break;
                         }
                         return aborted ? ConstFlow.Abort : ConstFlow.Normal;
+                    }
+                    case SyntaxKind.DisableStatement:
+                    {
+                        var ds = Unsafe.As<DisableStatementSyntax>(item);
+                        frame.DisabledBlock = ExtractNameText(ds.Name);
+                        return ConstFlow.Disable;
                     }
                     default:
                         // An unmodeled statement can write a local, draw a
@@ -3276,6 +3413,16 @@ public sealed partial class UhdmElaborator
                             foreach (var sub in blk.Items.Items)
                             {
                                 var fl = Exec(sub);
+                                if (fl == ConstFlow.Disable)
+                                {
+                                    string? bname = blk.BlockName?.Name.ValueText ?? blk.Label?.Name.ValueText;
+                                    if (!string.IsNullOrEmpty(bname) && bname == frame.DisabledBlock)
+                                    {
+                                        frame.DisabledBlock = null;
+                                        return ConstFlow.Normal;
+                                    }
+                                    return ConstFlow.Disable;
+                                }
                                 if (fl != ConstFlow.Normal) return fl;
                             }
                             return ConstFlow.Normal;
@@ -3307,6 +3454,9 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ExpressionStatement:
                     {
                         var es = Unsafe.As<ExpressionStatementSyntax>(item);
+                        if (es.Expr is InvocationExpressionSyntax { Left: SystemNameSyntax sys } &&
+                            sys.SystemIdentifier.ValueText is "$info" or "$warning")
+                            return ConstFlow.Normal;
                         if (!ExecAssignExpr(es.Expr)) { aborted = true; return ConstFlow.Abort; }
                         return ConstFlow.Normal;
                     }
@@ -3344,6 +3494,7 @@ public sealed partial class UhdmElaborator
                             var bf = Exec(fl.Statement);
                             if (bf == ConstFlow.Abort) return ConstFlow.Abort;
                             if (bf == ConstFlow.Return) return ConstFlow.Return;
+                            if (bf == ConstFlow.Disable) return ConstFlow.Disable;
                             if (bf == ConstFlow.Break) break;
                             foreach (var st in fl.Steps.Nodes)
                                 if (!ExecAssignExpr(st)) { aborted = true; return ConstFlow.Abort; }
@@ -3369,6 +3520,11 @@ public sealed partial class UhdmElaborator
             {
                 var fl = Exec(item);
                 if (fl==ConstFlow.Abort) return null;
+                if (fl==ConstFlow.Disable)
+                {
+                    if (frame.DisabledBlock == fname) { frame.DisabledBlock = null; break; }
+                    return null;
+                }
                 if (fl==ConstFlow.Return) break;
             }
             if (aborted || steps>=MaxSteps && capture!=null) return null;

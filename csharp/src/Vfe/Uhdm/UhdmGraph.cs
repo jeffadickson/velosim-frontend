@@ -270,6 +270,16 @@ public sealed class UhdmNode
         throw new ArgumentException($"UHDM class '{ClassName}' has no list reference field '{fieldName}'.", nameof(fieldName));
     }
 
+    public bool RemoveListRef(string fieldName, UhdmNode target)
+    {
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx) &&
+            slots[slotIdx].Ref is List<UhdmNode> list)
+        {
+            return list.Remove(target);
+        }
+        return false;
+    }
+
     internal string ComputeFullName()
     {
         if (ObjectType == UhdmObjectType.ModuleInst && Parent is { ObjectType: UhdmObjectType.ModuleInst })

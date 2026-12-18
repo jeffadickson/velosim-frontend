@@ -182,6 +182,7 @@ public sealed partial class Parser
 
             case TokenKind.Identifier or TokenKind.SystemIdentifier or TokenKind.UnitSystemName or TokenKind.RootSystemName
                 or TokenKind.LocalKeyword or TokenKind.ThisKeyword or TokenKind.SuperKeyword:
+            case TokenKind.GlobalKeyword when Base.PeekKindAt(1) != TokenKind.ClockingKeyword:
                 var name = ParseName(NameOptions.ExpectingExpression);
                 if (name is ScopedNameSyntax { Right.Kind: SyntaxKind.ConstructorName })
                     return ParseNewExpression(name);
@@ -229,7 +230,7 @@ public sealed partial class Parser
                     }
                     var memberName = SyntaxFacts.GetKeywordNameExpression(Base.PeekKind()) != SyntaxKind.Unknown
                         ? Base.Consume()
-                        : Base.Expect(TokenKind.Identifier);
+                        : ExpectIdent();
                     expr = new MemberAccessExpressionSyntax(expr, dot, memberName);
                     break;
 
@@ -375,8 +376,13 @@ public sealed partial class Parser
             var iob = Base.Consume();
             var items = ParseExpressionList(TokenKind.CloseBrace);
             var icb = Base.Expect(TokenKind.CloseBrace);
-            var cb = Base.Expect(TokenKind.CloseBrace);
-            return new ReplicatedAssignmentPatternSyntax(ob, first, iob, items, icb, cb);
+            if (Base.PeekKind() == TokenKind.CloseBrace)
+            {
+                var cb = Base.Consume();
+                return new ReplicatedAssignmentPatternSyntax(ob, first, iob, items, icb, cb);
+            }
+            first = new MultipleConcatenationExpressionSyntax(
+                Token.Empty, first, new ConcatenationExpressionSyntax(iob, items, icb), Token.Empty);
         }
 
         if (Base.PeekKind() == TokenKind.Colon)
@@ -396,7 +402,16 @@ public sealed partial class Parser
         {
             simple.Add(comma);
             if (Base.PeekKind() == TokenKind.CloseBrace) break;
-            simple.Add(ParseExpression());
+            var elem = ParseExpression();
+            if (Base.PeekKind() == TokenKind.OpenBrace)
+            {
+                var iob = Base.Consume();
+                var repItems = ParseExpressionList(TokenKind.CloseBrace);
+                var icb = Base.Expect(TokenKind.CloseBrace);
+                elem = new MultipleConcatenationExpressionSyntax(
+                    Token.Empty, elem, new ConcatenationExpressionSyntax(iob, repItems, icb), Token.Empty);
+            }
+            simple.Add(elem);
         }
         return new SimpleAssignmentPatternSyntax(ob, new SeparatedSyntaxList<ExpressionSyntax>(simple), Base.Expect(TokenKind.CloseBrace));
     }

@@ -1310,6 +1310,20 @@ public sealed partial class UhdmElaborator
                         var eb = ec.Bits;
                         // Preserve the declaring enum for %p and %s. Identical
                         // bit patterns can have unrelated labels in other enums.
+                        if (ec.Node.GetFieldString("VpiValue") is string rawVal &&
+                            rawVal.StartsWith("BIN:", StringComparison.Ordinal))
+                        {
+                            var literalxz = db.Create(UhdmObjectType.Constant);
+                            literalxz.Parent = parent;
+                            SetLoc(literalxz, id, sm);
+                            literalxz.SetInt("VpiSize", Math.Max(1L, (long)eb.Width));
+                            literalxz.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
+                            literalxz.SetString("VpiValue", rawVal);
+                            literalxz.SetString("VpiDecompile", ec.Node.GetFieldString("VpiDecompile"));
+                            if (ec.Node.Parent is { ObjectType: UhdmObjectType.EnumTypespec } domainXz)
+                                literalxz.SetRef("Typespec", WrapRefTypespec(domainXz, literalxz));
+                            return literalxz;
+                        }
                         var literal=MakeWideOrIntConst(in eb,id,parent,sm);
                         if (ec.Node.Parent is {ObjectType:UhdmObjectType.EnumTypespec} domain)
                             literal.SetRef("Typespec",WrapRefTypespec(domain,literal));
@@ -1552,6 +1566,9 @@ public sealed partial class UhdmElaborator
                 case MemberAccessExpressionSyntax mae:
                 {
                     if (ClassLabel(mae,scope,parent,sm) is { } dotLabel) return dotLabel;
+                    if (mae.Name.ValueText == "triggered" &&
+                        TryLowerTriggered(mae.Left, mae, scope, parent, sm) is { } triggeredOp)
+                        return triggeredOp;
                     // A bare method on an indexed sequence must keep the
                     // subscript. A dotted hierarchical name would discard it.
                     if (mae.Name.ValueText is "sum" or "size")
@@ -1675,9 +1692,21 @@ public sealed partial class UhdmElaborator
                 }
                 case InvocationExpressionSyntax inv:
                 {
-                    if (inv.Left is ScopedNameSyntax { Left:IdentifierNameSyntax ownerType, Right:IdentifierNameSyntax name } self &&
-                        self.Separator.Kind==TokenKind.DoubleColon && ownerType.Identifier.ValueText=="process" &&
-                        name.Identifier.ValueText=="self" && scope.LookupTypedef("process")==null)
+                    bool isProcessSelf = (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax ownerType, Right: IdentifierNameSyntax name } self &&
+                        self.Separator.Kind == TokenKind.DoubleColon && ownerType.Identifier.ValueText == "process" &&
+                        name.Identifier.ValueText == "self" && scope.LookupTypedef("process") == null) ||
+                        (inv.Left is ScopedNameSyntax
+                        {
+                            Left: ScopedNameSyntax
+                            {
+                                Left: IdentifierNameSyntax { Identifier.ValueText: "std" },
+                                Right: IdentifierNameSyntax { Identifier.ValueText: "process" },
+                                Separator: { Kind: TokenKind.DoubleColon }
+                            },
+                            Right: IdentifierNameSyntax { Identifier.ValueText: "self" },
+                            Separator: { Kind: TokenKind.DoubleColon }
+                        } && scope.LookupTypedef("std") == null && !packages.ContainsKey("std"));
+                    if (isProcessSelf)
                     {
                         var current=db.Create(UhdmObjectType.SysFuncCall);
                         current.Parent=parent;
@@ -1757,7 +1786,7 @@ public sealed partial class UhdmElaborator
                             else
                             {
                                 call.SetRef("Function",methodDecl);
-                                if (inv.Left is ScopedNameSyntax {Left:ClassNameSyntax})
+                                if (inv.Left is ScopedNameSyntax)
                                     call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
                             }
                         }
@@ -2048,12 +2077,10 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
                         return node;
                     }
-                    var items = new List<ExpressionSyntax>();
+                    var items = new List<StreamExpressionSyntax>();
                     foreach (var se in stc.Expressions.Nodes)
                     {
-                        if (se.WithRange is not null)
-                            return RejectStream("stream with-range unsupported");
-                        if (se.Expression is not null) items.Add(se.Expression);
+                        if (se.Expression is not null) items.Add(se);
                     }
                     if (items.Count == 0) return MakeUIntConst(0, 0, false);
                     long sliceW = 1;
@@ -2066,27 +2093,49 @@ public sealed partial class UhdmElaborator
                         }
                         else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
                     }
+                    if (sliceW > int.MaxValue) return RejectStream("slice size out of range");
+                    bool anyUnpackedOrWith = false;
+                    long totalW = 0;
+                    foreach (var se in items)
+                    {
+                        if (se.WithRange is not null)
+                            anyUnpackedOrWith = true;
+                        else if (!anyUnpackedOrWith && EvalBitsOfExpr(se.Expression, scope) is long iw && iw > 0 && iw <= long.MaxValue - totalW)
+                            totalW += iw;
+                        else if (IsStreamableUnpackedExpr(se.Expression, scope))
+                            anyUnpackedOrWith = true;
+                        else
+                            return RejectStream("unknown packed source width");
+                    }
+                    if (anyUnpackedOrWith)
+                    {
+                        var sop = db.Create(UhdmObjectType.Operation);
+                        sop.Parent = parent;
+                        SetLoc(sop, stc, sm);
+                        sop.SetInt("VpiOpType", isReverse ? UhdmVpi.VpiStreamRLOp : UhdmVpi.VpiStreamLROp);
+                        sop.SetInt("VpiSize", (int)sliceW);
+                        var sattr = db.Create(UhdmObjectType.Attribute);
+                        sattr.Parent = sop;
+                        sattr.SetString("VpiName", "vfe.stream_unpacked.1");
+                        sattr.SetString("VpiValue", "1");
+                        sop.AddListRef("Attributes", sattr);
+                        foreach (var se in items) sop.AddListRef("Operands", LowerStreamItem(se, scope, sop, sm));
+                        return sop;
+                    }
                     if (isReverse)
                     {
-                        long totalW = 0;
-                        foreach (var item in items)
-                        {
-                            if (EvalBitsOfExpr(item, scope) is not long iw || iw <= 0 || iw > long.MaxValue - totalW)
-                                return RejectStream("unknown packed source width");
-                            totalW += iw;
-                        }
                         if (totalW <= sliceW)
                         {
-                            if (items.Count == 1) return LowerExpr(items[0], scope, parent, sm);
+                            if (items.Count == 1) return LowerExpr(items[0].Expression, scope, parent, sm);
                             var idCat = db.Create(UhdmObjectType.Operation);
                             idCat.Parent = parent;
                             SetLoc(idCat, stc, sm);
                             idCat.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-                            foreach (var e in items) idCat.AddListRef("Operands", LowerExpr(e, scope, idCat, sm));
+                            foreach (var se in items) idCat.AddListRef("Operands", LowerExpr(se.Expression, scope, idCat, sm));
                             return idCat;
                         }
                         if (items.Count == 1 && (totalW - 1) / sliceW < 64 &&
-                            (totalW % sliceW == 0 || items[0] is IdentifierNameSyntax))
+                            (totalW % sliceW == 0 || items[0].Expression is IdentifierNameSyntax))
                         {
                             // Preserve exact declared-index PartSelect reversal for <= 64 groups.
                             long nSlices = 1 + (totalW - 1) / sliceW;
@@ -2094,7 +2143,7 @@ public sealed partial class UhdmElaborator
                             op.Parent = parent;
                             SetLoc(op, stc, sm);
                             op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-                            string bname = items[0] is IdentifierNameSyntax id0 ? id0.Identifier.ValueText : string.Empty;
+                            string bname = items[0].Expression is IdentifierNameSyntax id0 ? id0.Identifier.ValueText : string.Empty;
                             var bactual = bname.Length > 0 ? scope.LookupDecl(bname) : null;
                             var decl = scope.LookupDeclType(bname);
                             long IndexOfBit(long offset) =>
@@ -2110,7 +2159,7 @@ public sealed partial class UhdmElaborator
                                 ps.Parent = op;
                                 SetLoc(ps, stc, sm);
                                 ps.SetString("VpiName", bname);
-                                ps.SetRef("Actual_group", bactual ?? LowerExpr(items[0], scope, ps, sm));
+                                ps.SetRef("Actual_group", bactual ?? LowerExpr(items[0].Expression, scope, ps, sm));
                                 ps.SetBool("VpiConstantSelect", true);
                                 var lc = MakeUIntConst(hi); lc.Parent = ps;
                                 var rc = MakeUIntConst(lo); rc.Parent = ps;
@@ -2120,21 +2169,20 @@ public sealed partial class UhdmElaborator
                             }
                             return op;
                         }
-                        if (sliceW > int.MaxValue) return RejectStream("slice size out of range");
                         var rlOp = db.Create(UhdmObjectType.Operation);
                         rlOp.Parent = parent;
                         SetLoc(rlOp, stc, sm);
                         rlOp.SetInt("VpiOpType", UhdmVpi.VpiStreamRLOp);
                         rlOp.SetInt("VpiSize", (int)sliceW);
-                        foreach (var e in items) rlOp.AddListRef("Operands", LowerExpr(e, scope, rlOp, sm));
+                        foreach (var se in items) rlOp.AddListRef("Operands", LowerExpr(se.Expression, scope, rlOp, sm));
                         return rlOp;
                     }
-                    if (items.Count == 1) return LowerExpr(items[0], scope, parent, sm);
+                    if (items.Count == 1) return LowerExpr(items[0].Expression, scope, parent, sm);
                     var catOp = db.Create(UhdmObjectType.Operation);
                     catOp.Parent = parent;
                     SetLoc(catOp, stc, sm);
                     catOp.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
-                    foreach (var e in items) catOp.AddListRef("Operands", LowerExpr(e, scope, catOp, sm));
+                    foreach (var se in items) catOp.AddListRef("Operands", LowerExpr(se.Expression, scope, catOp, sm));
                     return catOp;
                 }
                 case PostfixUnaryExpressionSyntax { Kind: SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression }:
@@ -2269,6 +2317,76 @@ public sealed partial class UhdmElaborator
             _ => false
         };
 
+        private bool IsStreamableUnpackedExpr(ExpressionSyntax? e, ScopeContext scope, SourceManager? sm = null)
+        {
+            while (e is ParenthesizedExpressionSyntax pe) e = pe.Expression;
+            if (e is null || e is LiteralExpressionSyntax { Kind: SyntaxKind.StringLiteralExpression })
+                return false;
+            if (e is IdentifierNameSyntax id)
+                return scope.LookupDecl(id.Identifier.ValueText)?.ObjectType == UhdmObjectType.ArrayVar;
+            if (e is IdentifierSelectNameSyntax isn)
+                return scope.LookupDecl(isn.Identifier.ValueText)?.ObjectType == UhdmObjectType.ArrayVar;
+            if (e is ElementSelectExpressionSyntax es)
+                return IsStreamableUnpackedExpr(es.Left, scope, sm);
+            if (e is MemberAccessExpressionSyntax ma)
+            {
+                var parts = new List<string>();
+                if (CollectDottedPartsEval(ma, scope, parts) && parts.Count >= 2 &&
+                    InterfaceReceiver(scope, parts, parts.Count - 1) is { } rcv)
+                    return rcv.DeclTypes.TryGetValue(parts[^1], out var it) && (it.AliasKind != null || rcv.ArrayDims.ContainsKey(parts[^1]));
+                var lt = TryInferExprType(ma.Left, scope, null, sm ?? new SourceManager());
+                if (lt?.Typespec?.GetFieldRef("Class_defn") is { } cls)
+                    return cls.GetFieldList("Variables").FirstOrDefault(v => v.Name == ma.Name.ValueText)?.ObjectType == UhdmObjectType.ArrayVar;
+                if (ResolveExprStructTypespec(ma.Left, scope) is { } sts)
+                    return UnwrapRefTypespec(sts.GetFieldList("Members").FirstOrDefault(m => m.Name == ma.Name.ValueText)?.GetFieldRef("Typespec"))?.ObjectType == UhdmObjectType.ArrayTypespec;
+                return false;
+            }
+            if (e is CastExpressionSyntax ce)
+            {
+                var src = sm ?? new SourceManager();
+                if (TryResolveTypeExpr(ce.Left, scope, null, src) is { AliasKind: not null }) return true;
+                return IsStreamableUnpackedExpr(ce.Right.Expression, scope, sm);
+            }
+            if (e is StreamingConcatenationExpressionSyntax) return true;
+            if (e is ConcatenationExpressionSyntax cat)
+            {
+                bool anyUnpacked = false;
+                foreach (var n in cat.Expressions.Nodes)
+                {
+                    if (IsStreamableUnpackedExpr(n, scope, sm)) anyUnpacked = true;
+                    else if (EvalBitsOfExpr(n, scope) is not > 0) return false;
+                }
+                return anyUnpacked;
+            }
+            return false;
+        }
+
+        private UhdmNode LowerStreamItem(StreamExpressionSyntax se, ScopeContext scope, UhdmNode op, SourceManager sm)
+        {
+            if (se.WithRange is null)
+                return LowerExpr(se.Expression, scope, op, sm);
+            var call = db.Create(UhdmObjectType.SysFuncCall);
+            call.Parent = op;
+            SetLoc(call, se, sm);
+            call.SetString("VpiName", "vfe.stream.with_range");
+            call.AddListRef("Tf_call_args", LowerExpr(se.Expression, scope, call, sm));
+            switch (se.WithRange.Range.Selector)
+            {
+                case BitSelectSyntax bs:
+                    call.AddListRef("Tf_call_args", LowerExpr(bs.Expr, scope, call, sm));
+                    break;
+                case RangeSelectSyntax rs:
+                    long kind = rs.Kind == SyntaxKind.SimpleRangeSelect ? 0 : rs.Kind == SyntaxKind.AscendingRangeSelect ? 1 : 2;
+                    var kc = MakeUIntConst(kind);
+                    kc.Parent = call;
+                    call.AddListRef("Tf_call_args", kc);
+                    call.AddListRef("Tf_call_args", LowerExpr(rs.Left, scope, call, sm));
+                    call.AddListRef("Tf_call_args", LowerExpr(rs.Right, scope, call, sm));
+                    break;
+            }
+            return call;
+        }
+
         private UhdmNode LowerStreamLhs(StreamingConcatenationExpressionSyntax stc, ScopeContext scope,
             UhdmNode parent, SourceManager sm)
         {
@@ -2281,12 +2399,10 @@ public sealed partial class UhdmElaborator
                 AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
                 return node;
             }
-            var items = new List<ExpressionSyntax>();
+            var items = new List<StreamExpressionSyntax>();
             foreach (var se in stc.Expressions.Nodes)
             {
-                if (se.WithRange is not null)
-                    return RejectStream("stream with-range unsupported");
-                if (se.Expression is not null) items.Add(se.Expression);
+                if (se.Expression is not null) items.Add(se);
             }
             if (items.Count == 0) return RejectStream("empty streaming target");
             long sliceW = 1;
@@ -2300,9 +2416,16 @@ public sealed partial class UhdmElaborator
                 else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
             }
             if (sliceW > int.MaxValue) return RejectStream("slice size out of range");
-            foreach (var item in items)
+            bool anyUnpackedOrWith = false;
+            foreach (var se in items)
             {
-                if (EvalBitsOfExpr(item, scope) is not long iw || iw <= 0)
+                if (se.WithRange is not null)
+                    anyUnpackedOrWith = true;
+                else if (EvalBitsOfExpr(se.Expression, scope) is long iw && iw > 0)
+                    continue;
+                else if (IsStreamableUnpackedExpr(se.Expression, scope, sm))
+                    anyUnpackedOrWith = true;
+                else
                     return RejectStream("unknown packed source width");
             }
             var op = db.Create(UhdmObjectType.Operation);
@@ -2310,7 +2433,15 @@ public sealed partial class UhdmElaborator
             SetLoc(op, stc, sm);
             op.SetInt("VpiOpType", isReverse ? UhdmVpi.VpiStreamRLOp : UhdmVpi.VpiStreamLROp);
             op.SetInt("VpiSize", (int)sliceW);
-            foreach (var e in items) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
+            if (anyUnpackedOrWith)
+            {
+                var attr = db.Create(UhdmObjectType.Attribute);
+                attr.Parent = op;
+                attr.SetString("VpiName", "vfe.stream_unpacked.1");
+                attr.SetString("VpiValue", "1");
+                op.AddListRef("Attributes", attr);
+            }
+            foreach (var se in items) op.AddListRef("Operands", LowerStreamItem(se, scope, op, sm));
             return op;
         }
 
@@ -2343,6 +2474,12 @@ public sealed partial class UhdmElaborator
                 if (IsZeroWidthExpr(e, scope)) continue;
                 if (e is ConcatenationExpressionSyntax innerCe)
                     CollectConcatOperands(innerCe.Expressions, scope, active);
+                else if (e is MultipleConcatenationExpressionSyntax { OpenBrace.IsEmpty: true } mc &&
+                         EvalConst(mc.Expression, scope) is long rep && rep >= 0 && rep <= 4096)
+                {
+                    for (long r = 0; r < rep; r++)
+                        CollectConcatOperands(mc.Concatenation.Expressions, scope, active);
+                }
                 else
                     active.Add(e);
             }
@@ -2367,6 +2504,41 @@ public sealed partial class UhdmElaborator
             SetLoc(op, locSyn, sm);
             op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
             foreach (var e in active) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
+            return op;
+        }
+
+        private static bool IsEventNode(UhdmNode? node)
+        {
+            if (node is null) return false;
+            if (node.ObjectType == UhdmObjectType.NamedEvent) return true;
+            var actual = node.GetFieldRef("Actual_group");
+            if (actual?.ObjectType == UhdmObjectType.NamedEvent) return true;
+            var ts = actual?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")
+                ?? node.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+            if (ts?.ObjectType == UhdmObjectType.EventTypespec) return true;
+            if (node.GetFieldRef("Function")?.GetFieldRef("Return")?.GetFieldRef("Typespec")?
+                .GetFieldRef("Actual_typespec")?.ObjectType == UhdmObjectType.EventTypespec)
+                return true;
+            if (node.GetFieldRef("Function")?.GetFieldRef("Return")?.ObjectType == UhdmObjectType.NamedEvent)
+                return true;
+            if (node.ObjectType == UhdmObjectType.HierPath &&
+                node.GetFieldList("Path_elems").LastOrDefault() is { } last)
+                return IsEventNode(last);
+            return false;
+        }
+
+        private UhdmNode? TryLowerTriggered(ExpressionSyntax receiverExpr, SyntaxNode fullSyn,
+            ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var probe = db.Create(UhdmObjectType.Operation);
+            var recv = LowerExpr(receiverExpr, scope, probe, sm);
+            if (!IsEventNode(recv)) return null;
+            var op = db.Create(UhdmObjectType.Operation);
+            op.Parent = parent;
+            SetLoc(op, fullSyn, sm);
+            op.SetInt("VpiOpType", UhdmVpi.VpiTriggeredOp);
+            recv.Parent = op;
+            op.AddListRef("Operands", recv);
             return op;
         }
 

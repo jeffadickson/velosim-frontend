@@ -99,6 +99,23 @@ public sealed partial class UhdmElaborator
                     return element;
                 }
             }
+            if ((element.AliasKind == null && alias.Dimensions.Count >= 2 ||
+                 element.AliasKind == UhdmVpi.VpiStaticArray && alias.Dimensions.Count >= 1) &&
+                alias.Dimensions.Items.All(d => EvalDimRange(d, scope, false) != null))
+            {
+                var ranges = new List<(long Left, long Right)>(alias.Dimensions.Count);
+                foreach (var dim in alias.Dimensions.Items)
+                    ranges.Add(EvalDimRange(dim, scope, false)!.Value);
+                if (element.AliasKind == UhdmVpi.VpiStaticArray)
+                {
+                    if (element.AliasDims is { Length: > 0 } innerDims) ranges.AddRange(innerDims);
+                    else if (element.AliasRange is { } innerRange) ranges.Add(innerRange);
+                }
+                element.AliasKind = UhdmVpi.VpiStaticArray;
+                element.AliasRange = null;
+                element.AliasDims = ranges.ToArray();
+                return element;
+            }
             AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {owner.File}:{sm.GetLineNumber(alias.Name.Location)} invalid alias {alias.Name.ValueText}");
             return element;
         }

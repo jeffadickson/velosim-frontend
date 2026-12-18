@@ -467,6 +467,16 @@ public sealed partial class UhdmElaborator
                                 }
                                 if (activation)
                                     variable.SetBool("VpiAutomatic",true);
+                                if (variable.ObjectType == UhdmObjectType.NamedEvent && d.Initializer?.Expr is { } evInit)
+                                {
+                                    var assign = db.Create(UhdmObjectType.Assignment);
+                                    assign.Parent = b;
+                                    SetLoc(assign, d, sm);
+                                    assign.SetBool("VpiBlocking", true);
+                                    assign.SetRef("Lhs", MakeRefObj(variable.Name, variable, assign));
+                                    assign.SetRef("Rhs", LowerExpr(evInit, blkScope, assign, sm));
+                                    b.AddListRef("Stmts", assign);
+                                }
                             }
                         }
                         else if (item is StatementSyntax sub && LowerStmt(sub, blkScope, b, sm) is { } lowered)
@@ -1148,12 +1158,44 @@ public sealed partial class UhdmElaborator
                 }
                 case EventTriggerStatementSyntax ev:
                 {
-                    var node = db.Create(UhdmObjectType.EventStmt);
-                    node.Parent = parent;
-                    SetLoc(node, ev, sm);
-                    node.SetBool("VpiBlocking", ev.Kind == SyntaxKind.BlockingEventTriggerStatement);
-                    AddError($"VFE_UNSUPPORTED_EVENT_TRIGGER {sm.GetFileName(ev.Trigger.Location)}:{sm.GetLineNumber(ev.Trigger.Location)} event trigger is unsupported");
-                    return node;
+                    var target = LowerExpr(ev.Name, scope, parent, sm);
+                    bool isBlocking = ev.Kind == SyntaxKind.BlockingEventTriggerStatement;
+                    if (ev.Timing == null && target.ObjectType == UhdmObjectType.RefObj &&
+                        target.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.NamedEvent } ne)
+                    {
+                        var node = db.Create(UhdmObjectType.EventStmt);
+                        node.Parent = parent;
+                        SetLoc(node, ev, sm);
+                        node.SetBool("VpiBlocking", isBlocking);
+                        node.SetRef("Named_event", ne);
+                        return node;
+                    }
+                    var call = db.Create(UhdmObjectType.SysTaskCall);
+                    call.Parent = parent;
+                    SetLoc(call, ev, sm);
+                    if (ev.Timing is DelaySyntax dc)
+                    {
+                        call.SetString("VpiName", "vfe.event.nbtrigger");
+                        target.Parent = call;
+                        call.AddListRef("Tf_call_args", target);
+                        call.AddListRef("Tf_call_args", LowerExpr(dc.DelayValue, scope, call, sm));
+                    }
+                    else if (ev.Timing is EventControlWithExpressionSyntax ecwe &&
+                             LowerEventExpr(ecwe.Expr, scope, call, sm) is { } evCond)
+                    {
+                        call.SetString("VpiName", "vfe.event.nbtrigger_ev");
+                        target.Parent = call;
+                        call.AddListRef("Tf_call_args", target);
+                        evCond.Parent = call;
+                        call.AddListRef("Tf_call_args", evCond);
+                    }
+                    else
+                    {
+                        call.SetString("VpiName", isBlocking ? "vfe.event.trigger" : "vfe.event.nbtrigger");
+                        target.Parent = call;
+                        call.AddListRef("Tf_call_args", target);
+                    }
+                    return call;
                 }
                 case DisableStatementSyntax ds:
                 {
@@ -1178,11 +1220,49 @@ public sealed partial class UhdmElaborator
                 }
                 case WaitOrderStatementSyntax wo:
                 {
-                    AddError($"VFE_UNSUPPORTED_WAIT_ORDER {sm.GetFileName(wo.WaitOrder.Location)}:{sm.GetLineNumber(wo.WaitOrder.Location)} wait_order is unsupported");
-                    var nWait = db.Create(UhdmObjectType.NullStmt);
-                    nWait.Parent = parent;
-                    SetLoc(nWait, wo, sm);
-                    return nWait;
+                    var passSyn = wo.Action?.Statement;
+                    var elseSyn = wo.Action?.ElseClause?.Clause as StatementSyntax;
+                    bool hasAction = (passSyn is not null and not EmptyStatementSyntax) || elseSyn is not null;
+                    var check = db.Create(hasAction ? UhdmObjectType.SysFuncCall : UhdmObjectType.SysTaskCall);
+                    check.Parent = parent;
+                    SetLoc(check, wo, sm);
+                    check.SetString("VpiName", "vfe.event.wait_order");
+                    foreach (var evName in wo.Names.Nodes)
+                        check.AddListRef("Tf_call_args", LowerExpr(evName, scope, check, sm));
+                    if (!hasAction) return check;
+
+                    if (elseSyn is not null)
+                    {
+                        var ifElse = db.Create(UhdmObjectType.IfElse);
+                        ifElse.Parent = parent;
+                        SetLoc(ifElse, wo, sm);
+                        check.Parent = ifElse;
+                        ifElse.SetRef("VpiCondition", check);
+                        if (passSyn is not null and not EmptyStatementSyntax &&
+                            LowerStmt(passSyn, scope, ifElse, sm) is { } pStmt)
+                        {
+                            ifElse.SetRef("VpiStmt", pStmt);
+                        }
+                        else
+                        {
+                            var ns = db.Create(UhdmObjectType.NullStmt);
+                            ns.Parent = ifElse;
+                            SetLoc(ns, wo, sm);
+                            ifElse.SetRef("VpiStmt", ns);
+                        }
+                        if (LowerStmt(elseSyn, scope, ifElse, sm) is { } eStmt)
+                            ifElse.SetRef("VpiElseStmt", eStmt);
+                        return ifElse;
+                    }
+
+                    var ifStmt = db.Create(UhdmObjectType.IfStmt);
+                    ifStmt.Parent = parent;
+                    SetLoc(ifStmt, wo, sm);
+                    check.Parent = ifStmt;
+                    ifStmt.SetRef("VpiCondition", check);
+                    if (LowerStmt(passSyn!, scope, ifStmt, sm) is { } tStmt)
+                        ifStmt.SetRef("VpiStmt", tStmt);
+                    return ifStmt;
                 }
                 default:
                 {
@@ -1559,7 +1639,7 @@ public sealed partial class UhdmElaborator
                     if (target!=null)
                     {
                         call.SetRef(isFunction ? "Function" : "Task", target);
-                        if (inv.Left is ScopedNameSyntax {Left:ClassNameSyntax})
+                        if (inv.Left is ScopedNameSyntax)
                             call.SetString("VpiName",target.Parent!.Name+"::"+target.Name);
                     }
                     else if (!isSys && scope.LookupDecl(fn) is { } td)

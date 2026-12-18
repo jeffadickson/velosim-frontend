@@ -3780,7 +3780,15 @@ RunTest("interface_slice_preserves_actual_storage_and_parameter_width", () =>
             AssertEq(port.GetFieldRef("Low_conn")!.GetFieldRef("Actual_group")!.GetFieldInt("VpiSize"),7L);
         }
     }
-    foreach (var select in new[]{"3:4","5+:2","2-:2","4:2","3+:0","runtime_index+:2","3+:runtime_index","3+:2147483647"})
+    {
+        var revResult=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("3+:2","3:4"),"rev_slice.sv")],options);
+        AssertTrue(revResult.TryGetValue(out var revDb,out var revWhy),revWhy?.Message ?? "3:4");
+        var revPorts=UhdmDatabase.Load(revDb!.ToPackedBytes()).GetFactory(UhdmObjectType.Port).ToDictionary(p=>p.Name);
+        AssertEq(revPorts.Count,2);
+        for (int i=1;i<=2;i++)
+            AssertEq(revPorts[$"p[{i}].v"].GetFieldRef("High_conn")!.GetFieldString("VpiFullName"),$"bus[{2+i}].v");
+    }
+    foreach (var select in new[]{"5+:2","2-:2","4:2","3+:0","runtime_index+:2","3+:runtime_index","3+:2147483647"})
     {
         var bad=source.Replace("3+:2",select);
         var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad_slice.sv")],options);
@@ -6100,12 +6108,16 @@ RunTest("cast_target_from_declared_variable", () =>
     var vector=casts.Single(o=>o.GetFieldInt("VpiSize")==13);
     AssertTrue(vector.GetFieldRef("Typespec")!.GetFieldBool("VpiSigned"),"lost signed target");
     AssertEq(casts.Single(o=>o!=vector).GetFieldRef("Typespec")!.ObjectType,UhdmObjectType.StringTypespec);
-    foreach (string name in new[]{"notDeclared","x+1"})
     {
-        var invalid=source.Replace("type(target)","type("+name+")");
+        var invalid=source.Replace("type(target)","type(notDeclared)");
         var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!check.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_UNSUPPORTED_TYPE_REFERENCE"),
-            "accepted unresolved expression type "+name);
+            "accepted unresolved expression type notDeclared");
+    }
+    {
+        var exprType=source.Replace("type(target)","type(x+1)");
+        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(exprType)],new ElaborationOptions {TopModule="t"});
+        AssertTrue(check.TryGetValue(out _,out var error),error?.Message ?? "type(x+1)");
     }
 });
 
@@ -9240,9 +9252,11 @@ RunTest("driver_delay_slots", () =>
         if (ca.GetFieldRef("Delay")?.GetFieldString("VpiDelay") == "#2") ++drivers;
     AssertTrue(nets == 2 && drivers == 1, $"controls {nets} {drivers}");
     var array = SyntaxTree.FromText("module t; wire [3:0] #5 n[2]; endmodule");
-    var rejected = UhdmElaborator.ElaborateResult([array], new ElaborationOptions { TopModule = "t" });
-    AssertTrue(!rejected.TryGetValue(out _, out var failure) &&
-        failure?.Message.Contains("VFE_UNSUPPORTED_NET_DELAY") == true, "expected array delay error");
+    var arrRes = UhdmElaborator.ElaborateResult([array], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(arrRes.TryGetValue(out var arrDb, out var arrErr), $"unexpected array delay error: {arrErr?.Message}");
+    AssertTrue(arrDb!.GetFactory(UhdmObjectType.ArrayVar)
+        .Any(a => a.Name == "n" && a.GetFieldList("Attributes").Any(attr => attr.Name == "vfe.net_delay.1" && attr.GetFieldString("VpiValue") == "#5")),
+        "expected vfe.net_delay.1 attribute on array net");
 });
 
 RunTest("uhdm_packed_union_localparam_regression", () =>
@@ -9702,9 +9716,6 @@ RunTest("unsupported_procedural_statements_fail_cleanly", () =>
     {
         ("assign a = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
         ("deassign a;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
-        ("-> ev1;", "VFE_UNSUPPORTED_EVENT_TRIGGER"),
-        ("->> ev1;", "VFE_UNSUPPORTED_EVENT_TRIGGER"),
-        ("wait_order(ev1, ev2);", "VFE_UNSUPPORTED_WAIT_ORDER"),
         ("force a;", "VFE_MALFORMED_FORCE"),
     };
     foreach (var (stmt, expectedCode) in cases)
@@ -9716,6 +9727,14 @@ RunTest("unsupported_procedural_statements_fail_cleanly", () =>
         AssertTrue(!res.TryGetValue(out _, out var err), $"expected error for {stmt}");
         AssertTrue(err!.Message.Contains(expectedCode), $"expected {expectedCode} for '{stmt}', got '{err.Message}'");
     }
+
+    var evTree = SyntaxTree.FromText("module t; event ev1, ev2; logic x; initial begin -> ev1; ->> ev2; wait_order(ev1, ev2) x = 1; end endmodule");
+    AssertTrue(evTree.Diagnostics.Count == 0, "event trigger/wait_order parse");
+    var evRes = UhdmElaborator.ElaborateResult([evTree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(evRes.TryGetValue(out var evDb, out var evErr), evErr?.Message ?? "event trigger/wait_order elaborate");
+    var packed = UhdmDatabase.Load(evDb!.ToPackedBytes());
+    AssertEq(packed.GetFactory(UhdmObjectType.EventStmt).Count, 2);
+    AssertTrue(packed.GetFactory(UhdmObjectType.SysFuncCall).Any(c => c.Name == "vfe.event.wait_order"), "wait_order call");
 });
 
 RunTest("named_blocks_labeled_forks_and_disable_lowering", () =>

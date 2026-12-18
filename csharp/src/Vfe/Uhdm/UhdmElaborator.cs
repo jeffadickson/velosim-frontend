@@ -30,6 +30,14 @@ public sealed record ElaborationOptions
     public bool FlattenMultidimArrays { get; init; } = true;
     /// <summary>Top-module integer parameter overrides (equivalent to CLI -G / --param NAME=VAL).</summary>
     public IReadOnlyDictionary<string, long>? ParamOverrides { get; init; }
+    /// <summary>Library search directories (-y) for on-demand module/interface resolution.</summary>
+    public IReadOnlyList<string>? LibraryDirs { get; init; }
+    /// <summary>Library file extensions (+libext+) tried when resolving -y definitions.</summary>
+    public IReadOnlyList<string>? LibraryExtensions { get; init; }
+    /// <summary>Include search directories (-I) used when parsing on-demand library files.</summary>
+    public IReadOnlyList<string>? IncludeDirs { get; init; }
+    /// <summary>Parse options used when parsing on-demand library files.</summary>
+    public ParseOptions? ParseOptions { get; init; }
 }
 
 public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<string> Errors)
@@ -90,6 +98,7 @@ public sealed partial class UhdmElaborator
         public UhdmNode? ElemStructTs;
         public (long Left, long Right)[]? PackedDims;
         // Unpacked extent belongs to the alias, not to the class identity.
+        public (long Left,long Right)[]? AliasDims;
         public (long L,long R)? AliasRange;
         // A sequence typedef may wrap a fixed row. Keep its domain separate
         // so the outer queue does not acquire a spurious capacity.
@@ -394,6 +403,16 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, (long Val, ConstBits? Bits)>? LookupIfaceInstParams(string name) =>
             IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
 
+        public readonly Dictionary<string, double> RealParams = [];
+
+        public double? LookupRealParam(string name)
+        {
+            if (RealParams.TryGetValue(name, out var rv)) return rv;
+            if (Params.ContainsKey(name) || WideParams.ContainsKey(name) || StringParams.ContainsKey(name) || Decls.ContainsKey(name))
+                return null;
+            return Parent?.LookupRealParam(name);
+        }
+
         public bool LookupUnboundedParam(string name) =>
             UnboundedParams.Contains(name) ||
             (!Params.ContainsKey(name) && !WideParams.ContainsKey(name) && !Decls.ContainsKey(name) &&
@@ -513,65 +532,108 @@ public sealed partial class UhdmElaborator
             return ts;
         }
 
+        private readonly HashSet<string> attemptedLibNames = new(StringComparer.Ordinal);
+        private readonly HashSet<string> cellDefineModules = new(StringComparer.Ordinal);
+
+        private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm)
+        {
+            // Each source unit starts with an empty list. Snapshot the
+            // immutable prefix so a later import cannot affect a module.
+            List<PackageImportDeclarationSyntax> imports = [];
+            PackageImportDeclarationSyntax[]? prefix = null;
+            foreach (var member in cu.Members.Items)
+            {
+                if (member is PackageImportDeclarationSyntax import)
+                {
+                    imports.Add(import);
+                    prefix = null;
+                }
+                else if (member is ModuleDeclarationSyntax mod)
+                {
+                    string name = mod.Header.Name.ValueText;
+                    if (name.Length == 0) continue;
+                    if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
+                    {
+                        if (!modules.ContainsKey(name)) moduleOrder.Add(name);
+                        modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray());
+                    }
+                    else if (mod.Kind == SyntaxKind.PackageDeclaration)
+                    {
+                        packages[name] = new ModuleDef(mod, sm);
+                    }
+                    else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
+                    {
+                        interfaces[name] = new ModuleDef(mod, sm);
+                    }
+                    else
+                    {
+                        knownNonModules.Add(name);
+                    }
+                }
+                else if (member is UdpDeclarationSyntax udp)
+                {
+                    string name = udp.Name.ValueText;
+                    if (name.Length > 0) knownNonModules.Add(name);
+                }
+                else if (member is CheckerDeclarationSyntax chk)
+                {
+                    string name = chk.Name.ValueText;
+                    if (name.Length > 0) knownNonModules.Add(name);
+                }
+                else if (member is LetDeclarationSyntax ld)
+                {
+                    string name = ld.Identifier.ValueText;
+                    if (name.Length > 0) rootScope.LetDecls[name] = ld;
+                }
+                else if (member is BindDirectiveSyntax bd)
+                {
+                    CollectBindDirective(bd, sm);
+                }
+            }
+        }
+
+        private bool TryLoadLibraryDefinition(string name)
+        {
+            if (name.Length == 0 || !attemptedLibNames.Add(name))
+                return false;
+            if (options.LibraryDirs is not { Count: > 0 } libDirs)
+                return false;
+            IReadOnlyList<string> exts = options.LibraryExtensions is { Count: > 0 } le ? le : [".v", ".sv"];
+            foreach (var rawDir in libDirs)
+            {
+                if (string.IsNullOrEmpty(rawDir)) continue;
+                foreach (var rawExt in exts)
+                {
+                    string ext = rawExt.StartsWith('.') ? rawExt : "." + rawExt;
+                    string candidate = Path.Combine(rawDir, name + ext);
+                    if (!File.Exists(candidate)) continue;
+                    var libSm = new SourceManager();
+                    if (options.IncludeDirs is { Count: > 0 } incDirs)
+                        foreach (var inc in incDirs)
+                            libSm.AddUserDirectory(inc);
+                    libSm.AddUserDirectory(rawDir);
+                    if (!libSm.TryReadSource(candidate).TryGetValue(out var buf, out _))
+                        continue;
+                    var tree = SyntaxTree.FromBuffer(buf, libSm, options.ParseOptions ?? new ParseOptions());
+                    foreach (var cellMod in tree.Metadata.CellDefineModules)
+                        cellDefineModules.Add(cellMod);
+                    if (tree.Root is CompilationUnitSyntax cu)
+                        RegisterCompilationUnitMembers(cu, libSm);
+                    return modules.ContainsKey(name) || interfaces.ContainsKey(name) ||
+                           packages.ContainsKey(name) || knownNonModules.Contains(name);
+                }
+            }
+            return false;
+        }
+
         public ElaborationResult Run()
         {
             foreach (var tree in trees)
             {
+                foreach (var cellMod in tree.Metadata.CellDefineModules)
+                    cellDefineModules.Add(cellMod);
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
-                var sm = tree.SourceManager;
-                // Each source unit starts with an empty list. Snapshot the
-                // immutable prefix so a later import cannot affect a module.
-                List<PackageImportDeclarationSyntax> imports=[];
-                PackageImportDeclarationSyntax[]? prefix=null;
-                foreach (var member in cu.Members.Items)
-                {
-                    if (member is PackageImportDeclarationSyntax import)
-                    {
-                        imports.Add(import);
-                        prefix=null;
-                    }
-                    else if (member is ModuleDeclarationSyntax mod)
-                    {
-                        string name = mod.Header.Name.ValueText;
-                        if (name.Length == 0) continue;
-                        if (mod.Kind == SyntaxKind.ModuleDeclaration)
-                        {
-                            if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray());
-                        }
-                        else if (mod.Kind == SyntaxKind.PackageDeclaration)
-                        {
-                            packages[name] = new ModuleDef(mod, sm);
-                        }
-                        else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
-                        {
-                            interfaces[name] = new ModuleDef(mod, sm);
-                        }
-                        else
-                        {
-                            knownNonModules.Add(name);
-                        }
-                    }
-                    else if (member is UdpDeclarationSyntax udp)
-                    {
-                        string name = udp.Name.ValueText;
-                        if (name.Length > 0) knownNonModules.Add(name);
-                    }
-                    else if (member is CheckerDeclarationSyntax chk)
-                    {
-                        string name = chk.Name.ValueText;
-                        if (name.Length > 0) knownNonModules.Add(name);
-                    }
-                    else if (member is LetDeclarationSyntax ld)
-                    {
-                        string name = ld.Identifier.ValueText;
-                        if (name.Length > 0) rootScope.LetDecls[name] = ld;
-                    }
-                    else if (member is BindDirectiveSyntax bd)
-                    {
-                        CollectBindDirective(bd, sm);
-                    }
-                }
+                RegisterCompilationUnitMembers(cu, tree.SourceManager);
             }
 
             var design = db.Create(UhdmObjectType.Design);
@@ -804,9 +866,13 @@ public sealed partial class UhdmElaborator
                 List<string> uninst = [];
                 foreach (var name in moduleOrder)
                     if (!instantiated.Contains(name) && !bindWrappers.Contains(name)) uninst.Add(name);
+                List<string> nonCellUninst = [];
                 foreach (var name in uninst)
+                    if (!cellDefineModules.Contains(name)) nonCellUninst.Add(name);
+                var topCandidates = nonCellUninst.Count > 0 ? nonCellUninst : uninst;
+                foreach (var name in topCandidates)
                     if (!HasRequiredParam(modules[name].Syntax)) tops.Add(name);
-                if (tops.Count == 0) tops.AddRange(uninst);
+                if (tops.Count == 0) tops.AddRange(topCandidates);
                 if (tops.Count == 0 && moduleOrder.Count > 0)
                     tops.Add(moduleOrder[^1]);
             }

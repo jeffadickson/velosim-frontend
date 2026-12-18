@@ -78,7 +78,7 @@ public sealed partial class UhdmElaborator
         // Class parameters belong to a declaration, not to an unqualified
         // string. An imported package and a local class may share a name.
         private sealed record ClassFormal(string Name,TypeAssignmentSyntax? Type,DeclaratorSyntax? Value,
-            DataTypeSyntax? DataType,IntegralLayout Layout,bool IsExtent)
+            DataTypeSyntax? DataType,IntegralLayout Layout,bool IsExtent,bool IsString=false)
         {
             public ExpressionSyntax? Default=>Type?.Assignment?.Type ?? Value?.Initializer?.Expr;
         }
@@ -123,18 +123,34 @@ public sealed partial class UhdmElaborator
                     foreach (var t in types.Declarators.Nodes)
                         ports.Add(new(t.Name.ValueText,t,null,null,default,false));
                 }
-                else if (group is ParameterDeclarationSyntax values && ValueLayout(values.Type) is { } layout)
+                else if (group is ParameterDeclarationSyntax values)
                 {
-                    foreach (var v in values.Declarators.Nodes)
+                    bool isStringParam = values.Type.Kind == SyntaxKind.StringType ||
+                        (values.Type is ImplicitTypeSyntax && values.Declarators.Count > 0 &&
+                         values.Declarators.Nodes.All(v => v.Dimensions.Count == 0 &&
+                             v.Initializer?.Expr != null && EvalConstString(v.Initializer.Expr, parent) != null));
+                    if (isStringParam)
                     {
-                        if (v.Dimensions.Count!=0) return false;
-                        var name=v.Name.ValueText;
-                        ports.Add(new(name,null,v,values.Type,layout,IsClassExtent(cls,name)));
+                        foreach (var v in values.Declarators.Nodes)
+                        {
+                            if (v.Dimensions.Count != 0) return false;
+                            ports.Add(new(v.Name.ValueText, null, v, values.Type, default, false, IsString: true));
+                        }
                     }
+                    else if (ValueLayout(values.Type) is { } layout)
+                    {
+                        foreach (var v in values.Declarators.Nodes)
+                        {
+                            if (v.Dimensions.Count!=0) return false;
+                            var name=v.Name.ValueText;
+                            ports.Add(new(name,null,v,values.Type,layout,IsClassExtent(cls,name)));
+                        }
+                    }
+                    else return false;
                 }
                 else return false;
             }
-            if (ports.Count>1 || ports.Count==1 && ports[0].Type?.Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax})
+            if (ports.Count>1 || ports.Count==1 && (ports[0].IsString || ports[0].Type?.Assignment?.Type is NamedTypeSyntax {Name:ClassNameSyntax}))
             {
                 if (ports.Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()!=ports.Count) return false;
                 var owner=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
@@ -147,10 +163,13 @@ public sealed partial class UhdmElaborator
             var initial=formal.Assignment?.Type;
             // Class defaults resolve in the definition scope. An explicit
             // override must instead be resolved in the caller's scope.
-            if (initial!=null && initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} &&
-                !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType,Dimensions.Count:0} scalar &&
-                  scalar.Signing.IsEmpty && list.Nodes.Count()==1) &&
-                initial.Kind is not (SyntaxKind.StringType or SyntaxKind.RealType) && initial is not NamedTypeSyntax {Name:IdentifierNameSyntax}) return false;
+            if (initial!=null &&
+                initial is not IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType or SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.LongIntType,Dimensions.Count:0} &&
+                !(initial is IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} scalar &&
+                  scalar.Dimensions.Count<=2 && scalar.Dimensions.Items.All(d=>EvalDimRange(d,parent,false)!=null)) &&
+                initial.Kind is not (SyntaxKind.StringType or SyntaxKind.RealType or SyntaxKind.ShortRealType) &&
+                initial is not (NamedTypeSyntax {Name:IdentifierNameSyntax or ScopedNameSyntax} or VirtualInterfaceTypeSyntax or StructUnionTypeSyntax or EnumTypeSyntax or TypeReferenceSyntax))
+                return false;
             var decl=parent.Typedefs[cls.Name.ValueText].Typespec!.GetFieldRef("Class_defn")!;
             typeTemplates.Add(decl,new(cls,parent,sm,formal,initial));
             defaultTemplates.Add(decl);
@@ -209,43 +228,63 @@ public sealed partial class UhdmElaborator
             arg switch
             {
                 NamedTypeSyntax {Name:IdentifierNameSyntax plain}=>scope.LookupTypedef(plain.Identifier.ValueText),
-                NamedTypeSyntax {Name:ScopedNameSyntax path}=>QualifiedType(path),
-                ScopedNameSyntax qualified=>QualifiedType(qualified),
+                NamedTypeSyntax {Name:ScopedNameSyntax path}=>ClassMemberType(path,scope,sm) ?? QualifiedType(path),
+                ScopedNameSyntax qualified=>ClassMemberType(qualified,scope,sm) ?? QualifiedType(qualified),
                 NamedTypeSyntax {Name:ClassNameSyntax nested}=>ResolveClassUse(nested,scope,sm),
                 ClassNameSyntax nested=>ResolveClassUse(nested,scope,sm),
                 IdentifierNameSyntax id=>scope.LookupTypedef(id.Identifier.ValueText),
-                DataTypeSyntax {Kind:SyntaxKind.StringType or SyntaxKind.RealType} scalar=>ResolveDataType(scalar,scope,scope.ScopeNode,sm),
+                DataTypeSyntax {Kind:SyntaxKind.StringType or SyntaxKind.RealType or SyntaxKind.ShortRealType} scalar=>ResolveDataType(scalar,scope,scope.ScopeNode,sm),
                 IntegerTypeSyntax {Kind:SyntaxKind.LogicType or SyntaxKind.BitType} bits
-                    when bits.Dimensions.Count<=1 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
+                    when bits.Dimensions.Count<=2 && bits.Dimensions.Items.All(d=>EvalDimRange(d,scope,false)!=null)
                     =>ResolveDataType(bits,scope,scope.ScopeNode,sm),
-                IntegerTypeSyntax {Kind:SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} word
+                IntegerTypeSyntax {Kind:SyntaxKind.ByteType or SyntaxKind.ShortIntType or SyntaxKind.LongIntType or SyntaxKind.IntType or SyntaxKind.IntegerType,Dimensions.Count:0} word
                     =>ResolveDataType(word,scope,scope.ScopeNode,sm),
+                VirtualInterfaceTypeSyntax vif=>ResolveDataType(vif,scope,scope.ScopeNode,sm),
+                StructUnionTypeSyntax su=>ResolveDataType(su,scope,scope.ScopeNode,sm),
+                EnumTypeSyntax en=>ResolveDataType(en,scope,scope.ScopeNode,sm),
+                TypeReferenceSyntax tr=>ResolveDataType(tr,scope,scope.ScopeNode,sm),
                 _=>null
             };
 
         private (string Name,bool MatchesDefault)? DescribeArgument(TypeInfo actual,TypeTemplate template)
         {
-            if (actual is not {AliasRange:null,Typespec:{ } ts} resolved) return null;
+            if (actual.Typespec is not { } ts) return null;
+            var resolved = actual;
             string typeName;
             bool matchesDefault;
             if (ts.GetFieldRef("Class_defn") is { } item)
             {
                 if (requiredTemplates.Contains(item)) return null;
-                if (resolved.AliasKind==null) typeName=item.Name;
+                if (resolved.AliasKind==null && resolved.AliasRange==null && resolved.AliasDims==null) typeName=item.Name;
                 else if (resolved.AliasKind==UhdmVpi.VpiQueueArray) typeName=item.Name+"[$]";
+                else if (resolved.AliasKind==UhdmVpi.VpiDynamicArray) typeName=item.Name+"[]";
                 else if (resolved.AliasKind==UhdmVpi.VpiAssocArray &&
                          resolved.MapAlias?.Key.VarKind==UhdmObjectType.StringVar) typeName=item.Name+"[string]";
+                else if (resolved.AliasKind==UhdmVpi.VpiAssocArray) typeName=item.Name+"[*]";
+                else if (resolved.AliasDims is { Length: > 0 } cdims)
+                    typeName = item.Name + string.Concat(cdims.Select(d => FormattableString.Invariant($"[{d.Left}:{d.Right}]")));
+                else if (resolved.AliasRange is (long cl, long cr))
+                    typeName = item.Name + FormattableString.Invariant($"[{cl}:{cr}]");
                 else return null;
-                matchesDefault=resolved.AliasKind==null && template.Default is NamedTypeSyntax original &&
+                matchesDefault=resolved.AliasKind==null && resolved.AliasRange==null && resolved.AliasDims==null &&
+                    template.Default is NamedTypeSyntax original &&
                     template.Parent.LookupTypedef(ExtractNameText(original.Name))?.Typespec==ts;
+                return (typeName,matchesDefault);
             }
-            else if (resolved.AliasKind!=null || resolved.PackedDims!=null) return null;
-            else if (ts.ObjectType==UhdmObjectType.RealTypespec && resolved.VarKind==UhdmObjectType.RealVar)
+
+            if (ts.ObjectType==UhdmObjectType.RealTypespec && resolved.VarKind==UhdmObjectType.RealVar)
             {
                 typeName="real";
                 matchesDefault=template.Default?.Kind==SyntaxKind.RealType ||
                     template.Default is NamedTypeSyntax realAlias &&
                     template.Parent.LookupTypedef(ExtractNameText(realAlias.Name)) is {AliasKind:null,VarKind:UhdmObjectType.RealVar};
+            }
+            else if (ts.ObjectType==UhdmObjectType.ShortRealTypespec && resolved.VarKind==UhdmObjectType.ShortRealVar)
+            {
+                typeName="shortreal";
+                matchesDefault=template.Default?.Kind==SyntaxKind.ShortRealType ||
+                    template.Default is NamedTypeSyntax srAlias &&
+                    template.Parent.LookupTypedef(ExtractNameText(srAlias.Name)) is {AliasKind:null,VarKind:UhdmObjectType.ShortRealVar};
             }
             else if (ts.ObjectType==UhdmObjectType.StringTypespec && resolved.VarKind==UhdmObjectType.StringVar)
             {
@@ -253,6 +292,23 @@ public sealed partial class UhdmElaborator
                 matchesDefault=template.Default?.Kind==SyntaxKind.StringType ||
                     template.Default is NamedTypeSyntax aliasName &&
                     template.Parent.LookupTypedef(ExtractNameText(aliasName.Name)) is {AliasKind:null,VarKind:UhdmObjectType.StringVar};
+            }
+            else if (ts.ObjectType==UhdmObjectType.InterfaceTypespec)
+            {
+                typeName="vif@" + ts.Name;
+                matchesDefault=template.Default is VirtualInterfaceTypeSyntax vifDef && vifDef.Name.ValueText==ts.Name;
+            }
+            else if (ts.ObjectType==UhdmObjectType.StructTypespec)
+            {
+                typeName=FormattableString.Invariant($"struct@{ts.UhdmId}");
+                matchesDefault=template.Default is NamedTypeSyntax stDef &&
+                    template.Parent.LookupTypedef(ExtractNameText(stDef.Name))?.Typespec==ts;
+            }
+            else if (ts.ObjectType==UhdmObjectType.UnionTypespec)
+            {
+                typeName=FormattableString.Invariant($"union@{ts.UhdmId}");
+                matchesDefault=template.Default is NamedTypeSyntax unDef &&
+                    template.Parent.LookupTypedef(ExtractNameText(unDef.Name))?.Typespec==ts;
             }
             else if (ts.ObjectType==UhdmObjectType.EnumTypespec && resolved.VarKind==UhdmObjectType.EnumVar)
             {
@@ -268,10 +324,30 @@ public sealed partial class UhdmElaborator
                 // Include direction and state domain. In particular, a
                 // one-bit packed range must not alias an unindexed scalar.
                 bool logic=ts.ObjectType==UhdmObjectType.LogicTypespec;
-                typeName=(logic ? "logic" : "bit")+(resolved.IsSigned ? " signed" : "")+
-                    (resolved.HasExplicitRange ? FormattableString.Invariant($"[{resolved.Left}:{resolved.Right}]") : "");
-                matchesDefault=!resolved.HasExplicitRange && !resolved.IsSigned &&
+                string dimsText = resolved.PackedDims is { Length: > 0 } pdims
+                    ? string.Concat(pdims.Select(d => FormattableString.Invariant($"[{d.Left}:{d.Right}]")))
+                    : (resolved.HasExplicitRange ? FormattableString.Invariant($"[{resolved.Left}:{resolved.Right}]") : "");
+                typeName=(logic ? "logic" : "bit")+(resolved.IsSigned ? " signed" : "")+dimsText;
+                matchesDefault=resolved.PackedDims==null && !resolved.HasExplicitRange && !resolved.IsSigned &&
                     template.Default?.Kind==(logic ? SyntaxKind.LogicType : SyntaxKind.BitType);
+            }
+            else if (ts.ObjectType is UhdmObjectType.ByteTypespec or UhdmObjectType.ShortIntTypespec or UhdmObjectType.LongIntTypespec)
+            {
+                string kw = ts.ObjectType switch
+                {
+                    UhdmObjectType.ByteTypespec => "byte",
+                    UhdmObjectType.ShortIntTypespec => "shortint",
+                    _ => "longint"
+                };
+                SyntaxKind sk = ts.ObjectType switch
+                {
+                    UhdmObjectType.ByteTypespec => SyntaxKind.ByteType,
+                    UhdmObjectType.ShortIntTypespec => SyntaxKind.ShortIntType,
+                    _ => SyntaxKind.LongIntType
+                };
+                typeName = kw + (resolved.IsSigned ? "" : " unsigned");
+                matchesDefault = template.Default is IntegerTypeSyntax w2 && w2.Kind == sk &&
+                    resolved.IsSigned == (w2.Signing.Kind != TokenKind.UnsignedKeyword);
             }
             else if (ts.ObjectType is UhdmObjectType.IntTypespec or UhdmObjectType.IntegerTypespec &&
                      resolved.Width==32)
@@ -283,22 +359,44 @@ public sealed partial class UhdmElaborator
                     resolved.IsSigned==(word.Signing.Kind!=TokenKind.UnsignedKeyword);
             }
             else return null;
+
             // A typedef does not create a distinct integral type. Compare the
             // same canonical keys used for explicit applications. Class and
             // enum identities above remain nominal even with equal spelling.
-            if (ts.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
+            if (resolved.AliasKind==null && resolved.AliasRange==null && resolved.AliasDims==null &&
+                ts.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
                     UhdmObjectType.IntTypespec or UhdmObjectType.IntegerTypespec &&
                 template.Default is NamedTypeSyntax alias &&
                 template.Parent.LookupTypedef(ExtractNameText(alias.Name)) is {AliasKind:null} declared &&
                 declared.Typespec?.ObjectType==ts.ObjectType)
                 matchesDefault=DescribeArgument(declared,template with {Default=null})?.Name==typeName;
+
+            if (resolved.AliasKind is not null || resolved.AliasRange is not null || resolved.AliasDims is not null)
+            {
+                matchesDefault = false;
+                if (resolved.AliasKind == UhdmVpi.VpiQueueArray)
+                    typeName += "[$]";
+                else if (resolved.AliasKind == UhdmVpi.VpiDynamicArray)
+                    typeName += "[]";
+                else if (resolved.AliasKind == UhdmVpi.VpiAssocArray)
+                {
+                    string keySuffix = resolved.MapAlias?.Key is { } ak && DescribeArgument(ak, template with { Default = null }) is { } kd
+                        ? kd.Name : "*";
+                    typeName += $"[{keySuffix}]";
+                }
+                else if (resolved.AliasDims is { Length: > 0 } adims)
+                    typeName += string.Concat(adims.Select(d => FormattableString.Invariant($"[{d.Left}:{d.Right}]")));
+                else if (resolved.AliasRange is (long al, long ar))
+                    typeName += FormattableString.Invariant($"[{al}:{ar}]");
+                else return null;
+            }
             return (typeName,matchesDefault);
         }
 
         // Mixed ports and applied defaults share the single-port
         // type resolver. Supplied arguments use caller scope. Each omitted
         // argument sees only the declaration and earlier resolved formals.
-        private readonly record struct BoundPort(TypeInfo? Type,ConstBits? Value,bool Supplied);
+        private readonly record struct BoundPort(TypeInfo? Type,ConstBits? Value,bool Supplied,string? StrValue=null);
         private sealed record TypeVector(BoundPort[] Values,string Key);
         private readonly Dictionary<UhdmNode,TypeVector> boundVectors=new(ReferenceEqualityComparer.Instance);
 
@@ -342,6 +440,13 @@ public sealed partial class UhdmElaborator
                     values[i]=new(type,null,supplied!=null);
                     keys[i]=identity.Name;
                     local.Typedefs.Add(port.Name,type.Value);
+                }
+                else if (port.IsString)
+                {
+                    if (EvalConstString(arg, site) is not string strVal) return null;
+                    values[i]=new(null,null,supplied!=null,strVal);
+                    keys[i]="\"" + strVal + "\"";
+                    local.StringParams.Add(port.Name,strVal);
                 }
                 else
                 {
@@ -443,7 +548,11 @@ public sealed partial class UhdmElaborator
                 ValueLayout(target) is { } conversion &&
                 conversion.Convert(cast.Right.Expression,caller) is long converted)
                 return ConstBits.FromI64(converted,conversion.Width,conversion.Signed).Resize(layout.Width,layout.Signed).ToI64();
-            return layout.Convert(expression,caller);
+            return layout.Convert(expression,caller) ??
+                (expression != null && EvalConstBits(expression, caller, null) is ConstBits cb &&
+                    (!layout.Inferred || cb.Width != 32 || cb.ToI64() >= 0)
+                    ? cb.Resize(layout.Width, layout.Signed).ToI64()
+                    : null);
         }
 
         private void RegisterValueTemplate(ClassDeclarationSyntax syntax,ScopeContext parent,SourceManager sm)
@@ -586,7 +695,32 @@ public sealed partial class UhdmElaborator
                 }
                 else return null;
             }
-            else if (path.Left is IdentifierNameSyntax alias) owner=scope.LookupTypedef(alias.Identifier.ValueText);
+            else if (path.Left is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax { Identifier.ValueText: "std" } } stdPath &&
+                     scope.LookupTypedef("std") == null && !packages.ContainsKey("std"))
+            {
+                owner = stdPath.Right switch
+                {
+                    IdentifierNameSyntax { Identifier.ValueText: "process" } => ProcessType(),
+                    IdentifierNameSyntax { Identifier.ValueText: "semaphore" } => SemaphoreType(),
+                    IdentifierNameSyntax { Identifier.ValueText: "mailbox" } => MailboxType(null),
+                    ClassNameSyntax { Identifier.ValueText: "mailbox" } mb => ResolveBuiltinMailbox(mb, scope, sm),
+                    _ => null
+                };
+            }
+            else if (path.Left is IdentifierNameSyntax alias)
+            {
+                owner = scope.LookupTypedef(alias.Identifier.ValueText) ?? alias.Identifier.ValueText switch
+                {
+                    "process" => ProcessType(),
+                    "semaphore" => SemaphoreType(),
+                    "mailbox" => MailboxType(null),
+                    _ => null
+                };
+            }
+            else if (path.Left is ClassNameSyntax { Identifier.ValueText: "mailbox" } bareMb && scope.LookupTypedef("mailbox") == null)
+            {
+                owner = ResolveBuiltinMailbox(bareMb, scope, sm);
+            }
             else return null;
             var receiver=owner?.Typespec?.GetFieldRef("Class_defn");
             if (receiver!=null && requiredTemplates.Contains(receiver))
@@ -970,6 +1104,19 @@ public sealed partial class UhdmElaborator
         private readonly HashSet<UhdmNode> defaultTemplates=new(ReferenceEqualityComparer.Instance);
 
         private readonly HashSet<UhdmNode> requiredTemplates=new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, List<string>> deferredClassErrors=new(ReferenceEqualityComparer.Instance);
+
+        private void AddClassError(UhdmNode cls, string message)
+        {
+            if (defaultTemplates.Contains(cls))
+            {
+                if (!deferredClassErrors.TryGetValue(cls, out var list))
+                    deferredClassErrors[cls] = list = [];
+                list.Add(message);
+                return;
+            }
+            AddError(message);
+        }
 
         private void PublishClasses(UhdmNode design)
         {
@@ -998,7 +1145,12 @@ public sealed partial class UhdmElaborator
                 }
             }
             foreach (var cls in classDeclarations)
-                if (!defaultTemplates.Contains(cls)) design.AddListRef("AllClasses",cls);
+            {
+                if (defaultTemplates.Contains(cls)) continue;
+                if (deferredClassErrors.TryGetValue(cls, out var errs))
+                    foreach (var err in errs) AddError(err);
+                design.AddListRef("AllClasses",cls);
+            }
         }
 
         // Preserve the identity chain from each class variable to a shared
@@ -1076,7 +1228,7 @@ public sealed partial class UhdmElaborator
                     bound=TypeArguments(typeTemplate,null,parent,sm);
                     if (bound==null)
                     {
-                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid type defaults for {name}");
+                        AddClassError(cls,$"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid type defaults for {name}");
                         return scope;
                     }
                     boundVectors.Add(cls,bound);
@@ -1087,6 +1239,23 @@ public sealed partial class UhdmElaborator
                     var actual=bound.Values[i];
                     if (actual.Type is { } type)
                         EmitTypeParameter(scope,cls,port.Type!,port.Name,type,false,sm);
+                    else if (actual.StrValue is { } sv)
+                    {
+                        var stp = CreateStringTs(cls);
+                        var p = db.Create(UhdmObjectType.Parameter);
+                        p.Parent = cls;
+                        SetLoc(p, port.Value!, sm);
+                        p.SetString("VpiName", port.Name);
+                        p.SetString("VpiFullName", name + "." + port.Name);
+                        p.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
+                        p.SetString("VpiValue", "STRING:" + sv);
+                        p.SetInt("VpiSize", sv.Length * 8);
+                        p.SetRef("Typespec", WrapRefTypespec(stp, p));
+                        cls.AddListRef("Parameters", p);
+                        scope.StringParams[port.Name] = sv;
+                        scope.DeclTypes[port.Name] = new TypeInfo { Typespec = stp, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+                        scope.Decls[port.Name] = p;
+                    }
                     else
                     {
                         var bits=actual.Value!.Value;
@@ -1103,7 +1272,7 @@ public sealed partial class UhdmElaborator
                     if (parent.LookupTypedef(ExtractNameText(named.Name)) is not {AliasKind:null} declared ||
                         DescribeArgument(declared,typeTemplate) is null)
                     {
-                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
+                        AddClassError(cls,$"VFE_UNSUPPORTED_CLASS_ARGUMENT {cls.File}:{cls.LineNo} invalid default {ExtractNameText(named.Name)} for {name}");
                         return scope;
                     }
                     typeArgument=declared;
@@ -1118,9 +1287,18 @@ public sealed partial class UhdmElaborator
                 var seen=new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
                 foreach (var edge in edges.Interfaces.Nodes)
                 {
-                    var link=parent.LookupTypedef(BaseKey(edge))?.Typespec;
+                    var edgeResolved = edge switch
+                    {
+                        ScopedNameSyntax scEdge => ClassMemberType(scEdge, scope, sm) ?? QualifiedType(scEdge),
+                        ClassNameSyntax cnEdge => ValueClass(parent, BaseKey(cnEdge)) is { } vcEdge
+                            ? SpecializeClass(cnEdge, vcEdge, sm, scope)
+                            : ResolveClassUse(cnEdge, scope, sm),
+                        IdentifierNameSyntax => parent.LookupTypedef(BaseKey(edge)),
+                        _ => null
+                    };
+                    var link=edgeResolved?.Typespec;
                     var target=link?.GetFieldRef("Class_defn");
-                    if (edge is not IdentifierNameSyntax || link?.ObjectType!=UhdmObjectType.ClassTypespec || target==null || !seen.Add(target) ||
+                    if (link?.ObjectType!=UhdmObjectType.ClassTypespec || target==null || !seen.Add(target) ||
                         !target.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class") ||
                         edges.Keyword.Kind!=(contract ? TokenKind.ExtendsKeyword:TokenKind.ImplementsKeyword) ||
                         Reaches(target,cls))
@@ -1183,7 +1361,7 @@ public sealed partial class UhdmElaborator
                     baseType.GetFieldRef("Class_defn") is not { } ancestor || requiredTemplates.Contains(ancestor) ||
                     Reaches(ancestor,cls) || ancestor.GetFieldList("Attributes").Any(a=>a.Name=="vfe.interface_class")==true)
                 {
-                    AddError($"VFE_UNSUPPORTED_CLASS_BASE {cls.File}:{cls.LineNo} {name} extends {baseName}");
+                    AddClassError(cls,$"VFE_UNSUPPORTED_CLASS_BASE {cls.File}:{cls.LineNo} {name} extends {baseName}");
                     complete=false;
                 }
                 else
@@ -1285,11 +1463,13 @@ public sealed partial class UhdmElaborator
             foreach (var member in syntax.Items.Items.OrderBy(item=>item switch
             {
                 ParameterDeclarationStatementSyntax=>0,
-                ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>2,
-                _=>1
+                TypedefDeclarationSyntax=>1,
+                ConstraintDeclarationSyntax or ConstraintPrototypeSyntax=>3,
+                _=>2
             }))
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
+                if (member is CovergroupDeclarationSyntax or ForwardTypedefDeclarationSyntax) continue;
                 if (member is ClassDeclarationSyntax nested)
                 {
                     var local=nested.Name.ValueText;
@@ -1357,6 +1537,22 @@ public sealed partial class UhdmElaborator
                     {
                         resolved.Typespec.SetString("VpiName",td.Name.ValueText);
                         cls.AddListRef("Typespecs",resolved.Typespec);
+                    }
+                    continue;
+                }
+                if (member is TypedefDeclarationSyntax generalTd)
+                {
+                    var resolved = generalTd.Dimensions.Count == 0
+                        ? ResolveDataType(generalTd.Type, scope, cls, sm)
+                        : ResolveAlias(generalTd, scope, cls, sm);
+                    if (resolved.Typespec == null || !scope.Typedefs.TryAdd(generalTd.Name.ValueText, resolved))
+                        complete = false;
+                    else if (resolved.AliasKind == null && resolved.AliasRange == null && resolved.AliasDims == null &&
+                             resolved.Typespec.Parent == cls)
+                    {
+                        if (resolved.Typespec.Name.Length == 0)
+                            resolved.Typespec.SetString("VpiName", generalTd.Name.ValueText);
+                        cls.AddListRef("Typespecs", resolved.Typespec);
                     }
                     continue;
                 }
@@ -1733,10 +1929,13 @@ public sealed partial class UhdmElaborator
                         field.AddListRef("Attributes",layout);
                     }
                     field.SetBool("VpiAutomatic",!shared);
-                    field.SetInt("VpiRandType",kind);
-                    field.SetBool("VpiIsRandomized",kind!=1);
-                    MarkConstant(field,data);
-                    if (immutable) field.SetBool("VpiConstantVariable",true);
+                    if (field.ObjectType!=UhdmObjectType.NamedEvent)
+                    {
+                        field.SetInt("VpiRandType",kind);
+                        field.SetBool("VpiIsRandomized",kind!=1);
+                        MarkConstant(field,data);
+                        if (immutable) field.SetBool("VpiConstantVariable",true);
+                    }
                 }
             }
             // Forward unresolved obligations by declaration name, separately
@@ -1764,7 +1963,7 @@ public sealed partial class UhdmElaborator
                 if (unitBound) ElaborateFunctionBody(fd,scope,source);
                 else classBodies.Add((fd,scope,source));
             if (!complete)
-                AddError($"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
+                AddClassError(cls,$"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
             // Never certify a partial class as unconstrained.
             var tag=db.Create(UhdmObjectType.Attribute);
             tag.Parent=cls;
@@ -2274,7 +2473,63 @@ public sealed partial class UhdmElaborator
 
         // A built-in process handle is a distinct class type per design.
         // All variables and self() expressions share declaration identity.
+        private readonly Dictionary<UhdmNode, long> builtinFormalDefaults = new(ReferenceEqualityComparer.Instance);
         private TypeInfo? processType;
+        private TypeInfo? semaphoreType;
+        private readonly Dictionary<string, TypeInfo> mailboxTypes = new(StringComparer.Ordinal);
+
+        private TypeInfo BuiltinIntType(bool twoState = true)
+        {
+            var ts = db.Create(twoState ? UhdmObjectType.IntTypespec : UhdmObjectType.IntegerTypespec);
+            ts.Parent = rootScope.ScopeNode;
+            ts.SetBool("VpiSigned", true);
+            return new TypeInfo { Typespec = ts, Width = 32, IsTwoState = twoState, IsSigned = true, VarKind = twoState ? UhdmObjectType.IntVar : UhdmObjectType.IntegerVar };
+        }
+
+        private TypeInfo BuiltinStringType()
+        {
+            var ts = db.Create(UhdmObjectType.StringTypespec);
+            ts.Parent = rootScope.ScopeNode;
+            return new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+        }
+
+        private TypeInfo BuiltinLogic64Type()
+        {
+            var ts = db.Create(UhdmObjectType.LogicTypespec);
+            ts.Parent = rootScope.ScopeNode;
+            ts.AddListRef("Ranges", MakeRange(63, 0, ts));
+            return new TypeInfo { Typespec = ts, Width = 64, HasExplicitRange = true, Left = 63, Right = 0, VarKind = UhdmObjectType.LogicVar };
+        }
+
+        private void AddBuiltinMethod(UhdmNode ownerCls, string mname, bool isTask, bool isStatic, TypeInfo? retTi,
+            params (string Name, TypeInfo Type, int Dir, long? DefaultVal)[] formals)
+        {
+            var fn = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+            fn.Parent = ownerCls;
+            fn.SetString("VpiName", mname);
+            fn.SetString("VpiFullName", ownerCls.Name + "::" + mname);
+            fn.SetBool("VpiAutomatic", !isStatic);
+            if (!isTask && retTi is { } rt)
+            {
+                var ret = CreateVarNode(rt, mname, fn);
+                fn.SetRef("Return", ret);
+                fn.SetInt("VpiSize", rt.Width);
+                fn.SetBool("VpiSigned", rt.IsSigned);
+            }
+            foreach (var (fname, ft, dir, defVal) in formals)
+            {
+                var io = db.Create(UhdmObjectType.IoDecl);
+                io.Parent = fn;
+                io.SetString("VpiName", fname);
+                io.SetInt("VpiDirection", dir);
+                io.SetInt("VpiSize", ft.Width);
+                io.SetBool("VpiSigned", ft.IsSigned);
+                if (ft.Typespec is not null) io.SetRef("Typespec", WrapRefTypespec(ft.Typespec, io));
+                if (defVal is long dv) builtinFormalDefaults[io] = dv;
+                fn.AddListRef("Io_decls", io);
+            }
+            ownerCls.AddListRef("Task_funcs", fn);
+        }
 
         private TypeInfo ProcessType()
         {
@@ -2297,7 +2552,139 @@ public sealed partial class UhdmElaborator
             cls.AddListRef("Class_typespecs",ts);
             var type=new TypeInfo {Typespec=ts, Width=64, IsTwoState=true, VarKind=UhdmObjectType.ClassVar};
             processType=type;
+
+            var intTi = BuiltinIntType();
+            var strTi = BuiltinStringType();
+            var stateEnum = db.Create(UhdmObjectType.EnumTypespec);
+            stateEnum.Parent = cls;
+            stateEnum.SetString("VpiName", "state");
+            stateEnum.SetRef("Base_typespec", intTi.Typespec!);
+            cls.AddListRef("Typespecs", stateEnum);
+            var procEnv = new ScopeContext { ScopeNode = cls, Parent = rootScope, HierPath = "std::process" };
+            var stateNames = new[] { "FINISHED", "RUNNING", "WAITING", "SUSPENDED", "KILLED" };
+            for (int i = 0; i < stateNames.Length; i++)
+            {
+                var ec = db.Create(UhdmObjectType.EnumConst);
+                ec.Parent = stateEnum;
+                ec.SetString("VpiName", stateNames[i]);
+                ec.SetInt("VpiSize", 32);
+                ec.SetString("VpiValue", "UINT:" + i.ToString(CultureInfo.InvariantCulture));
+                ec.SetString("VpiDecompile", i.ToString(CultureInfo.InvariantCulture));
+                stateEnum.AddListRef("Enum_consts", ec);
+                var bits = ConstBits.FromI64(i, 32, true);
+                procEnv.Enums[stateNames[i]] = new EnumConstInfo(stateNames[i], i, bits, ec, true);
+                procEnv.WideParams[stateNames[i]] = bits;
+            }
+            var stateTi = new TypeInfo { Typespec = stateEnum, Width = 32, IsTwoState = true, IsSigned = true, VarKind = UhdmObjectType.EnumVar };
+            procEnv.Typedefs["state"] = stateTi;
+            classEnvironments[cls] = procEnv;
+
+            AddBuiltinMethod(cls, "self", isTask: false, isStatic: true, type);
+            AddBuiltinMethod(cls, "status", isTask: false, isStatic: false, stateTi);
+            AddBuiltinMethod(cls, "kill", isTask: false, isStatic: false, null);
+            AddBuiltinMethod(cls, "suspend", isTask: false, isStatic: false, null);
+            AddBuiltinMethod(cls, "resume", isTask: false, isStatic: false, null);
+            AddBuiltinMethod(cls, "await", isTask: true, isStatic: false, null);
+            AddBuiltinMethod(cls, "srandom", isTask: false, isStatic: false, null, ("seed", intTi, UhdmVpi.VpiInput, null));
+            AddBuiltinMethod(cls, "get_randstate", isTask: false, isStatic: false, strTi);
+            AddBuiltinMethod(cls, "set_randstate", isTask: false, isStatic: false, null, ("state", strTi, UhdmVpi.VpiInput, null));
             return type;
+        }
+
+        private TypeInfo SemaphoreType()
+        {
+            if (semaphoreType is { } known) return known;
+            var design = rootScope.ScopeNode!;
+            var cls = db.Create(UhdmObjectType.ClassDefn);
+            cls.Parent = design;
+            cls.SetString("VpiName", "std::semaphore");
+            cls.SetString("VpiFullName", "std::semaphore");
+            design.AddListRef("AllClasses", cls);
+            var marker = db.Create(UhdmObjectType.Attribute);
+            marker.Parent = cls;
+            marker.SetString("VpiName", "vfe.semaphore.1");
+            marker.SetString("VpiValue", "1");
+            cls.AddListRef("Attributes", marker);
+            var ts = db.Create(UhdmObjectType.ClassTypespec);
+            ts.Parent = cls;
+            ts.SetString("VpiName", "std::semaphore");
+            ts.SetRef("Class_defn", cls);
+            cls.AddListRef("Class_typespecs", ts);
+            var type = new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.ClassVar };
+            semaphoreType = type;
+
+            var intTi = BuiltinIntType();
+            classEnvironments[cls] = new ScopeContext { ScopeNode = cls, Parent = rootScope, HierPath = "std::semaphore" };
+            AddBuiltinMethod(cls, "new", isTask: false, isStatic: false, type, ("keyCount", intTi, UhdmVpi.VpiInput, 0));
+            AddBuiltinMethod(cls, "put", isTask: false, isStatic: false, null, ("keyCount", intTi, UhdmVpi.VpiInput, 1));
+            AddBuiltinMethod(cls, "get", isTask: true, isStatic: false, null, ("keyCount", intTi, UhdmVpi.VpiInput, 1));
+            AddBuiltinMethod(cls, "try_get", isTask: false, isStatic: false, intTi, ("keyCount", intTi, UhdmVpi.VpiInput, 1));
+            return type;
+        }
+
+        private static string TypeKey(TypeInfo ti) =>
+            $"{ti.VarKind}:{ti.Width}:{(ti.IsSigned ? 1 : 0)}:{(ti.IsTwoState ? 1 : 0)}:{ti.Typespec?.Name ?? ti.Typespec?.ObjectType.ToString() ?? ""}";
+
+        private TypeInfo MailboxType(TypeInfo? elemType)
+        {
+            string key = elemType is { } et ? TypeKey(et) : string.Empty;
+            if (mailboxTypes.TryGetValue(key, out var cached)) return cached;
+
+            string clsName = key.Length == 0 ? "std::mailbox" : $"std::mailbox#{mailboxTypes.Count + 1}";
+            var design = rootScope.ScopeNode!;
+            var cls = db.Create(UhdmObjectType.ClassDefn);
+            cls.Parent = design;
+            cls.SetString("VpiName", clsName);
+            cls.SetString("VpiFullName", clsName);
+            design.AddListRef("AllClasses", cls);
+            var marker = db.Create(UhdmObjectType.Attribute);
+            marker.Parent = cls;
+            marker.SetString("VpiName", "vfe.mailbox.1");
+            marker.SetString("VpiValue", key.Length == 0 ? "untyped" : key);
+            cls.AddListRef("Attributes", marker);
+            var ts = db.Create(UhdmObjectType.ClassTypespec);
+            ts.Parent = cls;
+            ts.SetString("VpiName", clsName);
+            ts.SetRef("Class_defn", cls);
+            cls.AddListRef("Class_typespecs", ts);
+            var type = new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.ClassVar };
+            mailboxTypes[key] = type;
+
+            var msgTi = elemType ?? BuiltinLogic64Type();
+            if (elemType is not null)
+            {
+                var sentinel = CreateVarNode(msgTi, "vfe_elem", cls);
+                if (sentinel.ObjectType == UhdmObjectType.NamedEvent) cls.AddListRef("Named_events", sentinel);
+                else cls.AddListRef("Variables", sentinel);
+            }
+
+            var intTi = BuiltinIntType();
+            classEnvironments[cls] = new ScopeContext { ScopeNode = cls, Parent = rootScope, HierPath = clsName };
+            AddBuiltinMethod(cls, "new", isTask: false, isStatic: false, type, ("bound", intTi, UhdmVpi.VpiInput, 0));
+            AddBuiltinMethod(cls, "num", isTask: false, isStatic: false, intTi);
+            AddBuiltinMethod(cls, "put", isTask: true, isStatic: false, null, ("message", msgTi, UhdmVpi.VpiInput, null));
+            AddBuiltinMethod(cls, "try_put", isTask: false, isStatic: false, intTi, ("message", msgTi, UhdmVpi.VpiInput, null));
+            AddBuiltinMethod(cls, "get", isTask: true, isStatic: false, null, ("message", msgTi, UhdmVpi.VpiRef, null));
+            AddBuiltinMethod(cls, "try_get", isTask: false, isStatic: false, intTi, ("message", msgTi, UhdmVpi.VpiRef, null));
+            AddBuiltinMethod(cls, "peek", isTask: true, isStatic: false, null, ("message", msgTi, UhdmVpi.VpiRef, null));
+            AddBuiltinMethod(cls, "try_peek", isTask: false, isStatic: false, intTi, ("message", msgTi, UhdmVpi.VpiRef, null));
+            return type;
+        }
+
+        private TypeInfo? ResolveBuiltinMailbox(ClassNameSyntax mbUse, ScopeContext scope, SourceManager sm)
+        {
+            var args = mbUse.Parameters?.Parameters.Nodes.ToArray();
+            if (args is null || args.Length == 0) return MailboxType(null);
+            if (args.Length != 1) return null;
+            ExpressionSyntax? typeExpr = args[0] switch
+            {
+                OrderedParamAssignmentSyntax opa => opa.Expr,
+                NamedParamAssignmentSyntax npa when npa.Name.ValueText == "T" => npa.Expr,
+                _ => null
+            };
+            if (typeExpr is null) return null;
+            var elemTi = TryResolveTypeExpr(typeExpr, scope, rootScope.ScopeNode, sm);
+            return elemTi is { } et ? MailboxType(et) : null;
         }
 
         private static bool InClass(ScopeContext? scope)
@@ -2400,6 +2787,9 @@ public sealed partial class UhdmElaborator
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
         {
             var method=expression as MemberAccessExpressionSyntax;
+            if (!task && method?.Name.ValueText=="triggered" && (arguments==null || arguments.Parameters.Count==0) &&
+                TryLowerTriggered(method.Left, expression, scope, owner, sm) is { } trig)
+                return trig;
             if (method?.Left is IdentifierNameSyntax receiver &&
                 scope.LookupBinding(receiver.Identifier.ValueText) is { } binding)
                 return InterfaceCall(binding,method,arguments,scope,owner,sm,task);

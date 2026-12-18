@@ -36,6 +36,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 {
     List<string> files = [];
     List<string> includeDirs = [];
+    List<string> libraryDirs = [];
+    List<string> libraryExtensions = [];
     List<string> predefines = [];
     List<string> undefines = [];
     Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
@@ -117,6 +119,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case "-I":
                 if (++i < args.Length) includeDirs.Add(args[i]);
                 break;
+            case "-y":
+                if (++i < args.Length) libraryDirs.Add(args[i]);
+                break;
             case "-D":
                 if (++i < args.Length) predefines.Add(args[i]);
                 break;
@@ -133,6 +138,13 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case var s when s.StartsWith("-I", StringComparison.Ordinal):
                 includeDirs.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("-y", StringComparison.Ordinal):
+                libraryDirs.Add(s[2..]);
+                break;
+            case var s when s.StartsWith("+libext+", StringComparison.Ordinal):
+                foreach (var ext in s["+libext+".Length..].Split('+', StringSplitOptions.RemoveEmptyEntries))
+                    libraryExtensions.Add(ext.StartsWith('.') ? ext : "." + ext);
                 break;
             case var s when s.StartsWith("-D", StringComparison.Ordinal):
                 predefines.Add(s[2..]);
@@ -194,16 +206,30 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     };
 
     return new CliOptions(
-        files, includeDirs, paramOverrides, cstJsonOut, uhdmOut, topModule,
+        files, includeDirs, libraryDirs, libraryExtensions, paramOverrides, cstJsonOut, uhdmOut, topModule,
         uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds);
 }
 
-static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path) =>
+static string ResolveInputPath(string path, IReadOnlyList<string> includeDirs)
+{
+    if (path == "-" || Path.IsPathRooted(path) || File.Exists(path))
+        return path;
+    foreach (var dir in includeDirs)
+    {
+        if (string.IsNullOrEmpty(dir)) continue;
+        string candidate = Path.Combine(dir, path);
+        if (File.Exists(candidate))
+            return candidate;
+    }
+    return path;
+}
+
+static Result<SourceBuffer, VfeError> ReadSourceOrStdin(SourceManager sm, string path, IReadOnlyList<string> includeDirs) =>
     path == "-"
         ? Result.Try(
             () => sm.AssignTextWithName("<stdin>", Console.In.ReadToEnd()),
             static ex => (VfeError)new VfeError.SourceRead("<stdin>", ex.Message, ex.GetType().Name))
-        : sm.TryReadSource(path);
+        : sm.TryReadSource(ResolveInputPath(path, includeDirs));
 
 static Result<VfeError> RunPreprocess(CliOptions cli)
 {
@@ -213,7 +239,7 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
         List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
         foreach (var f in cli.Files)
         {
-            if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
         EmitPreprocessed(sm, buffers, cli.ParseOptions.Preprocessor);
@@ -223,7 +249,7 @@ static Result<VfeError> RunPreprocess(CliOptions cli)
     foreach (var f in cli.Files)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
-        if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+        if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
         EmitPreprocessed(sm, [buf], cli.ParseOptions.Preprocessor);
     }
     return Result.Ok<VfeError>();
@@ -288,6 +314,10 @@ static Result<VfeError> RunCompile(CliOptions cli)
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
+            LibraryDirs = cli.LibraryDirs.Count > 0 ? cli.LibraryDirs : null,
+            LibraryExtensions = cli.LibraryExtensions.Count > 0 ? cli.LibraryExtensions : null,
+            IncludeDirs = cli.IncludeDirs.Count > 0 ? cli.IncludeDirs : null,
+            ParseOptions = cli.ParseOptions,
         })
         .Tap(db =>
         {
@@ -330,7 +360,7 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
         List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
         foreach (var f in cli.Files)
         {
-            if (!ReadSourceOrStdin(sm, f).TryGetValue(out var buf, out var err)) return err;
+            if (!ReadSourceOrStdin(sm, f, cli.IncludeDirs).TryGetValue(out var buf, out var err)) return err;
             buffers.Add(buf);
         }
         var tree = SyntaxTree.FromBuffers(buffers, sm, cli.ParseOptions);
@@ -342,7 +372,7 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
     foreach (var f in cli.Files)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
-        var treeRes = ReadSourceOrStdin(sm, f)
+        var treeRes = ReadSourceOrStdin(sm, f, cli.IncludeDirs)
             .Map((sm, cli.ParseOptions), static (buf, state) => SyntaxTree.FromBuffer(buf, state.sm, state.ParseOptions));
         if (!treeRes.TryGetValue(out var tree, out var err)) return err;
 
@@ -502,6 +532,8 @@ static void PrintUsage()
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
           -E, --preprocess         Print preprocessed output and exit
           -I <dir>                 Add include search directory
+          -y <dir>                 Add library search directory
+          +libext+<ext>[+<ext>...] Add library file extensions
           -D <name>[=<val>]        Predefine macro
           -U <name>                Undefine macro
           --std <ver>              1364-2005 | 1800-2017 | 1800-2023
@@ -514,6 +546,8 @@ static void PrintUsage()
 internal sealed record CliOptions(
     List<string> Files,
     List<string> IncludeDirs,
+    List<string> LibraryDirs,
+    List<string> LibraryExtensions,
     Dictionary<string, long> ParamOverrides,
     string? CstJsonOut,
     string? UhdmOut,

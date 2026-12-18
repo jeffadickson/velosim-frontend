@@ -185,7 +185,16 @@ public sealed partial class UhdmElaborator
                 TokenKind.RestrictKeyword => UhdmObjectType.Restrict,
                 _ => UhdmObjectType.Cover,
             };
-            var node = db.Create(ot);
+            bool assumeElse = ot == UhdmObjectType.Assume && cas.Action?.ElseClause?.Clause is StatementSyntax;
+            var node = db.Create(assumeElse ? UhdmObjectType.AssertStmt : ot);
+            if (assumeElse)
+            {
+                var attr = db.Create(UhdmObjectType.Attribute);
+                attr.Parent = node;
+                attr.SetString("VpiName", "vfe.assume.1");
+                attr.SetString("VpiValue", "1");
+                node.AddListRef("Attributes", attr);
+            }
             node.Parent = parent;
             SetLoc(node, locSyn, sm);
             if (cas.Label is not null && !cas.Label.Name.IsEmpty)
@@ -210,7 +219,7 @@ public sealed partial class UhdmElaborator
             // Only assert_stmt has a failure slot in the pinned concurrent UHDM layout.
             if (cas.Action?.ElseClause?.Clause is StatementSyntax es)
             {
-                if (ot != UhdmObjectType.AssertStmt)
+                if (ot != UhdmObjectType.AssertStmt && !assumeElse)
                     AddError($"VFE_UNSUPPORTED_SVA_ELSE {node.File}:{node.LineNo} concurrent failure action requires UHDM Else_stmt support");
                 else if (LowerStmt(es, scope, node, sm) is { } failure)
                     node.SetRef("Else_stmt", failure);

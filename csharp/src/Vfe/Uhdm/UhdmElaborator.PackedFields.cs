@@ -89,7 +89,10 @@ public sealed partial class UhdmElaborator
                 if (fields.Count!=0) return Invalid("unknown "+fields.Keys.First());
             }
             else if (pattern.Pattern is SimpleAssignmentPatternSyntax positional)
-                values.AddRange(positional.Items.Nodes);
+            {
+                if (!ExpandPatternItems(positional.Items.Nodes, scope, values, members.Count))
+                    return Invalid("unsupported replication");
+            }
             else if (pattern.Pattern is ReplicatedAssignmentPatternSyntax repeat &&
                      EvalConst(repeat.CountExpr,scope) is long count && count>0 && count<=members.Count &&
                      // SeparatedSyntaxList.Count includes comma tokens.
@@ -101,6 +104,27 @@ public sealed partial class UhdmElaborator
             if (values.Any(x=>x is AssignmentPatternExpressionSyntax)) return null;
             var entries=members.Select((m,i)=>(values[i],TypespecWidth(m.GetFieldRef("Typespec"))));
             return PatternOperands(pattern,entries,false,scope,parent,sm);
+        }
+
+        private bool ExpandPatternItems(IEnumerable<ExpressionSyntax> items, ScopeContext scope, List<ExpressionSyntax> dst, long maxItems)
+        {
+            foreach (var item in items)
+            {
+                if (item is MultipleConcatenationExpressionSyntax { OpenBrace.IsEmpty: true } mc)
+                {
+                    if (EvalConst(mc.Expression, scope) is not long rep || rep < 0 || dst.Count + rep > maxItems)
+                        return false;
+                    var inner = mc.Concatenation.Expressions.Nodes.ToArray();
+                    if (dst.Count + rep * inner.Length > maxItems) return false;
+                    for (long r = 0; r < rep; r++) dst.AddRange(inner);
+                }
+                else
+                {
+                    if (dst.Count + 1 > maxItems) return false;
+                    dst.Add(item);
+                }
+            }
+            return true;
         }
 
         // The declaration supplies the context for an untyped assignment pattern.
@@ -192,7 +216,13 @@ public sealed partial class UhdmElaborator
                 }
                 ExpressionSyntax[] group;
                 long repeat=1;
-                if (pattern.Pattern is SimpleAssignmentPatternSyntax positional) group=positional.Items.Nodes.ToArray();
+                if (pattern.Pattern is SimpleAssignmentPatternSyntax positional)
+                {
+                    var expanded=new List<ExpressionSyntax>((int)count);
+                    if (!ExpandPatternItems(positional.Items.Nodes, scope, expanded, count))
+                        return Invalid("wrong item count");
+                    group=expanded.ToArray();
+                }
                 else if (pattern.Pattern is ReplicatedAssignmentPatternSyntax rp && EvalConst(rp.CountExpr,scope) is long n)
                 {
                     repeat=n;
