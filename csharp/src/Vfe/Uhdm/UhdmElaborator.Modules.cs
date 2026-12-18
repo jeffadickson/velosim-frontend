@@ -3430,6 +3430,15 @@ public sealed partial class UhdmElaborator
         {
             TokenKind.Supply0Keyword => UhdmVpi.VpiSupply0,
             TokenKind.Supply1Keyword => UhdmVpi.VpiSupply1,
+            TokenKind.WOrKeyword => UhdmVpi.VpiWor,
+            TokenKind.TriOrKeyword => UhdmVpi.VpiTriOr,
+            TokenKind.WAndKeyword => UhdmVpi.VpiWand,
+            TokenKind.TriAndKeyword => UhdmVpi.VpiTriAnd,
+            TokenKind.Tri0Keyword => UhdmVpi.VpiTri0,
+            TokenKind.Tri1Keyword => UhdmVpi.VpiTri1,
+            TokenKind.TriKeyword => UhdmVpi.VpiTri,
+            TokenKind.TriRegKeyword => UhdmVpi.VpiTriReg,
+            TokenKind.UWireKeyword => UhdmVpi.VpiUwire,
             _ => UhdmVpi.VpiWire,
         };
 

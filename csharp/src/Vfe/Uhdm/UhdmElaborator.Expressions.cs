@@ -1814,14 +1814,18 @@ public sealed partial class UhdmElaborator
                         }
                     }
                     finally { runtimeOpportunisticFold--; }
-                    string fn = inv.Left switch
-                    {
-                        SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
-                        IdentifierNameSyntax id => id.Identifier.ValueText,
-                        ScopedNameSyntax scFn => ExtractNameText(scFn),
-                        _ => string.Empty,
-                    };
-                    bool isSys = fn.StartsWith('$');
+                    bool unitCall = inv.Left is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitL, Right: IdentifierNameSyntax } &&
+                        IsUnitScopeRef(unitL);
+                    string fn = unitCall
+                        ? ((IdentifierNameSyntax)((ScopedNameSyntax)inv.Left).Right).Identifier.ValueText
+                        : inv.Left switch
+                        {
+                            SystemNameSyntax sn => sn.SystemIdentifier.ValueText,
+                            IdentifierNameSyntax id => id.Identifier.ValueText,
+                            ScopedNameSyntax scFn => ExtractNameText(scFn),
+                            _ => string.Empty,
+                        };
+                    bool isSys = !unitCall && fn.StartsWith('$');
                     if (!isSys && inv.Left is IdentifierNameSyntax &&
                         scope.LookupFunction(fn) is null &&
                         scope.LookupDecl(fn) is null &&
@@ -1840,20 +1844,33 @@ public sealed partial class UhdmElaborator
                         };
                         if (vamsSys is not null) { fn = vamsSys; isSys = true; }
                     }
+                    if (isSys && fn == "$typename" &&
+                        inv.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax tnArgEarly &&
+                        UnwrapPropExpr(tnArgEarly.Expr) is { } tnExprEarly &&
+                        ResolveTypenameString(tnExprEarly, scope, parent, sm) is string tnStr)
+                    {
+                        var tnConst = db.Create(UhdmObjectType.Constant);
+                        tnConst.Parent = parent;
+                        SetLoc(tnConst, inv, sm);
+                        tnConst.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
+                        tnConst.SetString("VpiValue", "STRING:" + tnStr);
+                        tnConst.SetString("VpiDecompile", "\"" + tnStr + "\"");
+                        return tnConst;
+                    }
                     var call = db.Create(isSys ? UhdmObjectType.SysFuncCall : UhdmObjectType.FuncCall);
                     call.Parent = parent;
                     SetLoc(call, inv, sm);
                     call.SetString("VpiName", fn);
                     if (!isSys)
                     {
-                        if (StaticMember(inv.Left,scope,"Task_funcs",sm) is { } methodDecl)
+                        if (!unitCall && StaticMember(inv.Left,scope,"Task_funcs",sm) is { } methodDecl)
                         {
                             if (methodDecl.ObjectType==UhdmObjectType.Task)
                                 AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
                             else
                             {
                                 call.SetRef("Function",methodDecl);
-                                if (inv.Left is ScopedNameSyntax)
+                                if (inv.Left is ScopedNameSyntax { Left: ClassNameSyntax })
                                     call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
                             }
                         }
@@ -1880,23 +1897,6 @@ public sealed partial class UhdmElaborator
                     if (!isSys)
                     {
                         BindCallArguments(call, call.GetFieldRef("Function"), inv.Arguments, scope, sm);
-                    }
-                    else if (fn == "$typename" && inv.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax tnArg &&
-                        UnwrapPropExpr(tnArg.Expr) is { } tnExpr)
-                    {
-                        if (ResolveTypenameString(tnExpr, scope, call, sm) is string tnStr)
-                        {
-                            var tnAttr = db.Create(UhdmObjectType.Attribute);
-                            tnAttr.Parent = call;
-                            SetLoc(tnAttr, inv, sm);
-                            tnAttr.SetString("VpiName", "vfe.typename.1");
-                            tnAttr.SetString("VpiValue", tnStr);
-                            call.AddListRef("Attributes", tnAttr);
-                        }
-                        else
-                        {
-                            call.AddListRef("Tf_call_args", LowerExpr(tnExpr, scope, call, sm));
-                        }
                     }
                     else if (inv.Arguments is not null)
                     {

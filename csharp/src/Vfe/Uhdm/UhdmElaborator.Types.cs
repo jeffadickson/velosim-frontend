@@ -546,16 +546,15 @@ public sealed partial class UhdmElaborator
                     ts.Parent = owner;
                     SetLoc(ts, dt, sm);
                     string ifcName = vit.Name.ValueText;
-                    ts.SetString("VpiName", ifcName);
                     ts.SetString("VpiDefName", ifcName);
                     if (vit.Modport is not null)
                     {
                         ts.SetBool("VpiIsModPort", true);
-                        var mpAttr = db.Create(UhdmObjectType.Attribute);
-                        mpAttr.Parent = ts;
-                        mpAttr.SetString("VpiName", "vfe.vif_modport.1");
-                        mpAttr.SetString("VpiValue", vit.Modport.Member.ValueText);
-                        ts.AddListRef("Attributes", mpAttr);
+                        ts.SetString("VpiName", ifcName + "." + vit.Modport.Member.ValueText);
+                    }
+                    else
+                    {
+                        ts.SetString("VpiName", ifcName);
                     }
                     info.Typespec = ts;
                     info.Width = 64;
@@ -1261,7 +1260,18 @@ public sealed partial class UhdmElaborator
 
                 case ScopedNameSyntax sc:
                 {
-                    if ((ClassMemberType(sc, scope, sm) ?? QualifiedType(sc) ?? InterfaceMemberType(sc, scope, out _)) is { Typespec: not null } scoped)
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && sc.Right is IdentifierNameSyntax cmField &&
+                        ClassReceiver(sc, scope, sm) is { } cmCls)
+                    {
+                        for (var cowner = cmCls; cowner != null; cowner = cowner.GetFieldRef("Extends")?
+                            .GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+                        {
+                            if (classEnvironments.TryGetValue(cowner, out var cenv) &&
+                                cenv.DeclTypes.TryGetValue(cmField.Identifier.ValueText, out var cmVarTi))
+                                return cmVarTi;
+                        }
+                    }
+                    if ((ClassMemberType(sc, scope, sm, emitError: false) ?? QualifiedType(sc) ?? InterfaceMemberType(sc, scope, out _)) is { Typespec: not null } scoped)
                         return scoped;
                     if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left) &&
                         sc.Right is IdentifierNameSyntax unitSym &&

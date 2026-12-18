@@ -362,34 +362,157 @@ public sealed partial class UhdmElaborator
                 if (scope.LookupParam(nm) is not null) return 32L;
                 return scope.TextParameterWidth(nm);
             }
+            long? ApplySelectBits(SyntaxNode? selector, long elemW)
+            {
+                if (elemW <= 0 || selector is null) return null;
+                if (selector is BitSelectSyntax) return elemW;
+                if (selector is RangeSelectSyntax rs &&
+                    EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                {
+                    long cnt = rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : rv;
+                    if (cnt <= 0 || elemW > long.MaxValue / cnt) return null;
+                    return cnt * elemW;
+                }
+                return null;
+            }
             if (expr is IdentifierSelectNameSyntax isel)
             {
                 if (isel.Selectors.Count == 1)
                 {
                     var s0 = isel.Selectors[0].Selector;
-                    if (s0 is RangeSelectSyntax rs &&
-                        EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                    string idName = isel.Identifier.ValueText;
+                    long? elemW = null;
+                    if (scope.LookupArrayDims(idName) is ArrayDimInfo ad)
                     {
-                        return rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : (rv > 0 ? rv : null);
+                        long w = scope.LookupDeclType(idName) is TypeInfo eti ? eti.Width : 1L;
+                        for (int di = 1; di < ad.Dims.Length; di++)
+                        {
+                            long dlen = ad.Dims[di].Length;
+                            if (dlen <= 0 || w > long.MaxValue / dlen) { w = 0; break; }
+                            w *= dlen;
+                        }
+                        if (w > 0) elemW = w;
                     }
-                    if (s0 is BitSelectSyntax)
+                    else if (scope.LookupConstArray(idName) is { } ca)
                     {
-                        if (scope.LookupArrayDims(isel.Identifier.ValueText) is not null &&
-                            scope.LookupDeclType(isel.Identifier.ValueText) is TypeInfo eti)
-                            return eti.Width;
-                        return 1L;
+                        long w = ca.ElemWidth;
+                        for (int di = 1; di < ca.Dims.Length; di++)
+                        {
+                            long dlen = ca.Dims[di].Length;
+                            if (dlen <= 0 || w > long.MaxValue / dlen) { w = 0; break; }
+                            w *= dlen;
+                        }
+                        if (w > 0) elemW = w;
                     }
+                    else if (scope.LookupDecl(idName)?.ObjectType == UhdmObjectType.ArrayVar)
+                    {
+                        elemW = null;
+                    }
+                    else if (scope.LookupDeclType(idName) is { PackedDims: { Length: > 1 } pd })
+                    {
+                        long prod = 1;
+                        for (int di = 1; di < pd.Length; di++)
+                        {
+                            long dlen = Math.Abs(pd[di].Left - pd[di].Right) + 1;
+                            if (prod > long.MaxValue / dlen) { prod = 0; break; }
+                            prod *= dlen;
+                        }
+                        if (prod > 0) elemW = prod;
+                    }
+                    else if (scope.LookupDeclType(idName)?.Typespec is { } tts &&
+                             packedDimsByTs.TryGetValue(tts, out var pdims) && pdims.Length > 1)
+                    {
+                        long prod = 1;
+                        for (int di = 1; di < pdims.Length; di++)
+                        {
+                            long dlen = Math.Abs(pdims[di].Left - pdims[di].Right) + 1;
+                            if (prod > long.MaxValue / dlen) { prod = 0; break; }
+                            prod *= dlen;
+                        }
+                        if (prod > 0) elemW = prod;
+                    }
+                    else
+                    {
+                        elemW = 1L;
+                    }
+                    if (elemW is long ew) return ApplySelectBits(s0, ew);
+                    return null;
                 }
             }
             if (expr is ElementSelectExpressionSyntax esel)
             {
-                if (esel.Select.Selector is RangeSelectSyntax rs &&
-                    EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                var sel = esel.Select.Selector;
+                if (RecordFieldAxis(esel.Left, scope) is { } raxis)
+                    return ApplySelectBits(sel, (long)raxis.Width);
+                if (esel.Left is MemberAccessExpressionSyntax sma &&
+                    ResolveExprStructTypespec(sma.Left, scope) is { } sts &&
+                    FindStructMemberRange(sts, sma.Name.ValueText) is (_, _, { } rawMts))
                 {
-                    return rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : (rv > 0 ? rv : null);
+                    var mts = UnwrapRefTypespec(rawMts) ?? rawMts;
+                    if (mts.ObjectType == UhdmObjectType.ArrayTypespec)
+                    {
+                        long w = TypespecWidth(UnwrapRefTypespec(mts.GetFieldRef("Elem_typespec")));
+                        if (w <= 0) return null;
+                        if (mts.GetFieldList("Ranges") is { Count: > 1 } mrs)
+                        {
+                            for (int ri = 1; ri < mrs.Count; ri++)
+                            {
+                                long rsz = mrs[ri].GetFieldInt("VpiSize");
+                                if (rsz <= 0 || w > long.MaxValue / rsz) return null;
+                                w *= rsz;
+                            }
+                        }
+                        return ApplySelectBits(sel, w);
+                    }
+                    if (packedDimsByTs.TryGetValue(mts, out var pdims) && pdims.Length > 1)
+                    {
+                        long prod = 1;
+                        for (int di = 1; di < pdims.Length; di++)
+                        {
+                            long dlen = Math.Abs(pdims[di].Left - pdims[di].Right) + 1;
+                            if (prod > long.MaxValue / dlen) return null;
+                            prod *= dlen;
+                        }
+                        return ApplySelectBits(sel, prod);
+                    }
+                    return ApplySelectBits(sel, 1L);
                 }
-                if (esel.Select.Selector is BitSelectSyntax)
-                    return 1L;
+                if (esel.Left is ElementSelectExpressionSyntax inner &&
+                    RecordFieldAxis(inner.Left, scope) is not null &&
+                    inner.Select.Selector is BitSelectSyntax)
+                {
+                    return ApplySelectBits(sel, 1L);
+                }
+                if (esel.Left is MemberAccessExpressionSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.Dot })
+                {
+                    var path = new List<string>();
+                    if (CollectDottedPartsEval(esel.Left, scope, path) && path.Count >= 2 &&
+                        InterfaceReceiver(scope, path, path.Count - 1) is { } receiver)
+                    {
+                        string name = path[^1];
+                        if (receiver.DeclTypes.TryGetValue(name, out var signal) &&
+                            signal.AliasKind == null && signal.Width > 0)
+                        {
+                            if (receiver.ArrayDims.TryGetValue(name, out var idims))
+                            {
+                                long w = signal.Width;
+                                for (int di = 1; di < idims.Dims.Length; di++)
+                                {
+                                    long dlen = idims.Dims[di].Length;
+                                    if (dlen <= 0 || w > long.MaxValue / dlen) return null;
+                                    w *= dlen;
+                                }
+                                return ApplySelectBits(sel, w);
+                            }
+                            if (receiver.Decls.GetValueOrDefault(name)?.ObjectType != UhdmObjectType.ArrayVar)
+                                return ApplySelectBits(sel, 1L);
+                        }
+                    }
+                    return null;
+                }
+                if (esel.Left is IdentifierSelectNameSyntax or ElementSelectExpressionSyntax)
+                    return null;
+                return ApplySelectBits(sel, 1L);
             }
             if (expr is PrefixUnaryExpressionSyntax pu)
             {
@@ -684,8 +807,11 @@ public sealed partial class UhdmElaborator
                         : null;
                 case BinaryExpressionSyntax bin:
                 {
-                    double? lv = EvalConstReal(bin.Left, scope, depth + 1) ?? (EvalConst(bin.Left, scope) is long li ? (double)li : null);
-                    double? rv2 = EvalConstReal(bin.Right, scope, depth + 1) ?? (EvalConst(bin.Right, scope) is long ri ? (double)ri : null);
+                    double? rl = EvalConstReal(bin.Left, scope, depth + 1);
+                    double? rr = EvalConstReal(bin.Right, scope, depth + 1);
+                    if (rl is null && rr is null) return null;
+                    double? lv = rl ?? (EvalConst(bin.Left, scope) is long li ? (double)li : null);
+                    double? rv2 = rr ?? (EvalConst(bin.Right, scope) is long ri ? (double)ri : null);
                     if (lv is null || rv2 is null) return null;
                     double res = bin.Kind switch
                     {

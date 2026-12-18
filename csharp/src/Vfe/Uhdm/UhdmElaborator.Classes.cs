@@ -778,7 +778,7 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
-        private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm)
+        private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm,bool emitError=true)
         {
             if (path.Right is not IdentifierNameSyntax field || ClassReceiver(path,scope,sm) is not { } cls) return null;
             // A compilation-unit record can demand a default member before
@@ -805,8 +805,9 @@ public sealed partial class UhdmElaborator
             if (!classEnvironments.ContainsKey(cls) && localTypeBodies.Remove(cls,out var local))
                 PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm);
             if (MemberAlias(cls,field.Identifier.ValueText) is { } type) return type;
-            AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
-            return TypeInfo.Default;
+            if (emitError)
+                AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
+            return emitError ? TypeInfo.Default : null;
         }
 
         // Module storage can depend on a local class typedef before the

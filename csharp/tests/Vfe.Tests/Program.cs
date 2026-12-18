@@ -3388,11 +3388,14 @@ RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
         .ToDictionary(c=>c.GetFieldString("VpiDecompile"),c=>c.GetFieldString("VpiValue"));
     AssertEq(real["1_0.5e-1"],"REAL:1.05");
     AssertEq(real["0.4"],"REAL:0.4");
-    foreach(var invalid in new[]{source.Replace("0.4","1.0e999"),source.Replace("rand real","rand shortreal")})
-    {
-        var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(invalid)],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),"unsupported real accepted");
-    }
+    var srRes=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("rand real","shortreal"))],new ElaborationOptions {TopModule="t"});
+    AssertTrue(srRes.TryGetValue(out var srDb,out var srErr),srErr?.Message ?? "shortreal");
+    var srGraph=UhdmDatabase.Load(srDb!.ToPackedBytes());
+    var srVar=srGraph.GetFactory(UhdmObjectType.ShortRealVar).Single();
+    AssertEq(srVar.GetFieldInt("VpiSize"),32L);
+    AssertEq(srVar.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.ShortRealTypespec);
+    var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("0.4","1.0e999"))],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!bad.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED"),"unsupported real accepted");
 });
 
 RunTest("interface_view_binds_imports_and_member_width", () =>
@@ -5083,7 +5086,15 @@ RunTest("class_vector_formal_is_the_associative_index", () =>
         AssertTrue(ReferenceEquals(key,cls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),"key detached");
         AssertEq(key!.ObjectType,cls.Name=="Table#(bit[78:0])" ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
     }
-    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0]","shortint unsigned"})
+    foreach(var supported in new[]{"logic [3:0][1:0]","shortint unsigned"})
+    {
+        var pos=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("logic [64:0]",supported))],new ElaborationOptions {TopModule="t"});
+        AssertTrue(pos.TryGetValue(out var pdb,out var perr),perr?.Message ?? supported);
+        var pCls=UhdmDatabase.Load(pdb!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).Single(c=>c.Name.StartsWith("Table#(",StringComparison.Ordinal) && c.Name!="Table#(bit[78:0])");
+        var pKey=pCls.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Index_typespec")!.GetFieldRef("Actual_typespec");
+        AssertTrue(ReferenceEquals(pKey,pCls.GetFieldList("Parameters").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),supported+" key detached");
+    }
+    foreach(var invalid in new[]{"bit [missing:0]","logic [3:0][1:0][1:0]","chandle"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src.Replace("logic [64:0]",invalid))],new ElaborationOptions {TopModule="t"});
         AssertTrue(!bad.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_CLASS_ARGUMENT"),invalid);
@@ -7689,7 +7700,12 @@ RunTest("type_parameterized_base_preserves_specialization", () =>
     AssertTrue(ReferenceEquals(types["p::Item"],field.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!
         .GetFieldRef("Class_defn")),"wrong actual handle");
     AssertEq(parent.GetFieldList("Parameters").Single().Name,"T");
-    foreach (var invalid in new[]{"Missing","4","shortint unsigned",".BAD(Item)","Item,int"})
+    var suRes=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Base #(Item)","Base #(shortint unsigned)",StringComparison.Ordinal))],new ElaborationOptions {TopModule="t"});
+    AssertTrue(suRes.TryGetValue(out var suDb,out var suErr),suErr?.Message ?? "shortint unsigned base");
+    var suTypes=UhdmDatabase.Load(suDb!.ToPackedBytes()).GetFactory(UhdmObjectType.ClassDefn).ToDictionary(c=>c.Name);
+    var suParent=suTypes["p::A"].GetFieldRef("Extends")!.GetFieldRef("Class_typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Class_defn")!;
+    AssertEq(suParent.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.ObjectType,UhdmObjectType.ShortIntTypespec);
+    foreach (var invalid in new[]{"Missing","4","chandle",".BAD(Item)","Item,int"})
     {
         var tree=SyntaxTree.FromText(source.Replace("Base #(Item)","Base #("+invalid+")",StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([tree],new ElaborationOptions {TopModule="t"});
@@ -8130,7 +8146,11 @@ RunTest("package_sequence_shapes_and_membership", () =>
     var ops=graph.GetFactory(UhdmObjectType.Operation);
     AssertEq(ops.Count(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiInsideOp),4);
     AssertEq(ops.Count(o=>o.GetFieldInt("VpiOpType")==UhdmVpi.VpiWildEqOp),1);
-    foreach (string bad in new[]{"[$:5]","[0]","[missing]","[2][2]"})
+    var multiAlias=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Seq[$]","Seq[2][2]"))],new ElaborationOptions {TopModule="t"});
+    AssertTrue(multiAlias.TryGetValue(out var maDb,out var maErr),maErr?.Message ?? "multi alias");
+    var maA=UhdmDatabase.Load(maDb!.ToPackedBytes()).GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="a");
+    AssertEq(maA.GetFieldList("Attributes").Count(a=>a.Name=="vfe.fixed_axis.1"),2);
+    foreach (string bad in new[]{"[$:5]","[0]","[missing]","[$][2]"})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("Seq[$]","Seq"+bad))],
             new ElaborationOptions {TopModule="t"});
@@ -8199,8 +8219,14 @@ RunTest("class_alias_array_and_queue_assignment", () =>
         .Where(x=>x.GetFieldInt("VpiOpType")==UhdmVpi.VpiConcatOp).ToArray();
     AssertEq(constructors.Length,2);
     foreach (var op in constructors) AssertEq(op.GetFieldList("Operands").Single().Name,"c");
+    var twoDimAlias=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("List_t list;","List_t list[2];"))],new ElaborationOptions {TopModule="t"});
+    AssertTrue(twoDimAlias.TryGetValue(out var tdDb,out var tdErr),tdErr?.Message ?? "two-dim class alias");
+    var tdList=UhdmDatabase.Load(tdDb!.ToPackedBytes()).GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="list");
+    AssertEq(tdList.GetFieldList("Ranges").Count,1);
+    AssertEq(tdList.GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:7");
+    AssertEq(tdList.GetFieldList("Attributes").Count(a=>a.Name=="vfe.fixed_axis.1"),2);
     foreach (string bad in new[]{source.Replace("List_t[4]","List_t[missing]"),
-        source.Replace("List_t[4]","List_t[0]"),source.Replace("List_t list;","List_t list[2];")})
+        source.Replace("List_t[4]","List_t[0]"),source.Replace("List_t list;","List_t list[];")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),
@@ -10597,6 +10623,8 @@ RunTest("wave230_gates_udp_and_const_p_struct", () =>
           typedef struct packed { int f, s; } s_t;
           parameter s_t S = '{f: 10, s: 20};
           parameter string SS = $sformatf(">%p<", S);
+          string out_s;
+          initial out_s = SS;
           function integer infofunc();
             $info("%p", S);
             return 0;
@@ -10616,6 +10644,133 @@ RunTest("wave230_gates_udp_and_const_p_struct", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.Udp).Count, 1);
     AssertEq(rt.GetFactory(UhdmObjectType.Gate).Count, 3);
     AssertTrue(rt.GetFactory(UhdmObjectType.Constant).Any(c => c.GetFieldString("VpiValue") == "STRING:>'{f:10, s:20}<"), "const %p struct");
+});
+
+RunTest("virtual_interface_modport_preserves_metadata", () =>
+{
+    const string src = """
+        interface Bus;
+          logic [7:0] data;
+          modport slave(input data);
+        endinterface
+        module t;
+          Bus b();
+          virtual Bus.slave v;
+          initial v = b;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "vif_mp.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "vif modport");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var v = rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "v");
+    var its = v.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(its.ObjectType, UhdmObjectType.InterfaceTypespec);
+    AssertEq(its.GetFieldBool("VpiIsModPort"), true);
+    AssertEq(its.GetFieldString("VpiDefName"), "Bus");
+    AssertEq(its.Name, "Bus.slave");
+});
+
+RunTest("bits_of_record_array_and_multidim_selects", () =>
+{
+    const string src = """
+        typedef struct {
+          bit [7:0] prefix;
+          logic [15:0] data[-2:1];
+          bit [7:0] tag;
+        } up_t;
+        typedef struct {
+          int code;
+          bit flag;
+          byte payload[5:2];
+        } packet_t;
+        module t;
+          up_t b;
+          localparam packet_t copy = '{29, 1'b1, '{7, -4, 0, 43}};
+          bit [3:0][7:0] pv;
+          logic [7:0] u2[2][3];
+          localparam int b_data_all = $bits(b.data);
+          localparam int b_data_elem = $bits(b.data[0]);
+          localparam int b_data_slice = $bits(b.data[-1:1]);
+          localparam int b_data_bit = $bits(b.data[0][3]);
+          localparam int b_tag_bit = $bits(b.tag[0]);
+          localparam int b_tag_slice = $bits(b.tag[7:4]);
+          localparam int copy_elem = $bits(copy.payload[4]);
+          localparam int pv_elem = $bits(pv[0]);
+          localparam int pv_slice = $bits(pv[2:1]);
+          localparam int u2_row = $bits(u2[0]);
+          localparam int u2_slice = $bits(u2[0:1]);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "bits_rec.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "bits rec");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t" || m.Name == "top.t");
+    string ParamVal(string name) => top.GetFieldList("Param_assigns")
+        .Single(p => p.GetFieldRef("Lhs")?.Name == name)
+        .GetFieldRef("Rhs")!.GetFieldString("VpiValue");
+    AssertEq(ParamVal("b_data_all"), "INT:64");
+    AssertEq(ParamVal("b_data_elem"), "INT:16");
+    AssertEq(ParamVal("b_data_slice"), "INT:48");
+    AssertEq(ParamVal("b_data_bit"), "INT:1");
+    AssertEq(ParamVal("b_tag_bit"), "INT:1");
+    AssertEq(ParamVal("b_tag_slice"), "INT:4");
+    AssertEq(ParamVal("copy_elem"), "INT:8");
+    AssertEq(ParamVal("pv_elem"), "INT:8");
+    AssertEq(ParamVal("pv_slice"), "INT:16");
+    AssertEq(ParamVal("u2_row"), "INT:24");
+    AssertEq(ParamVal("u2_slice"), "INT:48");
+});
+
+RunTest("untyped_int_localparam_arithmetic_stays_integral", () =>
+{
+    const string src = """
+        module t;
+          localparam SIZE = 64 * 1024;
+          localparam WIDTH = 10;
+          localparam LP = WIDTH * 2;
+          localparam REAL_P = 1 / ((400 * 1e6) * (1e-12));
+          reg [31:0] ram[(SIZE/4)-1:0];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "int_lp.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "int_lp");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t" || m.Name == "top.t");
+    UhdmNode ParamRhs(string name) => top.GetFieldList("Param_assigns")
+        .Single(p => p.GetFieldRef("Lhs")?.Name == name)
+        .GetFieldRef("Rhs")!;
+    AssertEq(ParamRhs("SIZE").GetFieldInt("VpiConstType"), UhdmVpi.VpiIntConst);
+    AssertEq(ParamRhs("SIZE").GetFieldString("VpiValue"), "INT:65536");
+    AssertEq(ParamRhs("LP").GetFieldInt("VpiConstType"), UhdmVpi.VpiIntConst);
+    AssertEq(ParamRhs("LP").GetFieldString("VpiValue"), "INT:20");
+    AssertEq(ParamRhs("REAL_P").GetFieldInt("VpiConstType"), UhdmVpi.VpiRealConst);
+    AssertEq(ParamRhs("REAL_P").GetFieldString("VpiValue"), "REAL:2500");
+    var ram = rt.GetFactory(UhdmObjectType.ArrayVar).Single(a => a.Name == "ram");
+    AssertEq(ram.GetFieldList("Ranges").Count, 1);
+});
+
+RunTest("typename_sysfunc_lowers_to_string_const_without_crash", () =>
+{
+    const string src = """
+        module t;
+          typedef logic [7:0] my_t;
+          string s1, s2, s3;
+          initial begin
+            s1 = $typename(int);
+            s2 = $typename(logic [7:0]);
+            s3 = {$typename(my_t), "!"};
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "tn.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "typename");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var constVals = rt.GetFactory(UhdmObjectType.Constant)
+        .Where(c => c.GetFieldInt("VpiConstType") == UhdmVpi.VpiStringConst)
+        .Select(c => c.GetFieldString("VpiValue"))
+        .ToList();
+    AssertTrue(constVals.Contains("STRING:int"), "expected STRING:int");
+    AssertTrue(constVals.Count(v => v == "STRING:logic[7:0]") >= 2, "expected STRING:logic[7:0]");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
