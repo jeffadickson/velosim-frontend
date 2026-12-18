@@ -10298,5 +10298,63 @@ RunTest("unit_storage_for_comma_imply_and_unbounded", () =>
     AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiGeOp), "[5:$] VpiGeOp");
 });
 
+RunTest("forward_named_block_disable_and_for_automatic_lifetime", () =>
+{
+    string src = """
+        module t;
+          int x, y;
+          initial begin
+            begin : blk
+              fork
+                begin
+                  disable begin_blk;
+                end
+                begin : begin_blk
+                  x = 1;
+                end
+              join_none
+            end
+            disable later_blk;
+            for (int i = 0; i < 3; i++) y += i;
+          end
+          initial begin : later_blk
+            y += 10;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "forward_named_block");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var beginBlk = rt.GetFactory(UhdmObjectType.NamedBegin).Single(n => n.Name == "begin_blk");
+    var laterBlk = rt.GetFactory(UhdmObjectType.NamedBegin).Single(n => n.Name == "later_blk");
+    var disables = rt.GetFactory(UhdmObjectType.Disable).ToArray();
+    AssertEq(disables.Length, 2);
+    AssertTrue(disables.Any(d => d.GetFieldRef("VpiExpr")?.GetFieldRef("Actual_group") == beginBlk),
+        "forward sibling disable resolves to begin_blk");
+    AssertTrue(disables.Any(d => d.GetFieldRef("VpiExpr")?.GetFieldRef("Actual_group") == laterBlk),
+        "cross-initial forward disable resolves to later_blk");
+
+    var loopVar = rt.GetFactory(UhdmObjectType.ForStmt)
+        .SelectMany(f => f.GetFieldList("Variables"))
+        .Single(v => v.Name == "i");
+    AssertTrue(loopVar.GetFieldBool("VpiAutomatic"), "IEEE 1800 12.7.1 ForStmt variable must set VpiAutomatic");
+
+    // Negative: skipping a named procedural ancestor under IEEE 1800 23.6 still rejects honestly.
+    string skipNamed = """
+        module t;
+          initial begin : top_init
+            for (int k = 0; k < 2; k++) begin : outer_loop
+              disable t.outer_loop;
+            end
+          end
+        endmodule
+        """;
+    var skipRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(skipNamed)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!skipRes.TryGetValue(out _, out var skipErr) && skipErr!.Message.Contains("VFE_UNRESOLVED_DISABLE"),
+        $"expected VFE_UNRESOLVED_DISABLE skipping named ancestor, got {skipErr?.Message}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
+

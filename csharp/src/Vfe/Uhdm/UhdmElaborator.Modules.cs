@@ -879,6 +879,15 @@ public sealed partial class UhdmElaborator
                     }
                 }
             }
+            void PreRegisterModuleNamedBlocks(IReadOnlyList<MemberSyntax> ms, ScopeContext sc)
+            {
+                foreach (var mem in ms)
+                {
+                    if (mem is ProceduralBlockSyntax pbPre) PreRegisterNamedBlocks(pbPre.Statement, sc, sm);
+                    else if (mem is GenerateRegionSyntax grPre) PreRegisterModuleNamedBlocks(grPre.Members.Items, sc);
+                }
+            }
+            PreRegisterModuleNamedBlocks(members, scope);
             foreach (var m in members)
             {
                 switch (m)
@@ -1235,6 +1244,10 @@ public sealed partial class UhdmElaborator
             var bodyBlk = db.Create(UhdmObjectType.Begin);
             bodyBlk.Parent = tf;
             SetLoc(bodyBlk, fd, sm);
+            foreach (var item in fd.Items.Items)
+            {
+                if (item is StatementSyntax stPre) PreRegisterNamedBlocks(stPre, fnScope, sm);
+            }
             foreach (var item in fd.Items.Items)
             {
                 if (item is DataDeclarationSyntax dd)

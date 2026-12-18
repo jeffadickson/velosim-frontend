@@ -4922,4 +4922,49 @@ public sealed class ClassConstraintTests
             Assert.Contains("VFE_INVALID_CALL_ARGUMENT", badErr!.Message);
         }, iter: FuzzConfig.IterCount, seed: new PCG(1, 576001).ToString(), threads: 1);
     }
+
+    [Fact]
+    public void ForwardNamedDisableAndAutoForRoundTrip()
+    {
+        var gen = Gen.Select(
+            Gen.Int[1, 12],
+            Gen.Bool,
+            Gen.Bool,
+            static (limit, crossProc, useLabel) => (limit, crossProc, useLabel));
+        Check.Sample(gen, sample =>
+        {
+            var (limit, crossProc, useLabel) = sample;
+            string loopHdr = $"for (int idx = 0; idx < {limit}; idx++)";
+            string targetBlock = useLabel ? "fwd_lbl : begin x = x + 1; end" : "begin : fwd_lbl x = x + 1; end";
+            string callerBody = crossProc
+                ? $"initial begin disable fwd_lbl; {loopHdr} x = x + idx; end\n  initial {targetBlock}"
+                : $"initial begin : outer fork begin disable fwd_lbl; end {targetBlock} join_none {loopHdr} x = x + idx; end";
+            string src = $"module t;\n  int x;\n  {callerBody}\nendmodule\n";
+            var tree = SyntaxTree.FromText(src);
+            Assert.Equal(0, tree.Diagnostics.Count);
+            var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+            Assert.True(res.TryGetValue(out var db, out var err), err?.Message);
+            var packed = UhdmDatabase.Load(db!.ToPackedBytes());
+            var fwd = Assert.Single(packed.GetFactory(UhdmObjectType.NamedBegin), b => b.Name == "fwd_lbl");
+            var dis = Assert.Single(packed.GetFactory(UhdmObjectType.Disable));
+            Assert.Same(fwd, dis.GetFieldRef("VpiExpr")?.GetFieldRef("Actual_group"));
+            var iv = Assert.Single(packed.GetFactory(UhdmObjectType.ForStmt).SelectMany(f => f.GetFieldList("Variables")), v => v.Name == "idx");
+            Assert.True(iv.GetFieldBool("VpiAutomatic"));
+
+            // Negative: skipping a named procedural ancestor stays unresolved.
+            string bad = """
+                module t;
+                  initial begin : wrap
+                    for (int n = 0; n < 2; n++) begin : inner
+                      disable t.inner;
+                    end
+                  end
+                endmodule
+                """;
+            var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)], new ElaborationOptions { TopModule = "t" });
+            Assert.False(badRes.TryGetValue(out _, out var badErr));
+            Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
+        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 577001).ToString(), threads: 1);
+    }
 }
+

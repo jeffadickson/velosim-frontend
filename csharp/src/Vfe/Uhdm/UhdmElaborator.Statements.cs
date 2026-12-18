@@ -74,6 +74,16 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        private readonly Dictionary<(SyntaxNode Syntax, ScopeContext Anchor), (UhdmNode Node, ScopeContext Scope)> precreatedNamedBlocks = [];
+
+        private static ScopeContext AnchorScope(ScopeContext scope)
+        {
+            var cur = scope;
+            while (cur.Parent is not null && string.IsNullOrEmpty(cur.ScopeNode?.GetFieldString("VpiName")))
+                cur = cur.Parent;
+            return cur;
+        }
+
         private void RegisterNamedBlock(ScopeContext scope, string name, UhdmNode blockNode, ScopeContext blockScope)
         {
             scope.NamedBlocks[name] = blockNode;
@@ -88,24 +98,196 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private void PreRegisterNamedBlocks(StatementSyntax? stmt, ScopeContext scope, SourceManager sm)
+        {
+            if (stmt is null) return;
+            if (stmt is not BlockStatementSyntax && stmt.Label is { } lbl && !lbl.Name.IsEmpty)
+            {
+                string lname = lbl.Name.ValueText;
+                var anchor = AnchorScope(scope);
+                if (!precreatedNamedBlocks.TryGetValue((stmt, anchor), out var entry))
+                {
+                    var b = db.Create(UhdmObjectType.NamedBegin);
+                    SetLoc(b, stmt, sm);
+                    b.SetString("VpiName", lname);
+                    var lblScope = new ScopeContext
+                    {
+                        AutomaticLocals = scope.AutomaticLocals,
+                        ScopeNode = b,
+                        Parent = scope,
+                        HierPath = scope.HierPath + "." + lname,
+                    };
+                    RegisterNamedBlock(scope, lname, b, lblScope);
+                    entry = (b, lblScope);
+                    precreatedNamedBlocks[(stmt, anchor)] = entry;
+                }
+                PreRegisterNamedBlocksCore(stmt, entry.Scope, sm);
+                return;
+            }
+            PreRegisterNamedBlocksCore(stmt, scope, sm);
+        }
+
+        private void PreRegisterNamedBlocksCore(StatementSyntax? stmt, ScopeContext scope, SourceManager sm)
+        {
+            if (stmt is null) return;
+            switch (stmt)
+            {
+                case BlockStatementSyntax blk:
+                {
+                    Token? nameTok = (blk.BlockName is not null && !blk.BlockName.Name.IsEmpty)
+                        ? blk.BlockName.Name
+                        : (blk.Label is not null && !blk.Label.Name.IsEmpty ? blk.Label.Name : null);
+                    bool hasName = nameTok is { IsEmpty: false };
+                    ScopeContext blkScope;
+                    if (hasName)
+                    {
+                        var anchor = AnchorScope(scope);
+                        if (!precreatedNamedBlocks.TryGetValue((blk, anchor), out var entry))
+                        {
+                            bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement;
+                            var b = db.Create(isFork ? UhdmObjectType.NamedFork : UhdmObjectType.NamedBegin);
+                            SetLoc(b, blk, sm);
+                            if (isFork)
+                                b.SetInt("VpiJoinType", blk.End.Kind switch
+                                {
+                                    TokenKind.JoinNoneKeyword => UhdmVpi.VpiJoinNone,
+                                    TokenKind.JoinAnyKeyword => UhdmVpi.VpiJoinAny,
+                                    _ => UhdmVpi.VpiJoin,
+                                });
+                            b.SetString("VpiName", nameTok!.ValueText);
+                            if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
+                                b.SetString("VpiEndLabel", ebn.Name.ValueText);
+                            var createdScope = new ScopeContext
+                            {
+                                AutomaticLocals = scope.AutomaticLocals,
+                                ScopeNode = b,
+                                Parent = scope,
+                                HierPath = scope.HierPath + "." + nameTok!.ValueText,
+                            };
+                            RegisterNamedBlock(scope, nameTok!.ValueText, b, createdScope);
+                            entry = (b, createdScope);
+                            precreatedNamedBlocks[(blk, anchor)] = entry;
+                        }
+                        blkScope = entry.Scope;
+                    }
+                    else
+                    {
+                        blkScope = new ScopeContext
+                        {
+                            AutomaticLocals = scope.AutomaticLocals,
+                            ScopeNode = null,
+                            Parent = scope,
+                            HierPath = scope.HierPath,
+                        };
+                    }
+                    foreach (var item in blk.Items.Items)
+                    {
+                        if (item is StatementSyntax sub)
+                            PreRegisterNamedBlocks(sub, blkScope, sm);
+                    }
+                    break;
+                }
+                case TimingControlStatementSyntax tcs:
+                    PreRegisterNamedBlocks(tcs.Statement, scope, sm);
+                    break;
+                case RandCaseStatementSyntax weighted:
+                    foreach (var item in weighted.Items.Items)
+                        PreRegisterNamedBlocks(item.Statement, scope, sm);
+                    break;
+                case ConditionalStatementSyntax cs:
+                {
+                    var c0 = cs.Predicate.Conditions.FirstNode;
+                    bool KnownString(ExpressionSyntax v) =>
+                        v.Kind is (SyntaxKind.StringLiteralExpression or SyntaxKind.IdentifierName) &&
+                        EvalConstString(v, scope) is not null;
+                    if (c0?.Expr is { } predicate &&
+                        (predicate is IdentifierNameSyntax ||
+                         (predicate is BinaryExpressionSyntax b &&
+                          b.Kind is (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression) &&
+                          KnownString(b.Left) && KnownString(b.Right))) &&
+                        EvalConst(predicate, scope) is long cv)
+                    {
+                        if (cv != 0) PreRegisterNamedBlocks(cs.Statement, scope, sm);
+                        else if (cs.ElseClause?.Clause is StatementSyntax esConst)
+                            PreRegisterNamedBlocks(esConst, scope, sm);
+                        break;
+                    }
+                    PreRegisterNamedBlocks(cs.Statement, scope, sm);
+                    if (cs.ElseClause?.Clause is StatementSyntax es)
+                        PreRegisterNamedBlocks(es, scope, sm);
+                    break;
+                }
+                case CaseStatementSyntax cs:
+                    foreach (var item in cs.Items.Items)
+                    {
+                        if (item is StandardCaseItemSyntax sci && sci.Clause is StatementSyntax st)
+                            PreRegisterNamedBlocks(st, scope, sm);
+                        else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2)
+                            PreRegisterNamedBlocks(st2, scope, sm);
+                    }
+                    break;
+                case ForLoopStatementSyntax fl:
+                    PreRegisterNamedBlocks(fl.Statement, scope, sm);
+                    break;
+                case ForeachLoopStatementSyntax fe:
+                    PreRegisterNamedBlocks(fe.Statement, scope, sm);
+                    break;
+                case LoopStatementSyntax lp:
+                    PreRegisterNamedBlocks(lp.Statement, scope, sm);
+                    break;
+                case WaitStatementSyntax wait:
+                    PreRegisterNamedBlocks(wait.Statement, scope, sm);
+                    break;
+                case DoWhileStatementSyntax dw:
+                    PreRegisterNamedBlocks(dw.Statement, scope, sm);
+                    break;
+                case ForeverStatementSyntax fs:
+                    PreRegisterNamedBlocks(fs.Statement, scope, sm);
+                    break;
+                case ImmediateAssertionStatementSyntax ia:
+                    if (ia.Action is not null)
+                    {
+                        if (ia.Action.Statement is not null and not EmptyStatementSyntax)
+                            PreRegisterNamedBlocks(ia.Action.Statement, scope, sm);
+                        if (ia.Action.ElseClause?.Clause is StatementSyntax es)
+                            PreRegisterNamedBlocks(es, scope, sm);
+                    }
+                    break;
+            }
+        }
+
         private UhdmNode? LowerStmt(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (stmt is null) return null;
             if (stmt is not BlockStatementSyntax && stmt.Label is { } lbl && !lbl.Name.IsEmpty)
             {
                 string lname = lbl.Name.ValueText;
-                var b = db.Create(UhdmObjectType.NamedBegin);
-                b.Parent = parent;
-                SetLoc(b, stmt, sm);
-                b.SetString("VpiName", lname);
-                var lblScope = new ScopeContext
+                UhdmNode b;
+                ScopeContext lblScope;
+                if (precreatedNamedBlocks.Remove((stmt, AnchorScope(scope)), out var pre))
                 {
-                    AutomaticLocals = scope.AutomaticLocals,
-                    ScopeNode = b,
-                    Parent = scope,
-                    HierPath = scope.HierPath + "." + lname,
-                };
-                RegisterNamedBlock(scope, lname, b, lblScope);
+                    (b, lblScope) = pre;
+                    b.Parent = parent;
+                    lblScope.Parent = scope;
+                    lblScope.AutomaticLocals = scope.AutomaticLocals;
+                    lblScope.HierPath = scope.HierPath + "." + lname;
+                    RegisterNamedBlock(scope, lname, b, lblScope);
+                }
+                else
+                {
+                    b = db.Create(UhdmObjectType.NamedBegin);
+                    b.Parent = parent;
+                    SetLoc(b, stmt, sm);
+                    b.SetString("VpiName", lname);
+                    lblScope = new ScopeContext
+                    {
+                        AutomaticLocals = scope.AutomaticLocals,
+                        ScopeNode = b,
+                        Parent = scope,
+                        HierPath = scope.HierPath + "." + lname,
+                    };
+                    RegisterNamedBlock(scope, lname, b, lblScope);
+                }
                 if (LowerStmtCore(stmt, lblScope, b, sm) is { } inner)
                     b.AddListRef("Stmts", inner);
                 return b;
@@ -143,29 +325,43 @@ public sealed partial class UhdmElaborator
                     var kind = isFork
                         ? (hasName ? UhdmObjectType.NamedFork : UhdmObjectType.ForkStmt)
                         : (hasName ? UhdmObjectType.NamedBegin : UhdmObjectType.Begin);
-                    var b = db.Create(kind);
-                    b.Parent = parent;
-                    SetLoc(b, blk, sm);
-                    // Preserve the parent barrier independently of the block name.
-                    if (isFork)
-                        b.SetInt("VpiJoinType", blk.End.Kind switch
-                        {
-                            TokenKind.JoinNoneKeyword => UhdmVpi.VpiJoinNone,
-                            TokenKind.JoinAnyKeyword => UhdmVpi.VpiJoinAny,
-                            _ => UhdmVpi.VpiJoin,
-                        });
-                    if (hasName) b.SetString("VpiName", nameTok!.ValueText);
-                    if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
-                        b.SetString("VpiEndLabel", ebn.Name.ValueText);
-                    var blkScope = new ScopeContext
+                    UhdmNode b;
+                    ScopeContext blkScope;
+                    if (hasName && precreatedNamedBlocks.Remove((blk, AnchorScope(scope)), out var pre))
                     {
-                        AutomaticLocals = scope.AutomaticLocals,
-                        ScopeNode = b,
-                        Parent = scope,
-                        HierPath = hasName ? scope.HierPath + "." + nameTok!.ValueText : scope.HierPath,
-                    };
-                    if (hasName)
+                        (b, blkScope) = pre;
+                        b.Parent = parent;
+                        blkScope.Parent = scope;
+                        blkScope.AutomaticLocals = scope.AutomaticLocals;
+                        blkScope.HierPath = scope.HierPath + "." + nameTok!.ValueText;
                         RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
+                    }
+                    else
+                    {
+                        b = db.Create(kind);
+                        b.Parent = parent;
+                        SetLoc(b, blk, sm);
+                        // Preserve the parent barrier independently of the block name.
+                        if (isFork)
+                            b.SetInt("VpiJoinType", blk.End.Kind switch
+                            {
+                                TokenKind.JoinNoneKeyword => UhdmVpi.VpiJoinNone,
+                                TokenKind.JoinAnyKeyword => UhdmVpi.VpiJoinAny,
+                                _ => UhdmVpi.VpiJoin,
+                            });
+                        if (hasName) b.SetString("VpiName", nameTok!.ValueText);
+                        if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
+                            b.SetString("VpiEndLabel", ebn.Name.ValueText);
+                        blkScope = new ScopeContext
+                        {
+                            AutomaticLocals = scope.AutomaticLocals,
+                            ScopeNode = b,
+                            Parent = scope,
+                            HierPath = hasName ? scope.HierPath + "." + nameTok!.ValueText : scope.HierPath,
+                        };
+                        if (hasName)
+                            RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
+                    }
                     foreach (var item in blk.Items.Items)
                     {
                         if (item is TypedefDeclarationSyntax alias)
@@ -442,6 +638,7 @@ public sealed partial class UhdmElaborator
                             if (fvd.Type is not null) lastForVarTi = ti;
                             string vname = fvd.Declarator.Name.ValueText;
                             var v = EmitSignalDecl(loopScope, node, vname, ti, false, fvd.Declarator, true, sm);
+                            v.SetBool("VpiAutomatic", true);
                             if (fvd.Declarator.Initializer?.Expr is { } ie)
                             {
                                 var asgn = db.Create(UhdmObjectType.Assignment);

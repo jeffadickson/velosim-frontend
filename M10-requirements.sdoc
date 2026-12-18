@@ -2727,4 +2727,12 @@ STATEMENT: >>>
 Preserve declaration source order in modules while pre-populating later-declared function and class-method signatures via two-pass lazy signature resolution (supporting module-level forward array initializer calls). Lower positional, named, empty-hole, dynamic-expression default, and package/method call arguments via BindCallArguments with honest VFE_INVALID_CALL_ARGUMENT diagnostics. Lower NetAliasSyntax to chained VpiValue=alias ContAssign links with VFE_UNSUPPORTED_NET_ALIAS validation, and lower supply0/supply1 nets with constant-fill drivers. Emit compilation-unit variables, nets, and aliases on a synthetic VpiUnit Package node in AllPackages using Instance_items. Inherit comma-separated for-loop declarator types, fold/lower logical implication (->) and equivalence (<->), support $isunbounded and unbounded [$:hi]/[lo:$]/[$:$] inside ranges, propagate IEEE 1800 11.6.1 context widths through ConstEval, and maintain runtime calls whose defaults depend on mutable state. Audit all sealed StatementSyntax, ExpressionSyntax, PrimaryExpressionSyntax, and MemberSyntax subclasses. Trace UhdmElaborator, Modules, Types, Classes, Statements, Expressions, ConstEval to ast_exhaustiveness_audit, net_alias_and_supply_nets_lowering, forward_calls_named_empty_and_dynamic_defaults, unit_storage_for_comma_imply_and_unbounded and PriorityBNamedDefaultAliasAndUnboundedRoundTrip. See VSIM-M10-QUAL-386.
 <<<
 
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-226
+STATUS: Draft
+TITLE: Forward named-block pre-registration for cross-process/sibling disable and IEEE 1800 12.7.1 automatic for-loop variables
+STATEMENT: >>>
+Pre-register named procedural blocks across module procedural blocks, generate regions, functions/tasks, and nested statements (PreRegisterModuleNamedBlocks, PreRegisterNamedBlocks, PreRegisterNamedBlocksCore, precreatedNamedBlocks keyed by (SyntaxNode, AnchorScope)) so forward sibling and cross-process disable <named_block> targets resolve cleanly while preserving IEEE 1800 23.6 VFE_UNRESOLVED_DISABLE rejection when skipping a named procedural ancestor. Mark ForLoopStatementSyntax header-declared variables with VpiAutomatic = true per IEEE 1800 12.7.1 so coroutine/fork capture allocates per-iteration dynamic scope storage. Trace UhdmElaborator.Modules.cs and UhdmElaborator.Statements.cs to forward_named_block_disable_and_for_automatic_lifetime and ForwardNamedDisableAndAutoForRoundTrip. See VSIM-M10-QUAL-387.
+<<<
+
 
