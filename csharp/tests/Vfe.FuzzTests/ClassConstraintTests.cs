@@ -4966,5 +4966,76 @@ public sealed class ClassConstraintTests
             Assert.Contains("VFE_UNRESOLVED_DISABLE", badErr!.Message);
         }, iter: FuzzConfig.IterCount, seed: new PCG(1, 577001).ToString(), threads: 1);
     }
+
+    [Fact]
+    public void EventIffUnique0AndStreamRLRoundTrip()
+    {
+        var gen = Gen.Select(
+            Gen.Int[2, 8],
+            Gen.Int[2, 8],
+            Gen.Int[1, 6],
+            Gen.Int[0, 2],
+            static (w0, w1, slice, qk) => (w0, w1, slice, qk));
+        Check.Sample(gen, sample =>
+        {
+            var (w0, w1, slice, qk) = sample;
+            string qual = qk == 0 ? "unique" : qk == 1 ? "unique0" : "priority";
+            int total = w0 + w1;
+            string sv = $$$"""
+                module t(input logic clk, input logic en, input logic [{{{w0 - 1}}}:0] a, input logic [{{{w1 - 1}}}:0] b);
+                  logic [{{{total - 1}}}:0] y;
+                  logic [1:0] hit;
+                  always @(posedge clk iff en) begin
+                    {{{qual}}} if (en) hit <= 2'd1;
+                  end
+                  always @(a iff en) begin
+                    y <= {<<{{{slice}}}{a, b}};
+                  end
+                endmodule
+                """;
+            var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(sv)], new ElaborationOptions { TopModule = "t" });
+            Assert.True(res.TryGetValue(out var db, out var err), err?.Message);
+            var packed = UhdmDatabase.Load(db!.ToPackedBytes());
+
+            // Check event iff preservation
+            var ecs = packed.GetFactory(UhdmObjectType.EventControl).ToArray();
+            Assert.Equal(2, ecs.Length);
+            var posOp = Assert.Single(packed.GetFactory(UhdmObjectType.Operation),
+                o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiPosedgeOp);
+            Assert.Equal(2, posOp.GetFieldList("Operands").Count);
+            var iffOp = Assert.Single(packed.GetFactory(UhdmObjectType.Operation),
+                o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiIffOp);
+            Assert.Equal(2, iffOp.GetFieldList("Operands").Count);
+
+            // Check unique/unique0/priority attribute tagging
+            var ifStmt = Assert.Single(packed.GetFactory(UhdmObjectType.IfStmt));
+            Assert.Equal(qk == 2 ? UhdmVpi.VpiPriorityQualifier : UhdmVpi.VpiUniqueQualifier,
+                ifStmt.GetFieldInt("VpiQualifier"));
+            bool hasUnique0 = ifStmt.GetFieldList("Attributes")
+                .Any(at => at.Name == "vfe.unique0.1");
+            Assert.Equal(qk == 1, hasUnique0);
+
+            // Check reverse streaming lowers to VpiStreamRLOp whenever total > slice
+            if (total > slice)
+            {
+                var rl = Assert.Single(packed.GetFactory(UhdmObjectType.Operation),
+                    o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp);
+                Assert.Equal(slice, rl.GetFieldInt("VpiSize"));
+                Assert.Equal(2, rl.GetFieldList("Operands").Count);
+            }
+
+            // Negative: zero slice size on multi-item reverse stream must fail with VFE_STREAM_SLICE
+            string bad = $$$"""
+                module t(input logic [{{{w0 - 1}}}:0] a, input logic [{{{w1 - 1}}}:0] b);
+                  logic [{{{total - 1}}}:0] y;
+                  always @* y = {<<0{a, b}};
+                endmodule
+                """;
+            var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)], new ElaborationOptions { TopModule = "t" });
+            Assert.False(badRes.TryGetValue(out _, out var badErr));
+            Assert.Contains("VFE_STREAM_SLICE", badErr!.Message);
+        }, iter: FuzzConfig.IterCount, seed: new PCG(1, 578001).ToString(), threads: 1);
+    }
 }
+
 

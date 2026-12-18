@@ -921,7 +921,9 @@ public sealed partial class UhdmElaborator
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);
                                 AttachDriverDelay(ca, caSyn.Delay, scope, sm, false);
-                                var target=LowerExpr(bin.Left, scope, ca, sm);
+                                var target = bin.Left is StreamingConcatenationExpressionSyntax lhsSt
+                                    ? LowerStreamLhs(lhsSt, scope, ca, sm)
+                                    : LowerExpr(bin.Left, scope, ca, sm);
                                 CheckModportWrite(target);
                                 ca.SetRef("Lhs",target);
                                 ca.SetRef("Rhs", PackedRecord(bin,scope,ca,sm) ?? LowerExpr(bin.Right,scope,ca,sm));

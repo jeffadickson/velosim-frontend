@@ -191,7 +191,7 @@ public sealed class PartialStreamTests
     [Fact]
     public void PartialStreamErrors()
     {
-        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; string s; bit [3:0] a, b; initial begin y={<<0{x}}; y={<<0{a, b}}; y={<<{s}}; end endmodule");
         var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
         Assert.Equal(3, result.Database.Errors.Count);
         Assert.All(result.Database.Errors, msg =>
@@ -199,6 +199,25 @@ public sealed class PartialStreamTests
             Assert.StartsWith("VFE_STREAM_SLICE ", msg);
             Assert.Contains(":1 ", msg);
         });
+    }
+
+    /// <summary>Lower wide (>64-slice), partial non-identifier, and multi-item reverse streaming to VpiStreamRLOp.</summary>
+    [Fact]
+    public void WideAndMultiItemStreamRL()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; bit [3:0] a,b; bit [7:0] z; initial begin y={<<1{x}}; y={<<3{x+x}}; z={<<4{a,b}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok, string.Join("\n", result.Database.Errors));
+        var ops = result.Database.GetFactory(UhdmObjectType.Operation)
+            .Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp)
+            .ToArray();
+        Assert.Equal(3, ops.Length);
+        Assert.Equal(1L, ops[0].GetFieldInt("VpiSize"));
+        Assert.Single(ops[0].GetFieldList("Operands"));
+        Assert.Equal(3L, ops[1].GetFieldInt("VpiSize"));
+        Assert.Single(ops[1].GetFieldList("Operands"));
+        Assert.Equal(4L, ops[2].GetFieldInt("VpiSize"));
+        Assert.Equal(2, ops[2].GetFieldList("Operands").Count);
     }
 
     /// <summary>Preserve declared direction and offset when grouping low bits first.</summary>

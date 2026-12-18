@@ -1843,6 +1843,36 @@ public sealed partial class UhdmElaborator
                 case InsideExpressionSyntax ie:
                 {
                     if (CallMembership(ie,scope,parent,sm) is { } methodTest) return methodTest;
+                    bool multiCheck = ie.Ranges is not null && (ie.Ranges.ValueRanges.Count > 1 ||
+                        (ie.Ranges.ValueRanges.Count == 1 && ie.Ranges.ValueRanges.FirstNode is ValueRangeExpressionSyntax vre0 &&
+                         !IsUnboundedExpr(vre0.Left, scope) && !IsUnboundedExpr(vre0.Right, scope)));
+                    if (multiCheck && !IsPureReadExpr(ie.Expr))
+                    {
+                        var insideOp = db.Create(UhdmObjectType.Operation);
+                        insideOp.Parent = parent;
+                        SetLoc(insideOp, ie, sm);
+                        insideOp.SetInt("VpiOpType", UhdmVpi.VpiInsideOp);
+                        insideOp.AddListRef("Operands", LowerExpr(ie.Expr, scope, insideOp, sm));
+                        foreach (var item in ie.Ranges!.ValueRanges.Nodes)
+                        {
+                            if (item is ValueRangeExpressionSyntax vre)
+                            {
+                                var r = db.Create(UhdmObjectType.Range);
+                                r.Parent = insideOp;
+                                SetLoc(r, vre, sm);
+                                if (!IsUnboundedExpr(vre.Left, scope))
+                                    r.SetRef("Left_expr", LowerExpr(vre.Left, scope, r, sm));
+                                if (!IsUnboundedExpr(vre.Right, scope))
+                                    r.SetRef("Right_expr", LowerExpr(vre.Right, scope, r, sm));
+                                insideOp.AddListRef("Operands", r);
+                            }
+                            else
+                            {
+                                insideOp.AddListRef("Operands", LowerExpr(item, scope, insideOp, sm));
+                            }
+                        }
+                        return insideOp;
+                    }
                     UhdmNode? acc = null;
                     if (ie.Ranges is not null)
                     {
@@ -2010,40 +2040,55 @@ public sealed partial class UhdmElaborator
                 case StreamingConcatenationExpressionSyntax stc:
                 {
                     bool isReverse = stc.OperatorToken.RawText == "<<";
+                    UhdmNode RejectStream(string reason)
+                    {
+                        var node = db.Create(UhdmObjectType.Operation);
+                        node.Parent = parent;
+                        SetLoc(node, stc, sm);
+                        AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
+                        return node;
+                    }
                     var items = new List<ExpressionSyntax>();
                     foreach (var se in stc.Expressions.Nodes)
-                        if (se.Expression is not null) items.Add(se.Expression);
-                    if (items.Count == 0) return MakeUIntConst(0, 0, false);
-                    if (isReverse && items.Count == 1)
                     {
-                        // Keep a located error node so unsupported reversals cannot pass as identity.
-                        UhdmNode RejectStream(string reason)
+                        if (se.WithRange is not null)
+                            return RejectStream("stream with-range unsupported");
+                        if (se.Expression is not null) items.Add(se.Expression);
+                    }
+                    if (items.Count == 0) return MakeUIntConst(0, 0, false);
+                    long sliceW = 1;
+                    if (stc.SliceSize is not null)
+                    {
+                        if (EvalConst(stc.SliceSize, scope) is long sv)
                         {
-                            var node = db.Create(UhdmObjectType.Operation);
-                            node.Parent = parent;
-                            SetLoc(node, stc, sm);
-                            AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
-                            return node;
+                            if (sv <= 0) return RejectStream("slice size must be positive");
+                            sliceW = sv;
                         }
-                        long sliceW = 1;
-                        if (stc.SliceSize is not null)
+                        else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
+                    }
+                    if (isReverse)
+                    {
+                        long totalW = 0;
+                        foreach (var item in items)
                         {
-                            if (EvalConst(stc.SliceSize, scope) is long sv)
-                            {
-                                if (sv <= 0) return RejectStream("slice size must be positive");
-                                sliceW = sv;
-                            }
-                            else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
+                            if (EvalBitsOfExpr(item, scope) is not long iw || iw <= 0 || iw > long.MaxValue - totalW)
+                                return RejectStream("unknown packed source width");
+                            totalW += iw;
                         }
-                        if (EvalBitsOfExpr(items[0], scope) is not long totalW || totalW <= 0)
-                            return RejectStream("unknown packed source width");
-                        if (totalW > sliceW)
+                        if (totalW <= sliceW)
                         {
-                            if ((totalW - 1) / sliceW >= 64) return RejectStream("more than 64 groups unsupported");
-                            if (totalW % sliceW != 0 && items[0] is not IdentifierNameSyntax)
-                                return RejectStream("partial groups require a single identifier");
-                            // Include the short high group without rounding overflow.
-                            // Only extend support to identifiers, safe to read repeatedly.
+                            if (items.Count == 1) return LowerExpr(items[0], scope, parent, sm);
+                            var idCat = db.Create(UhdmObjectType.Operation);
+                            idCat.Parent = parent;
+                            SetLoc(idCat, stc, sm);
+                            idCat.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
+                            foreach (var e in items) idCat.AddListRef("Operands", LowerExpr(e, scope, idCat, sm));
+                            return idCat;
+                        }
+                        if (items.Count == 1 && (totalW - 1) / sliceW < 64 &&
+                            (totalW % sliceW == 0 || items[0] is IdentifierNameSyntax))
+                        {
+                            // Preserve exact declared-index PartSelect reversal for <= 64 groups.
                             long nSlices = 1 + (totalW - 1) / sliceW;
                             var op = db.Create(UhdmObjectType.Operation);
                             op.Parent = parent;
@@ -2051,7 +2096,6 @@ public sealed partial class UhdmElaborator
                             op.SetInt("VpiOpType", UhdmVpi.VpiConcatOp);
                             string bname = items[0] is IdentifierNameSyntax id0 ? id0.Identifier.ValueText : string.Empty;
                             var bactual = bname.Length > 0 ? scope.LookupDecl(bname) : null;
-                            // Translate offsets from the LSB to declared packed indices.
                             var decl = scope.LookupDeclType(bname);
                             long IndexOfBit(long offset) =>
                                 decl is { HasExplicitRange: true } t && t.PackedDims is not { Length: >= 2 }
@@ -2076,6 +2120,14 @@ public sealed partial class UhdmElaborator
                             }
                             return op;
                         }
+                        if (sliceW > int.MaxValue) return RejectStream("slice size out of range");
+                        var rlOp = db.Create(UhdmObjectType.Operation);
+                        rlOp.Parent = parent;
+                        SetLoc(rlOp, stc, sm);
+                        rlOp.SetInt("VpiOpType", UhdmVpi.VpiStreamRLOp);
+                        rlOp.SetInt("VpiSize", (int)sliceW);
+                        foreach (var e in items) rlOp.AddListRef("Operands", LowerExpr(e, scope, rlOp, sm));
+                        return rlOp;
                     }
                     if (items.Count == 1) return LowerExpr(items[0], scope, parent, sm);
                     var catOp = db.Create(UhdmObjectType.Operation);
@@ -2088,6 +2140,33 @@ public sealed partial class UhdmElaborator
                 case PostfixUnaryExpressionSyntax { Kind: SyntaxKind.PostincrementExpression or SyntaxKind.PostdecrementExpression }:
                 case PrefixUnaryExpressionSyntax { Kind: SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression }:
                     return LowerUpdate(expr, scope, parent, sm, statement:false);
+                case BinaryExpressionSyntax assign when assign.Kind == SyntaxKind.AssignmentExpression || CompoundAssignOp(assign.Kind) != 0:
+                {
+                    var op = db.Create(UhdmObjectType.Operation);
+                    op.Parent = parent;
+                    SetLoc(op, assign, sm);
+                    op.SetInt("VpiOpType", UhdmVpi.VpiAssignmentOp);
+                    var lhs = assign.Left is StreamingConcatenationExpressionSyntax lhsSt
+                        ? LowerStreamLhs(lhsSt, scope, op, sm)
+                        : LowerExpr(assign.Left, scope, op, sm);
+                    CheckModportWrite(lhs);
+                    var rhs = LowerExpr(assign.Right, scope, op, sm);
+                    long compOp = CompoundAssignOp(assign.Kind);
+                    if (compOp != 0)
+                    {
+                        var comp = db.Create(UhdmObjectType.Operation);
+                        comp.Parent = op;
+                        SetLoc(comp, assign, sm);
+                        comp.SetInt("VpiOpType", compOp);
+                        comp.AddListRef("Operands", lhs);
+                        rhs.Parent = comp;
+                        comp.AddListRef("Operands", rhs);
+                        rhs = comp;
+                    }
+                    op.AddListRef("Operands", lhs);
+                    op.AddListRef("Operands", rhs);
+                    return op;
+                }
                 case PrefixUnaryExpressionSyntax u when UnaryVpiOp(u.Kind) is long uop and not 0:
                 {
                     var op = db.Create(UhdmObjectType.Operation);
@@ -2152,6 +2231,87 @@ public sealed partial class UhdmElaborator
                 default:
                     return MakeUIntConst(0);
             }
+        }
+
+        private static bool IsPureSelector(ElementSelectSyntax? sel) => sel?.Selector switch
+        {
+            BitSelectSyntax bs => IsPureReadExpr(bs.Expr),
+            RangeSelectSyntax rs => IsPureReadExpr(rs.Left) && IsPureReadExpr(rs.Right),
+            _ => false
+        };
+
+        private static bool PureSelectors(SyntaxList<ElementSelectSyntax> sels)
+        {
+            for (int i = 0; i < sels.Count; i++)
+                if (!IsPureSelector(sels[i])) return false;
+            return true;
+        }
+
+        private static bool IsPureReadExpr(ExpressionSyntax? expr) => expr switch
+        {
+            null => true,
+            IdentifierNameSyntax or ScopedNameSyntax => true,
+            LiteralExpressionSyntax or IntegerVectorExpressionSyntax => true,
+            ParenthesizedExpressionSyntax p => IsPureReadExpr(p.Expression),
+            CastExpressionSyntax c => IsPureReadExpr(c.Right?.Expression),
+            SignedCastExpressionSyntax s => IsPureReadExpr(s.Inner?.Expression),
+            PrefixUnaryExpressionSyntax u => u.Kind is not (SyntaxKind.UnaryPreincrementExpression or SyntaxKind.UnaryPredecrementExpression)
+                && IsPureReadExpr(u.Operand),
+            BinaryExpressionSyntax b => b.Kind != SyntaxKind.AssignmentExpression &&
+                b.Kind != SyntaxKind.NonblockingAssignmentExpression &&
+                CompoundAssignOp(b.Kind) == 0 &&
+                IsPureReadExpr(b.Left) && IsPureReadExpr(b.Right),
+            MemberAccessExpressionSyntax m => IsPureReadExpr(m.Left),
+            ConcatenationExpressionSyntax c => c.Expressions.Nodes.All(IsPureReadExpr),
+            MultipleConcatenationExpressionSyntax mc => IsPureReadExpr(mc.Expression) && mc.Concatenation.Expressions.Nodes.All(IsPureReadExpr),
+            ElementSelectExpressionSyntax e => IsPureReadExpr(e.Left) && IsPureSelector(e.Select),
+            IdentifierSelectNameSyntax idSel => PureSelectors(idSel.Selectors),
+            _ => false
+        };
+
+        private UhdmNode LowerStreamLhs(StreamingConcatenationExpressionSyntax stc, ScopeContext scope,
+            UhdmNode parent, SourceManager sm)
+        {
+            bool isReverse = stc.OperatorToken.RawText == "<<";
+            UhdmNode RejectStream(string reason)
+            {
+                var node = db.Create(UhdmObjectType.Operation);
+                node.Parent = parent;
+                SetLoc(node, stc, sm);
+                AddError($"VFE_STREAM_SLICE {node.File}:{node.LineNo} {reason}");
+                return node;
+            }
+            var items = new List<ExpressionSyntax>();
+            foreach (var se in stc.Expressions.Nodes)
+            {
+                if (se.WithRange is not null)
+                    return RejectStream("stream with-range unsupported");
+                if (se.Expression is not null) items.Add(se.Expression);
+            }
+            if (items.Count == 0) return RejectStream("empty streaming target");
+            long sliceW = 1;
+            if (stc.SliceSize is not null)
+            {
+                if (EvalConst(stc.SliceSize, scope) is long sv)
+                {
+                    if (sv <= 0) return RejectStream("slice size must be positive");
+                    sliceW = sv;
+                }
+                else if (EvalBitsOfExpr(stc.SliceSize, scope) is long bw && bw > 0) sliceW = bw;
+            }
+            if (sliceW > int.MaxValue) return RejectStream("slice size out of range");
+            foreach (var item in items)
+            {
+                if (EvalBitsOfExpr(item, scope) is not long iw || iw <= 0)
+                    return RejectStream("unknown packed source width");
+            }
+            var op = db.Create(UhdmObjectType.Operation);
+            op.Parent = parent;
+            SetLoc(op, stc, sm);
+            op.SetInt("VpiOpType", isReverse ? UhdmVpi.VpiStreamRLOp : UhdmVpi.VpiStreamLROp);
+            op.SetInt("VpiSize", (int)sliceW);
+            foreach (var e in items) op.AddListRef("Operands", LowerExpr(e, scope, op, sm));
+            return op;
         }
 
         private bool IsZeroWidthExpr(ExpressionSyntax? expr, ScopeContext scope)

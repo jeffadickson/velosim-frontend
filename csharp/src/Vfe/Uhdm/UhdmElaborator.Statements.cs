@@ -553,6 +553,13 @@ public sealed partial class UhdmElaborator
                     else if (cs.UniqueOrPriority.Kind == TokenKind.PriorityKeyword)
                         node.SetInt("VpiQualifier", UhdmVpi.VpiPriorityQualifier);
                     AttachAttributes(node, cs.Attributes, scope, sm, out _, out _);
+                    if (cs.UniqueOrPriority.Kind == TokenKind.Unique0Keyword)
+                    {
+                        var u0 = db.Create(UhdmObjectType.Attribute);
+                        u0.Parent = node;
+                        u0.SetString("VpiName", "vfe.unique0.1");
+                        node.AddListRef("Attributes", u0);
+                    }
                     if (c0 is not null)
                         node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
@@ -575,6 +582,13 @@ public sealed partial class UhdmElaborator
                         };
                     node.SetInt("VpiCaseType", ctype);
                     AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    if (cs.UniqueOrPriority.Kind == TokenKind.Unique0Keyword)
+                    {
+                        var u0 = db.Create(UhdmObjectType.Attribute);
+                        u0.Parent = node;
+                        u0.SetString("VpiName", "vfe.unique0.1");
+                        node.AddListRef("Attributes", u0);
+                    }
                     long qual = cs.UniqueOrPriority.Kind switch
                     {
                         TokenKind.UniqueKeyword or TokenKind.Unique0Keyword => UhdmVpi.VpiUniqueQualifier,
@@ -1175,6 +1189,7 @@ public sealed partial class UhdmElaborator
                     var n = db.Create(UhdmObjectType.NullStmt);
                     n.Parent = parent;
                     SetLoc(n, stmt, sm);
+                    AddError($"VFE_UNSUPPORTED_STMT {n.File}:{n.LineNo} unsupported statement {stmt.Kind}");
                     return n;
                 }
             }
@@ -1426,7 +1441,9 @@ public sealed partial class UhdmElaborator
                     asgn.SetRef("Rhs",LowerExpr(defaultItem.Expr,scope,asgn,sm));
                     return asgn;
                 }
-                var lhs = LowerExpr(bin.Left, scope, asgn, sm);
+                var lhs = bin.Left is StreamingConcatenationExpressionSyntax lhsSt
+                    ? LowerStreamLhs(lhsSt, scope, asgn, sm)
+                    : LowerExpr(bin.Left, scope, asgn, sm);
                 CheckModportWrite(lhs);
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
@@ -1642,6 +1659,8 @@ public sealed partial class UhdmElaborator
                 case ParenthesizedEventExpressionSyntax pev:
                     return LowerEventExpr(pev.Expr, scope, parent, sm);
                 case SignalEventExpressionSyntax se:
+                {
+                    UhdmNode? evNode;
                     if (se.Expr is SystemNameSyntax sn && sn.SystemIdentifier.ValueText == "$global_clock")
                     {
                         var gclk = EnsureGlobalClock(scope, sn, sm);
@@ -1652,18 +1671,18 @@ public sealed partial class UhdmElaborator
                         var r = MakeRefObj("__vf_gbl_clk", gclk, op);
                         SetLoc(r, sn, sm);
                         op.AddListRef("Operands", r);
-                        return op;
+                        evNode = op;
                     }
-                    if (se.Edge.Kind is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword)
+                    else if (se.Edge.Kind is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword)
                     {
                         var op = db.Create(UhdmObjectType.Operation);
                         op.Parent = parent;
                         SetLoc(op, se, sm);
                         op.SetInt("VpiOpType", se.Edge.Kind == TokenKind.PosEdgeKeyword ? UhdmVpi.VpiPosedgeOp : UhdmVpi.VpiNegedgeOp);
                         op.AddListRef("Operands", LowerExpr(se.Expr, scope, op, sm));
-                        return op;
+                        evNode = op;
                     }
-                    if (se.Edge.Kind == TokenKind.EdgeKeyword)
+                    else if (se.Edge.Kind == TokenKind.EdgeKeyword)
                     {
                         var orOp = db.Create(UhdmObjectType.Operation);
                         orOp.Parent = parent;
@@ -1678,9 +1697,32 @@ public sealed partial class UhdmElaborator
                             subOp.AddListRef("Operands", LowerExpr(se.Expr, scope, subOp, sm));
                             orOp.AddListRef("Operands", subOp);
                         }
-                        return orOp;
+                        evNode = orOp;
                     }
-                    return LowerExpr(se.Expr, scope, parent, sm);
+                    else
+                    {
+                        evNode = LowerExpr(se.Expr, scope, parent, sm);
+                    }
+                    if (evNode is null) return null;
+                    if (se.IffClause?.Expr is { } iffExpr)
+                    {
+                        if (evNode.ObjectType == UhdmObjectType.Operation &&
+                            evNode.GetFieldInt("VpiOpType") is UhdmVpi.VpiPosedgeOp or UhdmVpi.VpiNegedgeOp)
+                        {
+                            evNode.AddListRef("Operands", LowerExpr(iffExpr, scope, evNode, sm));
+                            return evNode;
+                        }
+                        var iffOp = db.Create(UhdmObjectType.Operation);
+                        iffOp.Parent = parent;
+                        SetLoc(iffOp, se, sm);
+                        iffOp.SetInt("VpiOpType", UhdmVpi.VpiIffOp);
+                        evNode.Parent = iffOp;
+                        iffOp.AddListRef("Operands", evNode);
+                        iffOp.AddListRef("Operands", LowerExpr(iffExpr, scope, iffOp, sm));
+                        return iffOp;
+                    }
+                    return evNode;
+                }
                 case BinaryEventExpressionSyntax be:
                 {
                     var op = db.Create(UhdmObjectType.Operation);

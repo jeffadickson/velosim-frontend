@@ -10355,6 +10355,129 @@ RunTest("forward_named_block_disable_and_for_automatic_lifetime", () =>
         $"expected VFE_UNRESOLVED_DISABLE skipping named ancestor, got {skipErr?.Message}");
 });
 
+RunTest("event_iff_unique0_stream_rl_and_stmt_drop_guard", () =>
+{
+    string src = """
+        module t(input logic clk, input logic en, input logic [7:0] d,
+                 input logic [3:0] a, input logic [3:0] b, input logic [64:0] w65);
+          logic [7:0] q0, q1, q2, q3;
+          logic [3:0] p0;
+          logic [64:0] q65;
+          always @(d iff en) q0 <= d;
+          always @(posedge d iff en) q1 <= d;
+          always @(edge d iff en) q2 <= d;
+          always @(posedge clk iff en) begin
+            unique0 if (en) q3 <= {<<4{a, b}};
+            else if (d[0]) q3 <= 8'hff;
+            unique if (en) p0 <= {<<3{4'b0001}};
+            priority if (!en) q65 <= {<<1{w65}};
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "event_iff_unique0_stream_rl");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var ops = rt.GetFactory(UhdmObjectType.Operation).ToArray();
+    AssertEq(ops.Count(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiIffOp), 2);
+    var posOps = ops.Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiPosedgeOp).ToArray();
+    AssertTrue(posOps.Count(p => p.GetFieldList("Operands").Count == 2) >= 2, "posedge iff keeps Operands[1]");
+
+    var ifStmts = rt.GetFactory(UhdmObjectType.IfStmt).ToArray();
+    var ifElses = rt.GetFactory(UhdmObjectType.IfElse).ToArray();
+    AssertEq(ifElses.Length, 1);
+    AssertEq(ifElses[0].GetFieldInt("VpiQualifier"), UhdmVpi.VpiUniqueQualifier);
+    AssertTrue(ifElses[0].GetFieldList("Attributes").Any(at => at.Name == "vfe.unique0.1"),
+        "unique0 if must carry vfe.unique0.1 attribute");
+    AssertEq(ifStmts.Length, 3);
+    AssertTrue(ifStmts.Any(s => s.GetFieldInt("VpiQualifier") == UhdmVpi.VpiUniqueQualifier &&
+        !s.GetFieldList("Attributes").Any(at => at.Name == "vfe.unique0.1")), "unique if without vfe.unique0.1");
+    AssertTrue(ifStmts.Any(s => s.GetFieldInt("VpiQualifier") == UhdmVpi.VpiPriorityQualifier), "priority if qualifier");
+
+    var rlOps = ops.Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp).OrderBy(o => o.GetFieldInt("VpiSize")).ToArray();
+    AssertEq(rlOps.Length, 3);
+    AssertEq(rlOps[0].GetFieldInt("VpiSize"), 1L);
+    AssertEq(rlOps[1].GetFieldInt("VpiSize"), 3L);
+    AssertEq(rlOps[2].GetFieldInt("VpiSize"), 4L);
+    AssertEq(rlOps[2].GetFieldList("Operands").Count, 2);
+
+    // Negative: invalid zero slice size and unknown-width streaming reject with VFE_STREAM_SLICE.
+    string bad = """
+        module t(input logic [3:0] a, input logic [3:0] b);
+          string s;
+          logic [7:0] y, z;
+          initial begin
+            y = {<<0{a, b}};
+            z = {<<{s}};
+          end
+        endmodule
+        """;
+    var badRes = UhdmElaborator.Elaborate(SyntaxTree.FromText(bad), new ElaborationOptions { TopModule = "t" });
+    AssertEq(badRes.Database.Errors.Count, 2);
+    AssertTrue(badRes.Database.Errors.All(e => e.Contains("VFE_STREAM_SLICE")),
+        $"expected VFE_STREAM_SLICE errors, got: {string.Join("; ", badRes.Database.Errors)}");
+});
+
+RunTest("impure_inside_inline_assign_and_lhs_stream", () =>
+{
+    string src = """
+        module t;
+          int calls;
+          function logic [3:0] next_sub(input logic [3:0] v);
+            calls = calls + 1;
+            return v;
+          endfunction
+          logic r1, r2;
+          logic [7:0] a, b, c;
+          logic [3:0] dout, dout2;
+          initial begin
+            calls = 0;
+            r1 = next_sub(4'b1010) inside {4'b0000, [4'd1:4'd5], 4'b10??};
+            r2 = next_sub(4'd2) inside {[$:4'd5], [4'd8:$]};
+            b = (a = 8'd7);
+            c = (a += 8'd3);
+            {<< 3 {dout}} = 5'b00001;
+            {>> {dout2}} = 5'b01101;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "impure_inside_inline_assign_and_lhs_stream");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+
+    var ops = rt.GetFactory(UhdmObjectType.Operation).ToArray();
+    var insides = ops.Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiInsideOp).ToArray();
+    AssertEq(insides.Length, 2);
+    AssertEq(rt.GetFactory(UhdmObjectType.FuncCall).Count(c => c.GetFieldString("VpiName") == "next_sub"), 2);
+
+    var r1Ops = insides[0].GetFieldList("Operands");
+    AssertEq(r1Ops.Count, 4);
+    AssertEq(r1Ops[0].ObjectType, UhdmObjectType.FuncCall);
+    AssertEq(r1Ops[2].ObjectType, UhdmObjectType.Range);
+    AssertTrue(r1Ops[2].GetFieldRef("Left_expr") != null && r1Ops[2].GetFieldRef("Right_expr") != null, "bounded range bounds");
+
+    var r2Ops = insides[1].GetFieldList("Operands");
+    AssertEq(r2Ops.Count, 3);
+    AssertTrue(r2Ops[1].GetFieldRef("Left_expr") == null && r2Ops[1].GetFieldRef("Right_expr") != null, "[$:5] range bounds");
+    AssertTrue(r2Ops[2].GetFieldRef("Left_expr") != null && r2Ops[2].GetFieldRef("Right_expr") == null, "[8:$] range bounds");
+
+    var inlineAssigns = ops.Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentOp).ToArray();
+    AssertEq(inlineAssigns.Length, 2);
+    AssertEq(inlineAssigns[0].GetFieldList("Operands")[0].Name, "a");
+    AssertEq(inlineAssigns[1].GetFieldList("Operands")[1].GetFieldInt("VpiOpType"), (long)UhdmVpi.VpiAddOp);
+
+    var asgns = rt.GetFactory(UhdmObjectType.Assignment).ToArray();
+    var rlLhs = asgns.Single(s => s.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.Operation &&
+        s.GetFieldRef("Lhs")!.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp);
+    AssertEq(rlLhs.GetFieldRef("Lhs")!.GetFieldInt("VpiSize"), 3L);
+    AssertEq(rlLhs.GetFieldRef("Lhs")!.GetFieldList("Operands").Single().Name, "dout");
+
+    var lrLhs = asgns.Single(s => s.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.Operation &&
+        s.GetFieldRef("Lhs")!.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamLROp);
+    AssertEq(lrLhs.GetFieldRef("Lhs")!.GetFieldInt("VpiSize"), 1L);
+    AssertEq(lrLhs.GetFieldRef("Lhs")!.GetFieldList("Operands").Single().Name, "dout2");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

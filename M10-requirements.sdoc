@@ -2735,4 +2735,11 @@ STATEMENT: >>>
 Pre-register named procedural blocks across module procedural blocks, generate regions, functions/tasks, and nested statements (PreRegisterModuleNamedBlocks, PreRegisterNamedBlocks, PreRegisterNamedBlocksCore, precreatedNamedBlocks keyed by (SyntaxNode, AnchorScope)) so forward sibling and cross-process disable <named_block> targets resolve cleanly while preserving IEEE 1800 23.6 VFE_UNRESOLVED_DISABLE rejection when skipping a named procedural ancestor. Mark ForLoopStatementSyntax header-declared variables with VpiAutomatic = true per IEEE 1800 12.7.1 so coroutine/fork capture allocates per-iteration dynamic scope storage. Trace UhdmElaborator.Modules.cs and UhdmElaborator.Statements.cs to forward_named_block_disable_and_for_automatic_lifetime and ForwardNamedDisableAndAutoForRoundTrip. See VSIM-M10-QUAL-387.
 <<<
 
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-227
+STATUS: Draft
+TITLE: Priority C event iff, unique0 tagging, impure inside single-eval, inline assignment, LHS/wide/multi-item streaming, and honest statement rejection
+STATEMENT: >>>
+Evaluate EvalBitsOfExpr accurately across packed selects, unary reductions, comparisons, logical/shift/power operators, and non-packed types (returning null for strings and dynamic/queue/associative arrays). Detect impure inside-target expressions via IsPureSelector/PureSelectors/IsPureReadExpr and lower multi-check impure inside to single-evaluation VpiInsideOp with unbounded Range support. Preserve LHS VpiStreamRLOp/VpiStreamLROp targets via LowerStreamLhs in procedural and continuous assignments, and lower wide (>64-slice), partial, and multi-item reverse streaming concatenations to VpiStreamRLOp (diagnosing zero slice widths and unknown packed source widths with VFE_STREAM_SLICE). Lower inline BinaryExpressionSyntax assignments and compound assignments in LowerExpr to VpiAssignmentOp, tag unique0 if and unique0 case statements with vfe.unique0.1, lower SignalEventExpressionSyntax.IffClause to two-operand VpiPosedgeOp/VpiNegedgeOp or VpiIffOp, and diagnose unsupported fallback statements honestly via VFE_UNSUPPORTED_STMT rather than dropping to NullStmt. Trace UhdmElaborator.ConstEval.cs, Expressions.cs, Modules.cs and Statements.cs to impure_inside_inline_assign_and_lhs_stream, WideAndMultiItemStreamRL and EventIffUnique0AndStreamRLRoundTrip. See VSIM-M10-QUAL-389.
+<<<
 

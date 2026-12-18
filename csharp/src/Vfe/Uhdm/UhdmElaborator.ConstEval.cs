@@ -309,6 +309,13 @@ public sealed partial class UhdmElaborator
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
+                if (scope.LookupDecl(nm) is { } dn)
+                {
+                    if (dn.ObjectType == UhdmObjectType.StringVar) return null;
+                    if (dn.ObjectType == UhdmObjectType.ArrayVar &&
+                        dn.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray)
+                        return null;
+                }
                 if (scope.LookupConstArray(nm) is { } carr)
                     return (long)carr.ElemWidth * carr.Elems.Length;
                 if (scope.LookupArrayDims(nm) is ArrayDimInfo ad)
@@ -316,12 +323,80 @@ public sealed partial class UhdmElaborator
                     long ew = scope.LookupDeclType(nm) is TypeInfo dti0 ? dti0.Width : 1;
                     return ew * ad.TotalDepth;
                 }
-                if (scope.LookupDeclType(nm) is TypeInfo dti) return dti.Width;
-                if (scope.LookupTypedef(nm) is TypeInfo tdi) return tdi.Width;
+                if (scope.LookupDeclType(nm) is TypeInfo dti)
+                {
+                    if (dti.VarKind == UhdmObjectType.StringVar) return null;
+                    return dti.Width;
+                }
+                if (scope.LookupTypedef(nm) is TypeInfo tdi)
+                {
+                    if (tdi.VarKind == UhdmObjectType.StringVar) return null;
+                    return tdi.Width;
+                }
                 if (scope.LookupWideParam(nm) is ConstBits wb) return wb.Width;
                 if (scope.LookupParam(nm) is not null) return 32L;
                 return scope.TextParameterWidth(nm);
             }
+            if (expr is IdentifierSelectNameSyntax isel)
+            {
+                if (isel.Selectors.Count == 1)
+                {
+                    var s0 = isel.Selectors[0].Selector;
+                    if (s0 is RangeSelectSyntax rs &&
+                        EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                    {
+                        return rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : (rv > 0 ? rv : null);
+                    }
+                    if (s0 is BitSelectSyntax)
+                    {
+                        if (scope.LookupArrayDims(isel.Identifier.ValueText) is not null &&
+                            scope.LookupDeclType(isel.Identifier.ValueText) is TypeInfo eti)
+                            return eti.Width;
+                        return 1L;
+                    }
+                }
+            }
+            if (expr is ElementSelectExpressionSyntax esel)
+            {
+                if (esel.Select.Selector is RangeSelectSyntax rs &&
+                    EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv)
+                {
+                    return rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : (rv > 0 ? rv : null);
+                }
+                if (esel.Select.Selector is BitSelectSyntax)
+                    return 1L;
+            }
+            if (expr is PrefixUnaryExpressionSyntax pu)
+            {
+                if (pu.Kind is SyntaxKind.UnaryBitwiseAndExpression or SyntaxKind.UnaryBitwiseNandExpression or
+                    SyntaxKind.UnaryBitwiseOrExpression or SyntaxKind.UnaryBitwiseNorExpression or
+                    SyntaxKind.UnaryBitwiseXorExpression or SyntaxKind.UnaryBitwiseXnorExpression or
+                    SyntaxKind.UnaryLogicalNotExpression)
+                    return 1L;
+                return EvalBitsOfExpr(pu.Operand, scope);
+            }
+            if (expr is BinaryExpressionSyntax bin)
+            {
+                if (bin.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                    SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression or
+                    SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression or
+                    SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
+                    SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression or
+                    SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression or
+                    SyntaxKind.LogicalImplicationExpression or SyntaxKind.LogicalEquivalenceExpression)
+                    return 1L;
+                if (bin.Kind is SyntaxKind.PowerExpression or
+                    SyntaxKind.LogicalShiftLeftExpression or SyntaxKind.LogicalShiftRightExpression or
+                    SyntaxKind.ArithmeticShiftLeftExpression or SyntaxKind.ArithmeticShiftRightExpression)
+                    return EvalBitsOfExpr(bin.Left, scope);
+                if (EvalBitsOfExpr(bin.Left, scope) is long lw && lw > 0 &&
+                    EvalBitsOfExpr(bin.Right, scope) is long rw && rw > 0)
+                    return Math.Max(lw, rw);
+            }
+            if (expr is ConditionalExpressionSyntax condExpr &&
+                EvalBitsOfExpr(condExpr.Left, scope) is long tw && tw > 0 &&
+                EvalBitsOfExpr(condExpr.Right, scope) is long fw && fw > 0)
+                return Math.Max(tw, fw);
             // A fixed field's width is a property of its declaration. No
             // handle dereference or constructed instance is required by $bits.
             if (expr is MemberAccessExpressionSyntax or ScopedNameSyntax {Separator.Kind:TokenKind.Dot})
