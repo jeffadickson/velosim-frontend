@@ -374,7 +374,7 @@ public sealed partial class UhdmElaborator
                         else if (item is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                         {
                             var explicitTypeInfo = ResolveExplicitParamType(pd.Type, blkScope);
-                            (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                             foreach (var pdDecl in pd.Declarators.Nodes)
                             {
                                 string pname = pdDecl.Name.ValueText;
@@ -609,6 +609,34 @@ public sealed partial class UhdmElaborator
                 }
                 case CaseStatementSyntax cs:
                 {
+                    ExpressionSyntax condUnw = cs.Expr;
+                    while (condUnw is ParenthesizedExpressionSyntax peC) condUnw = peC.Expression;
+                    if (condUnw is TypeReferenceSyntax)
+                    {
+                        StatementSyntax? chosen = null;
+                        StatementSyntax? defArm = null;
+                        foreach (var item in cs.Items.Items)
+                        {
+                            if (item is DefaultCaseItemSyntax dci) defArm = dci.Clause as StatementSyntax;
+                            else if (item is StandardCaseItemSyntax sci && chosen is null)
+                            {
+                                foreach (var e in sci.Expressions.Nodes)
+                                {
+                                    if (TryCompareTypeRefs(condUnw, e, scope, out bool eq) && eq)
+                                    {
+                                        chosen = sci.Clause as StatementSyntax;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if ((chosen ?? defArm) is { } bodyArm)
+                            return LowerStmt(bodyArm, scope, parent, sm);
+                        var emptyBlk = db.Create(UhdmObjectType.Begin);
+                        emptyBlk.Parent = parent;
+                        SetLoc(emptyBlk, cs, sm);
+                        return emptyBlk;
+                    }
                     var node = db.Create(UhdmObjectType.CaseStmt);
                     node.Parent = parent;
                     SetLoc(node, cs, sm);

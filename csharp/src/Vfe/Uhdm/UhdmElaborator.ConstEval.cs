@@ -101,11 +101,44 @@ public sealed partial class UhdmElaborator
                 case BinaryExpressionSyntax b:
                     if (b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression)
                     {
+                        if (TryCompareTypeRefs(b.Left, b.Right, scope, out bool typeEq))
+                        {
+                            bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
+                            return (isEq ? typeEq : !typeEq) ? 1L : 0L;
+                        }
                         if (EvalConstString(b.Left, scope) is string ls && EvalConstString(b.Right, scope) is string rs)
                         {
                             bool eq = EqualConstantText(b,scope,ls,rs);
                             bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
                             return (isEq ? eq : !eq) ? 1L : 0L;
+                        }
+                    }
+                    if (b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression
+                        or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression
+                        or SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression
+                        or SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression)
+                    {
+                        double? drl = EvalConstReal(b.Left, scope);
+                        double? drr = EvalConstReal(b.Right, scope);
+                        if (drl is not null || drr is not null)
+                        {
+                            double? lvR = drl ?? (EvalConst(b.Left, scope) is long liR ? (double)liR : null);
+                            double? rvR = drr ?? (EvalConst(b.Right, scope) is long riR ? (double)riR : null);
+                            if (lvR is double dl && rvR is double dr)
+                            {
+                                bool rres = b.Kind switch
+                                {
+                                    SyntaxKind.LessThanExpression => dl < dr,
+                                    SyntaxKind.LessThanEqualExpression => dl <= dr,
+                                    SyntaxKind.GreaterThanExpression => dl > dr,
+                                    SyntaxKind.GreaterThanEqualExpression => dl >= dr,
+                                    SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression => dl == dr,
+                                    SyntaxKind.InequalityExpression or SyntaxKind.CaseInequalityExpression => dl != dr,
+                                    _ => false,
+                                };
+                                return rres ? 1L : 0L;
+                            }
+                            return null;
                         }
                     }
                     if (EvalConst(b.Left, scope) is not long l) return null;
@@ -786,32 +819,79 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private double? EvalConstReal(ExpressionSyntax? expr, ScopeContext scope, int depth = 0)
+        private double? EvalConstReal(ExpressionSyntax? expr, ScopeContext scope, int depth = 0, Dictionary<string, double>? realLocals = null, ConstEvalFrame? frame = null)
         {
             if (expr is null || depth > 32) return null;
             switch (expr)
             {
                 case ParenthesizedExpressionSyntax p:
-                    return EvalConstReal(p.Expression, scope, depth + 1);
+                    return EvalConstReal(p.Expression, scope, depth + 1, realLocals, frame);
                 case MinTypMaxExpressionSyntax mtm:
-                    return EvalConstReal(mtm.Typ, scope, depth + 1);
+                    return EvalConstReal(mtm.Typ, scope, depth + 1, realLocals, frame);
                 case LiteralExpressionSyntax { Kind: SyntaxKind.RealLiteralExpression } rlit:
                     return rlit.Literal.RealValue is double rv && double.IsFinite(rv) ? rv : null;
                 case LiteralExpressionSyntax { Kind: SyntaxKind.TimeLiteralExpression } tlit:
                     return EvalTimeLiteral(tlit.Literal, scope);
                 case IdentifierNameSyntax id:
-                    return scope.LookupRealParam(id.Identifier.ValueText);
+                {
+                    string nm = id.Identifier.ValueText;
+                    if (realLocals is not null && realLocals.TryGetValue(nm, out double lv)) return lv;
+                    return scope.LookupRealParam(nm);
+                }
+                case MemberAccessExpressionSyntax mae:
+                {
+                    var parts = new List<string>();
+                    if (CollectDottedParts(mae, parts) && parts.Count >= 2)
+                    {
+                        ScopeContext? cur = scope;
+                        for (int i = 0; i < parts.Count - 1 && cur is not null; i++)
+                        {
+                            if (cur.ChildScopes.TryGetValue(parts[i], out var next)) cur = next;
+                            else { cur = null; break; }
+                        }
+                        if (cur is not null && cur.RealParams.TryGetValue(parts[^1], out double hrv))
+                            return hrv;
+                    }
+                    return null;
+                }
                 case PrefixUnaryExpressionSyntax pu when pu.Kind is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression:
-                    return EvalConstReal(pu.Operand, scope, depth + 1) is double uv
+                    return EvalConstReal(pu.Operand, scope, depth + 1, realLocals, frame) is double uv
                         ? (pu.Kind == SyntaxKind.UnaryMinusExpression ? -uv : uv)
                         : null;
+                case ConditionalExpressionSyntax cond:
+                {
+                    var c0 = cond.Predicate.Conditions.FirstNode;
+                    if (c0 is null || !TryEvalConstRealBool(c0.Expr, scope, depth + 1, realLocals, frame, out bool btake))
+                        return null;
+                    ExpressionSyntax arm = btake ? cond.Left : cond.Right;
+                    if (EvalConstReal(arm, scope, depth + 1, realLocals, frame) is double ar) return ar;
+                    if (EvalConstBits(arm, scope, frame, depth + 1) is ConstBits ab) return ab.IsSigned ? ab.ToI64() : ab.ToU64();
+                    return EvalConst(arm, scope) is long al ? al : null;
+                }
+                case CastExpressionSyntax castE:
+                {
+                    if (castE.Left is DataTypeSyntax { Kind: SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType } cdt)
+                    {
+                        double? val = EvalConstReal(castE.Right.Expression, scope, depth + 1, realLocals, frame)
+                            ?? (EvalConstBits(castE.Right.Expression, scope, frame, depth + 1) is ConstBits cb
+                                ? (cb.IsSigned ? cb.ToI64() : cb.ToU64())
+                                : (EvalConst(castE.Right.Expression, scope) is long li ? li : null));
+                        if (val is not double dv || !double.IsFinite(dv)) return null;
+                        return cdt.Kind == SyntaxKind.ShortRealType ? (float)dv : dv;
+                    }
+                    return null;
+                }
                 case BinaryExpressionSyntax bin:
                 {
-                    double? rl = EvalConstReal(bin.Left, scope, depth + 1);
-                    double? rr = EvalConstReal(bin.Right, scope, depth + 1);
+                    double? rl = EvalConstReal(bin.Left, scope, depth + 1, realLocals, frame);
+                    double? rr = EvalConstReal(bin.Right, scope, depth + 1, realLocals, frame);
                     if (rl is null && rr is null) return null;
-                    double? lv = rl ?? (EvalConst(bin.Left, scope) is long li ? (double)li : null);
-                    double? rv2 = rr ?? (EvalConst(bin.Right, scope) is long ri ? (double)ri : null);
+                    double? lv = rl ?? (EvalConstBits(bin.Left, scope, frame, depth + 1) is ConstBits lcb
+                        ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                        : (EvalConst(bin.Left, scope) is long li ? li : null));
+                    double? rv2 = rr ?? (EvalConstBits(bin.Right, scope, frame, depth + 1) is ConstBits rcb
+                        ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                        : (EvalConst(bin.Right, scope) is long ri ? ri : null));
                     if (lv is null || rv2 is null) return null;
                     double res = bin.Kind switch
                     {
@@ -819,13 +899,384 @@ public sealed partial class UhdmElaborator
                         SyntaxKind.SubtractExpression => lv.Value - rv2.Value,
                         SyntaxKind.MultiplyExpression => lv.Value * rv2.Value,
                         SyntaxKind.DivideExpression when rv2.Value != 0.0 => lv.Value / rv2.Value,
+                        SyntaxKind.PowerExpression => Math.Pow(lv.Value, rv2.Value),
                         _ => double.NaN
                     };
                     return double.IsFinite(res) ? res : null;
                 }
+                case InvocationExpressionSyntax inv:
+                {
+                    if (inv.Left is SystemNameSyntax sysSn)
+                    {
+                        string sfn = sysSn.SystemIdentifier.ValueText;
+                        var arg0 = inv.Arguments?.Parameters.FirstNode;
+                        var inner0 = arg0 is OrderedArgumentSyntax oa ? UnwrapPropExpr(oa.Expr) : null;
+                        if (inner0 is not null)
+                        {
+                            if (sfn == "$itor")
+                            {
+                                if (EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits ib)
+                                    return ib.IsSigned ? ib.ToI64() : ib.ToU64();
+                                return EvalConst(inner0, scope) is long il ? il : null;
+                            }
+                            if (sfn == "$bitstoreal" && EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits bb)
+                            {
+                                double br = BitConverter.UInt64BitsToDouble(bb.ToU64());
+                                return double.IsFinite(br) ? br : null;
+                            }
+                            if (sfn is "$floor" or "$ceil" or "$sqrt")
+                            {
+                                double? av = EvalConstReal(inner0, scope, depth + 1, realLocals, frame)
+                                    ?? (EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits ab
+                                        ? (ab.IsSigned ? ab.ToI64() : ab.ToU64())
+                                        : null);
+                                if (av is double dval)
+                                {
+                                    double mv = sfn switch
+                                    {
+                                        "$floor" => Math.Floor(dval),
+                                        "$ceil" => Math.Ceiling(dval),
+                                        "$sqrt" when dval >= 0.0 => Math.Sqrt(dval),
+                                        _ => double.NaN,
+                                    };
+                                    return double.IsFinite(mv) ? mv : null;
+                                }
+                            }
+                        }
+                        return null;
+                    }
+                    return TryFoldConstRealCall(inv, scope, frame, depth + 1, realLocals);
+                }
                 default:
                     return null;
             }
+        }
+
+        private bool TryEvalConstRealBool(ExpressionSyntax e, ScopeContext scope, int depth, Dictionary<string, double>? realLocals, ConstEvalFrame? frame, out bool truth)
+        {
+            truth = false;
+            if (depth > 64) return false;
+            while (e is ParenthesizedExpressionSyntax pe) e = pe.Expression;
+            if (e is PrefixUnaryExpressionSyntax { Kind: SyntaxKind.UnaryLogicalNotExpression } notE)
+            {
+                if (!TryEvalConstRealBool(notE.Operand, scope, depth + 1, realLocals, frame, out bool inner)) return false;
+                truth = !inner;
+                return true;
+            }
+            if (e is BinaryExpressionSyntax logBin && logBin.Kind is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression)
+            {
+                if (!TryEvalConstRealBool(logBin.Left, scope, depth + 1, realLocals, frame, out bool lb)) return false;
+                if (logBin.Kind == SyntaxKind.LogicalAndExpression)
+                {
+                    if (!lb) { truth = false; return true; }
+                    return TryEvalConstRealBool(logBin.Right, scope, depth + 1, realLocals, frame, out truth);
+                }
+                if (lb) { truth = true; return true; }
+                return TryEvalConstRealBool(logBin.Right, scope, depth + 1, realLocals, frame, out truth);
+            }
+            if (e is BinaryExpressionSyntax bin &&
+                bin.Kind is SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression
+                    or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression
+                    or SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression)
+            {
+                double? rl = EvalConstReal(bin.Left, scope, depth + 1, realLocals, frame);
+                double? rr = EvalConstReal(bin.Right, scope, depth + 1, realLocals, frame);
+                if (rl is not null || rr is not null)
+                {
+                    double? lv = rl ?? (EvalConstBits(bin.Left, scope, frame, depth + 1) is ConstBits lcb
+                        ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                        : (EvalConst(bin.Left, scope) is long li ? li : null));
+                    double? rv = rr ?? (EvalConstBits(bin.Right, scope, frame, depth + 1) is ConstBits rcb
+                        ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                        : (EvalConst(bin.Right, scope) is long ri ? ri : null));
+                    if (lv is not double dl || rv is not double dr) return false;
+                    truth = bin.Kind switch
+                    {
+                        SyntaxKind.LessThanExpression => dl < dr,
+                        SyntaxKind.LessThanEqualExpression => dl <= dr,
+                        SyntaxKind.GreaterThanExpression => dl > dr,
+                        SyntaxKind.GreaterThanEqualExpression => dl >= dr,
+                        SyntaxKind.EqualityExpression => dl == dr,
+                        SyntaxKind.InequalityExpression => dl != dr,
+                        _ => false,
+                    };
+                    return true;
+                }
+            }
+            if (EvalConstReal(e, scope, depth + 1, realLocals, frame) is double rd) { truth = rd != 0.0; return true; }
+            if (EvalConstBits(e, scope, frame, depth + 1) is ConstBits bcb) { truth = bcb.IsNonZero; return true; }
+            if (EvalConst(e, scope) is long cl) { truth = cl != 0; return true; }
+            return false;
+        }
+
+        private double? TryFoldConstRealCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth, Dictionary<string, double>? callerReals)
+        {
+            if (depth > 64 || constCallDepth >= 64) return null;
+            FunctionDeclarationSyntax? fdecl = null;
+            ScopeContext fnOuter = scope;
+            if (inv.Left is IdentifierNameSyntax id)
+                fdecl = scope.LookupFuncDecl(id.Identifier.ValueText);
+            else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
+            {
+                var tmp = new ScopeContext { Parent = rootScope };
+                ImportPackageInto(pkgId.Identifier.ValueText, "*", tmp);
+                fdecl = tmp.LookupFuncDecl(fnId.Identifier.ValueText);
+                fnOuter = tmp;
+            }
+            if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
+            if (fdecl.Prototype.ReturnType?.Kind is not (SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType))
+                return null;
+            bool isShort = fdecl.Prototype.ReturnType.Kind == SyntaxKind.ShortRealType;
+            string fname = ExtractNameText(fdecl.Prototype.Name);
+
+            var formals = new List<(string Name, DataTypeSyntax? Dt, ExpressionSyntax? Default)>();
+            var nonAnsiRefinements = new Dictionary<string, DataTypeSyntax>(StringComparer.Ordinal);
+            if (fdecl.Prototype.PortList is not null)
+            {
+                DataTypeSyntax? lastDt = null;
+                foreach (var pb in fdecl.Prototype.PortList.Ports.Nodes)
+                {
+                    if (pb is FunctionPortSyntax { Declarator: { } decl } fp)
+                    {
+                        if (fp.Direction.Kind is TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword)
+                            return null;
+                        bool isPlainImplicit = fp.DataType is null ||
+                            (fp.DataType is ImplicitTypeSyntax imp && imp.Dimensions.Items.Length == 0 && imp.Signing.IsEmpty);
+                        var effDt = isPlainImplicit && formals.Count > 0 ? lastDt : fp.DataType;
+                        lastDt = effDt;
+                        formals.Add((decl.Name.ValueText, effDt, decl.Initializer?.Expr));
+                    }
+                }
+            }
+            else
+            {
+                foreach (var item in fdecl.Items.Items)
+                {
+                    if (item is PortDeclarationSyntax pd)
+                    {
+                        if (pd.Header is VariablePortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword }
+                            or NetPortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword })
+                            return null;
+                        DataTypeSyntax? dt = pd.Header is VariablePortHeaderSyntax vph ? vph.DataType
+                            : pd.Header is NetPortHeaderSyntax nph ? nph.DataType : null;
+                        foreach (var decl in pd.Declarators.Nodes)
+                            formals.Add((decl.Name.ValueText, dt, decl.Initializer?.Expr));
+                    }
+                    else if (item is DataDeclarationSyntax dd)
+                    {
+                        foreach (var decl in dd.Declarators.Nodes)
+                            nonAnsiRefinements[decl.Name.ValueText] = dd.Type;
+                    }
+                }
+            }
+
+            var boundExpr = new ExpressionSyntax?[formals.Count];
+            var boundAssigned = new bool[formals.Count];
+            if (inv.Arguments is not null)
+            {
+                int posIdx = 0;
+                bool sawNamed = false;
+                foreach (var a in inv.Arguments.Parameters.Nodes)
+                {
+                    switch (a)
+                    {
+                        case OrderedArgumentSyntax oa:
+                            if (sawNamed || posIdx >= formals.Count) return null;
+                            boundExpr[posIdx] = UnwrapPropExpr(oa.Expr);
+                            if (boundExpr[posIdx] is null) return null;
+                            boundAssigned[posIdx++] = true;
+                            break;
+                        case NamedArgumentSyntax na:
+                            sawNamed = true;
+                            int idx = formals.FindIndex(f => f.Name == na.Name.ValueText);
+                            if (idx < 0 || boundAssigned[idx]) return null;
+                            boundAssigned[idx] = true;
+                            boundExpr[idx] = UnwrapPropExpr(na.Expr);
+                            break;
+                        default:
+                            return null;
+                    }
+                }
+            }
+
+            var fnFrame = new ConstEvalFrame();
+            var rlocals = new Dictionary<string, double>(StringComparer.Ordinal) { [fname] = 0.0 };
+            for (int i = 0; i < formals.Count; i++)
+            {
+                var (pname, pdt, pdef) = formals[i];
+                if ((pdt is null || (pdt is ImplicitTypeSyntax imp && imp.Dimensions.Items.Length == 0 && imp.Signing.IsEmpty)) &&
+                    nonAnsiRefinements.TryGetValue(pname, out var refinedDt))
+                    pdt = refinedDt;
+                var aexpr = boundExpr[i] ?? pdef;
+                if (aexpr is null) return null;
+                var evalScope = boundExpr[i] is not null ? scope : fnOuter;
+                var evalFrame = boundExpr[i] is not null ? frame : null;
+                var evalReals = boundExpr[i] is not null ? callerReals : null;
+                if (pdt?.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                {
+                    double? argR = EvalConstReal(aexpr, evalScope, depth + 1, evalReals, evalFrame)
+                        ?? (EvalConstBits(aexpr, evalScope, evalFrame, depth + 1) is ConstBits acb
+                            ? (acb.IsSigned ? acb.ToI64() : acb.ToU64())
+                            : (EvalConst(aexpr, evalScope) is long ali ? ali : null));
+                    if (argR is not double drv || !double.IsFinite(drv)) return null;
+                    rlocals[pname] = pdt.Kind == SyntaxKind.ShortRealType ? (float)drv : drv;
+                }
+                else
+                {
+                    var (pw, ps) = ResolveTypeWidthConst(pdt, fnOuter);
+                    if (EvalConstBits(aexpr, evalScope, evalFrame, depth + 1) is not ConstBits av) return null;
+                    fnFrame.Vars[pname] = av.Resize(pw, ps);
+                }
+            }
+
+            double? EvalRealExpr(ExpressionSyntax e) =>
+                EvalConstReal(e, fnOuter, depth + 1, rlocals, fnFrame)
+                ?? (EvalConstBits(e, fnOuter, fnFrame, depth + 1) is ConstBits cb
+                    ? (cb.IsSigned ? cb.ToI64() : cb.ToU64())
+                    : null);
+
+            double? retVal = null;
+            bool aborted = false;
+            ConstFlow ExecReal(SyntaxNode? item)
+            {
+                if (item is null) return ConstFlow.Normal;
+                switch (item)
+                {
+                    case PortDeclarationSyntax:
+                        return ConstFlow.Normal;
+                    case DataDeclarationSyntax dd:
+                        foreach (var d in dd.Declarators.Nodes)
+                        {
+                            string vn = d.Name.ValueText;
+                            if (rlocals.ContainsKey(vn) || fnFrame.Vars.ContainsKey(vn)) continue;
+                            if (dd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                            {
+                                double iv = d.Initializer?.Expr is { } ie ? (EvalRealExpr(ie) ?? double.NaN) : 0.0;
+                                if (!double.IsFinite(iv)) { aborted = true; return ConstFlow.Abort; }
+                                rlocals[vn] = dd.Type.Kind == SyntaxKind.ShortRealType ? (float)iv : iv;
+                            }
+                            else
+                            {
+                                var (vw, vs) = ResolveTypeWidthConst(dd.Type, fnOuter);
+                                var iv = d.Initializer?.Expr is { } ie ? EvalConstBits(ie, fnOuter, fnFrame, depth + 1, vw) : ConstBits.Zero(vw, vs);
+                                if (iv is not ConstBits cb) { aborted = true; return ConstFlow.Abort; }
+                                fnFrame.Vars[vn] = cb.Resize(vw, vs);
+                            }
+                        }
+                        return ConstFlow.Normal;
+                    case BlockStatementSyntax blk:
+                        foreach (var sub in blk.Items.Items)
+                        {
+                            var fl = ExecReal(sub);
+                            if (fl != ConstFlow.Normal) return fl;
+                        }
+                        return ConstFlow.Normal;
+                    case ReturnStatementSyntax rs:
+                        if (rs.ReturnValue is not null)
+                        {
+                            if (EvalRealExpr(rs.ReturnValue) is not double rv || !double.IsFinite(rv)) { aborted = true; return ConstFlow.Abort; }
+                            retVal = rv;
+                        }
+                        else retVal = rlocals[fname];
+                        return ConstFlow.Return;
+                    case ConditionalStatementSyntax cs:
+                    {
+                        var c0 = cs.Predicate.Conditions.FirstNode;
+                        if (c0 is null || !TryEvalConstRealBool(c0.Expr, fnOuter, depth + 1, rlocals, fnFrame, out bool truth)) { aborted = true; return ConstFlow.Abort; }
+                        return truth ? ExecReal(cs.Statement) : (cs.ElseClause?.Clause is { } ec ? ExecReal(ec) : ConstFlow.Normal);
+                    }
+                    case ExpressionStatementSyntax es when es.Expr is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax lhsId } assign:
+                    {
+                        string ln = lhsId.Identifier.ValueText;
+                        if (rlocals.ContainsKey(ln))
+                        {
+                            if (EvalRealExpr(assign.Right) is not double rv || !double.IsFinite(rv)) { aborted = true; return ConstFlow.Abort; }
+                            rlocals[ln] = rv;
+                            return ConstFlow.Normal;
+                        }
+                        if (fnFrame.Vars.TryGetValue(ln, out var cur))
+                        {
+                            if (EvalConstBits(assign.Right, fnOuter, fnFrame, depth + 1, cur.Width) is not ConstBits cv) { aborted = true; return ConstFlow.Abort; }
+                            fnFrame.Vars[ln] = cv.Resize(cur.Width, cur.IsSigned);
+                            return ConstFlow.Normal;
+                        }
+                        aborted = true;
+                        return ConstFlow.Abort;
+                    }
+                    default:
+                        aborted = true;
+                        return ConstFlow.Abort;
+                }
+            }
+
+            constCallDepth++;
+            try
+            {
+                foreach (var item in fdecl.Items.Items)
+                {
+                    var fl = ExecReal(item);
+                    if (fl == ConstFlow.Abort) return null;
+                    if (fl == ConstFlow.Return) break;
+                }
+                if (aborted) return null;
+                double res = retVal ?? rlocals[fname];
+                if (!double.IsFinite(res)) return null;
+                return isShort ? (float)res : res;
+            }
+            finally
+            {
+                constCallDepth--;
+            }
+        }
+
+        private bool TryCompareTypeRefs(ExpressionSyntax lhs, ExpressionSyntax rhs, ScopeContext scope, out bool equal)
+        {
+            equal = false;
+            static ExpressionSyntax Unwrap(ExpressionSyntax e)
+            {
+                while (e is ParenthesizedExpressionSyntax pe) e = pe.Expression;
+                return e;
+            }
+            var l = Unwrap(lhs);
+            var r = Unwrap(rhs);
+            if (l is not TypeReferenceSyntax ltr || r is not TypeReferenceSyntax rtr)
+                return false;
+            var owner = scope.ScopeNode;
+            var sm = new SourceManager();
+            TypeInfo? ResolveOne(TypeReferenceSyntax tr) => tr.Expr is DataTypeSyntax dt
+                ? ResolveDataType(dt, scope, owner, sm)
+                : TryInferExprType(tr.Expr, scope, owner, sm);
+            if (ResolveOne(ltr) is not { } lt || ResolveOne(rtr) is not { } rt)
+                return false;
+            equal = TypesMatch(lt, rt);
+            return true;
+        }
+
+        private static bool TypesMatch(TypeInfo a, TypeInfo b)
+        {
+            if (a.VarKind != b.VarKind || a.IsSigned != b.IsSigned || a.IsTwoState != b.IsTwoState || a.Width != b.Width)
+                return false;
+            if (a.VarKind is UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.StringVar or UhdmObjectType.ChandleVar)
+                return true;
+            if (a.VarKind is UhdmObjectType.StructVar or UhdmObjectType.UnionVar or UhdmObjectType.EnumVar or UhdmObjectType.ClassVar)
+            {
+                var ta = UnwrapRefTypespec(a.Typespec);
+                var tb = UnwrapRefTypespec(b.Typespec);
+                return ta is not null && ReferenceEquals(ta, tb);
+            }
+            static (long L, long R)[] NormPacked(TypeInfo t)
+            {
+                if (t.PackedDims is { Length: > 0 } p) return p;
+                if (t.HasExplicitRange) return [(t.Left, t.Right)];
+                return t.Width > 1 ? [(t.Width - 1, 0)] : [];
+            }
+            var pa = NormPacked(a);
+            var pb = NormPacked(b);
+            if (pa.Length != pb.Length) return false;
+            for (int i = 0; i < pa.Length; i++)
+                if (pa[i].L != pb[i].L || pa[i].R != pb[i].R) return false;
+            if (a.AliasKind != b.AliasKind || a.AliasRange != b.AliasRange) return false;
+            return true;
         }
 
         // Constant subset of $sformatf. Require exact argument consumption
@@ -1444,7 +1895,7 @@ public sealed partial class UhdmElaborator
             return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
 
-        private (uint Width, bool IsSigned, (long Left, long Right)[] PackedDims)? ResolveExplicitParamType(DataTypeSyntax? dt, ScopeContext scope)
+        private (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? ResolveExplicitParamType(DataTypeSyntax? dt, ScopeContext scope)
         {
             switch (dt)
             {
@@ -1461,6 +1912,8 @@ public sealed partial class UhdmElaborator
                 }
                 case ImplicitTypeSyntax imp:
                 {
+                    if (imp.Dimensions.Items.Length == 0 && !imp.Signing.IsEmpty)
+                        return (null, imp.Signing.Kind == TokenKind.SignedKeyword, []);
                     var (w, sg) = ResolveTypeWidthConst(dt, scope);
                     var pdims = new List<(long Left, long Right)>(imp.Dimensions.Items.Length);
                     foreach (var d in imp.Dimensions.Items)
@@ -1491,9 +1944,10 @@ public sealed partial class UhdmElaborator
 
         // A fill literal takes its width from the destination. An explicitly
         // sized 1'b1 instead follows the normal signed/unsigned resize rules.
-        private static ConstBits CoerceParamBits(ExpressionSyntax? expr, ConstBits bv, (uint Width, bool IsSigned)? explicitTy)
+        private static ConstBits CoerceParamBits(ExpressionSyntax? expr, ConstBits bv, (uint? Width, bool IsSigned)? explicitTy)
         {
-            if (explicitTy is not (uint tw, bool ts)) return bv;
+            if (explicitTy is not (var maybeTw, bool ts)) return bv;
+            if (maybeTw is not uint tw) return bv.Resize(bv.Width, ts);
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.UnbasedUnsizedLiteralExpression } lit && lit.Literal.RawText == "'1")
                 return ConstBits.Ones(tw, ts);
@@ -1870,6 +2324,18 @@ public sealed partial class UhdmElaborator
         private (ConstBits Full, List<(string Field, ConstBits Value)> Fields)? EvalConstStructParam(
             DataTypeSyntax? dt, ExpressionSyntax initExpr, ScopeContext scope)
         {
+            if (dt is NamedTypeSyntax nt)
+            {
+                if (nt.Name is IdentifierNameSyntax id && scope.LookupTypedef(id.Identifier.ValueText) is { ElemStructTs: not null })
+                    return null;
+                if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax p, Right: IdentifierNameSyntax s })
+                {
+                    EnsurePackageElaborated(p.Identifier.ValueText);
+                    if (pkgTypedefs.TryGetValue(p.Identifier.ValueText, out var pm) &&
+                        pm.TryGetValue(s.Identifier.ValueText, out var ptd) && ptd.ElemStructTs is not null)
+                        return null;
+                }
+            }
             var tsNode = ResolveStructTypespecNode(dt, scope);
             return tsNode is not null ? EvalConstStructByTs(tsNode, initExpr, scope, 0) : null;
         }
@@ -1918,6 +2384,13 @@ public sealed partial class UhdmElaborator
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
                     val = frame.Vars[bname];
+                    if (scope.LookupDeclType(bname) is { } localDt)
+                    {
+                        if (localDt.PackedDims is { Length: >= 1 } lpd)
+                            packedDimsForBase = lpd;
+                        else if (localDt.Typespec is { } lts && packedDimsByTs.TryGetValue(lts, out var tpd) && tpd.Length >= 1)
+                            packedDimsForBase = tpd;
+                    }
                 }
                 else if (scope.TryLookupWideParam(bname, out val))
                 {
@@ -2253,6 +2726,35 @@ public sealed partial class UhdmElaborator
             if (b.Kind is SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression
                 or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression)
             {
+                if (frame is null)
+                {
+                    double? drl = EvalConstReal(b.Left, scope, depth + 1);
+                    double? drr = EvalConstReal(b.Right, scope, depth + 1);
+                    if (drl is not null || drr is not null)
+                    {
+                        double? lvR = drl ?? (TryEvalConstBits(b.Left, scope, frame, depth + 1, out var lcb)
+                            ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                            : (EvalConst(b.Left, scope) is long liR ? liR : null));
+                        double? rvR = drr ?? (TryEvalConstBits(b.Right, scope, frame, depth + 1, out var rcb)
+                            ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                            : (EvalConst(b.Right, scope) is long riR ? riR : null));
+                        if (lvR is double dl && rvR is double dr)
+                        {
+                            bool rres = b.Kind switch
+                            {
+                                SyntaxKind.LessThanExpression => dl < dr,
+                                SyntaxKind.LessThanEqualExpression => dl <= dr,
+                                SyntaxKind.GreaterThanExpression => dl > dr,
+                                SyntaxKind.GreaterThanEqualExpression => dl >= dr,
+                                _ => false,
+                            };
+                            result = ConstBits.FromU64(rres ? 1UL : 0UL, 1, false);
+                            return true;
+                        }
+                        result = default;
+                        return false;
+                    }
+                }
                 if (!TryEvalConstBits(b.Left, scope, frame, depth + 1, out var rl) ||
                     !TryEvalConstBits(b.Right, scope, frame, depth + 1, out var rr))
                 {
@@ -2490,11 +2992,38 @@ public sealed partial class UhdmElaborator
                 {
                     var b = Unsafe.As<BinaryExpressionSyntax>(expr);
                     bool isEq = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression or SyntaxKind.WildcardEqualityExpression;
+                    if (b.Kind is not (SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression) &&
+                        TryCompareTypeRefs(b.Left, b.Right, scope, out bool typeEq))
+                    {
+                        result = ConstBits.FromU64((isEq ? typeEq : !typeEq) ? 1UL : 0UL, 1, false);
+                        return true;
+                    }
                     if (frame==null && b.Kind is not (SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression)
                         && EqualIntArrays(b,scope) is bool same)
                     {
                         result=ConstBits.FromU64(isEq==same ? 1UL : 0UL,1,false);
                         return true;
+                    }
+                    if (frame is null)
+                    {
+                        double? drl = EvalConstReal(b.Left, scope, depth + 1);
+                        double? drr = EvalConstReal(b.Right, scope, depth + 1);
+                        if (drl is not null || drr is not null)
+                        {
+                            double? lvR = drl ?? (TryEvalConstBits(b.Left, scope, frame, depth + 1, out var lcb)
+                                ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
+                                : (EvalConst(b.Left, scope) is long liR ? liR : null));
+                            double? rvR = drr ?? (TryEvalConstBits(b.Right, scope, frame, depth + 1, out var rcb)
+                                ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
+                                : (EvalConst(b.Right, scope) is long riR ? riR : null));
+                            if (lvR is double dl && rvR is double dr)
+                            {
+                                bool req = dl == dr;
+                                result = ConstBits.FromU64((isEq ? req : !req) ? 1UL : 0UL, 1, false);
+                                return true;
+                            }
+                            return false;
+                        }
                     }
                     if (b.Left.Kind != SyntaxKind.IntegerLiteralExpression && b.Right.Kind != SyntaxKind.IntegerLiteralExpression &&
                         EvalConstString(b.Left, scope, frame, depth+1) is string ls && EvalConstString(b.Right, scope, frame, depth+1) is string rs)
@@ -2553,27 +3082,33 @@ public sealed partial class UhdmElaborator
                             is not {AliasKind:null,Width:>=1 and <=65536} target ||
                             target.VarKind is UhdmObjectType.ChandleVar or UhdmObjectType.ClassVar or
                                 UhdmObjectType.StringVar or UhdmObjectType.RealVar ||
-                            !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value)) return false;
+                            !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value,(uint)target.Width)) return false;
                         result=CoerceParamBits(castE.Right.Expression,value,((uint)target.Width,target.IsSigned));
                         return true;
                     }
-                    if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
+                    // IEEE 1800 6.24.1: cast target width propagates as contextWidth into the operand.
                     if (TryEvalConstBits(castE.Left, scope, frame, depth + 1, out var wv) && wv.ToI64() > 0)
                     {
-                        result = CoerceParamBits(castE.Right.Expression,inner,((uint)wv.ToI64(),inner.IsSigned));
+                        uint tw = (uint)Math.Clamp(wv.ToI64(), 1L, 65536L);
+                        if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerW, tw)) return false;
+                        result = CoerceParamBits(castE.Right.Expression, innerW, (tw, innerW.IsSigned));
                         return true;
                     }
                     if (castE.Left is DataTypeSyntax dts)
                     {
                         var (w, s) = ResolveTypeWidthConst(dts, scope);
-                        result = CoerceParamBits(castE.Right.Expression,inner,(w,s));
+                        if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerD, w)) return false;
+                        result = CoerceParamBits(castE.Right.Expression, innerD, (w, s));
                         return true;
                     }
                     if (TryResolveTypeExpr(castE.Left, scope, null, new SourceManager()) is TypeInfo ti)
                     {
-                        result = CoerceParamBits(castE.Right.Expression,inner,((uint)Math.Clamp(ti.Width,1L,65536L),ti.IsSigned));
+                        uint tw = (uint)Math.Clamp(ti.Width, 1L, 65536L);
+                        if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerT, tw)) return false;
+                        result = CoerceParamBits(castE.Right.Expression, innerT, (tw, ti.IsSigned));
                         return true;
                     }
+                    if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
                     result = inner;
                     return true;
                 }
@@ -2792,6 +3327,31 @@ public sealed partial class UhdmElaborator
                 {
                     (frame.EnumTypes??=new(StringComparer.Ordinal))[nm]=domain;
                     return;
+                }
+                if (dt is NamedTypeSyntax namedTd)
+                {
+                    TypeInfo? tdInfo = null;
+                    if (namedTd.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax symId })
+                    {
+                        string pn = pkgId.Identifier.ValueText, sn = symId.Identifier.ValueText;
+                        EnsurePackageElaborated(pn);
+                        if (pkgTypedefs.TryGetValue(pn, out var pm) && pm.TryGetValue(sn, out var ptd)) tdInfo = ptd;
+                    }
+                    else
+                    {
+                        tdInfo = fscope.LookupTypedef(ExtractNameText(namedTd.Name));
+                    }
+                    if (tdInfo is { Typespec: not null } td &&
+                        (td.ElemStructTs is not null || UnwrapToStructTypespec(td.Typespec) is not null || td.PackedDims is { Length: >= 1 }))
+                    {
+                        if (!hasChildScope)
+                        {
+                            fscope = new ScopeContext { Parent = outerScope };
+                            hasChildScope = true;
+                        }
+                        fscope.DeclTypes[nm] = td;
+                        return;
+                    }
                 }
                 if (ResolveStructTypespecNode(dt, fscope) is { } ts)
                 {
@@ -3016,20 +3576,18 @@ public sealed partial class UhdmElaborator
                     tsOut = mts;
                     return true;
                 }
-                if (expr is ElementSelectExpressionSyntax ese)
+                bool ApplyConstStructSelector(ElementSelectSyntax elSel, ref uint curLo, ref uint curW, ref bool curS, ref UhdmNode? curTs)
                 {
-                    if (!ResolveConstStructLhs(ese.Left, out bname, out uint blo, out uint bw, out _, out var bts))
-                        return false;
-                    var sel = ese.Select.Selector;
+                    var sel = elSel.Selector;
                     if (sel is BitSelectSyntax bs)
                     {
                         if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
                         long idx = iv.ToI64();
-                        if (bts is not null && packedDimsByTs.TryGetValue(bts, out var pdims) && pdims.Length > 0)
+                        if (curTs is not null && packedDimsByTs.TryGetValue(curTs, out var pdims) && pdims.Length > 0)
                         {
                             var (dl, dr) = pdims[0];
                             uint elemW = 1;
-                            elemStructTsByTs.TryGetValue(bts, out var nextTs);
+                            elemStructTsByTs.TryGetValue(curTs, out var nextTs);
                             if (pdims.Length > 1)
                             {
                                 long w = 1;
@@ -3043,15 +3601,15 @@ public sealed partial class UhdmElaborator
                             long off = dl >= dr ? (idx - dr) : (dr - idx);
                             long cnt = Math.Max(1L, Math.Abs(dl - dr) + 1);
                             if (off < 0 || off >= cnt) return false;
-                            lo = blo + (uint)off * elemW;
-                            mw = elemW;
-                            ms = false;
-                            tsOut = nextTs;
+                            curLo += (uint)off * elemW;
+                            curW = elemW;
+                            curS = false;
+                            curTs = nextTs;
                             return true;
                         }
-                        if (idx < 0 || (uint)idx >= bw) return false;
-                        lo = blo + (uint)idx;
-                        mw = 1;
+                        if (idx < 0 || (uint)idx >= curW) return false;
+                        curLo += (uint)idx;
+                        curW = 1;
                         return true;
                     }
                     if (sel is RangeSelectSyntax rs)
@@ -3063,11 +3621,32 @@ public sealed partial class UhdmElaborator
                         if (rs.Kind == SyntaxKind.SimpleRangeSelect) { rhi = Math.Max(l, r); rlo = Math.Min(l, r); }
                         else if (rs.Kind == SyntaxKind.AscendingRangeSelect) { rlo = l; rhi = l + r - 1; }
                         else { rhi = l; rlo = l - r + 1; }
-                        if (rlo < 0 || rhi < rlo || (uint)rhi >= bw) return false;
-                        lo = blo + (uint)rlo;
-                        mw = (uint)(rhi - rlo + 1);
+                        if (rlo < 0 || rhi < rlo || (uint)rhi >= curW) return false;
+                        curLo += (uint)rlo;
+                        curW = (uint)(rhi - rlo + 1);
                         return true;
                     }
+                    return false;
+                }
+                if (expr is IdentifierSelectNameSyntax isn)
+                {
+                    string nm = isn.Identifier.ValueText;
+                    ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, nm);
+                    if (Unsafe.IsNullRef(ref slot)) return false;
+                    bname = nm;
+                    lo = 0;
+                    mw = slot.Width;
+                    ms = slot.IsSigned;
+                    tsOut = fscope.LookupDeclType(nm)?.Typespec;
+                    foreach (var elSel in isn.Selectors.Items)
+                        if (!ApplyConstStructSelector(elSel, ref lo, ref mw, ref ms, ref tsOut)) return false;
+                    return true;
+                }
+                if (expr is ElementSelectExpressionSyntax ese)
+                {
+                    if (!ResolveConstStructLhs(ese.Left, out bname, out lo, out mw, out ms, out tsOut))
+                        return false;
+                    return ApplyConstStructSelector(ese.Select, ref lo, ref mw, ref ms, ref tsOut);
                 }
                 return false;
             }
@@ -3193,65 +3772,177 @@ public sealed partial class UhdmElaborator
                     uint assignCtxW = bin.Left.Kind == SyntaxKind.IdentifierName &&
                         frame.Vars.TryGetValue(Unsafe.As<IdentifierNameSyntax>(bin.Left).Identifier.ValueText, out var lhsSlot)
                         ? lhsSlot.Width : 0u;
-                    if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv, assignCtxW)) return false;
-                    SyntaxKind lk = bin.Left.Kind;
-                    if (lk == SyntaxKind.IdentifierName)
+                    bool TryGetLhsWidth(ExpressionSyntax lhsExpr, out uint w)
                     {
-                        var id3 = Unsafe.As<IdentifierNameSyntax>(bin.Left);
-                        // Never create a shadow local for a nonlocal write
-                        // unless evaluating compile-time string/param logic.
-                        ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
-                        if (Unsafe.IsNullRef(ref slot))
+                        w = 0;
+                        while (lhsExpr is ParenthesizedExpressionSyntax pe) lhsExpr = pe.Expression;
+                        switch (lhsExpr)
                         {
-                            if (!TryEnsureNonLocalScalar(id3.Identifier.ValueText)) return false;
-                            slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
+                            case IdentifierNameSyntax idw:
+                            {
+                                ref var slotW = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, idw.Identifier.ValueText);
+                                if (Unsafe.IsNullRef(ref slotW))
+                                {
+                                    if (!TryEnsureNonLocalScalar(idw.Identifier.ValueText)) return false;
+                                    slotW = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, idw.Identifier.ValueText);
+                                }
+                                w = slotW.Width;
+                                return true;
+                            }
+                            case MemberAccessExpressionSyntax:
+                                return ResolveConstStructLhs(lhsExpr, out _, out _, out w, out _, out _);
+                            case ElementSelectExpressionSyntax esew:
+                            {
+                                if (ResolveConstStructLhs(esew, out _, out _, out w, out _, out _)) return true;
+                                if (esew.Left is IdentifierNameSyntax arrId && frame.Arrays.TryGetValue(arrId.Identifier.ValueText, out var arrW))
+                                {
+                                    w = arrW.ElemWidth;
+                                    return true;
+                                }
+                                return esew.Select.Selector switch
+                                {
+                                    BitSelectSyntax => (w = 1) == 1,
+                                    RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srsW
+                                        when TryEvalConstBits(srsW.Left, fscope, frame, depth + 1, out var lvW) &&
+                                             TryEvalConstBits(srsW.Right, fscope, frame, depth + 1, out var rvW)
+                                        => (w = (uint)(Math.Abs(lvW.ToI64() - rvW.ToI64()) + 1)) > 0,
+                                    RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irsW
+                                        when TryEvalConstBits(irsW.Right, fscope, frame, depth + 1, out var wvW) && wvW.ToI64() > 0
+                                        => (w = (uint)wvW.ToI64()) > 0,
+                                    _ => false,
+                                };
+                            }
+                            case IdentifierSelectNameSyntax isnw:
+                            {
+                                if (frame.Arrays.TryGetValue(isnw.Identifier.ValueText, out var arrW) && isnw.Selectors.Count == arrW.Dims.Length)
+                                {
+                                    w = arrW.ElemWidth;
+                                    return true;
+                                }
+                                if (isnw.Selectors.Count == 0) return false;
+                                return isnw.Selectors[^1].Selector switch
+                                {
+                                    BitSelectSyntax => (w = 1) == 1,
+                                    RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srsW
+                                        when TryEvalConstBits(srsW.Left, fscope, frame, depth + 1, out var lvW) &&
+                                             TryEvalConstBits(srsW.Right, fscope, frame, depth + 1, out var rvW)
+                                        => (w = (uint)(Math.Abs(lvW.ToI64() - rvW.ToI64()) + 1)) > 0,
+                                    RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irsW
+                                        when TryEvalConstBits(irsW.Right, fscope, frame, depth + 1, out var wvW) && wvW.ToI64() > 0
+                                        => (w = (uint)wvW.ToI64()) > 0,
+                                    _ => false,
+                                };
+                            }
+                            case ConcatenationExpressionSyntax ceW:
+                            {
+                                uint total = 0;
+                                foreach (var sub in ceW.Expressions.Nodes)
+                                {
+                                    if (!TryGetLhsWidth(sub, out uint sw)) return false;
+                                    total += sw;
+                                }
+                                w = total;
+                                return true;
+                            }
+                            default:
+                                return false;
                         }
-                        if (ek == SyntaxKind.AssignmentExpression)
-                            slot = rv.Resize(slot.Width, slot.IsSigned);
-                        else
-                            slot = ApplyCompound(ek, in slot, in rv).Resize(slot.Width, slot.IsSigned);
+                    }
+                    bool ExecLhsAssign(ExpressionSyntax lhsExpr, SyntaxKind opKind, in ConstBits val)
+                    {
+                        while (lhsExpr is ParenthesizedExpressionSyntax pe) lhsExpr = pe.Expression;
+                        SyntaxKind lk = lhsExpr.Kind;
+                        if (lk == SyntaxKind.IdentifierName)
+                        {
+                            var id3 = Unsafe.As<IdentifierNameSyntax>(lhsExpr);
+                            // Never create a shadow local for a nonlocal write
+                            // unless evaluating compile-time string/param logic.
+                            ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
+                            if (Unsafe.IsNullRef(ref slot))
+                            {
+                                if (!TryEnsureNonLocalScalar(id3.Identifier.ValueText)) return false;
+                                slot = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, id3.Identifier.ValueText);
+                            }
+                            if (opKind == SyntaxKind.AssignmentExpression)
+                                slot = val.Resize(slot.Width, slot.IsSigned);
+                            else
+                                slot = ApplyCompound(opKind, in slot, in val).Resize(slot.Width, slot.IsSigned);
+                            return true;
+                        }
+                        if (lk == SyntaxKind.ElementSelectExpression)
+                        {
+                            var ese = Unsafe.As<ElementSelectExpressionSyntax>(lhsExpr);
+                            if (opKind == SyntaxKind.AssignmentExpression && ese.Left.Kind == SyntaxKind.IdentifierName && ese.Select.Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                            {
+                                string bname = Unsafe.As<IdentifierNameSyntax>(ese.Left).Identifier.ValueText;
+                                if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                                {
+                                    var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                                    if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
+                                    if (arr.LinearIndex1D(iv.ToI64()) is int li)
+                                        StoreElement(arr,bname,li,val.Resize(arr.ElemWidth, arr.IsSigned));
+                                    return true;
+                                }
+                            }
+                            return ExecElementSelectAssign(lhsExpr, opKind, in val);
+                        }
+                        if (lk == SyntaxKind.MemberAccessExpression)
+                        {
+                            return ExecConstStructAssign(lhsExpr, opKind, in val);
+                        }
+                        if (lk == SyntaxKind.IdentifierSelectName)
+                        {
+                            var isn = Unsafe.As<IdentifierSelectNameSyntax>(lhsExpr);
+                            var items = isn.Selectors.Items;
+                            if (opKind == SyntaxKind.AssignmentExpression && items.Length == 1 && items[0].Selector is { Kind: SyntaxKind.BitSelect } sel0)
+                            {
+                                string bname = isn.Identifier.ValueText;
+                                if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
+                                {
+                                    var bs = Unsafe.As<BitSelectSyntax>(sel0);
+                                    if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
+                                    if (arr.LinearIndex1D(iv.ToI64()) is int li)
+                                        StoreElement(arr,bname,li,val.Resize(arr.ElemWidth, arr.IsSigned));
+                                    return true;
+                                }
+                            }
+                            return ExecSelectAssign(isn.Identifier.ValueText, items.AsSpan(), opKind, in val);
+                        }
+                        return false;
+                    }
+                    if (ek == SyntaxKind.AssignmentExpression && bin.Left is ConcatenationExpressionSyntax concatLhs)
+                    {
+                        List<(ExpressionSyntax Target, uint Width)> flat = [];
+                        bool FlattenConcat(ExpressionSyntax node)
+                        {
+                            while (node is ParenthesizedExpressionSyntax pe) node = pe.Expression;
+                            if (node is ConcatenationExpressionSyntax nested)
+                            {
+                                foreach (var sub in nested.Expressions.Nodes)
+                                    if (!FlattenConcat(sub)) return false;
+                                return true;
+                            }
+                            if (!TryGetLhsWidth(node, out uint itemW)) return false;
+                            flat.Add((node, itemW));
+                            return true;
+                        }
+                        if (!FlattenConcat(concatLhs)) return false;
+                        uint totalLhsW = 0;
+                        foreach (var (_, iw) in flat) totalLhsW += iw;
+                        if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rvCat, totalLhsW)) return false;
+                        var padded = rvCat.Resize(Math.Max(rvCat.Width, totalLhsW), false);
+                        uint bitOff = 0;
+                        for (int fi = flat.Count - 1; fi >= 0; fi--)
+                        {
+                            var (lhsTarget, itemW) = flat[fi];
+                            var part = itemW > 0 ? padded.Slice(bitOff + itemW - 1, bitOff) : ConstBits.Zero(1, false);
+                            if (!ExecLhsAssign(lhsTarget, SyntaxKind.AssignmentExpression, in part)) return false;
+                            bitOff += itemW;
+                        }
                         return true;
                     }
-                    if (lk == SyntaxKind.ElementSelectExpression)
-                    {
-                        var ese = Unsafe.As<ElementSelectExpressionSyntax>(bin.Left);
-                        if (ek == SyntaxKind.AssignmentExpression && ese.Left.Kind == SyntaxKind.IdentifierName && ese.Select.Selector is { Kind: SyntaxKind.BitSelect } sel0)
-                        {
-                            string bname = Unsafe.As<IdentifierNameSyntax>(ese.Left).Identifier.ValueText;
-                            if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
-                            {
-                                var bs = Unsafe.As<BitSelectSyntax>(sel0);
-                                if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                                if (arr.LinearIndex1D(iv.ToI64()) is int li)
-                                    StoreElement(arr,bname,li,rv.Resize(arr.ElemWidth, arr.IsSigned));
-                                return true;
-                            }
-                        }
-                        return ExecElementSelectAssign(bin.Left, ek, in rv);
-                    }
-                    if (lk == SyntaxKind.MemberAccessExpression)
-                    {
-                        return ExecConstStructAssign(bin.Left, ek, in rv);
-                    }
-                    if (lk == SyntaxKind.IdentifierSelectName)
-                    {
-                        var isn = Unsafe.As<IdentifierSelectNameSyntax>(bin.Left);
-                        var items = isn.Selectors.Items;
-                        if (ek == SyntaxKind.AssignmentExpression && items.Length == 1 && items[0].Selector is { Kind: SyntaxKind.BitSelect } sel0)
-                        {
-                            string bname = isn.Identifier.ValueText;
-                            if (frame.Arrays.TryGetValue(bname, out var arr) && arr.Dims.Length == 1)
-                            {
-                                var bs = Unsafe.As<BitSelectSyntax>(sel0);
-                                if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                                if (arr.LinearIndex1D(iv.ToI64()) is int li)
-                                    StoreElement(arr,bname,li,rv.Resize(arr.ElemWidth, arr.IsSigned));
-                                return true;
-                            }
-                        }
-                        return ExecSelectAssign(isn.Identifier.ValueText, items.AsSpan(), ek, in rv);
-                    }
-                    return false;
+                    if (!TryEvalConstBits(bin.Right, fscope, frame, depth + 1, out var rv, assignCtxW)) return false;
+                    return ExecLhsAssign(bin.Left, ek, in rv);
                 }
                 return ExecAssignExprCold(e);
             }

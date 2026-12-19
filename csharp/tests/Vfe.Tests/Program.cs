@@ -11043,6 +11043,247 @@ RunTest("four_state_parameter_preserves_xz_literal_and_case_eq", () =>
         "expected VpiCaseEqOp to preserve RefObj to XX");
 });
 
+RunTest("wave232_out_of_order_body_params_and_signed_implicit_typespec", () =>
+{
+    const string src = """
+        module t;
+          localparam A = B + 1;
+          localparam B = 4;
+          localparam signed S = 4'h9;
+          localparam [15:5] P = 11'h1ac;
+          localparam logic [7:0] W = 8'h34;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_p.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_p");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var assigns = top.GetFieldList("Param_assigns").ToDictionary(p => p.GetFieldRef("Lhs")!.Name);
+    AssertEq(assigns["A"].GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "INT:5");
+    var sParam = assigns["S"].GetFieldRef("Lhs")!;
+    AssertEq(sParam.GetFieldInt("VpiSize"), 4L);
+    AssertEq(sParam.GetFieldBool("VpiSigned"), true);
+    var pParam = assigns["P"].GetFieldRef("Lhs")!;
+    var pRanges = pParam.GetFieldList("Ranges");
+    if (pRanges.Count == 0 && pParam.GetFieldRef("Typespec") is { } pts)
+    {
+        var actualPts = pts.ObjectType == UhdmObjectType.RefTypespec ? (pts.GetFieldRef("Actual_typespec") ?? pts) : pts;
+        pRanges = actualPts.GetFieldList("Ranges");
+    }
+    AssertTrue(pRanges.Count == 1, "expected [15:5] range on P");
+    AssertEq(pRanges[0].GetFieldRef("Left_expr")!.GetFieldString("VpiValue"), "UINT:15");
+    AssertEq(pRanges[0].GetFieldRef("Right_expr")!.GetFieldString("VpiValue"), "UINT:5");
+});
+
+RunTest("wave232_nansi_port_and_function_formal_refinement", () =>
+{
+    const string src = """
+        module sub(a);
+          int a;
+          output a;
+          function real myabs;
+            input num;
+            real num;
+            myabs = (num < 0.0) ? -num : num;
+          endfunction
+          initial a = int'(myabs(-3.5));
+        endmodule
+        module t;
+          int v;
+          sub u(.a(v));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_nansi.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_nansi");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var sub = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u");
+    var fn = sub.GetFieldList("Task_funcs").Single(f => f.Name == "myabs");
+    var io = fn.GetFieldList("Io_decls").Single(d => d.Name == "num");
+    var ioTs = io.GetFieldRef("Typespec")!;
+    if (ioTs.ObjectType == UhdmObjectType.RefTypespec) ioTs = ioTs.GetFieldRef("Actual_typespec") ?? ioTs;
+    AssertEq(ioTs.ObjectType, UhdmObjectType.RealTypespec);
+});
+
+RunTest("wave232_const_real_call_type_compare_cast_width_and_clocking_output_skew", () =>
+{
+    const string src = """
+        module child;
+          parameter real HZ = 2.5;
+        endmodule
+        module t;
+          child c1();
+          function automatic real dbl(real x);
+            return (x < 0.0) ? -x * 2.0 : x * 2.0;
+          endfunction
+          localparam real R = dbl(-2.5);
+          localparam bit SAME = (type(int) == type(int));
+          localparam bit DIFF = (type(int) == type(logic [7:0]));
+          localparam int SH = int'(1'b1 << 3);
+          initial if (c1.HZ != 2.5) $stop;
+          bit clk, d1, d2;
+          clocking cb @(posedge clk);
+            default output #4;
+            output d1;
+            output #0 d2;
+          endclocking
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_misc.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_misc");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var assigns = top.GetFieldList("Param_assigns").ToDictionary(p => p.GetFieldRef("Lhs")!.Name);
+    AssertEq(assigns["R"].GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "REAL:5");
+    AssertTrue(assigns["SAME"].GetFieldRef("Rhs")!.GetFieldString("VpiValue").EndsWith(":1"));
+    AssertTrue(assigns["DIFF"].GetFieldRef("Rhs")!.GetFieldString("VpiValue").EndsWith(":0"));
+    AssertEq(assigns["SH"].GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "INT:8");
+    var eqOps = rt.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiNeqOp).ToList();
+    AssertTrue(eqOps.Any(op => op.GetFieldList("Operands").Any(x => x.ObjectType == UhdmObjectType.Constant && x.GetFieldString("VpiValue") == "REAL:2.5")),
+        "expected c1.HZ to fold to REAL:2.5 in procedural comparison");
+    var cb = rt.GetFactory(UhdmObjectType.ClockingBlock).Single(c => c.Name == "cb");
+    var ios = cb.GetFieldList("Clocking_io_decls").ToDictionary(i => i.Name);
+    AssertEq(ios["d1"].GetFieldRef("Output_skew")!.GetFieldString("VpiDelay"), "#4");
+    AssertEq(ios["d2"].GetFieldRef("Output_skew")!.GetFieldString("VpiDelay"), "#0");
+});
+
+RunTest("wave232_real_parameter_overrides_named_and_unparenthesized", () =>
+{
+    const string src = """
+        module mod #(parameter real HZ = 0.0);
+          initial if (HZ != 123.45) $stop;
+        endmodule
+        module mreal;
+          parameter real REAL = 99.99;
+          initial if (REAL != 1.2) $stop;
+        endmodule
+        module t;
+          mod #(.HZ(123.45)) u1();
+          mreal #1.2 u2();
+          initial if (u1.HZ != 123.45) $stop;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_rparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_rparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var u1 = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u1");
+    var u2 = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u2");
+    AssertEq(u1.GetFieldList("Param_assigns").Single(p => p.GetFieldRef("Lhs")!.Name == "HZ").GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "REAL:123.45");
+    AssertEq(u2.GetFieldList("Param_assigns").Single(p => p.GetFieldRef("Lhs")!.Name == "REAL").GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "REAL:1.2");
+});
+
+RunTest("wave232_clocking_skew_evaluates_macro_and_param", () =>
+{
+    const string src = """
+        `define TEST_IN_SKEW 2
+        `define TEST_OUT_SKEW 6
+        module t;
+          bit clk, a, b;
+          clocking cb @(posedge clk);
+            input #`TEST_IN_SKEW a;
+            output #`TEST_OUT_SKEW b;
+          endclocking
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_cbskew.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_cbskew");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ios = rt.GetFactory(UhdmObjectType.ClockingBlock).Single(c => c.Name == "cb").GetFieldList("Clocking_io_decls").ToDictionary(i => i.Name);
+    AssertEq(ios["a"].GetFieldRef("Input_skew")!.GetFieldString("VpiDelay"), "#2");
+    AssertEq(ios["b"].GetFieldRef("Output_skew")!.GetFieldString("VpiDelay"), "#6");
+});
+
+RunTest("wave232_negative_select_bounds_preserve_signedness", () =>
+{
+    const string src = """
+        module t;
+          logic [-10:-17] sel1;
+          logic [3:0] a, b;
+          assign a = sel1[-13:-16];
+          assign b = sel1[-16 +: 4];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_negsel.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_negsel");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ps = rt.GetFactory(UhdmObjectType.PartSelect).Single();
+    AssertEq(ps.GetFieldRef("Left_range")!.GetFieldString("VpiValue"), "INT:-13");
+    AssertEq(ps.GetFieldRef("Right_range")!.GetFieldString("VpiValue"), "INT:-16");
+    var ips = rt.GetFactory(UhdmObjectType.IndexedPartSelect).Single();
+    AssertEq(ips.GetFieldRef("Base_expr")!.GetFieldString("VpiValue"), "INT:-16");
+});
+
+RunTest("wave232_unpacked_struct_fixed_array_members_wrap_array_typespec", () =>
+{
+    const string src = """
+        module t;
+          typedef struct { bit [31:0] subarr[4]; } arr_str_t;
+          typedef struct {
+            string txt;
+            struct {
+              bit m0;
+              bit [7:0] arr[2][3];
+              arr_str_t str[5];
+            } sub;
+          } struct_t;
+          struct_t s1;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_ustruct.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_ustruct");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var members = rt.GetFactory(UhdmObjectType.TypespecMember).ToDictionary(m => m.Name, m => m);
+    UhdmNode Unwrap(UhdmNode n) => n.ObjectType == UhdmObjectType.RefTypespec ? n.GetFieldRef("Actual_typespec")! : n;
+    var arrOuter = Unwrap(members["arr"].GetFieldRef("Typespec")!);
+    AssertEq(arrOuter.ObjectType, UhdmObjectType.ArrayTypespec);
+    AssertEq(arrOuter.GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"), "UINT:1");
+    var arrInner = Unwrap(arrOuter.GetFieldRef("Elem_typespec")!);
+    AssertEq(arrInner.ObjectType, UhdmObjectType.ArrayTypespec);
+    AssertEq(arrInner.GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"), "UINT:2");
+    var strArr = Unwrap(members["str"].GetFieldRef("Typespec")!);
+    AssertEq(strArr.ObjectType, UhdmObjectType.ArrayTypespec);
+    AssertEq(strArr.GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"), "UINT:4");
+});
+
+RunTest("wave232_unit_pkg_import_const_concat_lhs_and_packed_struct_array_swap", () =>
+{
+    const string src = """
+        package testpackage;
+          localparam PARAM = 1024 >> 3;
+        endpackage
+        import testpackage::*;
+        module t;
+          typedef struct packed { logic [7:0] data; } type_t;
+          typedef type_t [1:0] flist;
+          localparam flist PLIST = {8'd4, 8'd8};
+          localparam P128 = f_package();
+          localparam [15:0] PSEL = f_concat_sel(16'h4321);
+          localparam flist PARR = f_list_swap_2(PLIST);
+          function integer f_package();
+            return PARAM;
+          endfunction
+          function [15:0] f_concat_sel(input [15:0] in);
+            reg [3:0] tmp1, tmp2, tmp3, tmp4;
+            {tmp4, tmp3, tmp2, tmp1} = in;
+            f_concat_sel = {tmp1, tmp2, tmp3, tmp4};
+          endfunction
+          function flist f_list_swap_2(input flist in_list);
+            f_list_swap_2[0].data = in_list[1].data;
+            f_list_swap_2[1].data = in_list[0].data;
+          endfunction
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w232_fconst.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w232_fconst");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var assigns = top.GetFieldList("Param_assigns").ToDictionary(p => p.GetFieldRef("Lhs")!.Name);
+    AssertEq(assigns["P128"].GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "INT:128");
+    AssertEq(assigns["PSEL"].GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "HEX:1234");
+    string HexNorm(string v) => v.StartsWith("HEX:", StringComparison.Ordinal) ? "HEX:" + v[4..].TrimStart('0') : v;
+    AssertEq(HexNorm(assigns["PLIST"].GetFieldRef("Rhs")!.GetFieldString("VpiValue")), "HEX:408");
+    AssertEq(HexNorm(assigns["PARR"].GetFieldRef("Rhs")!.GetFieldString("VpiValue")), "HEX:804");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

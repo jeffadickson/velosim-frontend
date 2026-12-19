@@ -224,7 +224,46 @@ public sealed partial class UhdmElaborator
                             else if (isUnion || !su.Packed.IsEmpty || !mem.RandomQualifier.IsEmpty ||
                                 mem.Type is not IntegerTypeSyntax ||
                                 !AddRecordArray(ts,tm,mti,decl,scope,ref totalWidth))
-                                tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                            {
+                                if (!isUnion && su.Packed.IsEmpty && decl.Dimensions.Count > 0 && mti.Typespec is not null)
+                                {
+                                    List<(long Left, long Right)>? dimRanges = new(decl.Dimensions.Count);
+                                    foreach (var dim in decl.Dimensions.Items)
+                                    {
+                                        if (EvalDimRange(dim, scope, false) is { } dr) dimRanges.Add(dr);
+                                        else { dimRanges = null; break; }
+                                    }
+                                    if (dimRanges is not null)
+                                    {
+                                        UhdmNode curTs = mti.Typespec;
+                                        long elemCount = 1;
+                                        for (int di = dimRanges.Count - 1; di >= 0; di--)
+                                        {
+                                            var (dl, dr) = dimRanges[di];
+                                            var arrTs = db.Create(UhdmObjectType.ArrayTypespec);
+                                            arrTs.Parent = tm;
+                                            arrTs.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
+                                            arrTs.AddListRef("Ranges", MakeRange(dl, dr, arrTs));
+                                            if (!ReferenceEquals(curTs, mti.Typespec)) curTs.Parent = arrTs;
+                                            arrTs.SetRef("Elem_typespec", WrapRefTypespec(curTs, arrTs));
+                                            curTs = arrTs;
+                                            long axisLen = Math.Max(1L, Math.Abs(dl - dr) + 1);
+                                            elemCount = elemCount > 65536L / axisLen ? 65536L : elemCount * axisLen;
+                                        }
+                                        tm.SetRef("Typespec", WrapRefTypespec(curTs, tm));
+                                        long extra = Math.Max(0L, elemCount - 1) * Math.Max(1L, mti.Width);
+                                        totalWidth += Math.Min(extra, 65536L);
+                                    }
+                                    else
+                                    {
+                                        tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                                    }
+                                }
+                                else
+                                {
+                                    tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                                }
+                            }
                             ts.AddListRef("Members", tm);
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }
@@ -500,7 +539,8 @@ public sealed partial class UhdmElaborator
                         info.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
                         info.PackedDims = [.. allDims];
                         if (info.ElemStructTs is not null) elemStructTsByTs[pts] = info.ElemStructTs;
-                        if (info.PackedDims.Length >= 2) packedDimsByTs[pts] = info.PackedDims;
+                        if (info.PackedDims.Length >= 2 || (info.ElemStructTs is not null && info.PackedDims.Length >= 1))
+                            packedDimsByTs[pts] = info.PackedDims;
                         return info;
                     }
                     string tname = ExtractNameText(nt.Name);
@@ -1620,7 +1660,46 @@ public sealed partial class UhdmElaborator
                 EnsurePackageElaborated(entry.Package);
                 return pkgTypedefs.TryGetValue(entry.Package,out var types) && types.TryGetValue(name,out var result) ? result : null;
             }
-            return new ScopeContext {ScopeNode=rootScope.ScopeNode,Parent=rootScope,UnitType=Resolve};
+            var unitScope = new ScopeContext { ScopeNode = rootScope.ScopeNode, Parent = rootScope, UnitType = Resolve };
+            foreach (var import in imports)
+            foreach (var item in import.Items.Nodes)
+            {
+                string source = item.Package.ValueText, requested = item.Item.ValueText;
+                if (!packages.ContainsKey(source)) continue;
+                bool single = requested.Length != 0 && requested != "*";
+                EnsurePackageElaborated(source);
+                bool Allow<T>(Dictionary<string, T> rootMap, string key) => single || !rootMap.ContainsKey(key);
+                void CopyMap<T>(Dictionary<string, Dictionary<string, T>> pkgMap, Dictionary<string, T> dst, Dictionary<string, T> rootMap)
+                {
+                    if (!pkgMap.TryGetValue(source, out var src)) return;
+                    foreach (var (k, v) in src)
+                        if ((single ? k == requested : Allow(rootMap, k)))
+                            dst[k] = v;
+                }
+                CopyMap(pkgParams, unitScope.Params, rootScope.Params);
+                CopyMap(pkgWideParams, unitScope.WideParams, rootScope.WideParams);
+                if (pkgUnboundedParams.TryGetValue(source, out var upm))
+                    foreach (var u in upm)
+                        if (single ? u == requested : !rootScope.UnboundedParams.Contains(u))
+                            unitScope.UnboundedParams.Add(u);
+                CopyMap(pkgStringParams, unitScope.StringParams, rootScope.StringParams);
+                CopyMap(pkgParamPackedDims, unitScope.ParamPackedDims, rootScope.ParamPackedDims);
+                CopyMap(pkgConstArrays, unitScope.ConstArrays, rootScope.ConstArrays);
+                CopyMap(pkgDecls, unitScope.Decls, rootScope.Decls);
+                CopyMap(pkgDeclTypes, unitScope.DeclTypes, rootScope.DeclTypes);
+                CopyMap(pkgArrayDims, unitScope.ArrayDims, rootScope.ArrayDims);
+                CopyMap(pkgEnums, unitScope.Enums, rootScope.Enums);
+                CopyMap(pkgFuncDecls, unitScope.FuncDecls, rootScope.FuncDecls);
+                CopyMap(pkgFunctions, unitScope.Functions, rootScope.Functions);
+                CopyMap(pkgPropDecls, unitScope.PropDecls, rootScope.PropDecls);
+                CopyMap(pkgSeqDecls, unitScope.SeqDecls, rootScope.SeqDecls);
+                CopyMap(pkgLetDecls, unitScope.LetDecls, rootScope.LetDecls);
+                if (pkgCheckers.TryGetValue(source, out var cm))
+                    foreach (var c in cm)
+                        if (single ? c == requested : !rootScope.Checkers.Contains(c))
+                            unitScope.Checkers.Add(c);
+            }
+            return unitScope;
         }
 
         private void EnsurePackageElaborated(string pkgName)
@@ -1675,7 +1754,7 @@ public sealed partial class UhdmElaborator
                     {
                         bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
                         var explicitTypeInfo = ResolveExplicitParamType(pd.Type, pscope);
-                        (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                        (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                         foreach (var decl in pd.Declarators.Nodes)
                         {
                             string pname = decl.Name.ValueText;
@@ -1699,7 +1778,8 @@ public sealed partial class UhdmElaborator
                                 if (IsUnboundedExpr(ie, pscope))
                                 {
                                     pscope.UnboundedParams.Add(pname);
-                                    ConstBits? cbOptU = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU) : null;
+                                    ConstBits? cbOptU = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU)
+                                        : explicitWs is (null, bool esU2) ? ConstBits.FromI64(0, 32, esU2) : null;
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, cbOptU);
                                     continue;
                                 }
@@ -1732,7 +1812,8 @@ public sealed partial class UhdmElaborator
                                 }
                             }
                             long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? 0 : 0;
-                            ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es) : null;
+                            ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
+                                : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                             EmitParameter(pscope, pnode, pd.Type, decl, pname, val, isLocal, false, def.Sm, cbOpt);
                         }
                         break;

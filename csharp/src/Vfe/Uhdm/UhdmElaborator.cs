@@ -971,7 +971,7 @@ public sealed partial class UhdmElaborator
                         else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                         {
                             var explicitTypeInfo = ResolveExplicitParamType(pd.Type, rootScope);
-                            (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                             foreach (var decl in pd.Declarators.Nodes)
                             {
                                 string pname = decl.Name.ValueText;
@@ -990,6 +990,8 @@ public sealed partial class UhdmElaborator
                                         rootScope.Params[pname] = 0;
                                         if (explicitWs is (uint ewU, bool esU))
                                             rootScope.WideParams[pname] = ConstBits.FromI64(0, ewU, esU);
+                                        else if (explicitWs is (null, bool esU2))
+                                            rootScope.WideParams[pname] = ConstBits.FromI64(0, 32, esU2);
                                         continue;
                                     }
                                     if (EvalConstString(ie, rootScope) is string sv)
@@ -1021,6 +1023,8 @@ public sealed partial class UhdmElaborator
                                 rootScope.Params[pname] = val;
                                 if (explicitWs is (uint ew, bool es))
                                     rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);
+                                else if (explicitWs is (null, bool es2))
+                                    rootScope.WideParams[pname] = ConstBits.FromI64(val, 32, es2);
                             }
                         }
                         else if (m is NetDeclarationSyntax cuNd)

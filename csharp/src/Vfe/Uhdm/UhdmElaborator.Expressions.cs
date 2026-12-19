@@ -1653,6 +1653,23 @@ public sealed partial class UhdmElaborator
                         string dotted = string.Join('.', parts);
                         if (scope.TryLookupWideParam(dotted, out var wbDot))
                             return MakeWideOrIntConst(in wbDot, mae, parent, sm);
+                        ScopeContext? childScope = scope;
+                        for (int pi = 0; pi < parts.Count - 1 && childScope is not null; pi++)
+                            childScope = childScope.ChildScopes.GetValueOrDefault(parts[pi]);
+                        if (childScope is not null && childScope.RealParams.TryGetValue(parts[^1], out double hrv))
+                        {
+                            var rc = db.Create(UhdmObjectType.Constant);
+                            rc.Parent = parent;
+                            SetLoc(rc, mae, sm);
+                            rc.SetInt("VpiConstType", UhdmVpi.VpiRealConst);
+                            rc.SetString("VpiValue", "REAL:" + hrv.ToString("R", CultureInfo.InvariantCulture));
+                            rc.SetString("VpiDecompile", hrv.ToString("G", CultureInfo.InvariantCulture));
+                            rc.SetInt("VpiSize", 64);
+                            var rts = db.Create(UhdmObjectType.RealTypespec);
+                            rts.Parent = rc;
+                            rc.SetRef("Typespec", WrapRefTypespec(rts, rc));
+                            return rc;
+                        }
                         if (scope.LookupDecl(dotted) is { } declId)
                         {
                             var r = MakeRefObj(dotted, declId, parent);
@@ -2353,6 +2370,14 @@ public sealed partial class UhdmElaborator
                     if (b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression
                         or SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression)
                     {
+                        if (TryCompareTypeRefs(b.Left, b.Right, scope, out bool typeEq))
+                        {
+                            bool positive = b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
+                            var folded = MakeUIntConst(positive == typeEq ? 1 : 0, 1, false);
+                            folded.Parent = parent;
+                            SetLoc(folded, b, sm);
+                            return folded;
+                        }
                         if (EqualIntArrays(b,scope) is bool same)
                         {
                             bool positive=b.Kind is SyntaxKind.EqualityExpression or SyntaxKind.CaseEqualityExpression;
@@ -3211,8 +3236,8 @@ public sealed partial class UhdmElaborator
                                 if (idx == 0) ps.SetString("VpiName", baseName);
                                 if (res is not null) ps.SetRef("Actual_group", res);
                                 ps.SetBool("VpiConstantSelect", true);
-                                var lc = MakeUIntConst(hi); lc.Parent = ps;
-                                var rc = MakeUIntConst(lo); rc.Parent = ps;
+                                var lc = MakeUIntConst(hi, isSigned: hi < 0); lc.Parent = ps;
+                                var rc = MakeUIntConst(lo, isSigned: lo < 0); rc.Parent = ps;
                                 ps.SetRef("Left_range", lc);
                                 ps.SetRef("Right_range", rc);
                                 res = ps;
@@ -3233,8 +3258,8 @@ public sealed partial class UhdmElaborator
                             if (idx == 0) ps.SetString("VpiName", baseName);
                             if (res is not null) ps.SetRef("Actual_group", res);
                             ps.SetBool("VpiConstantSelect", true);
-                            var lc = MakeUIntConst(hi); lc.Parent = ps;
-                            var rc = MakeUIntConst(lo); rc.Parent = ps;
+                            var lc = MakeUIntConst(hi, isSigned: hi < 0); lc.Parent = ps;
+                            var rc = MakeUIntConst(lo, isSigned: lo < 0); rc.Parent = ps;
                             ps.SetRef("Left_range", lc);
                             ps.SetRef("Right_range", rc);
                             res = ps;
@@ -3344,8 +3369,8 @@ public sealed partial class UhdmElaborator
                     return node;
                 }
                 node.SetBool("VpiConstantSelect", true);
-                node.SetRef("Left_range", EvalConst(rs.Left, scope) is long lv ? MakeUIntConst(lv) : LowerExpr(rs.Left, scope, node, sm));
-                node.SetRef("Right_range", EvalConst(rs.Right, scope) is long rv ? MakeUIntConst(rv) : LowerExpr(rs.Right, scope, node, sm));
+                node.SetRef("Left_range", EvalConst(rs.Left, scope) is long lv ? MakeUIntConst(lv, isSigned: lv < 0) : LowerExpr(rs.Left, scope, node, sm));
+                node.SetRef("Right_range", EvalConst(rs.Right, scope) is long rv ? MakeUIntConst(rv, isSigned: rv < 0) : LowerExpr(rs.Right, scope, node, sm));
                 return node;
             }
             if (select.Selector is RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irs)
@@ -3359,7 +3384,7 @@ public sealed partial class UhdmElaborator
                 if (EvalConst(irs.Left, scope) is long bvBase)
                 {
                     node.SetBool("VpiConstantSelect", true);
-                    node.SetRef("Base_expr", MakeUIntConst(bvBase));
+                    node.SetRef("Base_expr", MakeUIntConst(bvBase, isSigned: bvBase < 0));
                 }
                 else
                 {
