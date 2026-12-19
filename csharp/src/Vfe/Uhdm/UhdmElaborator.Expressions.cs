@@ -1529,6 +1529,16 @@ public sealed partial class UhdmElaborator
                     {
                         r.SetRef("Actual_group",field);
                         if (sc.Left is ClassNameSyntax) r.SetString("VpiName",field.Parent!.Name+"::"+field.Name);
+                        return r;
+                    }
+                    if (StaticMember(sc,scope,"Task_funcs",sm) is { ObjectType: UhdmObjectType.Function } fnDecl)
+                    {
+                        var call = db.Create(UhdmObjectType.FuncCall);
+                        call.Parent = parent;
+                        SetLoc(call, sc, sm);
+                        call.SetString("VpiName", fnDecl.Parent!.Name + "::" + fnDecl.Name);
+                        call.SetRef("Function", fnDecl);
+                        return call;
                     }
                     return r;
                 }
@@ -1647,6 +1657,23 @@ public sealed partial class UhdmElaborator
                             .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } receiverType &&
                         !receiverType.GetFieldList("Variables").Any(v=>v.Name==mae.Name.ValueText))
                         return MethodCall(mae,null,scope,parent,sm,false)!;
+                    if (mae.Name.ValueText is "len" or "toupper" or "tolower" or "atoi" or "atohex" or "atooct" or "atobin" or "atoreal" &&
+                        mae.Left is IdentifierNameSyntax strRecv &&
+                        scope.LookupDecl(strRecv.Identifier.ValueText)?.ObjectType == UhdmObjectType.StringVar)
+                        return MethodCall(mae,null,scope,parent,sm,false)!;
+                    if (mae.Left is IdentifierNameSyntax vifRecv &&
+                        UnwrapRefTypespec(scope.LookupDecl(vifRecv.Identifier.ValueText)?.GetFieldRef("Typespec")) is { ObjectType: UhdmObjectType.InterfaceTypespec } vifTs)
+                    {
+                        string ifcDefName = vifTs.GetFieldString("VpiDefName");
+                        if (ifcDefName.Length == 0) ifcDefName = vifTs.Name;
+                        int dotIdx = ifcDefName.IndexOf('.');
+                        if (dotIdx >= 0) ifcDefName = ifcDefName[..dotIdx];
+                        if (interfaces.TryGetValue(ifcDefName, out var ifcDef) &&
+                            ifcDef.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>().Any(fd =>
+                                fd.Kind == SyntaxKind.FunctionDeclaration &&
+                                ExtractNameText(fd.Prototype.Name) == mae.Name.ValueText))
+                            return MethodCall(mae,null,scope,parent,sm,false)!;
+                    }
                     var parts = new List<string>();
                     if (CollectDottedPartsEval(mae, scope, parts) && parts.Count >= 2)
                     {

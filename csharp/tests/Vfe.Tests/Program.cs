@@ -11392,6 +11392,81 @@ RunTest("wave233_multidim_packed_struct_member_inner_nonzero_range", () =>
     AssertEq(string.Join(".", outer.GetFieldList("Path_elems").Select(e => e.Name)), "ab.b");
 });
 
+RunTest("wave234_string_methods_no_parens", () =>
+{
+    const string src = """
+        module t;
+          string s, u, l;
+          initial begin
+            s = "bAr";
+            u = s.toupper;
+            l = s.tolower;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w234_str.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w234_str");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls = rt.GetFactory(UhdmObjectType.MethodFuncCall).Select(c => c.Name).ToHashSet();
+    AssertTrue(calls.Contains("toupper"), "expected MethodFuncCall toupper");
+    AssertTrue(calls.Contains("tolower"), "expected MethodFuncCall tolower");
+});
+
+RunTest("wave234_static_class_function_no_parens", () =>
+{
+    const string src = """
+        class Foo;
+          static int m_v;
+          static function int get_v();
+            return m_v;
+          endfunction
+        endclass
+        module t;
+          initial begin
+            int v;
+            v = Foo::get_v;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w234_cls.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w234_cls");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var fc = rt.GetFactory(UhdmObjectType.FuncCall).FirstOrDefault(c => c.Name.EndsWith("get_v", StringComparison.Ordinal));
+    AssertTrue(fc is not null, "expected FuncCall for Foo::get_v");
+    AssertTrue(fc!.GetFieldRef("Function") is not null, "expected Function ref on Foo::get_v");
+});
+
+RunTest("wave234_virtual_interface_function_no_parens", () =>
+{
+    const string src = """
+        interface intf;
+          int status;
+          function int get_status;
+            return status;
+          endfunction
+        endinterface
+        class cls;
+          virtual intf i;
+          function int get_status;
+            return i.get_status;
+          endfunction
+        endclass
+        module t;
+          intf intf0();
+          cls c;
+          initial begin
+            c = new();
+            c.i = intf0;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w234_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w234_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var mc = rt.GetFactory(UhdmObjectType.MethodFuncCall).FirstOrDefault(c => c.Name == "get_status");
+    AssertTrue(mc is not null, "expected MethodFuncCall get_status");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
