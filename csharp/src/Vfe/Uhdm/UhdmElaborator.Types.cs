@@ -1403,7 +1403,7 @@ public sealed partial class UhdmElaborator
                 case LiteralExpressionSyntax lit:
                     return lit.Kind switch
                     {
-                        SyntaxKind.IntegerLiteralExpression => MakeVecType(32, true, false, owner),
+                        SyntaxKind.IntegerLiteralExpression => MakeVecType(32, true, true, owner),
                         SyntaxKind.RealLiteralExpression or SyntaxKind.TimeLiteralExpression => CreateRealTypeInfo(owner),
                         SyntaxKind.StringLiteralExpression => new TypeInfo
                         {

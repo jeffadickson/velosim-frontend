@@ -863,8 +863,11 @@ public sealed partial class UhdmElaborator
                     var c0 = cond.Predicate.Conditions.FirstNode;
                     if (c0 is null || !TryEvalConstRealBool(c0.Expr, scope, depth + 1, realLocals, frame, out bool btake))
                         return null;
+                    double? lr = EvalConstReal(cond.Left, scope, depth + 1, realLocals, frame);
+                    double? rr = EvalConstReal(cond.Right, scope, depth + 1, realLocals, frame);
+                    if (lr is null && rr is null) return null;
+                    if ((btake ? lr : rr) is double ar) return ar;
                     ExpressionSyntax arm = btake ? cond.Left : cond.Right;
-                    if (EvalConstReal(arm, scope, depth + 1, realLocals, frame) is double ar) return ar;
                     if (EvalConstBits(arm, scope, frame, depth + 1) is ConstBits ab) return ab.IsSigned ? ab.ToI64() : ab.ToU64();
                     return EvalConst(arm, scope) is long al ? al : null;
                 }

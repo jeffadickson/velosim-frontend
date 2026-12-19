@@ -11284,6 +11284,114 @@ RunTest("wave232_unit_pkg_import_const_concat_lhs_and_packed_struct_array_swap",
     AssertEq(HexNorm(assigns["PARR"].GetFieldRef("Rhs")!.GetFieldString("VpiValue")), "HEX:804");
 });
 
+RunTest("wave233_pure_int_ternary_param_stays_integral", () =>
+{
+    const string src = """
+        module sub #(parameter OCODEWIDTH = 1) (output wire [((OCODEWIDTH-1 < 1) ? 1 : OCODEWIDTH-1)-1:0] w);
+          localparam CODEWIDTH = OCODEWIDTH - 1;
+          localparam SCODEWIDTH = (CODEWIDTH < 1) ? 1 : CODEWIDTH;
+          wire [SCODEWIDTH-1:0] leftN;
+          assign w = leftN;
+        endmodule
+        module t;
+          wire [1:0] o;
+          sub #(.OCODEWIDTH(3)) u (.w(o));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w233_tern.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w233_tern");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var sub = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "u");
+    var pa = sub.GetFieldList("Param_assigns").Single(p => p.GetFieldRef("Lhs")!.Name == "SCODEWIDTH");
+    var rhs = pa.GetFieldRef("Rhs")!;
+    AssertTrue(rhs.GetFieldInt("VpiConstType") != UhdmVpi.VpiRealConst, "SCODEWIDTH must not be RealConst");
+    AssertTrue(rhs.GetFieldString("VpiValue") is "UINT:2" or "INT:2", $"expected SCODEWIDTH=2 got {rhs.GetFieldString("VpiValue")}");
+    var leftN = sub.GetFieldList("Nets").Single(n => n.Name == "leftN");
+    AssertEq(leftN.GetFieldInt("VpiSize"), 2);
+});
+
+RunTest("wave233_clocking_inout_emits_vpi_inout_and_skews", () =>
+{
+    const string src = """
+        module t;
+          logic clk, bar;
+          clocking cb @(posedge clk);
+            inout bar;
+          endclocking
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w233_cbio.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w233_cbio");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var cb = top.GetFieldList("Clocking_blocks").Single();
+    var bar = cb.GetFieldList("Clocking_io_decls").Single(i => i.Name == "bar");
+    AssertEq(bar.GetFieldInt("VpiDirection"), UhdmVpi.VpiInout);
+    AssertEq(bar.GetFieldRef("Input_skew")!.GetFieldString("VpiDelay"), "#1step");
+    AssertEq(bar.GetFieldRef("Output_skew")!.GetFieldString("VpiDelay"), "#0");
+});
+
+RunTest("wave233_type_compare_int_plus_decimal_literal", () =>
+{
+    const string src = """
+        module t;
+          initial begin
+            automatic int value1 = 7;
+            automatic int value2 = 13;
+            integer iv;
+            if (type(value1 + value2) != type(value2 + 18)) $stop;
+            if (type(int) == type(integer)) $stop;
+            if (type(value1) == type(iv)) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w233_type.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w233_type");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var init = top.GetFieldList("Process").Single();
+    var stmts = init.GetFieldRef("Stmt")!.GetFieldList("Stmts");
+    var ifs = stmts.Where(s => s.ObjectType == UhdmObjectType.IfStmt).ToList();
+    AssertTrue(ifs.Count == 3, $"expected 3 IfStmt, got {ifs.Count} in [{string.Join(", ", stmts.Select(s => s.ObjectType))}]");
+    AssertEq(ifs[0].GetFieldRef("VpiCondition")!.GetFieldString("VpiValue"), "UINT:0");
+    AssertEq(ifs[1].GetFieldRef("VpiCondition")!.GetFieldString("VpiValue"), "UINT:0");
+    AssertEq(ifs[2].GetFieldRef("VpiCondition")!.GetFieldString("VpiValue"), "UINT:0");
+});
+
+RunTest("wave233_multidim_packed_struct_member_inner_nonzero_range", () =>
+{
+    const string src = """
+        module t;
+          typedef struct packed {
+            logic [3:2] a;
+            logic [5:4][3:2] b;
+          } ab_t;
+          ab_t ab;
+          initial begin
+            ab.b[5][2] = 1'b1;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w233_mdps.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w233_mdps");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "t");
+    var init = top.GetFieldList("Process").Single();
+    var stmt = init.GetFieldRef("Stmt")!;
+    if (stmt.ObjectType == UhdmObjectType.Begin) stmt = stmt.GetFieldList("Stmts").Single();
+    var lhs = stmt.GetFieldRef("Lhs")!;
+    AssertEq(lhs.ObjectType, UhdmObjectType.PartSelect);
+    AssertEq(lhs.GetFieldRef("Left_range")!.GetFieldString("VpiValue"), "UINT:0");
+    AssertEq(lhs.GetFieldRef("Right_range")!.GetFieldString("VpiValue"), "UINT:0");
+    var mid = lhs.GetFieldRef("Actual_group")!;
+    AssertEq(mid.ObjectType, UhdmObjectType.PartSelect);
+    AssertEq(mid.GetFieldRef("Left_range")!.GetFieldString("VpiValue"), "UINT:3");
+    AssertEq(mid.GetFieldRef("Right_range")!.GetFieldString("VpiValue"), "UINT:2");
+    var outer = mid.GetFieldRef("Actual_group")!;
+    AssertEq(outer.ObjectType, UhdmObjectType.HierPath);
+    AssertEq(string.Join(".", outer.GetFieldList("Path_elems").Select(e => e.Name)), "ab.b");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

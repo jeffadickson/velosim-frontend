@@ -1440,8 +1440,9 @@ public sealed partial class UhdmElaborator
                                 continue;
                             }
                             if (cmem is not ClockingItemSyntax ci) continue;
-                            bool hasIn = !ci.Direction.Input.IsEmpty;
-                            bool hasOut = !ci.Direction.Output.IsEmpty;
+                            bool isInoutKw = ci.Direction.Input.Kind == TokenKind.InOutKeyword || ci.Direction.Output.Kind == TokenKind.InOutKeyword;
+                            bool hasIn = isInoutKw || !ci.Direction.Input.IsEmpty;
+                            bool hasOut = isInoutKw || !ci.Direction.Output.IsEmpty;
                             int dir = hasIn && hasOut ? UhdmVpi.VpiInout : hasOut ? UhdmVpi.VpiOutput : UhdmVpi.VpiInput;
                             string? effInputSkew = (dir == UhdmVpi.VpiInput || dir == UhdmVpi.VpiInout)
                                 ? (FormatClockingSkew(ci.Direction.InputSkew) ?? defaultInputSkew)

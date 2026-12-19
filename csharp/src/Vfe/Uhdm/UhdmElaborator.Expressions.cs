@@ -3198,7 +3198,8 @@ public sealed partial class UhdmElaborator
             if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
             {
                     int pdimIdx = 0;
-                    while (pdimIdx + 1 < pdims.Length && idx < sels.Count)
+                    while (pdimIdx < pdims.Length && idx < sels.Count &&
+                           (pdimIdx + 1 < pdims.Length || pdims[pdimIdx].Right != 0 || pdims[pdimIdx].Left < pdims[pdimIdx].Right))
                     {
                         long elemW = 1;
                         for (int d = pdimIdx + 1; d < pdims.Length; d++)
