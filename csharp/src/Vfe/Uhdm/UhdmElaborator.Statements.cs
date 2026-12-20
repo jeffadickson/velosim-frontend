@@ -1812,6 +1812,15 @@ public sealed partial class UhdmElaborator
                     {
                         foreach (var a in inv.Arguments.Parameters.Nodes)
                         {
+                            if (a is EmptyArgumentSyntax && IsPositionalOptionalSysCall(fn))
+                            {
+                                var nullArg = db.Create(UhdmObjectType.Operation);
+                                nullArg.Parent = call;
+                                SetLoc(nullArg, a, sm);
+                                nullArg.SetInt("VpiOpType", UhdmVpi.VpiNullOp);
+                                call.AddListRef("Tf_call_args", nullArg);
+                                continue;
+                            }
                             ExpressionSyntax? e = a switch
                             {
                                 OrderedArgumentSyntax oa => UnwrapPropExpr(oa.Expr),

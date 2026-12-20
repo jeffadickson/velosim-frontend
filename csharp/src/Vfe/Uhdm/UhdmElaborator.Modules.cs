@@ -85,6 +85,8 @@ public sealed partial class UhdmElaborator
             inst.SetString("VpiName", instName);
             inst.SetString("VpiFullName", hierPath);
             inst.SetBool("VpiTopModule", isTop);
+            if (def.UnconnectedDrive is TokenKind.Pull0Keyword or TokenKind.Pull1Keyword)
+                unconnectedDriveByInst[inst] = def.UnconnectedDrive;
             if (childDefParams is { Count: > 0 })
                 pendingDefParamsByParent[inst] = [.. childDefParams];
             if (mod.Kind == SyntaxKind.ProgramDeclaration)
@@ -3208,6 +3210,17 @@ public sealed partial class UhdmElaborator
                 if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
                 {
                     p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
+                }
+                else if (p2.One(UhdmVpi.VpiHighConn) is null &&
+                    p2.GetFieldInt("VpiDirection") == UhdmVpi.VpiInput &&
+                    unconnectedDriveByInst.TryGetValue(child, out var ud) &&
+                    ud is TokenKind.Pull0Keyword or TokenKind.Pull1Keyword)
+                {
+                    uint pw = (uint)Math.Max(1L, p2.GetFieldInt("VpiSize"));
+                    var pullBits = ud == TokenKind.Pull1Keyword ? ConstBits.Ones(pw, false) : ConstBits.Zero(pw, false);
+                    var pullConst = MakeBitsConst(in pullBits);
+                    pullConst.Parent = p2;
+                    p2.SetRef("High_conn", pullConst);
                 }
             }
         }

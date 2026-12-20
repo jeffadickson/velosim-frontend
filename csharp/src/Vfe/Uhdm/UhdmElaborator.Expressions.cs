@@ -2022,6 +2022,15 @@ public sealed partial class UhdmElaborator
                     {
                         foreach (var a in inv.Arguments.Parameters.Nodes)
                         {
+                            if (a is EmptyArgumentSyntax && IsPositionalOptionalSysCall(fn))
+                            {
+                                var nullArg = db.Create(UhdmObjectType.Operation);
+                                nullArg.Parent = call;
+                                SetLoc(nullArg, a, sm);
+                                nullArg.SetInt("VpiOpType", UhdmVpi.VpiNullOp);
+                                call.AddListRef("Tf_call_args", nullArg);
+                                continue;
+                            }
                             ExpressionSyntax? inner = a switch
                             {
                                 OrderedArgumentSyntax oa => UnwrapPropExpr(oa.Expr),
@@ -3043,6 +3052,8 @@ public sealed partial class UhdmElaborator
                 else
                 {
                     term = LowerExpr(bs.Expr, scope, parent, sm);
+                    if ((d.Low != 0 || d.Stride != 1) && term.ObjectType != UhdmObjectType.Constant)
+                        term = WrapSelfDetermined(term, parent);
                     if (d.Low != 0)
                     {
                         var sub = db.Create(UhdmObjectType.Operation);
@@ -3684,6 +3695,8 @@ public sealed partial class UhdmElaborator
                             if (res is not null) ips.SetRef("Actual_group", res);
                             ips.SetInt("VpiIndexedPartSelectType", UhdmVpi.VpiPosIndexed);
                             var idxExpr = LowerExpr(bs0.Expr, scope, ips, sm);
+                            if ((l0 < r0 || r0 != 0 || elemW != 1) && idxExpr.ObjectType != UhdmObjectType.Constant)
+                                idxExpr = WrapSelfDetermined(idxExpr, ips);
                             if (l0 < r0)
                             {
                                 var sub = db.Create(UhdmObjectType.Operation);
@@ -3968,5 +3981,18 @@ public sealed partial class UhdmElaborator
             SyntaxKind.ArithmeticShiftRightExpression => UhdmVpi.VpiArithRShiftOp,
             _ => 0,
         };
+
+        private static bool IsPositionalOptionalSysCall(string fn) =>
+            fn is "$fread" or "$readmemh" or "$readmemb" or "$writememh" or "$writememb";
+
+        private UhdmNode WrapSelfDetermined(UhdmNode expr, UhdmNode parent)
+        {
+            var cast = db.Create(UhdmObjectType.Operation);
+            cast.Parent = parent;
+            cast.SetInt("VpiOpType", UhdmVpi.VpiCastOp);
+            expr.Parent = cast;
+            cast.AddListRef("Operands", expr);
+            return cast;
+        }
     }
 }

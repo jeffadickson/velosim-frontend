@@ -471,7 +471,8 @@ public sealed partial class UhdmElaborator
     private readonly record struct LogicalPort(UhdmNode? ScalarPort, string? InterfaceName);
     private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm,
         PackageImportDeclarationSyntax[]? UnitImports=null,
-        int? CuUnitExp=null, int? CuPrecExp=null, int? DirUnitExp=null, int? DirPrecExp=null);
+        int? CuUnitExp=null, int? CuPrecExp=null, int? DirUnitExp=null, int? DirPrecExp=null,
+        TokenKind UnconnectedDrive=TokenKind.Unknown);
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
     private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
@@ -483,6 +484,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ModuleDef> modules = [];
         private readonly Dictionary<string, ModuleDef> packages = [];
         private readonly Dictionary<string, ModuleDef> interfaces = [];
+        private readonly Dictionary<UhdmNode, TokenKind> unconnectedDriveByInst = [];
         private sealed record CheckerDef(CheckerDeclarationSyntax Syntax, SourceManager Sm, int? CuUnitExp, int? CuPrecExp, int? DirUnitExp, int? DirPrecExp);
         private sealed record IfaceSpecOverride(
             string BaseName,
@@ -594,7 +596,7 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        private static void ApplyDirectivesFromToken(Token? tok, ref int? dirUnit, ref int? dirPrec)
+        private static void ApplyDirectivesFromToken(Token? tok, ref int? dirUnit, ref int? dirPrec, ref TokenKind unconnectedDrive)
         {
             if (tok is null || tok.TriviaList.Length == 0) return;
             foreach (var tr in tok.TriviaList)
@@ -609,21 +611,33 @@ public sealed partial class UhdmElaborator
                         dirPrec = Math.Min(u, p);
                     }
                 }
+                else if (tr.Syntax is UnconnectedDriveDirectiveSyntax udd)
+                {
+                    if (udd.Strength.Kind is TokenKind.Pull0Keyword or TokenKind.Pull1Keyword)
+                        unconnectedDrive = udd.Strength.Kind;
+                }
+                else if (tr.Syntax is SimpleDirectiveSyntax { Kind: SyntaxKind.NoUnconnectedDriveDirective })
+                {
+                    unconnectedDrive = TokenKind.Unknown;
+                }
                 else if (tr.Syntax is SimpleDirectiveSyntax { Kind: SyntaxKind.ResetAllDirective })
                 {
                     dirUnit = null;
                     dirPrec = null;
+                    unconnectedDrive = TokenKind.Unknown;
                 }
             }
         }
 
-        private static void ScanDirectivesInNode(SyntaxNode node, ref int? dirUnit, ref int? dirPrec)
+        private static void ScanDirectivesInNode(SyntaxNode node, ref int? dirUnit, ref int? dirPrec, ref TokenKind unconnectedDrive)
         {
             int? u = dirUnit;
             int? p = dirPrec;
-            SyntaxPrinter.VisitTokens(node, tok => ApplyDirectivesFromToken(tok, ref u, ref p));
+            TokenKind ud = unconnectedDrive;
+            SyntaxPrinter.VisitTokens(node, tok => ApplyDirectivesFromToken(tok, ref u, ref p, ref ud));
             dirUnit = u;
             dirPrec = p;
+            unconnectedDrive = ud;
         }
 
         private static void ExtractLocalTimeUnits(IReadOnlyList<MemberSyntax> members, out int? unitExp, out int? precExp)
@@ -704,11 +718,12 @@ public sealed partial class UhdmElaborator
             int? cuPrecExp = null;
             int? dirUnitExp = null;
             int? dirPrecExp = null;
+            TokenKind dirUnconnectedDrive = TokenKind.Unknown;
             foreach (var member in cu.Members.Items)
             {
                 if (member is TimeUnitsDeclarationSyntax tud)
                 {
-                    ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp);
+                    ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                     if (tud.Keyword.Kind == TokenKind.TimeUnitKeyword)
                     {
                         if (TryParseTimeScaleTokenExp(tud.Time, out int u)) cuUnitExp = u;
@@ -721,20 +736,20 @@ public sealed partial class UhdmElaborator
                 }
                 else if (member is PackageImportDeclarationSyntax import)
                 {
-                    ScanDirectivesInNode(import, ref dirUnitExp, ref dirPrecExp);
+                    ScanDirectivesInNode(import, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                     imports.Add(import);
                     prefix = null;
                 }
                 else if (member is ModuleDeclarationSyntax mod)
                 {
-                    ApplyDirectivesFromToken(mod.FirstToken(), ref dirUnitExp, ref dirPrecExp);
+                    ApplyDirectivesFromToken(mod.FirstToken(), ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                     string name = mod.Header.Name.ValueText;
                     if (name.Length > 0)
                     {
                         if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
                         {
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive);
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
@@ -749,11 +764,11 @@ public sealed partial class UhdmElaborator
                             knownNonModules.Add(name);
                         }
                     }
-                    ScanDirectivesInNode(mod, ref dirUnitExp, ref dirPrecExp);
+                    ScanDirectivesInNode(mod, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                 }
                 else
                 {
-                    ScanDirectivesInNode(member, ref dirUnitExp, ref dirPrecExp);
+                    ScanDirectivesInNode(member, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                     if (member is ClassDeclarationSyntax cls)
                     {
                         string name = cls.Name.ValueText;
@@ -911,6 +926,7 @@ public sealed partial class UhdmElaborator
                 int? cuPrecExp = null;
                 int? dirUnitExp = null;
                 int? dirPrecExp = null;
+                TokenKind dirUnconnectedDrive = TokenKind.Unknown;
                 rootScope.TimeUnitExp = null;
                 rootScope.TimePrecExp = null;
                 try
@@ -919,7 +935,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (m is TimeUnitsDeclarationSyntax tud)
                         {
-                            ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp);
+                            ScanDirectivesInNode(tud, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                             if (tud.Keyword.Kind == TokenKind.TimeUnitKeyword)
                             {
                                 if (TryParseTimeScaleTokenExp(tud.Time, out int u)) cuUnitExp = u;
@@ -938,11 +954,11 @@ public sealed partial class UhdmElaborator
                         }
                         if (m is ModuleDeclarationSyntax modDecl)
                         {
-                            ApplyDirectivesFromToken(modDecl.FirstToken(), ref dirUnitExp, ref dirPrecExp);
-                            ScanDirectivesInNode(modDecl, ref dirUnitExp, ref dirPrecExp);
+                            ApplyDirectivesFromToken(modDecl.FirstToken(), ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
+                            ScanDirectivesInNode(modDecl, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                             continue;
                         }
-                        ScanDirectivesInNode(m, ref dirUnitExp, ref dirPrecExp);
+                        ScanDirectivesInNode(m, ref dirUnitExp, ref dirPrecExp, ref dirUnconnectedDrive);
                         var (effTu, effTp) = ResolveEffectiveTimeScale(cuUnitExp, cuPrecExp, null, null, dirUnitExp, dirPrecExp);
                         rootScope.TimeUnitExp = effTu;
                         rootScope.TimePrecExp = effTp;

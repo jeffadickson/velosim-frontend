@@ -12449,6 +12449,160 @@ RunTest("wave242_type_param_override_packed_dims", () =>
     AssertTrue(b2 is not null && b2.Contains("64"), $"expected u2.B == 64, got {b2}");
 });
 
+RunTest("wave243_fread_omitted_start_arg", () =>
+{
+    const string src = """
+        module t;
+          byte mem[20:10];
+          int fd, code;
+          initial begin
+            code = $fread(mem, fd, , 1);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w243_fread.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w243_fread");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var call = rt.GetFactory(UhdmObjectType.SysFuncCall).FirstOrDefault(c => c.Name == "$fread");
+    AssertTrue(call is not null, "expected $fread SysFuncCall");
+    var args = call!.GetFieldList("Tf_call_args");
+    AssertTrue(args.Count == 4, $"expected 4 $fread args, got {args.Count}");
+    AssertTrue(args[2].ObjectType == UhdmObjectType.Operation && args[2].GetFieldInt("VpiOpType") == UhdmVpi.VpiNullOp,
+        $"expected arg[2] VpiNullOp, got {args[2].ObjectType}/{args[2].GetFieldInt("VpiOpType")}");
+    AssertTrue(args[3].ObjectType == UhdmObjectType.Constant && args[3].GetFieldString("VpiValue").EndsWith(":1"),
+        $"expected arg[3] constant 1, got {args[3].ObjectType}/{args[3].GetFieldString("VpiValue")}");
+});
+
+RunTest("wave243_unconnected_drive_directives", () =>
+{
+    const string src = """
+        module t;
+          wire o0, o1, on, or_;
+          wire [3:0] ow;
+          wire od;
+          sub_0 u0 (.o(o0));
+          sub_1 u1 (.o(o1), .ow(ow));
+          sub_n un (.o(on));
+          sub_r ur (.o(or_));
+          sub_d ud (.o(od));
+        endmodule
+        `unconnected_drive pull0
+        module sub_0 (input i, output wire o);
+          assign o = i;
+        endmodule
+        `unconnected_drive pull1
+        module sub_1 (input i, input [3:0] iw, output wire o, output wire [3:0] ow);
+          assign o = i;
+          assign ow = iw;
+        endmodule
+        module sub_d (input i = 1'b0, output wire o);
+          assign o = i;
+        endmodule
+        `nounconnected_drive
+        module sub_n (input i, output wire o);
+          assign o = i;
+        endmodule
+        `unconnected_drive pull1
+        `resetall
+        module sub_r (input i, output wire o);
+          assign o = i;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w243_ud.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w243_ud");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    static UhdmNode? HighConn(UhdmDatabase database, string instName, string portName)
+    {
+        var mod = database.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == instName);
+        if (mod is null) return null;
+        var port = mod.Many(UhdmVpi.VpiPort).FirstOrDefault(p => p.Name == portName);
+        return port?.One(UhdmVpi.VpiHighConn);
+    }
+    var h0 = HighConn(rt, "u0", "i");
+    var h1 = HighConn(rt, "u1", "i");
+    var h1w = HighConn(rt, "u1", "iw");
+    var hd = HighConn(rt, "ud", "i");
+    var hn = HighConn(rt, "un", "i");
+    var hr = HighConn(rt, "ur", "i");
+    AssertTrue(h0 is not null && h0.ObjectType == UhdmObjectType.Constant && h0.GetFieldString("VpiValue").EndsWith(":0"),
+        $"expected u0.i pull0 constant, got {h0?.ObjectType}/{h0?.GetFieldString("VpiValue")}");
+    AssertTrue(h1 is not null && h1.ObjectType == UhdmObjectType.Constant && h1.GetFieldString("VpiValue").EndsWith(":1"),
+        $"expected u1.i pull1 constant, got {h1?.ObjectType}/{h1?.GetFieldString("VpiValue")}");
+    AssertTrue(h1w is not null && h1w.ObjectType == UhdmObjectType.Constant && h1w.GetFieldInt("VpiSize") == 4 &&
+        (h1w.GetFieldString("VpiValue") is "HEX:f" or "BIN:1111" or "UINT:15" or "DEC:15"),
+        $"expected u1.iw 4'b1111, got {h1w?.GetFieldInt("VpiSize")}/{h1w?.GetFieldString("VpiValue")}");
+    AssertTrue(hd is not null && hd.ObjectType == UhdmObjectType.Constant && hd.GetFieldString("VpiValue").EndsWith(":0"),
+        $"expected ud.i explicit default 0 over pull1, got {hd?.ObjectType}/{hd?.GetFieldString("VpiValue")}");
+    AssertTrue(hn is null, "expected un.i unconnected after nounconnected_drive");
+    AssertTrue(hr is null, "expected ur.i unconnected after resetall");
+});
+
+RunTest("wave243_packed_select_index_width_barrier", () =>
+{
+    const string src = """
+        module t (input logic cond, input logic [31:0] cnt, input logic [7:0][30:0] q, output logic [30:0] y);
+          assign y = q[cond ? (3'd2 - cnt[2:0]) : 3'd0];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w243_selbar.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w243_selbar");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ips = rt.GetFactory(UhdmObjectType.IndexedPartSelect).FirstOrDefault();
+    AssertTrue(ips is not null, "expected IndexedPartSelect");
+    var baseExpr = ips!.GetFieldRef("Base_expr");
+    AssertTrue(baseExpr is not null && baseExpr.ObjectType == UhdmObjectType.Operation && baseExpr.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultOp,
+        $"expected Base_expr VpiMultOp, got {baseExpr?.ObjectType}/{baseExpr?.GetFieldInt("VpiOpType")}");
+    var ops = baseExpr!.GetFieldList("Operands");
+    AssertTrue(ops.Count >= 1 && ops[0].ObjectType == UhdmObjectType.Operation && ops[0].GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp &&
+        ops[0].GetFieldInt("VpiSize") == 0 && ops[0].GetFieldRef("Typespec") is null,
+        $"expected self-determined VpiCastOp barrier on index operand, got {ops.FirstOrDefault()?.ObjectType}/{ops.FirstOrDefault()?.GetFieldInt("VpiOpType")}");
+});
+
+RunTest("wave243_const_func_multidim_packed_return", () =>
+{
+    const string src = """
+        module t;
+          localparam int WIDTH = 32;
+          localparam int NUM_RAM_BLOCKS = 2;
+          typedef logic [NUM_RAM_BLOCKS:0][31:0] block_index_t;
+          function automatic block_index_t index_calc(input int W, input int N);
+            index_calc[0] = '0;
+            for (int i = 0; i < N; i++)
+              index_calc[i + 1] = W / N + {31'h0, (i < (W % N))};
+            for (int i = 0; i < N; i++)
+              index_calc[i + 1] += index_calc[i];
+            return index_calc;
+          endfunction
+          function automatic block_index_t fill_ones();
+            fill_ones[0] = '1;
+            fill_ones[1] = '0;
+            fill_ones[2] = 32'h5;
+            return fill_ones;
+          endfunction
+          localparam block_index_t RAM_BLOCK_INDEX = index_calc(WIDTH, NUM_RAM_BLOCKS);
+          localparam block_index_t ONES_INDEX = fill_ones();
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w243_packedret.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w243_packedret");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    static string? GetParamVal(UhdmDatabase database, string paramName)
+    {
+        var mod = database.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "t");
+        if (mod is null) return null;
+        foreach (var pa in mod.GetFieldList("Param_assigns"))
+            if (pa.GetFieldRef("Lhs")?.Name == paramName)
+                return pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        return null;
+    }
+    var ram = GetParamVal(rt, "RAM_BLOCK_INDEX");
+    var ones = GetParamVal(rt, "ONES_INDEX");
+    AssertTrue(ram is not null && ram.EndsWith("200000001000000000", StringComparison.OrdinalIgnoreCase),
+        $"expected RAM_BLOCK_INDEX == 96'h00000020_00000010_00000000, got {ram}");
+    AssertTrue(ones is not null && ones.EndsWith("500000000ffffffff", StringComparison.OrdinalIgnoreCase),
+        $"expected ONES_INDEX == 96'h00000005_00000000_ffffffff, got {ones}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

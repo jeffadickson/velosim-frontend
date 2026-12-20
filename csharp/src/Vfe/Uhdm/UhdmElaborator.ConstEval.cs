@@ -3861,6 +3861,9 @@ public sealed partial class UhdmElaborator
                 int targetArrIdx = -1;
                 ConstBits targetVal;
                 int selIdx = 0;
+                (long Left, long Right)[]? packedDims = null;
+                long bitOffset = 0;
+                long curWidth = 0;
                 if (frame.Arrays.TryGetValue(bname, out var arr))
                 {
                     int nd = arr.Dims.Length;
@@ -3877,6 +3880,7 @@ public sealed partial class UhdmElaborator
                     targetArr = arr;
                     targetArrIdx = lin.Value;
                     targetVal = arr.Elems[targetArrIdx];
+                    curWidth = targetVal.Width;
                     selIdx = nd;
                 }
                 else
@@ -3884,42 +3888,118 @@ public sealed partial class UhdmElaborator
                     ref var curV = ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname);
                     if (Unsafe.IsNullRef(ref curV)) return false;
                     targetVal = curV;
+                    curWidth = targetVal.Width;
+                    if (fscope.LookupDeclType(bname) is { } localDt)
+                    {
+                        if (localDt.PackedDims is { Length: >= 1 } lpd)
+                            packedDims = lpd;
+                        else if (localDt.Typespec is { } lts && packedDimsByTs.TryGetValue(lts, out var tpd) && tpd.Length >= 1)
+                            packedDims = tpd;
+                    }
+                    if (packedDims is { Length: >= 2 } pdims)
+                    {
+                        int dimI = 0;
+                        while (dimI + 1 < pdims.Length && selIdx < sels.Length)
+                        {
+                            if (sels[selIdx].Selector is not BitSelectSyntax bsP) break;
+                            if (EvalConstBits(bsP.Expr, fscope, frame, depth + 1) is not ConstBits idxB) return false;
+                            long idx = idxB.ToI64();
+                            long elemW = 1;
+                            for (int d = dimI + 1; d < pdims.Length; d++)
+                                elemW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
+                            var (dl, dr) = pdims[dimI];
+                            long off = dl >= dr ? (idx - dr) : (dr - idx);
+                            long dimLen = Math.Abs(dl - dr) + 1;
+                            if (off < 0 || off >= dimLen) return true;
+                            bitOffset += off * elemW;
+                            curWidth = elemW;
+                            selIdx++;
+                            dimI++;
+                        }
+                        if (dimI + 1 == pdims.Length)
+                            packedDims = [pdims[^1]];
+                    }
                 }
 
                 if (selIdx == sels.Length)
                 {
-                    var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, targetVal, rv);
-                    targetVal = nv.Resize(targetVal.Width, targetVal.IsSigned);
+                    if (targetArr is not null)
+                    {
+                        var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, targetVal, rv);
+                        targetVal = nv.Resize(targetVal.Width, targetVal.IsSigned);
+                    }
+                    else if (curWidth > 0 && bitOffset >= 0 && (uint)bitOffset < targetVal.Width)
+                    {
+                        uint lo = (uint)bitOffset;
+                        uint hi = (uint)(bitOffset + curWidth - 1);
+                        var curSlice = targetVal.Slice(hi, lo);
+                        var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
+                        var resized = nv.Resize((uint)curWidth, false);
+                        targetVal.SetSlice(hi, lo, in resized);
+                    }
                 }
                 else if (selIdx + 1 == sels.Length)
                 {
                     var sel = sels[selIdx].Selector;
+                    (long Left, long Right)? dim1 = targetArr is null && packedDims is { Length: 1 } d1 ? d1[0] : null;
                     if (sel is BitSelectSyntax bs)
                     {
                         if (EvalConstBits(bs.Expr, fscope, frame, depth + 1) is not ConstBits iv) return false;
                         long idx = iv.ToI64();
-                        if (idx >= 0 && (uint)idx < targetVal.Width)
+                        long localBit = dim1 is { } d ? (d.Left >= d.Right ? (idx - d.Right) : (d.Right - idx)) : idx;
+                        long bitPos = bitOffset + localBit;
+                        if (localBit >= 0 && localBit < curWidth && bitPos >= 0 && (uint)bitPos < targetVal.Width)
                         {
-                            var curB = ConstBits.FromU64(targetVal.GetBit((uint)idx) ? 1UL : 0UL, 1, false);
+                            var curB = ConstBits.FromU64(targetVal.GetBit((uint)bitPos) ? 1UL : 0UL, 1, false);
                             var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, curB, rv);
-                            targetVal.SetBit((uint)idx, nv.GetBit(0));
+                            targetVal.SetBit((uint)bitPos, nv.GetBit(0));
                         }
                     }
                     else if (sel is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } srs)
                     {
                         if (EvalConstBits(srs.Left, fscope, frame, depth + 1) is not ConstBits lv ||
                             EvalConstBits(srs.Right, fscope, frame, depth + 1) is not ConstBits rrv) return false;
-                        long hi = Math.Max(lv.ToI64(), rrv.ToI64()), lo = Math.Min(lv.ToI64(), rrv.ToI64());
-                        if (lo >= 0) targetVal.SetSlice((uint)hi, (uint)lo, rv);
+                        long lvi = lv.ToI64(), rvi = rrv.ToI64();
+                        long lp = dim1 is { } d ? (d.Left >= d.Right ? (lvi - d.Right) : (d.Right - lvi)) : lvi;
+                        long rp = dim1 is { } d2 ? (d2.Left >= d2.Right ? (rvi - d2.Right) : (d2.Right - rvi)) : rvi;
+                        long hiL = Math.Max(lp, rp), loL = Math.Min(lp, rp);
+                        long lo = bitOffset + loL, hi = bitOffset + hiL;
+                        if (loL >= 0 && hiL < curWidth && lo >= 0 && hi >= lo)
+                        {
+                            uint sw = (uint)(hi - lo + 1);
+                            var curSlice = targetVal.Slice((uint)hi, (uint)lo);
+                            var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
+                            var resized = nv.Resize(sw, false);
+                            targetVal.SetSlice((uint)hi, (uint)lo, in resized);
+                        }
                     }
                     else if (sel is RangeSelectSyntax { Kind: SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect } irs)
                     {
                         if (EvalConstBits(irs.Left, fscope, frame, depth + 1) is not ConstBits bv ||
                             EvalConstBits(irs.Right, fscope, frame, depth + 1) is not ConstBits wv || wv.ToI64() <= 0) return false;
                         long b0 = bv.ToI64(), sw = wv.ToI64();
-                        long lo = irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1);
-                        long hi = lo + sw - 1;
-                        if (lo >= 0) targetVal.SetSlice((uint)hi, (uint)lo, rv);
+                        long loL, hiL;
+                        if (dim1 is { } d && d.Left < d.Right)
+                        {
+                            long startI = irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1);
+                            long endI = irs.Kind == SyntaxKind.AscendingRangeSelect ? (b0 + sw - 1) : b0;
+                            loL = d.Right - endI;
+                            hiL = d.Right - startI;
+                        }
+                        else
+                        {
+                            long dr = dim1?.Right ?? 0;
+                            loL = (irs.Kind == SyntaxKind.AscendingRangeSelect ? b0 : (b0 - sw + 1)) - dr;
+                            hiL = loL + sw - 1;
+                        }
+                        long lo = bitOffset + loL, hi = bitOffset + hiL;
+                        if (loL >= 0 && hiL < curWidth && lo >= 0 && hi >= lo)
+                        {
+                            var curSlice = targetVal.Slice((uint)hi, (uint)lo);
+                            var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, in curSlice, in rv);
+                            var resized = nv.Resize((uint)sw, false);
+                            targetVal.SetSlice((uint)hi, (uint)lo, in resized);
+                        }
                     }
                     else return false;
                 }
@@ -4164,9 +4244,24 @@ public sealed partial class UhdmElaborator
                         frame.Strings[dest.Identifier.ValueText]=assigned;
                         return true;
                     }
-                    uint assignCtxW = bin.Left.Kind == SyntaxKind.IdentifierName &&
-                        frame.Vars.TryGetValue(Unsafe.As<IdentifierNameSyntax>(bin.Left).Identifier.ValueText, out var lhsSlot)
-                        ? lhsSlot.Width : 0u;
+                    bool TryGetPackedVarSelectWidth(string nm, int leadingBitSelects, out uint pw)
+                    {
+                        pw = 0;
+                        if (leadingBitSelects <= 0 || !frame.Vars.ContainsKey(nm)) return false;
+                        (long Left, long Right)[]? pdims = null;
+                        if (fscope.LookupDeclType(nm) is { } localDt)
+                        {
+                            if (localDt.PackedDims is { Length: >= 2 } lpd) pdims = lpd;
+                            else if (localDt.Typespec is { } lts && packedDimsByTs.TryGetValue(lts, out var tpd) && tpd.Length >= 2) pdims = tpd;
+                        }
+                        if (pdims is null || leadingBitSelects >= pdims.Length) return false;
+                        long prod = 1;
+                        for (int d = leadingBitSelects; d < pdims.Length; d++)
+                            prod *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
+                        if (prod <= 0) return false;
+                        pw = (uint)prod;
+                        return true;
+                    }
                     bool TryGetLhsWidth(ExpressionSyntax lhsExpr, out uint w)
                     {
                         w = 0;
@@ -4194,6 +4289,18 @@ public sealed partial class UhdmElaborator
                                     w = arrW.ElemWidth;
                                     return true;
                                 }
+                                {
+                                    int leadBits = 0;
+                                    ExpressionSyntax? curSel = esew;
+                                    while (curSel is ElementSelectExpressionSyntax { Select.Selector: BitSelectSyntax } chain)
+                                    {
+                                        leadBits++;
+                                        curSel = chain.Left;
+                                    }
+                                    if (leadBits > 0 && curSel is IdentifierNameSyntax baseId &&
+                                        TryGetPackedVarSelectWidth(baseId.Identifier.ValueText, leadBits, out w))
+                                        return true;
+                                }
                                 return esew.Select.Selector switch
                                 {
                                     BitSelectSyntax => (w = 1) == 1,
@@ -4215,6 +4322,9 @@ public sealed partial class UhdmElaborator
                                     return true;
                                 }
                                 if (isnw.Selectors.Count == 0) return false;
+                                if (isnw.Selectors.Items.All(s => s.Selector is BitSelectSyntax) &&
+                                    TryGetPackedVarSelectWidth(isnw.Identifier.ValueText, isnw.Selectors.Count, out w))
+                                    return true;
                                 return isnw.Selectors[^1].Selector switch
                                 {
                                     BitSelectSyntax => (w = 1) == 1,
@@ -4243,6 +4353,10 @@ public sealed partial class UhdmElaborator
                                 return false;
                         }
                     }
+                    uint assignCtxW = bin.Left.Kind == SyntaxKind.IdentifierName
+                        ? (frame.Vars.TryGetValue(Unsafe.As<IdentifierNameSyntax>(bin.Left).Identifier.ValueText, out var lhsSlot) ? lhsSlot.Width : 0u)
+                        : (bin.Left.Kind is SyntaxKind.ElementSelectExpression or SyntaxKind.IdentifierSelectName &&
+                           TryGetLhsWidth(bin.Left, out uint lhsSelW) ? lhsSelW : 0u);
                     bool ExecLhsAssign(ExpressionSyntax lhsExpr, SyntaxKind opKind, in ConstBits val)
                     {
                         while (lhsExpr is ParenthesizedExpressionSyntax pe) lhsExpr = pe.Expression;
