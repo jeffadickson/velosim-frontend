@@ -760,7 +760,22 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} missing iterator");
                         return invalid;
                     }
-                    string arrName = fe.LoopList.ArrayName is IdentifierNameSyntax aid ? aid.Identifier.ValueText : string.Empty;
+                    bool isThisField = false;
+                    string arrName = string.Empty;
+                    if (fe.LoopList.ArrayName is IdentifierNameSyntax aid)
+                        arrName = aid.Identifier.ValueText;
+                    else if (fe.LoopList.ArrayName is ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax tfid } tsc &&
+                             (tsc.Left.Kind == SyntaxKind.ThisHandle || (tsc.Left is IdentifierNameSyntax tid && tid.Identifier.ValueText == "this")))
+                    {
+                        arrName = tfid.Identifier.ValueText;
+                        isThisField = true;
+                    }
+                    else if (fe.LoopList.ArrayName is MemberAccessExpressionSyntax tmae &&
+                             (tmae.Left.Kind == SyntaxKind.ThisHandle || (tmae.Left is IdentifierNameSyntax tid2 && tid2.Identifier.ValueText == "this")))
+                    {
+                        arrName = tmae.Name.ValueText;
+                        isThisField = true;
+                    }
                     // A fixed unpacked foreach binds one private index per
                     // dimension in declaration order. Each inner loop sees
                     // the enclosing indices through its lexical parent.
@@ -791,7 +806,7 @@ public sealed partial class UhdmElaborator
                         }
                         else unpacked=shapeInfo.Dims[path.Inner.Length..];
                     }
-                    if (fe.LoopList.ArrayName is IdentifierNameSyntax && storage!=null &&
+                    if ((fe.LoopList.ArrayName is IdentifierNameSyntax || isThisField) && storage!=null &&
                         !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) &&
                         storage.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
                         scope.LookupDeclType(arrName) is TypeInfo element)
@@ -1611,10 +1626,14 @@ public sealed partial class UhdmElaborator
                     // A fixed unpacked destination, like a queue, consumes
                     // each top-level item as one element. Scalar flattening
                     // would split packed subexpressions into extra elements.
-                    (lhs.ObjectType==UhdmObjectType.RefObj &&
-                     lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} fixedArray &&
-                     fixedArray.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
-                     scope.LookupArrayDims(lhs.Name) is {Dims.Length:1} ||
+                    ((lhs.ObjectType==UhdmObjectType.RefObj &&
+                      lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} fixedArray &&
+                      fixedArray.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
+                      scope.LookupArrayDims(lhs.Name) is {Dims.Length:1}) ||
+                     (lhs.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
+                      lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} fixedSliceArr &&
+                      fixedSliceArr.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray &&
+                      scope.LookupArrayDims(fixedSliceArr.Name) is {Dims.Length:1}) ||
                      LookupContainer(bin.Left,scope)?.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray ||
                      ColumnPath(bin.Left,scope) is {Outer.Length:1,Inner.Length:0} member &&
                      sequenceAxes.ContainsKey(member.Field) &&

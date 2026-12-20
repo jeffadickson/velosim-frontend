@@ -235,7 +235,7 @@ public sealed partial class UhdmElaborator
                     if (CollectDottedParts(e,parts) && parts.Count==2 && parts[0]==iterator &&
                         element.Typespec?.GetFieldRef("Class_defn") is { } cls &&
                         cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==parts[1]) is { } fieldDecl &&
-                        fieldDecl.ObjectType is UhdmObjectType.IntVar or UhdmObjectType.BitVar or
+                        fieldDecl.ObjectType is UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.BitVar or
                             UhdmObjectType.LogicVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar &&
                         fieldDecl.GetFieldInt("VpiSize") is >=1 and <=64 && fieldDecl.GetFieldBool("VpiAutomatic"))
                     {

@@ -237,6 +237,7 @@ public sealed partial class UhdmElaborator
         // instance, only direct children of that instance are visible.
         public Dictionary<string,ScopeContext> ChildScopes = [];
         public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
+        public ulong GenBlockCounter;
         // Compatibility lookup never contributes extra physical children.
         public Dictionary<string,ScopeContext?>? WrappedLoops;
         public ScopeContext? ArrayChild(string part)
@@ -267,12 +268,16 @@ public sealed partial class UhdmElaborator
         public Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams = [];
         public SyntaxNode? DefaultClockingEvent;
         public ExpressionSyntax? DefaultDisableExpr;
+        public ScopeContext? DefaultDisableScope;
 
         public SyntaxNode? LookupDefaultClockingEvent() =>
             DefaultClockingEvent ?? Parent?.LookupDefaultClockingEvent();
 
         public ExpressionSyntax? LookupDefaultDisableExpr() =>
             DefaultDisableExpr ?? Parent?.LookupDefaultDisableExpr();
+
+        public (ExpressionSyntax Expr, ScopeContext Scope)? LookupDefaultDisable() =>
+            DefaultDisableExpr is not null ? (DefaultDisableExpr, DefaultDisableScope ?? this) : Parent?.LookupDefaultDisable();
 
         public long? LookupParam(string name)
         {
@@ -478,6 +483,24 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ModuleDef> modules = [];
         private readonly Dictionary<string, ModuleDef> packages = [];
         private readonly Dictionary<string, ModuleDef> interfaces = [];
+        private sealed record CheckerDef(CheckerDeclarationSyntax Syntax, SourceManager Sm, int? CuUnitExp, int? CuPrecExp, int? DirUnitExp, int? DirPrecExp);
+        private sealed record IfaceSpecOverride(
+            string BaseName,
+            Dictionary<string, long> NamedOv,
+            List<long?> OrderedOv,
+            Dictionary<string, ConstBits> NamedBitsOv,
+            List<ConstBits?> OrderedBitsOv,
+            Dictionary<string, TypeInfo> NamedTypeOv,
+            List<TypeInfo?> OrderedTypeOv,
+            Dictionary<string, string> NamedStrOv,
+            List<string?> OrderedStrOv,
+            Dictionary<string, double> NamedRealOv,
+            List<double?> OrderedRealOv);
+        private readonly HashSet<string> referencedVifDefs = new(StringComparer.Ordinal);
+        private readonly HashSet<string> elaboratedIfaceDefs = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CheckerDef> checkers = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, ConstBits>> ifaceSpecParams = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IfaceSpecOverride> ifaceSpecOverrides = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ConfigDeclarationSyntax> configs = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
@@ -529,7 +552,6 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode,(FunctionPrototypeSyntax Prototype,SourceManager Sm)>
             externalSignatures=new(ReferenceEqualityComparer.Instance);
         private bool unitBound;
-        private ulong genCounter;
         private UhdmNode? signedConstTs;
         private UhdmNode? unsignedConstTs;
 
@@ -749,7 +771,11 @@ public sealed partial class UhdmElaborator
                     else if (member is CheckerDeclarationSyntax chk)
                     {
                         string name = chk.Name.ValueText;
-                        if (name.Length > 0) knownNonModules.Add(name);
+                        if (name.Length > 0)
+                        {
+                            knownNonModules.Add(name);
+                            checkers[name] = new CheckerDef(chk, sm, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                        }
                     }
                     else if (member is LetDeclarationSyntax ld)
                     {
@@ -1245,8 +1271,320 @@ public sealed partial class UhdmElaborator
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             PublishClasses(design);
+            foreach (var ifcName in referencedVifDefs)
+            {
+                if (elaboratedIfaceDefs.Contains(ifcName)) continue;
+                IfaceSpecOverride? specOv = null;
+                bool foundIdef = ifaceSpecOverrides.TryGetValue(ifcName, out specOv)
+                    ? interfaces.TryGetValue(specOv.BaseName, out var idef)
+                    : interfaces.TryGetValue(ifcName, out idef);
+                if (!foundIdef) continue;
+                var proto = EmitInterfacePrototype(ifcName, idef, design, specOv);
+                if (proto is not null) design.AddListRef("AllInterfaces", proto);
+            }
             ValidatePairedUses();
             return new ElaborationResult(db, db.Errors);
+        }
+
+        private static bool InterfaceHasDeclaredParams(ModuleDef idef)
+        {
+            if (idef.Syntax.Header.Parameters is not null)
+            {
+                foreach (var pnode in idef.Syntax.Header.Parameters.Declarations.Nodes)
+                {
+                    if (pnode is ParameterDeclarationSyntax pd && pd.Keyword.Kind != TokenKind.LocalParamKeyword)
+                        return true;
+                    if (pnode is TypeParameterDeclarationSyntax tpd && tpd.Keyword.Kind != TokenKind.LocalParamKeyword)
+                        return true;
+                }
+            }
+            foreach (var mem in idef.Syntax.Members.Items)
+            {
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd } &&
+                    pd.Keyword.Kind != TokenKind.LocalParamKeyword)
+                    return true;
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd } &&
+                    tpd.Keyword.Kind != TokenKind.LocalParamKeyword)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string SanitizeSpecToken(string raw)
+        {
+            var sb = new System.Text.StringBuilder(raw.Length);
+            foreach (char ch in raw)
+                sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
+            return sb.Length == 0 ? "0" : sb.ToString();
+        }
+
+        private string FormatIfaceSpecName(string baseName, ModuleDef idef, ScopeContext iscope)
+        {
+            var parts = new List<string>();
+            Token? lastKw = null;
+            void AddValueParam(string pname)
+            {
+                if (iscope.StringParams.TryGetValue(pname, out string? sv))
+                    parts.Add($"{SanitizeSpecToken(pname)}_S_{SanitizeSpecToken(sv)}");
+                else if (iscope.RealParams.TryGetValue(pname, out double rv))
+                    parts.Add($"{SanitizeSpecToken(pname)}_R_{SanitizeSpecToken(rv.ToString("R", System.Globalization.CultureInfo.InvariantCulture))}");
+                else if (iscope.WideParams.TryGetValue(pname, out var wb))
+                    parts.Add(wb.Width <= 64
+                        ? $"{SanitizeSpecToken(pname)}_{SanitizeSpecToken(wb.ToI64().ToString(System.Globalization.CultureInfo.InvariantCulture))}"
+                        : $"{SanitizeSpecToken(pname)}_{wb.Width}_{SanitizeSpecToken(wb.ToHexString())}");
+                else if (iscope.Params.TryGetValue(pname, out long lv))
+                    parts.Add($"{SanitizeSpecToken(pname)}_{SanitizeSpecToken(lv.ToString(System.Globalization.CultureInfo.InvariantCulture))}");
+                else
+                    parts.Add($"{SanitizeSpecToken(pname)}_U");
+            }
+            void AddTypeParam(string pname)
+            {
+                if (iscope.Typedefs.TryGetValue(pname, out var ti))
+                {
+                    var uts = UnwrapRefTypespec(ti.Typespec);
+                    string tnm = uts?.Name ?? string.Empty;
+                    if (tnm.Length == 0) tnm = uts?.ObjectType.ToString() ?? "logic";
+                    string sgn = ti.IsSigned ? "s" : "u";
+                    parts.Add($"{SanitizeSpecToken(pname)}_T_{SanitizeSpecToken(tnm)}_{ti.Width}_{sgn}");
+                }
+                else
+                {
+                    parts.Add($"{SanitizeSpecToken(pname)}_T_U");
+                }
+            }
+            void VisitParamNode(SyntaxNode pnode, bool allowBodyParams)
+            {
+                if (pnode is ParameterDeclarationSyntax pd)
+                {
+                    if (!pd.Keyword.IsEmpty) lastKw = pd.Keyword;
+                    var kw = pd.Keyword.IsEmpty ? lastKw : pd.Keyword;
+                    bool isLocal = kw?.Kind == TokenKind.LocalParamKeyword;
+                    if (isLocal) return;
+                    if (allowBodyParams && idef.Syntax.Header.Parameters is not null) return;
+                    foreach (var d in pd.Declarators.Nodes)
+                        AddValueParam(d.Name.ValueText);
+                }
+                else if (pnode is TypeParameterDeclarationSyntax tpd)
+                {
+                    if (!tpd.Keyword.IsEmpty) lastKw = tpd.Keyword;
+                    var kw = tpd.Keyword.IsEmpty ? lastKw : tpd.Keyword;
+                    bool isLocal = kw?.Kind == TokenKind.LocalParamKeyword;
+                    if (isLocal) return;
+                    if (allowBodyParams && idef.Syntax.Header.Parameters is not null) return;
+                    foreach (var d in tpd.Declarators.Nodes)
+                        AddTypeParam(d.Name.ValueText);
+                }
+            }
+            if (idef.Syntax.Header.Parameters is not null)
+            {
+                foreach (var pnode in idef.Syntax.Header.Parameters.Declarations.Nodes)
+                    VisitParamNode(pnode, allowBodyParams: false);
+            }
+            lastKw = null;
+            foreach (var mem in idef.Syntax.Members.Items)
+            {
+                if (mem is ParameterDeclarationStatementSyntax pds && pds.Parameter is not null)
+                    VisitParamNode(pds.Parameter, allowBodyParams: true);
+            }
+            string specName = parts.Count == 0 ? baseName : $"{baseName}__{string.Join('_', parts)}";
+            var map = new Dictionary<string, ConstBits>(StringComparer.Ordinal);
+            foreach (var (k, v) in iscope.Params)
+                map[k] = ConstBits.FromI64(v, 32, true);
+            foreach (var (k, wb) in iscope.WideParams)
+                map[k] = wb;
+            ifaceSpecParams[specName] = map;
+            return specName;
+        }
+
+        private bool TryVifTypeParam(ExpressionSyntax left, string memberName, ScopeContext scope, SourceManager? sm, out ConstBits value)
+        {
+            value = default;
+            if (memberName.Length == 0 || ifaceSpecParams.Count == 0) return false;
+            UhdmNode? rawTs = left is IdentifierNameSyntax lId
+                ? UnwrapRefTypespec(scope.LookupDeclType(lId.Identifier.ValueText)?.Typespec ?? scope.LookupDecl(lId.Identifier.ValueText)?.GetFieldRef("Typespec"))
+                : (sm is not null ? UnwrapRefTypespec(TryInferExprType(left, scope, null, sm)?.Typespec) : null);
+            if (rawTs is not { ObjectType: UhdmObjectType.InterfaceTypespec } vifTs) return false;
+            string defName = vifTs.GetFieldString("VpiDefName");
+            if (defName.Length == 0) defName = vifTs.Name;
+            int dot = defName.IndexOf('.');
+            if (dot >= 0) defName = defName[..dot];
+            if (ifaceSpecParams.TryGetValue(defName, out var pmap) && pmap.TryGetValue(memberName, out value))
+                return true;
+            return false;
+        }
+
+        private UhdmNode? EmitInterfacePrototype(string ifcName, ModuleDef idef, UhdmNode design, IfaceSpecOverride? specOv = null)
+        {
+            var mod = idef.Syntax;
+            var sm = idef.Sm;
+            var proto = db.Create(UhdmObjectType.InterfaceInst);
+            proto.Parent = design;
+            SetLoc(proto, mod, sm);
+            proto.SetString("VpiDefName", "work@" + ifcName);
+            proto.SetString("VpiName", ifcName);
+            proto.SetString("VpiFullName", ifcName);
+
+            Dictionary<string, (long Val, ConstBits? Bits)>? namedPortOv = null;
+            if (specOv is not null && (specOv.NamedOv.Count > 0 || specOv.NamedBitsOv.Count > 0))
+            {
+                namedPortOv = new(StringComparer.Ordinal);
+                foreach (var (k, v) in specOv.NamedOv)
+                    namedPortOv[k] = (v, specOv.NamedBitsOv.TryGetValue(k, out var b) ? b : null);
+                foreach (var (k, b) in specOv.NamedBitsOv)
+                    namedPortOv[k] = (b.ToI64(), b);
+            }
+            var scope = EvalIfaceScopeParams(idef, namedPortOv,
+                specOv?.NamedTypeOv, specOv?.OrderedOv, specOv?.OrderedBitsOv, specOv?.OrderedTypeOv,
+                specOv?.NamedStrOv, specOv?.OrderedStrOv, specOv?.NamedRealOv, specOv?.OrderedRealOv,
+                sm, proto);
+            scope.ScopeNode = proto;
+            scope.Parent = rootScope;
+            scope.HierPath = ifcName;
+
+            foreach (var imp in mod.Header.Imports.Items)
+                foreach (var item in imp.Items.Nodes)
+                    ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+
+            var flatMembers = new List<MemberSyntax>();
+            FlattenGenRegions(mod.Members.Items, flatMembers);
+            var protoFuncs = new List<FunctionDeclarationSyntax>();
+            foreach (var m in flatMembers)
+            {
+                if (m is PackageImportDeclarationSyntax imp)
+                {
+                    foreach (var item in imp.Items.Nodes)
+                        ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                }
+                else if (m is FunctionDeclarationSyntax fd)
+                {
+                    string fname = ExtractNameText(fd.Prototype.Name);
+                    if (fname.Length == 0) continue;
+                    scope.FuncDecls[fname] = fd;
+                    bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
+                    var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                    tf.Parent = proto;
+                    SetLoc(tf, fd, sm);
+                    tf.SetString("VpiName", fname);
+                    tf.SetString("VpiFullName", ifcName + "." + fname);
+                    proto.AddListRef("Task_funcs", tf);
+                    scope.Functions[fname] = tf;
+                    protoFuncs.Add(fd);
+                    pendingFuncSigs[tf] = (fd, scope, sm);
+                }
+            }
+
+            if (mod.Header.Parameters is not null)
+            {
+                foreach (var pbase in mod.Header.Parameters.Declarations.Nodes)
+                {
+                    if (pbase is not ParameterDeclarationSyntax pd) continue;
+                    bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                    foreach (var decl in pd.Declarators.Nodes)
+                    {
+                        string pname = decl.Name.ValueText;
+                        if (scope.Params.TryGetValue(pname, out long pval))
+                        {
+                            scope.WideParams.TryGetValue(pname, out var wb);
+                            EmitParameter(scope, proto, pd.Type, decl, pname, pval, isLocal, false, sm,
+                                scope.WideParams.ContainsKey(pname) ? wb : null);
+                        }
+                    }
+                }
+            }
+
+            if (mod.Header.Ports is AnsiPortListSyntax apl)
+            {
+                bool curIsNet = false;
+                var curTi = TypeInfo.Default;
+                foreach (var pm in apl.Ports.Nodes)
+                {
+                    if (pm is not ImplicitAnsiPortSyntax iap) continue;
+                    DataTypeSyntax? dt = null;
+                    if (iap.Header is VariablePortHeaderSyntax vph)
+                    {
+                        bool isEmptyImplicit = vph.DataType is ImplicitTypeSyntax imp
+                            && imp.Signing.IsEmpty && imp.Dimensions.Count == 0;
+                        if (!(vph.Direction.IsEmpty && vph.VarKeyword.IsEmpty && isEmptyImplicit))
+                        {
+                            curIsNet = false;
+                            dt = vph.DataType;
+                        }
+                    }
+                    else if (iap.Header is NetPortHeaderSyntax nph)
+                    {
+                        curIsNet = true;
+                        dt = nph.DataType;
+                    }
+                    if (dt is not null) curTi = ResolveDataType(dt, scope, proto, sm);
+                    string pname = iap.Declarator.Name.ValueText;
+                    if (pname.Length > 0)
+                        EmitSignalDecl(scope, proto, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm);
+                }
+            }
+
+            foreach (var m in flatMembers)
+            {
+                switch (m)
+                {
+                    case TypedefDeclarationSyntax td:
+                    {
+                        string tname = td.Name.ValueText;
+                        var ti = ResolveAlias(td, scope, proto, sm);
+                        if (ti.Typespec is not null && ti.VarKind != UhdmObjectType.ClassVar)
+                        {
+                            ti.Typespec.SetString("VpiName", tname);
+                            proto.AddListRef("Typespecs", ti.Typespec);
+                        }
+                        scope.Typedefs[tname] = ti;
+                        break;
+                    }
+                    case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
+                    {
+                        bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                        foreach (var decl in pd.Declarators.Nodes)
+                        {
+                            string pname = decl.Name.ValueText;
+                            if (scope.Params.TryGetValue(pname, out long pval))
+                            {
+                                scope.WideParams.TryGetValue(pname, out var wb);
+                                EmitParameter(scope, proto, pd.Type, decl, pname, pval, isLocal, false, sm,
+                                    scope.WideParams.ContainsKey(pname) ? wb : null);
+                            }
+                        }
+                        break;
+                    }
+                    case NetDeclarationSyntax nd:
+                    {
+                        var ti = ResolveDataType(nd.Type, scope, proto, sm);
+                        int netType = NetTypeFromToken(nd.NetType.Kind);
+                        foreach (var decl in nd.Declarators.Nodes)
+                        {
+                            string name = decl.Name.ValueText;
+                            if (name.Length > 0)
+                                EmitSignalDecl(scope, proto, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
+                        }
+                        break;
+                    }
+                    case DataDeclarationSyntax dd:
+                    {
+                        var ti = ResolveDataType(dd.Type, scope, proto, sm);
+                        foreach (var decl in dd.Declarators.Nodes)
+                        {
+                            string name = decl.Name.ValueText;
+                            if (name.Length > 0)
+                                EmitSignalDecl(scope, proto, name, ti, isNet: false, decl, isPort: false, sm);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            foreach (var fd in protoFuncs)
+                PreElaborateFunctionSignature(fd, scope, sm);
+            foreach (var fd in protoFuncs)
+                ElaborateFunctionBody(fd, scope, sm);
+
+            return proto;
         }
 
         private static bool IsPortlessModule(ModuleDeclarationSyntax mod)

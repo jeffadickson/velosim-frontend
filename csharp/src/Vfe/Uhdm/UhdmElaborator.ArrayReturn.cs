@@ -63,6 +63,8 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        private int inElementSelectBase;
+
         private UhdmNode? FixedArrayCall(InvocationExpressionSyntax call,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
             if (call.Left is not IdentifierNameSyntax id ||
@@ -82,6 +84,10 @@ public sealed partial class UhdmElaborator
             if (parent.ObjectType==UhdmObjectType.ArrayVar &&
                 scope.LookupFunction(id.Identifier.ValueText)?.GetFieldRef("Return") is { } ret &&
                 sequenceResults.ContainsKey(ret)) return null;
+            // Allow call-site element selection (e.g. fn()[i]) to emit a real FuncCall.
+            if (inElementSelectBase > 0 &&
+                scope.LookupFunction(id.Identifier.ValueText)?.GetFieldRef("Return") is { } selRet &&
+                sequenceResults.ContainsKey(selRet)) return null;
             // Do not enter scalar call folding on any of the rejected paths.
             if (parent.ObjectType!=UhdmObjectType.Assignment || !parent.GetFieldBool("VpiBlocking") ||
                 parent.GetFieldRef("Lhs")?.GetFieldRef("Actual_group") is not {ObjectType:UhdmObjectType.ArrayVar} target ||

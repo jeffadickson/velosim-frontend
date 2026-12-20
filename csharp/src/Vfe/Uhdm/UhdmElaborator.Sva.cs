@@ -207,8 +207,8 @@ public sealed partial class UhdmElaborator
             if (cas.PropertySpec is not null)
             {
                 var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
-                if (!UhdmHasDisable(pspec) && scope.LookupDefaultDisableExpr() is { } de)
-                    pspec.SetRef("VpiDisableCondition", LowerExpr(de, scope, pspec, sm));
+                if (!UhdmHasDisable(pspec) && scope.LookupDefaultDisable() is var (de, deScope))
+                    pspec.SetRef("VpiDisableCondition", LowerExpr(de, deScope, pspec, sm));
                 if (!UhdmHasClocking(pspec) && (currentProcClock ?? scope.LookupDefaultClockingEvent()) is { } ev)
                     pspec.SetRef("VpiClockingEvent", LowerClockingEvent(ev, scope, pspec, sm));
                 node.SetRef("VpiProperty", pspec);

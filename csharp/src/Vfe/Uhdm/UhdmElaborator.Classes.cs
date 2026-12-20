@@ -1509,12 +1509,14 @@ public sealed partial class UhdmElaborator
                     {Kind:SyntaxKind.StructType} columnLayout} columnAlias && columnLayout.Packed.IsEmpty && columnLayout.TaggedOrSoft.IsEmpty &&
                     !SingleArrayRecord(columnLayout,scope) && columnLayout.Members.Items.Any(m=>m.Declarators.Nodes.Any(d=>d.Dimensions.Count!=0)))
                 {
-                    var ts=db.Create(UhdmObjectType.StructTypespec);
-                    ts.Parent=cls;
-                    SetLoc(ts,columnAlias,sm);
-                    ts.SetString("VpiName",columnAlias.Name.ValueText);
-                    columnTypes[ts]=columnLayout;
-                    if (!scope.Typedefs.TryAdd(columnAlias.Name.ValueText,new TypeInfo {Typespec=ts,VarKind=UhdmObjectType.StructVar})) complete=false;
+                    var resolved=ResolveDataType(columnLayout,scope,cls,sm);
+                    if (resolved.Typespec is not null)
+                    {
+                        resolved.Typespec.SetString("VpiName",columnAlias.Name.ValueText);
+                        columnTypes[resolved.Typespec]=columnLayout;
+                        if (!scope.Typedefs.TryAdd(columnAlias.Name.ValueText,resolved with {VarKind=UhdmObjectType.StructVar})) complete=false;
+                    }
+                    else complete=false;
                     continue;
                 }
                 if (member is TypedefDeclarationSyntax localAlias &&

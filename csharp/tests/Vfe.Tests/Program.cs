@@ -11467,6 +11467,913 @@ RunTest("wave234_virtual_interface_function_no_parens", () =>
     AssertTrue(mc is not null, "expected MethodFuncCall get_status");
 });
 
+RunTest("wave236_package_const_struct_typespec", () =>
+{
+    const string src = """
+        package pkg;
+          typedef struct packed {
+            logic [3:0] msk;
+            logic [3:0] dat;
+          } STR_t;
+        endpackage
+        package csr_pkg;
+          typedef pkg::STR_t reg_t;
+          localparam reg_t REG_RST = 8'h34;
+        endpackage
+        module t;
+          logic [3:0] out;
+          initial out = csr_pkg::REG_RST.msk;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_pkg_dot.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_pkg_dot");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var hp = rt.GetFactory(UhdmObjectType.HierPath).FirstOrDefault();
+    AssertTrue(hp is not null, "expected HierPath for csr_pkg::REG_RST.msk");
+    var elems = hp!.GetFieldList("Path_elems");
+    AssertTrue(elems.Count == 2 && elems[0].ObjectType == UhdmObjectType.Constant, "expected Constant root in Path_elems");
+    var ts = elems[0].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(ts is { ObjectType: UhdmObjectType.StructTypespec }, "expected StructTypespec on package struct Constant");
+});
+
+RunTest("wave236_inferred_disable_uses_default", () =>
+{
+    const string src = """
+        module t (input clk, input rst, input a);
+          default disable iff (rst);
+          a1: assert property (@(posedge clk) disable iff ($inferred_disable) a);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_dis.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_dis");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asrt = rt.GetFactory(UhdmObjectType.AssertStmt).FirstOrDefault();
+    var pspec = asrt?.GetFieldRef("VpiProperty");
+    var dis = pspec?.GetFieldRef("VpiDisableCondition");
+    AssertTrue(dis is { ObjectType: UhdmObjectType.RefObj, Name: "rst" }, "expected $inferred_disable to lower to rst");
+});
+
+RunTest("wave236_function_local_params", () =>
+{
+    const string src = """
+        module sub #(parameter WIDTH = 4) ();
+          function automatic [WIDTH-1:0] orer(input [WIDTH-1:0] inp);
+            parameter MASK_W = WIDTH - 2;
+            localparam [MASK_W-1:0] MASK = '1;
+            return inp | MASK;
+          endfunction
+          logic [WIDTH-1:0] out;
+          initial out = orer(4'b1000);
+        endmodule
+        module t;
+          sub #(.WIDTH(4)) s4();
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_fnparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_fnparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var refs = rt.GetFactory(UhdmObjectType.RefObj).Where(r => r.Name == "MASK").ToList();
+    AssertTrue(refs.Count == 0, "expected localparam MASK to fold to a constant inside function body");
+});
+
+RunTest("wave236_packed_array_typedef_signedness", () =>
+{
+    const string src = """
+        module t;
+          typedef logic signed [2:0] named_t;
+          typedef named_t [1:0] named_named_t;
+          named_named_t [1:0] v;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_psign.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_psign");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var lv = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "v");
+    AssertTrue(lv is not null && !lv.GetFieldBool("VpiSigned"), "outer packed array of signed typedef must be unsigned per IEEE 1800-2023 7.4.1");
+});
+
+RunTest("wave236_package_class_shadows_dollar_unit_and_type_param", () =>
+{
+    const string src = """
+        class Foo;
+          int u;
+        endclass
+        package Pkg;
+          parameter type T = int;
+          T pv;
+          Foo handle_before;
+          class Foo;
+            int x;
+          endclass
+        endpackage
+        module t;
+          import Pkg::*;
+          initial begin
+            pv = 7;
+            handle_before = new;
+            handle_before.x = pv;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_pkg_cls.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_pkg_cls");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var pkg = rt.GetFactory(UhdmObjectType.Package).FirstOrDefault(p => p.Name == "Pkg");
+    AssertTrue(pkg is not null, "expected Pkg package");
+    var hb = pkg!.GetFieldList("Variables").FirstOrDefault(v => v.Name == "handle_before");
+    AssertTrue(hb is not null, "expected handle_before in Pkg");
+    var cts = hb!.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    var cdef = cts?.GetFieldRef("Class_defn");
+    AssertTrue(cdef is not null && cdef.GetFieldString("VpiFullName").Contains("Pkg::Foo"),
+        $"expected handle_before to resolve to Pkg::Foo, got {cdef?.GetFieldString("VpiFullName")}");
+});
+
+RunTest("wave236_typename_typed_associative_array", () =>
+{
+    const string src = """
+        module t;
+          int aa[string];
+          localparam string TN = $typename(aa);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_tn_aa.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_tn_aa");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var tn = rt.GetFactory(UhdmObjectType.Parameter).FirstOrDefault(p => p.Name == "TN")
+             ?? rt.GetFactory(UhdmObjectType.ParamAssign).Select(pa => pa.GetFieldRef("Lhs")).FirstOrDefault(p => p?.Name == "TN");
+    var val = rt.GetFactory(UhdmObjectType.Constant)
+        .Select(c => c.GetFieldString("VpiValue"))
+        .FirstOrDefault(v => v.StartsWith("STRING:") && v.Contains("int"));
+    AssertTrue(val is not null && val.Contains("[string]"), $"expected $typename(aa) to contain [string], got {val ?? "<null>"} (param={tn?.Name})");
+});
+
+RunTest("wave236_static_class_func_sequence_local_init", () =>
+{
+    const string src = """
+        class Cls;
+          static function int get_q[$]();
+            int q[$];
+            q.push_back(42);
+            return q;
+          endfunction
+          static function int run();
+            int local_q[$] = Cls::get_q();
+            return local_q[0];
+          endfunction
+        endclass
+        module t;
+          int out;
+          initial out = Cls::run();
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_st_q.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_st_q");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var assigns = rt.GetFactory(UhdmObjectType.Assignment)
+        .Where(a => a.GetFieldRef("Lhs")?.Name == "local_q").ToList();
+    AssertTrue(assigns.Count >= 1, "expected local_q initializer assignment in Cls::run");
+});
+
+RunTest("wave236_function_implicit_return_redeclaration", () =>
+{
+    const string src = """
+        class Base;
+          virtual function string other();
+            string other = "a";
+            other = {other, "b"};
+          endfunction
+        endclass
+        module t;
+          Base b;
+          string s;
+          initial begin
+            b = new;
+            s = b.other();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_ret_redecl.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_ret_redecl");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var fn = rt.GetFactory(UhdmObjectType.Function).FirstOrDefault(f => f.Name == "other");
+    AssertTrue(fn is not null, "expected function other");
+    var retVar = fn!.GetFieldRef("Return");
+    AssertTrue(retVar is { ObjectType: UhdmObjectType.StringVar }, "expected StringVar Return");
+    var dupVars = fn.GetFieldList("Variables").Where(v => v.Name == "other").ToList();
+    AssertTrue(dupVars.Count == 0 || (dupVars.Count == 1 && ReferenceEquals(dupVars[0], retVar)),
+        "expected no shadowing duplicate local variable 'other' in Variables");
+});
+
+RunTest("wave236_default_disable_iff_forward_and_decl_scope", () =>
+{
+    const string src = """
+        module t (input clk, input rst_decl, input a);
+          a1: assert property (@(posedge clk) disable iff ($inferred_disable) a);
+          if (1) begin : inner
+            logic rst_decl;
+            assign rst_decl = 1'b0;
+          end
+          default disable iff (rst_decl);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_dis_scope.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_dis_scope");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First(m => m.Name == "t");
+    var topRst = top.GetFieldList("Variables").Concat(top.GetFieldList("Nets")).FirstOrDefault(v => v.Name == "rst_decl");
+    var asrt = rt.GetFactory(UhdmObjectType.AssertStmt).FirstOrDefault();
+    var dis = asrt?.GetFieldRef("VpiProperty")?.GetFieldRef("VpiDisableCondition");
+    AssertTrue(dis is { ObjectType: UhdmObjectType.RefObj, Name: "rst_decl" } &&
+               topRst is not null && ReferenceEquals(dis.GetFieldRef("Actual_group"), topRst),
+        "expected forward default disable iff ($inferred_disable) to bind rst_decl in its declaration scope");
+});
+
+RunTest("wave236_header_param_type_inheritance", () =>
+{
+    const string src = """
+        module m #(parameter byte signed A = -1, B = -2) ();
+          logic signed [15:0] out;
+          initial out = B;
+        endmodule
+        module t;
+          m u();
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_p_inherit.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_p_inherit");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var pB = rt.GetFactory(UhdmObjectType.Parameter).FirstOrDefault(p => p.Name == "B");
+    AssertTrue(pB is not null && pB.GetFieldInt("VpiSize") == 8 && pB.GetFieldBool("VpiSigned"),
+        $"expected B to inherit byte signed (8-bit signed), got size={pB?.GetFieldInt("VpiSize")} signed={pB?.GetFieldBool("VpiSigned")}");
+});
+
+RunTest("wave236_const_array_slice_and_const_func_arg", () =>
+{
+    const string src = """
+        module t;
+          localparam int ARR[0:3] = '{10, 20, 30, 40};
+          function automatic int pick_hi(input int a[3:0]);
+            return a[3];
+          endfunction
+          localparam int HI = pick_hi(ARR);
+          int sl[0:1];
+          initial sl = ARR[1:2];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_const_arr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_const_arr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asgn = rt.GetFactory(UhdmObjectType.Assignment).FirstOrDefault(a => a.GetFieldRef("Lhs")?.Name == "sl");
+    var rhs = asgn?.GetFieldRef("Rhs");
+    AssertTrue(rhs is { ObjectType: UhdmObjectType.Operation } && rhs.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp,
+        $"expected ARR[1:2] to lower to VpiAssignmentPatternOp, got {rhs?.ObjectType}/{rhs?.GetFieldInt("VpiOpType")}");
+    var pHi = rt.GetFactory(UhdmObjectType.Parameter).FirstOrDefault(p => p.Name == "HI");
+    AssertTrue(pHi is not null && pHi.GetFieldString("VpiValue").Contains("10"),
+        $"expected HI == 10 per IEEE 1800-2023 7.6 left-to-right binding, got {pHi?.GetFieldString("VpiValue")}");
+});
+
+RunTest("wave237_packed_struct_outer_dims", () =>
+{
+    const string src = """
+        module t;
+          typedef struct packed { logic [4:0] data; } [15:0] w_t;
+          localparam int B = $bits(w_t);
+          w_t x;
+          initial x = '0;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w237_pstruct.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w237_pstruct");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var pB = rt.GetFactory(UhdmObjectType.Parameter).FirstOrDefault(p => p.Name == "B");
+    AssertTrue(pB is not null && pB.GetFieldString("VpiValue").Contains("80"),
+        $"expected B == 80, got {pB?.GetFieldString("VpiValue")}");
+    var vX = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "x");
+    AssertTrue(vX is not null && vX.GetFieldInt("VpiSize") == 80 && !vX.GetFieldBool("VpiSigned"),
+        $"expected unsigned 80-bit LogicVar x, got size={vX?.GetFieldInt("VpiSize")} signed={vX?.GetFieldBool("VpiSigned")}");
+});
+
+RunTest("wave237_class_struct_typedef_and_static_array_queries", () =>
+{
+    const string src = """
+        virtual class C #(parameter type T = logic, parameter SIZE = 1);
+          typedef logic [SIZE-1:0] t_vector;
+          typedef T t_array[SIZE-1:0];
+          typedef struct {
+            t_vector m0[2*SIZE-1:0];
+            t_array m1;
+          } t_struct;
+        endclass
+        module t(input int dim);
+          logic [5:2][7:2] arr_dsc;
+          C #(bit, 4)::t_struct s0;
+          int sz0, sz1, lf;
+          initial begin
+            sz0 = $size(s0.m0);
+            sz1 = $size(s0.m1);
+            lf = $left(arr_dsc, dim);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w237_cstruct.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w237_cstruct");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asgns = rt.GetFactory(UhdmObjectType.Assignment).ToArray();
+    var rSz0 = asgns.FirstOrDefault(a => a.GetFieldRef("Lhs")?.Name == "sz0")?.GetFieldRef("Rhs");
+    var rSz1 = asgns.FirstOrDefault(a => a.GetFieldRef("Lhs")?.Name == "sz1")?.GetFieldRef("Rhs");
+    var rLf = asgns.FirstOrDefault(a => a.GetFieldRef("Lhs")?.Name == "lf")?.GetFieldRef("Rhs");
+    AssertTrue(rSz0 is not null && rSz0.GetFieldString("VpiValue").Contains("8"), $"expected sz0==8, got {rSz0?.GetFieldString("VpiValue")}");
+    AssertTrue(rSz1 is not null && rSz1.GetFieldString("VpiValue").Contains("4"), $"expected sz1==4, got {rSz1?.GetFieldString("VpiValue")}");
+    AssertTrue(rLf is { ObjectType: UhdmObjectType.Operation } && rLf.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp,
+        $"expected runtime $left(arr_dsc, dim) to lower to VpiConditionOp mux, got {rLf?.ObjectType}/{rLf?.GetFieldInt("VpiOpType")}");
+});
+
+RunTest("wave237_integer_queue_typedef_return_and_multidim_fixed_return", () =>
+{
+    const string src = """
+        module t;
+          typedef integer iq_t[$];
+          typedef int arr_t[1:0][3:0];
+          function automatic iq_t f_iq();
+            iq_t q;
+            return q;
+          endfunction
+          function automatic arr_t valarr();
+            return '{'{1,2,3,4}, '{5,6,7,8}};
+          endfunction
+          int data[1:0][3:0];
+          initial data[0] = '{1,2,3,4};
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w237_retarr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w237_retarr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var fIq = rt.GetFactory(UhdmObjectType.Function).FirstOrDefault(f => f.Name == "f_iq");
+    var iqTs = fIq?.GetFieldRef("Return")?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(iqTs is { ObjectType: UhdmObjectType.ArrayTypespec } && iqTs.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray,
+        $"expected f_iq Return ArrayTypespec VpiQueueArray, got {iqTs?.ObjectType}/{iqTs?.GetFieldInt("VpiArrayType")}");
+    var fArr = rt.GetFactory(UhdmObjectType.Function).FirstOrDefault(f => f.Name == "valarr");
+    var arrTs = fArr?.GetFieldRef("Return")?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(arrTs is { ObjectType: UhdmObjectType.ArrayTypespec } &&
+               arrTs.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray &&
+               arrTs.GetFieldList("Ranges").Count == 2,
+        $"expected valarr Return 2-range ArrayTypespec, got {arrTs?.ObjectType} ranges={arrTs?.GetFieldList("Ranges").Count}");
+    var subAsgn = rt.GetFactory(UhdmObjectType.Assignment).FirstOrDefault(a => a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.BitSelect);
+    AssertTrue(subAsgn?.GetFieldRef("Lhs")?.GetFieldString("VpiDecompile") == "vfe.subarray:1",
+        $"expected vfe.subarray:1 on data[0], got {subAsgn?.GetFieldRef("Lhs")?.GetFieldString("VpiDecompile")}");
+});
+
+RunTest("wave237_uninstantiated_virtual_interface_all_interfaces", () =>
+{
+    const string src = """
+        interface QBus(input logic k);
+          logic data;
+        endinterface
+        class cls;
+          virtual QBus vif1;
+          function void foo(virtual QBus vif2);
+            vif2.data = 1;
+          endfunction
+        endclass
+        module t;
+          cls bar;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w237_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w237_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var design = rt.GetFactory(UhdmObjectType.Design).FirstOrDefault();
+    var qbus = design?.GetFieldList("AllInterfaces").FirstOrDefault(i => i.Name == "QBus");
+    AssertTrue(qbus is { ObjectType: UhdmObjectType.InterfaceInst }, "expected InterfaceInst QBus in Design.AllInterfaces");
+    AssertTrue(qbus!.GetFieldList("Variables").Any(v => v.Name == "data"), "expected variable data on prototype QBus");
+});
+
+RunTest("wave238_parenless_string_vif_class_methods", () =>
+{
+    const string src = """
+        interface intf;
+          int status;
+          function int get_status;
+            return status;
+          endfunction
+        endinterface
+        class cls;
+          virtual intf i;
+          function int get_status;
+            return i.get_status;
+          endfunction
+        endclass
+        class Foo;
+          static int m_v;
+          static function int get_v();
+            get_v = m_v;
+          endfunction
+        endclass
+        module t;
+          string s;
+          cls c;
+          int v;
+          initial begin
+            s = "bAr";
+            s = s.toupper;
+            s = s.tolower;
+            v = c.get_status;
+            v = Foo::get_v;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w238_noparen.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w238_noparen");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var mcalls = rt.GetFactory(UhdmObjectType.MethodFuncCall).ToList();
+    AssertTrue(mcalls.Any(m => m.Name == "toupper"), "expected MethodFuncCall toupper");
+    AssertTrue(mcalls.Any(m => m.Name == "tolower"), "expected MethodFuncCall tolower");
+    AssertTrue(mcalls.Count(m => m.Name == "get_status") >= 2, "expected MethodFuncCall get_status for vif and class");
+    AssertTrue(rt.GetFactory(UhdmObjectType.FuncCall).Any(f => f.Name.EndsWith("get_v", StringComparison.Ordinal)),
+        "expected FuncCall Foo::get_v");
+});
+
+RunTest("wave238_foreach_this_field_and_fixed_ref_formal", () =>
+{
+    const string src = """
+        class Cls;
+          int m_counters[4];
+          function void build();
+            foreach (this.m_counters[i]) begin
+              m_counters[i] = i;
+            end
+          endfunction
+        endclass
+        module t;
+          Cls c;
+          task fun_array(ref int af[2], const ref int cf[2]);
+            af[0] = cf[1];
+          endtask
+          initial begin
+            int ra[2];
+            int ca[2];
+            fun_array(ra, ca);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w238_fe_ref.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w238_fe_ref");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ForStmt).Any(), "expected ForStmt from foreach (this.m_counters[i])");
+    AssertTrue(!rt.GetFactory(UhdmObjectType.MethodFuncCall).Any(m => m.Name == "size"),
+        "expected static bounds on foreach (this.m_counters[i]), not .size()");
+    var fun = rt.GetFactory(UhdmObjectType.Task).FirstOrDefault(t => t.Name == "fun_array");
+    var ios = fun?.GetFieldList("Io_decls") ?? [];
+    AssertTrue(ios.Count == 2, $"expected 2 Io_decls on fun_array, got {ios.Count}");
+    foreach (var io in ios)
+    {
+        var ts = io.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+        AssertTrue(ts is { ObjectType: UhdmObjectType.ArrayTypespec } &&
+                   ts.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray &&
+                   ts.GetFieldList("Ranges").Count == 1,
+            $"expected static ArrayTypespec with 1 range on {io.Name}, got {ts?.ObjectType}");
+    }
+});
+
+RunTest("wave238_stream_unpacked_fixed_and_bitstream_cast", () =>
+{
+    const string src = """
+        module t;
+          typedef bit bit_q_t[$];
+          initial begin
+            automatic logic [1:0] src_2[3] = '{2'b10, 2'b10, 2'b10};
+            automatic logic [7:0] dst_2;
+            automatic logic [7:0] src_3 = 8'hA5;
+            automatic logic [27:0] dst_3;
+            automatic byte unsigned p[$];
+            automatic bit_q_t bit_q;
+            dst_2 = {<<{src_2}};
+            dst_3 = {>>{src_3}};
+            bit_q = bit_q_t'(4'he);
+            bit_q = bit_q_t'({<<{p}});
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w238_stream.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w238_stream");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ops = rt.GetFactory(UhdmObjectType.Operation).ToList();
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp &&
+                            o.GetFieldList("Attributes").Any(a => a.Name == "vfe.stream_unpacked.1")),
+        "expected VpiStreamRLOp with vfe.stream_unpacked.1 for fixed array src_2");
+    AssertTrue(ops.Any(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamLROp),
+        "expected preserved VpiStreamLROp for dst_3 = {>>{src_3}}");
+    var qCasts = ops.Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp &&
+                                o.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec") is { ObjectType: UhdmObjectType.ArrayTypespec } ats &&
+                                ats.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray).ToList();
+    AssertTrue(qCasts.Count >= 2, $"expected at least 2 queue bit-stream VpiCastOp nodes, got {qCasts.Count}");
+});
+
+RunTest("wave239_interface_array_param_and_param_vif", () =>
+{
+    const string src = """
+        interface Bus #(parameter int W = 1, X = 2);
+          logic [W-1:0] data;
+        endinterface
+        interface BusTyped #(parameter type T = logic);
+          T data;
+        endinterface
+        typedef struct packed { logic x; } my_logic_t;
+        module sub (Bus intf_array[1:0]);
+          int out_x;
+          initial out_x = intf_array[0].X;
+        endmodule
+        module t;
+          Bus #(6, 3) intf1 ();
+          virtual Bus #(6, 3) vintf1 = intf1;
+          Bus intf2 ();
+          virtual Bus #(.W(1), .X(2)) vintf2 = intf2;
+          BusTyped #(my_logic_t) intf3 ();
+          virtual BusTyped #(my_logic_t) vintf3 = intf3;
+          Bus #(4, 7) arr[1:0] ();
+          sub u_sub (.intf_array(arr));
+          int x1, x2;
+          initial begin
+            x1 = vintf1.X;
+            x2 = vintf2.X;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w239_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w239_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First(m => m.Name == "t");
+    var v1 = top.GetFieldList("Variables").First(v => v.Name == "vintf1");
+    var v2 = top.GetFieldList("Variables").First(v => v.Name == "vintf2");
+    var v3 = top.GetFieldList("Variables").First(v => v.Name == "vintf3");
+    string d1 = v1.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldString("VpiDefName") ?? "";
+    string d2 = v2.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldString("VpiDefName") ?? "";
+    string d3 = v3.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldString("VpiDefName") ?? "";
+    AssertTrue(d1.StartsWith("Bus__", StringComparison.Ordinal) && d1 != d2,
+        $"expected distinct specialized VpiDefName for Bus #(6,3) vs Bus #(1,2), got '{d1}' and '{d2}'");
+    AssertTrue(d3.StartsWith("BusTyped__", StringComparison.Ordinal),
+        $"expected specialized VpiDefName for BusTyped #(my_logic_t), got '{d3}'");
+    var ifc1 = top.GetFieldList("Modules").First(m => m.Name == "intf1");
+    AssertTrue((ifc1.GetFieldString("VpiDefName") ?? "").EndsWith(d1, StringComparison.Ordinal),
+        $"expected intf1 VpiDefName to match vintf1 '{d1}', got '{ifc1.GetFieldString("VpiDefName")}'");
+    var consts = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToHashSet();
+    AssertTrue(consts.Contains("INT:3") && consts.Contains("INT:2") && consts.Contains("INT:7"),
+        "expected vintf1.X==3, vintf2.X==2, and intf_array[0].X==7 to fold to constants");
+});
+
+RunTest("wave239_checker_instantiation_scope", () =>
+{
+    const string src = """
+        `timescale 1ns / 10ps
+        checker CHK();
+          function void f();
+            $display("ok");
+          endfunction
+        endchecker
+        module t;
+          CHK chk();
+          initial begin
+            chk.f();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w239_chk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w239_chk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First(m => m.Name == "t");
+    var chk = top.GetFieldList("Modules").FirstOrDefault(m => m.Name == "chk");
+    AssertTrue(chk is not null && chk.GetFieldList("Task_funcs").Any(tf => tf.Name == "f"),
+        "expected instantiated checker scope 'chk' with function 'f'");
+});
+
+RunTest("wave239_queue_in_unpacked_struct_and_vif_array_typedef", () =>
+{
+    const string src = """
+        interface A;
+          logic sig;
+        endinterface
+        typedef virtual A a_t;
+        typedef a_t a_array_t[3];
+        module t;
+          typedef struct { int b[$]; } st_t;
+          st_t res;
+          a_array_t g;
+          A a[3] ();
+          initial begin
+            res.b.push_back(42);
+            g = a;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w239_qst.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w239_qst");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var sts = rt.GetFactory(UhdmObjectType.StructTypespec).First(s => !s.GetFieldBool("VpiPacked"));
+    var bMem = sts.GetFieldList("Members").First(m => m.Name == "b");
+    var bTs = bMem.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(bTs?.ObjectType == UhdmObjectType.ArrayTypespec && bTs.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray,
+        "expected unpacked struct member b[$] to emit ArrayTypespec(VpiQueueArray)");
+    var gVar = rt.GetFactory(UhdmObjectType.ArrayVar).First(v => v.Name == "g");
+    var gElemTs = gVar.GetFieldList("Variables").First().GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(gElemTs?.ObjectType == UhdmObjectType.InterfaceTypespec,
+        "expected virtual interface array g to preserve InterfaceTypespec on element");
+});
+
+RunTest("wave240_genblk_per_scope", () =>
+{
+    const string src = """
+        module One;
+          wire one = 1'b1;
+        endmodule
+        module t;
+          generate
+            begin : namedif2
+              if (1'b1)
+                One ifcell2 ();
+            end
+          endgenerate
+          generate
+            begin : casecheck
+              case (1'b1)
+                1'b1: One casecell10 ();
+              endcase
+            end
+          endgenerate
+          genvar i;
+          generate
+            begin : genfor
+              for (i = 0; i < 2; i = i + 1)
+                One cellfor20 ();
+            end
+          endgenerate
+          wire w1 = namedif2.genblk1.ifcell2.one;
+          wire w2 = casecheck.genblk1.casecell10.one;
+          wire w3 = genfor.genblk1[0].cellfor20.one;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w240_genblk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w240_genblk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.GenScope).Any(g => g.GetFieldString("VpiFullName") == "t.namedif2.genblk1"),
+        "expected t.namedif2.genblk1");
+    AssertTrue(rt.GetFactory(UhdmObjectType.GenScope).Any(g => g.GetFieldString("VpiFullName") == "t.casecheck.genblk1"),
+        "expected t.casecheck.genblk1");
+    AssertTrue(rt.GetFactory(UhdmObjectType.GenScope).Any(g => g.GetFieldString("VpiFullName") == "t.genfor.genblk1[0]"),
+        "expected t.genfor.genblk1[0]");
+});
+
+RunTest("wave240_const_array_whole_port", () =>
+{
+    const string src = """
+        parameter int HwDataAttr[1] = '{1};
+        package p;
+          parameter int PkgArr[2] = '{7, 9};
+        endpackage
+        module sub1(input int region_attrs_i[1]);
+        endmodule
+        module sub2(input int arr_i[2]);
+        endmodule
+        module t;
+          sub1 u1(.region_attrs_i(HwDataAttr));
+          sub2 u2(.arr_i(p::PkgArr));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w240_constarr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w240_constarr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ports = rt.GetFactory(UhdmObjectType.Port).ToList();
+    var p1 = ports.First(p => p.Name == "region_attrs_i").GetFieldRef("High_conn");
+    var p2 = ports.First(p => p.Name == "arr_i").GetFieldRef("High_conn");
+    AssertTrue(p1?.ObjectType == UhdmObjectType.Operation && p1.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp &&
+        p1.GetFieldList("Operands").Count == 1,
+        "expected HwDataAttr port binding to lower to 1-element VpiAssignmentPatternOp");
+    AssertTrue(p2?.ObjectType == UhdmObjectType.Operation && p2.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp &&
+        p2.GetFieldList("Operands").Count == 2,
+        "expected p::PkgArr port binding to lower to 2-element VpiAssignmentPatternOp");
+});
+
+RunTest("wave240_hier_struct_param", () =>
+{
+    const string src = """
+        package soc;
+          typedef struct packed {
+            int XdatSize;
+            int Fnum;
+          } cfg_t;
+        endpackage
+        module tile_top #(parameter soc::cfg_t soc_cfg = '0);
+          localparam soc::cfg_t cb_cfg = '{XdatSize: 525, Fnum: soc_cfg.Fnum};
+        endmodule
+        module soc_top #(parameter soc::cfg_t soc_cfg = '0);
+          localparam soc::cfg_t cb_cfg = '{XdatSize: 525, Fnum: soc_cfg.Fnum};
+          genvar a;
+          generate
+            for (a = 0; a < 2; a++) begin : gen_tiles
+              tile_top #(.soc_cfg(soc_cfg)) tile();
+            end
+          endgenerate
+        endmodule
+        module t;
+          parameter soc::cfg_t top_cfg = '{XdatSize: 10, Fnum: 4};
+          soc_top #(.soc_cfg(top_cfg)) soc_top();
+          int x0, x1;
+          initial begin
+            x0 = soc_top.cb_cfg.XdatSize;
+            x1 = soc_top.gen_tiles[0].tile.cb_cfg.XdatSize;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w240_hparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w240_hparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var assigns = rt.GetFactory(UhdmObjectType.Assignment).ToList();
+    var a0 = assigns.First(a => a.GetFieldRef("Lhs")?.Name == "x0").GetFieldRef("Rhs");
+    var a1 = assigns.First(a => a.GetFieldRef("Lhs")?.Name == "x1").GetFieldRef("Rhs");
+    AssertTrue(a0?.ObjectType == UhdmObjectType.Constant && a0.GetFieldString("VpiValue").Contains("525"),
+        "expected soc_top.cb_cfg.XdatSize to fold to 525");
+    AssertTrue(a1?.ObjectType == UhdmObjectType.Constant && a1.GetFieldString("VpiValue").Contains("525"),
+        "expected soc_top.gen_tiles[0].tile.cb_cfg.XdatSize to fold to 525");
+});
+
+RunTest("wave240_pkg_localparam_type", () =>
+{
+    const string src = """
+        package A;
+          typedef bit [9:1] word_t;
+          localparam type WORD_T = word_t;
+        endpackage
+        module t;
+          import A::WORD_T;
+          A::WORD_T x;
+          WORD_T y;
+          string s;
+          initial begin
+            s = $typename(A::WORD_T);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w240_pkgtype.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w240_pkgtype");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var rhs = rt.GetFactory(UhdmObjectType.Assignment).First(a => a.GetFieldRef("Lhs")?.Name == "s").GetFieldRef("Rhs");
+    AssertTrue(rhs?.ObjectType == UhdmObjectType.Constant && rhs.GetFieldString("VpiValue") == "STRING:bit[9:1]",
+        "expected $typename(A::WORD_T) to resolve to bit[9:1]");
+});
+
+RunTest("wave240_generate_class", () =>
+{
+    const string src = """
+        module t;
+          virtual class ChildAgentBase;
+            pure virtual function int id();
+          endclass
+          ChildAgentBase agents[2];
+          for (genvar i = 0; i < 2; i++) begin : gfor
+            class ChildAgent extends ChildAgentBase;
+              function int id();
+                return i;
+              endfunction
+            endclass
+            ChildAgent agent = new();
+            initial agents[i] = agent;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w240_gencls.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w240_gencls");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var names = rt.GetFactory(UhdmObjectType.ClassDefn).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+    AssertTrue(names.Contains("t.gfor[0]::ChildAgent") && names.Contains("t.gfor[1]::ChildAgent"),
+        "expected distinct generated class definitions t.gfor[0]::ChildAgent and t.gfor[1]::ChildAgent");
+});
+
+RunTest("wave241_gen_if_case_loop_defparam", () =>
+{
+    const string src = """
+        module m2(output wire [31:0] o);
+          parameter PAR2 = 10;
+          assign o = PAR2;
+        endmodule
+        module m1 #(parameter int W = 0) (output wire [31:0] o);
+          generate
+            if (W == 0) begin
+              m2 u_if(.o(o));
+              defparam u_if.PAR2 = 8;
+            end
+          endgenerate
+        endmodule
+        module t;
+          wire [31:0] o0, o1, o2;
+          m1 #(0) u0(.o(o0));
+          generate
+            case (1)
+              1: begin
+                m2 u_case(.o(o1));
+                defparam u_case.PAR2 = 12;
+              end
+              default: begin end
+            endcase
+            for (genvar i = 0; i < 1; i++) begin : gfor
+              m2 u_for(.o(o2));
+              defparam u_for.PAR2 = 16;
+            end
+          endgenerate
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w241_gendp.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w241_gendp");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    static string? GetParamVal(UhdmDatabase database, string instName, string paramName)
+    {
+        var mod = database.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == instName);
+        if (mod is null) return null;
+        foreach (var pa in mod.GetFieldList("Param_assigns"))
+            if (pa.GetFieldRef("Lhs")?.Name == paramName)
+                return pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        return null;
+    }
+    var vIf = GetParamVal(rt, "u_if", "PAR2");
+    var vCase = GetParamVal(rt, "u_case", "PAR2");
+    var vFor = GetParamVal(rt, "u_for", "PAR2");
+    AssertTrue(vIf is not null && vIf.Contains("8"), $"expected u_if.PAR2 == 8, got {vIf}");
+    AssertTrue(vCase is not null && vCase.Contains("12"), $"expected u_case.PAR2 == 12, got {vCase}");
+    AssertTrue(vFor is not null && vFor.Contains("16"), $"expected u_for.PAR2 == 16, got {vFor}");
+});
+
+RunTest("wave241_ansi_net_output_tieout", () =>
+{
+    const string src = """
+        module sub(
+          output wire out1 = 1'b1,
+          output integer out18 = 32'h18
+        );
+        endmodule
+        module t;
+          wire out1;
+          integer out18;
+          sub u(.out1(out1), .out18(out18));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w241_tieout.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w241_tieout");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var sub = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u");
+    AssertTrue(sub is not null, "expected sub instance u");
+    var ca = sub!.GetFieldList("Instance_items")
+        .Concat(rt.GetFactory(UhdmObjectType.ContAssign).Where(c => c.Parent == sub))
+        .FirstOrDefault(c => c.ObjectType == UhdmObjectType.ContAssign &&
+                             c.GetFieldBool("VpiNetDeclAssign") &&
+                             c.GetFieldRef("Lhs")?.Name == "out1");
+    AssertTrue(ca is not null, "expected VpiNetDeclAssign ContAssign for ANSI output wire out1");
+});
+
+RunTest("wave241_cont_assign_unpacked_concat", () =>
+{
+    const string src = """
+        module t;
+          wire [31:0] arr[0:1];
+          assign arr[0:1] = {{16'hffff, 16'h0000}, {16'ha0a0, 16'h0000}};
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w241_cunpack.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w241_cunpack");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ca = rt.GetFactory(UhdmObjectType.ContAssign).FirstOrDefault(c =>
+        c.GetFieldRef("Lhs")?.Name == "arr" || c.GetFieldRef("Lhs")?.GetFieldRef("Actual_group")?.Name == "arr");
+    var rhs = ca?.GetFieldRef("Rhs");
+    AssertTrue(rhs is { ObjectType: UhdmObjectType.Operation } &&
+               rhs.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp &&
+               rhs.GetFieldList("Operands").Count == 2,
+        $"expected VpiConcatOp with 2 operands, got {rhs?.ObjectType}/{rhs?.GetFieldInt("VpiOpType")}/count={rhs?.GetFieldList("Operands").Count}");
+});
+
+RunTest("wave241_union_real_member_width", () =>
+{
+    const string src = """
+        module t;
+          union {
+            bit [7:0] val1;
+            real r;
+          } u;
+          initial u.r = 1.24;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w241_ureal.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w241_ureal");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asgn = rt.GetFactory(UhdmObjectType.Assignment).FirstOrDefault(a =>
+        a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.PartSelect &&
+        a.GetFieldRef("Lhs")!.GetFieldBool("VpiStructMember"));
+    var lhs = asgn?.GetFieldRef("Lhs");
+    AssertTrue(lhs is not null, "expected PartSelect VpiStructMember assignment for u.r");
+    var lr = lhs!.GetFieldRef("Left_range")?.GetFieldString("VpiValue") ?? "";
+    var rr = lhs.GetFieldRef("Right_range")?.GetFieldString("VpiValue") ?? "";
+    var ts = lhs.GetFieldRef("Typespec");
+    if (ts?.ObjectType == UhdmObjectType.RefTypespec) ts = ts.GetFieldRef("Actual_typespec");
+    AssertTrue(lr.Contains("63") && rr.Contains("0") && ts?.ObjectType == UhdmObjectType.RealTypespec,
+        $"expected u.r PartSelect [63:0] RealTypespec, got [{lr}:{rr}] {ts?.ObjectType}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
