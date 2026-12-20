@@ -12374,6 +12374,81 @@ RunTest("wave241_union_real_member_width", () =>
         $"expected u.r PartSelect [63:0] RealTypespec, got [{lr}:{rr}] {ts?.ObjectType}");
 });
 
+RunTest("wave242_genvar_compound_assignments", () =>
+{
+    const string src = """
+        module t;
+          genvar g;
+          logic [31:0] a = 0, b = 0, c = 0, d = 0;
+          generate
+            for (g = 8; g <= 16; g *= 2) begin : gmul
+              initial a[g] = 1'b1;
+            end
+            for (g = 16; g >= 8; g /= 2) begin : gdiv
+              initial b[g] = 1'b1;
+            end
+            for (g = 8; g <= 16; g <<= 1) begin : gshl
+              initial c[g] = 1'b1;
+            end
+            for (g = 16; g >= 8; g >>>= 1) begin : gasr
+              initial d[g] = 1'b1;
+            end
+          endgenerate
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w242_geninc.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w242_geninc");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    static string[] Indices(UhdmDatabase database, string name) =>
+        database.GetFactory(UhdmObjectType.GenScopeArray)
+            .First(a => a.Name == name)
+            .GetFieldList("Gen_scopes")
+            .Select(s => s.Name)
+            .ToArray();
+    AssertTrue(Indices(rt, "gmul").SequenceEqual(["gmul[8]", "gmul[16]"]), "expected gmul[8], gmul[16]");
+    AssertTrue(Indices(rt, "gdiv").SequenceEqual(["gdiv[16]", "gdiv[8]"]), "expected gdiv[16], gdiv[8]");
+    AssertTrue(Indices(rt, "gshl").SequenceEqual(["gshl[8]", "gshl[16]"]), "expected gshl[8], gshl[16]");
+    AssertTrue(Indices(rt, "gasr").SequenceEqual(["gasr[16]", "gasr[8]"]), "expected gasr[16], gasr[8]");
+});
+
+RunTest("wave242_type_param_override_packed_dims", () =>
+{
+    const string src = """
+        package p;
+          typedef logic [15:0] w16_t;
+        endpackage
+        module foo #(parameter type bar = logic) (output int sz);
+          localparam int B = $bits(bar);
+          assign sz = B;
+        endmodule
+        module t;
+          typedef struct packed { logic a; logic b; } s_t;
+          int s0, s1, s2;
+          foo #(.bar(s_t[7:0])) u0(.sz(s0));
+          foo #(.bar(s_t[2:0][5:0])) u1(.sz(s1));
+          foo #(.bar(p::w16_t[3:0])) u2(.sz(s2));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w242_typeparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w242_typeparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    static string? GetParamVal(UhdmDatabase database, string instName, string paramName)
+    {
+        var mod = database.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == instName);
+        if (mod is null) return null;
+        foreach (var pa in mod.GetFieldList("Param_assigns"))
+            if (pa.GetFieldRef("Lhs")?.Name == paramName)
+                return pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        return null;
+    }
+    var b0 = GetParamVal(rt, "u0", "B");
+    var b1 = GetParamVal(rt, "u1", "B");
+    var b2 = GetParamVal(rt, "u2", "B");
+    AssertTrue(b0 is not null && b0.Contains("16"), $"expected u0.B == 16, got {b0}");
+    AssertTrue(b1 is not null && b1.Contains("36"), $"expected u1.B == 36, got {b1}");
+    AssertTrue(b2 is not null && b2.Contains("64"), $"expected u2.B == 64, got {b2}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

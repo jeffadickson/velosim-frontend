@@ -548,49 +548,9 @@ public sealed partial class UhdmElaborator
                         ImportPackageInto(pkgId.Identifier.ValueText, "*", pkgTmp);
                         btdSel = pkgTmp.LookupTypedef(scIsn.Identifier.ValueText);
                     }
-                    if (selName is not null && btdSel is TypeInfo btd)
-                    {
-                        long baseW = Math.Max(1, btd.Width);
-                        var allDims = new List<(long Left, long Right)>();
-                        foreach (var sel in selName.Selectors.Items)
-                        {
-                            if (sel.Selector is RangeSelectSyntax rs)
-                            {
-                                long l = EvalConst(rs.Left, scope) ?? 0;
-                                long r = EvalConst(rs.Right, scope) ?? 0;
-                                allDims.Add((l, r));
-                            }
-                            else if (sel.Selector is BitSelectSyntax bs)
-                            {
-                                long sz = EvalConst(bs.Expr, scope) ?? 1;
-                                allDims.Add((0, Math.Max(0, sz - 1)));
-                            }
-                        }
-                        if (btd.PackedDims is { Length: > 0 })
-                            allDims.AddRange(btd.PackedDims);
-                        else if (btd.HasExplicitRange)
-                            allDims.Add((btd.Left, btd.Right));
-                        else if (baseW > 1)
-                            allDims.Add((baseW - 1, 0));
-                        long tw = 1;
-                        foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
-                        var pts = db.Create(UhdmObjectType.LogicTypespec);
-                        pts.Parent = owner;
-                        foreach (var (left, right) in allDims)
-                            pts.AddListRef("Ranges", MakeRange(left, right, pts));
-                        info.Typespec = pts;
-                        info.Width = tw;
-                        // IEEE 1800-2023 7.4.1: adding outer packed dimensions to a
-                        // typedef does not inherit signedness onto the outer vector.
-                        info.IsSigned = false;
-                        info.IsTwoState = btd.IsTwoState;
-                        info.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
-                        info.PackedDims = [.. allDims];
-                        if (info.ElemStructTs is not null) elemStructTsByTs[pts] = info.ElemStructTs;
-                        if (info.PackedDims.Length >= 2 || (info.ElemStructTs is not null && info.PackedDims.Length >= 1))
-                            packedDimsByTs[pts] = info.PackedDims;
-                        return info;
-                    }
+                    if (selName is not null && btdSel is TypeInfo btd &&
+                        WrapPackedTypeSelectors(btd, selName.Selectors.Items, scope, owner) is TypeInfo wrappedSel)
+                        return wrappedSel;
                     string tname = ExtractNameText(nt.Name);
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;
                     if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitSym } &&
@@ -762,20 +722,104 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private TypeInfo? WrapPackedTypeSelectors(TypeInfo btd, IReadOnlyList<ElementSelectSyntax> selectors,
+            ScopeContext scope, UhdmNode? owner, bool requireConstSelectors = false)
+        {
+            if (selectors.Count == 0) return btd;
+            long baseW = Math.Max(1, btd.Width);
+            var allDims = new List<(long Left, long Right)>();
+            foreach (var sel in selectors)
+            {
+                if (sel.Selector is RangeSelectSyntax rs)
+                {
+                    var lv = EvalConst(rs.Left, scope);
+                    var rv = EvalConst(rs.Right, scope);
+                    if (requireConstSelectors && (lv is null || rv is null)) return null;
+                    allDims.Add((lv ?? 0, rv ?? 0));
+                }
+                else if (sel.Selector is BitSelectSyntax bs)
+                {
+                    var szv = EvalConst(bs.Expr, scope);
+                    if (requireConstSelectors && szv is null) return null;
+                    long sz = szv ?? 1;
+                    allDims.Add((0, Math.Max(0, sz - 1)));
+                }
+                else if (requireConstSelectors)
+                {
+                    return null;
+                }
+            }
+            if (btd.PackedDims is { Length: > 0 })
+                allDims.AddRange(btd.PackedDims);
+            else if (btd.HasExplicitRange)
+                allDims.Add((btd.Left, btd.Right));
+            else if (baseW > 1)
+                allDims.Add((baseW - 1, 0));
+            long tw = 1;
+            foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
+            var pts = db.Create(UhdmObjectType.LogicTypespec);
+            pts.Parent = owner;
+            foreach (var (left, right) in allDims)
+                pts.AddListRef("Ranges", MakeRange(left, right, pts));
+            var wrapped = TypeInfo.Default;
+            wrapped.Typespec = pts;
+            wrapped.Width = tw;
+            // IEEE 1800-2023 7.4.1: adding outer packed dimensions to a
+            // typedef does not inherit signedness onto the outer vector.
+            wrapped.IsSigned = false;
+            wrapped.IsTwoState = btd.IsTwoState;
+            wrapped.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
+            wrapped.PackedDims = [.. allDims];
+            if (wrapped.ElemStructTs is not null) elemStructTsByTs[pts] = wrapped.ElemStructTs;
+            if (wrapped.PackedDims.Length >= 2 || (wrapped.ElemStructTs is not null && wrapped.PackedDims.Length >= 1))
+                packedDimsByTs[pts] = wrapped.PackedDims;
+            return wrapped;
+        }
+
         private TypeInfo? TryResolveTypeExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode? owner, SourceManager sm)
         {
             if (expr is null) return null;
             if (expr is IdentifierNameSyntax id)
                 return scope.LookupTypedef(id.Identifier.ValueText);
+            if (expr is IdentifierSelectNameSyntax isn &&
+                scope.LookupTypedef(isn.Identifier.ValueText) is TypeInfo selTd)
+                return WrapPackedTypeSelectors(selTd, isn.Selectors.Items, scope, owner, requireConstSelectors: true);
+            if (expr is ElementSelectExpressionSyntax esel)
+            {
+                var selectors = new List<ElementSelectSyntax>();
+                ExpressionSyntax cur = esel;
+                while (cur is ElementSelectExpressionSyntax nested)
+                {
+                    selectors.Add(nested.Select);
+                    cur = nested.Left;
+                }
+                selectors.Reverse();
+                if (TryResolveTypeExpr(cur, scope, owner, sm) is TypeInfo baseTi)
+                    return WrapPackedTypeSelectors(baseTi, selectors, scope, owner, requireConstSelectors: true);
+                return null;
+            }
             if (expr is ClassNameSyntax clsUse)
                 return ResolveClassUse(clsUse, scope, sm);
             if (expr is ScopedNameSyntax path && ClassMemberType(path,scope,sm) is { } memberType)
                 return memberType;
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitSym } &&
+                IsUnitScopeRef(unitLeft))
+                return rootScope.LookupTypedef(unitSym.Identifier.ValueText);
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft2, Right: IdentifierSelectNameSyntax unitIsn } &&
+                IsUnitScopeRef(unitLeft2) && rootScope.LookupTypedef(unitIsn.Identifier.ValueText) is TypeInfo unitSelTd)
+                return WrapPackedTypeSelectors(unitSelTd, unitIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
             {
                 var tmp = new ScopeContext();
                 ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
                 return tmp.LookupTypedef(sym.Identifier.ValueText);
+            }
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn })
+            {
+                var tmp = new ScopeContext();
+                ImportPackageInto(pkg2.Identifier.ValueText, "*", tmp);
+                if (tmp.LookupTypedef(scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
+                    return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             }
             if (expr is DataTypeSyntax dt)
                 return ResolveDataType(dt, scope, owner, sm);

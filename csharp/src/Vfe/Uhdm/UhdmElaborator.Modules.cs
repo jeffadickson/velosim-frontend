@@ -2446,6 +2446,18 @@ public sealed partial class UhdmElaborator
                     BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } b => EvalConst(b.Right, iterScope),
                     BinaryExpressionSyntax { Kind: SyntaxKind.AddAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur + r : null,
                     BinaryExpressionSyntax { Kind: SyntaxKind.SubtractAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur - r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.MultiplyAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur * r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.DivideAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r && r != 0 ? cur / r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.ModAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r && r != 0 ? cur % r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.AndAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur & r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.OrAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur | r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.XorAssignmentExpression } b => EvalConst(b.Right, iterScope) is long r ? cur ^ r : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.ArithmeticLeftShiftAssignmentExpression } b =>
+                        EvalConst(b.Right, iterScope) is long r && r >= 0 ? (r >= 64 ? 0L : cur << (int)r) : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.LogicalRightShiftAssignmentExpression } b =>
+                        EvalConst(b.Right, iterScope) is long r && r >= 0 ? (r >= 64 ? 0L : (long)((ulong)cur >> (int)r)) : null,
+                    BinaryExpressionSyntax { Kind: SyntaxKind.ArithmeticRightShiftAssignmentExpression } b =>
+                        EvalConst(b.Right, iterScope) is long r && r >= 0 ? cur >> (int)Math.Min(r, 63L) : null,
                     { Kind: SyntaxKind.PostincrementExpression or SyntaxKind.UnaryPreincrementExpression } => cur + 1,
                     { Kind: SyntaxKind.PostdecrementExpression or SyntaxKind.UnaryPredecrementExpression } => cur - 1,
                     _ => null,
