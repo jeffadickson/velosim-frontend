@@ -13023,6 +13023,57 @@ RunTest("wave249_immediate_assert_and_named_begin_scope", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.ImmediateAssert).Count(), 1);
 });
 
+RunTest("wave250_force_release_unpacked_and_wide_slices", () =>
+{
+    const string src = """
+        module t (input logic clk);
+          logic [95:0] wide_bus;
+          logic [3:0] arr[2];
+          real rarr[2];
+          always @(posedge clk) begin
+            force wide_bus[95:1] = 95'h12345;
+            release wide_bus[95:1];
+            force arr[1][2:1] = 2'b10;
+            release arr[1];
+            force rarr[0] = 1.5;
+            release rarr[0];
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w250_force.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w250_force");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.Force).Count(), 3);
+    AssertEq(rt.GetFactory(UhdmObjectType.Release).Count(), 3);
+});
+
+RunTest("wave250_force_release_unpacked_struct_and_partial_live", () =>
+{
+    const string src = """
+        typedef struct packed { logic sig1; logic sig2; } ps_t;
+        typedef struct { int x; int arr[4]; ps_t pt; } us_t;
+        module t (input logic clk, input logic a, input logic b);
+          ps_t s1inst;
+          us_t my_struct;
+          initial force s1inst.sig1 = a;
+          always @(posedge clk) begin
+            force s1inst.sig1 = b;
+            force my_struct.x = 0;
+            force my_struct.arr[2] = 2;
+            force my_struct.pt.sig2 = 1'b1;
+            release my_struct.x;
+            release my_struct.arr[2];
+            release my_struct.pt.sig2;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w250_struct_force.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w250_struct_force");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.Force).Count(), 5);
+    AssertEq(rt.GetFactory(UhdmObjectType.Release).Count(), 3);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
