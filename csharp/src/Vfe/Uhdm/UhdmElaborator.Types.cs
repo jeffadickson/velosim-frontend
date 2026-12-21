@@ -714,6 +714,8 @@ public sealed partial class UhdmElaborator
                 info.Right = 0;
                 info.Width = totalWidth;
                 info.PackedDims = [.. dims];
+                info.PackedLevelSigned = new bool[dims.Count];
+                info.PackedLevelSigned[0] = info.IsSigned;
                 packedDimsByTs[ts] = info.PackedDims;
                 ts.SetBool("VpiVector", true);
                 // Keep the declared axes available to downstream UHDM readers.
@@ -770,6 +772,17 @@ public sealed partial class UhdmElaborator
             wrapped.IsTwoState = btd.IsTwoState;
             wrapped.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
             wrapped.PackedDims = [.. allDims];
+            var pls = new bool[allDims.Count];
+            if (btd.PackedLevelSigned is { Length: > 0 } bpls)
+            {
+                for (int k = 0; k < bpls.Length && selectors.Count + k < pls.Length; k++)
+                    pls[selectors.Count + k] = bpls[k];
+            }
+            else if (selectors.Count < pls.Length)
+            {
+                pls[selectors.Count] = btd.IsSigned;
+            }
+            wrapped.PackedLevelSigned = pls;
             if (wrapped.ElemStructTs is not null) elemStructTsByTs[pts] = wrapped.ElemStructTs;
             if (wrapped.PackedDims.Length >= 2 || (wrapped.ElemStructTs is not null && wrapped.PackedDims.Length >= 1))
                 packedDimsByTs[pts] = wrapped.PackedDims;

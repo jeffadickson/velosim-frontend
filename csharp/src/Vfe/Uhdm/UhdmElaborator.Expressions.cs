@@ -3637,6 +3637,9 @@ public sealed partial class UhdmElaborator
             var multiPdims = baseName.Length > 0
                 ? (scope.LookupDeclType(baseName) is TypeInfo dt && dt.PackedDims is { Length: >= 2 } ? dt.PackedDims : null)
                 : (basePdims is { Length: >= 2 } ? basePdims : null);
+            bool[]? packedLevelSigned = baseName.Length > 0 && scope.LookupDeclType(baseName) is TypeInfo dtS
+                ? dtS.PackedLevelSigned
+                : null;
             if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
             {
                     int pdimIdx = 0;
@@ -3823,6 +3826,12 @@ public sealed partial class UhdmElaborator
                         }
                         idx++;
                         pdimIdx++;
+                    }
+                    if (idx == sels.Count && pdimIdx > 0 && idx > 0 && sels[idx - 1].Selector is BitSelectSyntax &&
+                        packedLevelSigned is not null && pdimIdx < packedLevelSigned.Length && packedLevelSigned[pdimIdx] &&
+                        res is { ObjectType: UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect })
+                    {
+                        res.SetBool("VpiSigned", true);
                     }
                 }
             for (; idx < sels.Count; idx++)

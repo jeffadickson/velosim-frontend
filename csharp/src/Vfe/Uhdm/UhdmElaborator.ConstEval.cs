@@ -3400,7 +3400,7 @@ public sealed partial class UhdmElaborator
                             (scope.LookupDeclType(id.Identifier.ValueText) ?? scope.LookupTypedef(id.Identifier.ValueText))
                             is not {AliasKind:null,Width:>=1 and <=65536} target ||
                             target.VarKind is UhdmObjectType.ChandleVar or UhdmObjectType.ClassVar or
-                                UhdmObjectType.StringVar or UhdmObjectType.RealVar ||
+                                UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar ||
                             !TryEvalConstBits(castE.Right.Expression,scope,frame,depth+1,out var value,(uint)target.Width)) return false;
                         result=CoerceParamBits(castE.Right.Expression,value,((uint)target.Width,target.IsSigned));
                         return true;
@@ -3422,7 +3422,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (TryResolveTypeExpr(castE.Left, scope, null, new SourceManager()) is TypeInfo ti)
                     {
-                        if (ti.AliasKind is not null || ti.VarKind == UhdmObjectType.StringVar) return false;
+                        if (ti.AliasKind is not null || ti.VarKind is UhdmObjectType.StringVar or UhdmObjectType.RealVar or
+                            UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar or UhdmObjectType.ChandleVar) return false;
                         uint tw = (uint)Math.Clamp(ti.Width, 1L, 65536L);
                         if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerT, tw)) return false;
                         result = CoerceParamBits(castE.Right.Expression, innerT, (tw, ti.IsSigned));

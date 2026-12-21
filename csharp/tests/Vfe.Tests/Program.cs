@@ -12735,6 +12735,72 @@ RunTest("wave244_time_array_fixed_initializer", () =>
         $"expected 3-operand VpiAssignmentPatternOp initializer on pEdgeTime, got {expr?.ObjectType}");
 });
 
+RunTest("wave245_real_cast_preserves_signed_and_wide", () =>
+{
+    const string src = """
+        module t;
+          real r1, r2;
+          initial begin
+            r1 = real'(4'sb1111);
+            r2 = real'(96'hf0000000_00000000_00000000);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w245_realcast.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w245_realcast");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var casts = rt.GetFactory(UhdmObjectType.Operation)
+        .Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp)
+        .ToList();
+    AssertTrue(casts.Count >= 2, $"expected at least 2 un-folded real VpiCastOp nodes, got {casts.Count}");
+});
+
+RunTest("wave245_dynamic_dim_array_query", () =>
+{
+    const string src = """
+        module t;
+          logic [5:2][7:2][9:2] arr;
+          integer dim;
+          integer q;
+          initial q = $left(arr, dim);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w245_dynquery.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w245_dynquery");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var conds = rt.GetFactory(UhdmObjectType.Operation)
+        .Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp)
+        .ToList();
+    AssertTrue(conds.Count >= 3, $"expected nested VpiConditionOp chain for 3D dynamic $left query, got {conds.Count}");
+});
+
+RunTest("wave245_packed_typedef_level_signedness", () =>
+{
+    const string src = """
+        module t;
+          typedef logic signed [2:0] named_t;
+          typedef named_t [1:0] named_named_t;
+          typedef logic signed [1:0][2:0] named_unnamed_t;
+          named_named_t [1:0] nn;
+          named_unnamed_t [1:0] nu;
+          logic [3:0] a, b, c, d;
+          initial begin
+            a = $signed((nn[1] >>> 1) >> 5);
+            b = $signed((nn[1][1] >>> 1) >> 2);
+            c = $signed((nu[1] >>> 1) >> 5);
+            d = $signed((nu[1][1] >>> 1) >> 2);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w245_packsign.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w245_packsign");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var signedPs = rt.GetFactory(UhdmObjectType.PartSelect)
+        .Where(ps => ps.GetFieldBool("VpiSigned"))
+        .ToList();
+    AssertEq(signedPs.Count, 2);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

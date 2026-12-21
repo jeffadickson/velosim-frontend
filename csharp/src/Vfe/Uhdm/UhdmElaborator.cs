@@ -100,6 +100,7 @@ public sealed partial class UhdmElaborator
         public UhdmObjectType VarKind;
         public UhdmNode? ElemStructTs;
         public (long Left, long Right)[]? PackedDims;
+        public bool[]? PackedLevelSigned;
         // Unpacked extent belongs to the alias, not to the class identity.
         public (long Left,long Right)[]? AliasDims;
         public (long L,long R)? AliasRange;
