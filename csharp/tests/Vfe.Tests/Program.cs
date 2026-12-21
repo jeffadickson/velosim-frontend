@@ -12849,6 +12849,55 @@ RunTest("wave246_sva_named_property_disable_merge", () =>
     AssertTrue(inner?.One(UhdmVpi.VpiClockingEvent) is not null, "expected inner clocking event on inlined PropertySpec");
 });
 
+RunTest("wave247_package_struct_param_member_access", () =>
+{
+    const string src = """
+        package pkg;
+          typedef struct packed {
+            logic [3:0] msk;
+            logic [3:0] dat;
+          } STR_t;
+        endpackage
+        package csr_pkg;
+          typedef pkg::STR_t reg_t;
+          localparam reg_t REG_RST = 8'h34;
+        endpackage
+        module t (output logic [3:0] out);
+          assign out = csr_pkg::REG_RST.msk;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w247_pkgdot.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w247_pkgdot");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.HierPath).Count(), 0);
+    var rhs = rt.GetFactory(UhdmObjectType.ContAssign).Single().GetFieldRef("Rhs");
+    AssertTrue(rhs is { ObjectType: UhdmObjectType.Constant }, $"expected folded Constant RHS, got {rhs?.ObjectType}");
+    AssertEq(rhs!.GetFieldInt("VpiSize"), 4L);
+    AssertEq(rhs.GetFieldString("VpiValue"), "UINT:3");
+});
+
+RunTest("wave247_tristate_inout_pullup_net_types", () =>
+{
+    const string src = """
+        module sub (inout tri1 a, inout tri0 b);
+          pullup(a);
+          pulldown(b);
+        endmodule
+        module t (inout wire wa, inout wire wb);
+          sub u (.a(wa), .b(wb));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w247_tri.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w247_tri");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var nets = rt.GetFactory(UhdmObjectType.LogicNet).ToList();
+    AssertTrue(nets.Any(n => n.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri1), "expected VpiTri1 net");
+    AssertTrue(nets.Any(n => n.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri0), "expected VpiTri0 net");
+    var gates = rt.GetFactory(UhdmObjectType.Gate).Select(g => g.GetFieldString("VpiDefName")).ToList();
+    AssertTrue(gates.Any(g => g.EndsWith("pullup", StringComparison.OrdinalIgnoreCase)), "expected pullup gate");
+    AssertTrue(gates.Any(g => g.EndsWith("pulldown", StringComparison.OrdinalIgnoreCase)), "expected pulldown gate");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

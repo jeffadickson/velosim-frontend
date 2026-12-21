@@ -1787,6 +1787,14 @@ public sealed partial class UhdmElaborator
                     if (ResolveExprStructTypespec(mae.Left, scope) is { } tsNode &&
                         FindStructMemberRange(tsNode, fieldName) is (uint hi, uint lo, var memberType))
                     {
+                        if (mae.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgL, Right: IdentifierNameSyntax symL } &&
+                            (!pkgDecls.TryGetValue(pkgL.Identifier.ValueText, out var pdm) ||
+                             !pdm.TryGetValue(symL.Identifier.ValueText, out var pdn) ||
+                             pdn.ObjectType == UhdmObjectType.Parameter) &&
+                            EvalConstBits(mae, scope, null, 0) is ConstBits cb)
+                        {
+                            return MakeWideOrIntConst(in cb, mae, parent, sm);
+                        }
                         return LowerPackedField(mae,scope,parent,sm,hi,lo,memberType);
                     }
                     // Preserve a non-dotted receiver such as a queue
@@ -3233,6 +3241,8 @@ public sealed partial class UhdmElaborator
                     EnsurePackageElaborated(pn);
                     if (pkgConstArrays.TryGetValue(pn, out var cm) && cm.TryGetValue(sname, out var ca))
                         return ca.ElemStructTs;
+                    if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sname, out var pti))
+                        return UnwrapToStructTypespec(pti.Typespec) ?? UnwrapToStructTypespec(pti.ElemStructTs);
                 }
                 return null;
             }

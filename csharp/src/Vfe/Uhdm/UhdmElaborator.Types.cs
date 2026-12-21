@@ -2001,6 +2001,12 @@ public sealed partial class UhdmElaborator
                                 }
                                 if (EvalConstStructParam(pd.Type, ie, pscope) is { } stVal)
                                 {
+                                    if (pd.Type is not ImplicitTypeSyntax)
+                                    {
+                                        var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                        if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                            pscope.DeclTypes[pname] = pti;
+                                    }
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, false, def.Sm, stVal.Full);
                                     foreach (var (fname, fb) in stVal.Fields)
                                     {
@@ -2012,10 +2018,22 @@ public sealed partial class UhdmElaborator
                                 }
                                 if (EvalConstBits(ie, pscope, null, 0) is ConstBits bv)
                                 {
+                                    if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
+                                    {
+                                        var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                        if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                            pscope.DeclTypes[pname] = pti;
+                                    }
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, cb.ToI64(), isLocal, false, def.Sm, cb);
                                     continue;
                                 }
+                            }
+                            if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
+                            {
+                                var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                    pscope.DeclTypes[pname] = pti;
                             }
                             long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? 0 : 0;
                             ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
