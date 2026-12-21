@@ -12801,6 +12801,54 @@ RunTest("wave245_packed_typedef_level_signedness", () =>
     AssertEq(signedPs.Count, 2);
 });
 
+RunTest("wave246_sva_forward_event_clocking", () =>
+{
+    const string src = """
+        module t (input clk);
+          bit toggle = 0;
+          int inc2 = 0;
+          assert property (@(e) not toggle) inc2++;
+          event e;
+          always @(posedge clk) ->e;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w246_evclk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w246_evclk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asrt = rt.GetFactory(UhdmObjectType.AssertStmt).Single();
+    var pspec = asrt.GetFieldRef("VpiProperty");
+    var ev = pspec?.One(UhdmVpi.VpiClockingEvent);
+    var cond = ev?.One(UhdmVpi.VpiCondition);
+    AssertTrue(cond is { ObjectType: UhdmObjectType.RefObj }, "expected RefObj clocking condition for @(e)");
+    AssertTrue(cond!.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.NamedEvent }, "expected forward event e to resolve to NamedEvent");
+});
+
+RunTest("wave246_sva_named_property_disable_merge", () =>
+{
+    const string src = """
+        module t (input clk);
+          int cyc = 0;
+          logic out = 1;
+          property check_if_gt_5(signed [31:0] c);
+            @(posedge clk) disable iff (c <= 1) c > 5;
+          endproperty
+          property check_var(var int m);
+            check_if_gt_5(m + 1);
+          endproperty
+          assert property (disable iff (cyc < 5) check_var(cyc));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w246_propnamed.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w246_propnamed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asrt = rt.GetFactory(UhdmObjectType.AssertStmt).Single();
+    var outer = asrt.GetFieldRef("VpiProperty");
+    AssertTrue(outer?.One(UhdmVpi.VpiDisableCondition) is not null, "expected outer disable iff condition");
+    var inner = outer?.One(UhdmVpi.VpiPropertyExpr);
+    AssertTrue(inner is { ObjectType: UhdmObjectType.PropertySpec }, "expected nested PropertySpec from inlined property with disable iff");
+    AssertTrue(inner?.One(UhdmVpi.VpiClockingEvent) is not null, "expected inner clocking event on inlined PropertySpec");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
