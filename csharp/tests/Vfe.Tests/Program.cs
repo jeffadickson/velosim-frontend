@@ -12898,6 +12898,46 @@ RunTest("wave247_tristate_inout_pullup_net_types", () =>
     AssertTrue(gates.Any(g => g.EndsWith("pulldown", StringComparison.OrdinalIgnoreCase)), "expected pulldown gate");
 });
 
+RunTest("wave248_sva_nested_abort_and_nonconsec", () =>
+{
+    const string src = """
+        module t (input logic clk, input logic r, input logic a, input logic b, input logic d);
+          assert property (@(posedge clk) reject_on (r) accept_on (a) b);
+          assert property (@(posedge clk) a[=2] |-> d);
+          cover property (@(posedge clk) (a ##[1:$] b) and (d ##1 b));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w248_sva.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w248_sva");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.AssertStmt).Count(), 2);
+    AssertEq(rt.GetFactory(UhdmObjectType.Cover).Count(), 1);
+    var ops = rt.GetFactory(UhdmObjectType.Operation).Select(o => (int)o.GetFieldInt("VpiOpType")).ToList();
+    AssertTrue(ops.Contains(UhdmVpi.VpiRejectOnOp), "expected VpiRejectOnOp");
+    AssertTrue(ops.Contains(UhdmVpi.VpiAcceptOnOp), "expected VpiAcceptOnOp");
+    AssertTrue(ops.Contains(UhdmVpi.VpiNonConsecRepeatOp), "expected VpiNonConsecRepeatOp");
+});
+
+RunTest("wave248_sva_gclk_future_sysfuncs", () =>
+{
+    const string src = """
+        module t (input logic clk, input logic a);
+          global clocking @(posedge clk);
+          endclocking
+          assert property (@(posedge clk) $future_gclk(a) == a);
+          assert property (@(posedge clk) $rising_gclk(a) || $falling_gclk(a) || $steady_gclk(a) || $changing_gclk(a));
+          assert property (@(posedge clk) $past_gclk(a) || $rose_gclk(a) || $fell_gclk(a) || $stable_gclk(a) || $changed_gclk(a));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w248_gclk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w248_gclk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var calls = rt.GetFactory(UhdmObjectType.SysFuncCall).Select(c => c.GetFieldString("VpiName")).ToHashSet(StringComparer.Ordinal);
+    foreach (var fn in new[] { "$future_gclk", "$rising_gclk", "$falling_gclk", "$steady_gclk", "$changing_gclk",
+                               "$past_gclk", "$rose_gclk", "$fell_gclk", "$stable_gclk", "$changed_gclk" })
+        AssertTrue(calls.Contains(fn), $"expected SysFuncCall {fn}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
