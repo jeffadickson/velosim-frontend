@@ -2886,3 +2886,11 @@ TITLE: Wave 250 force/release target selector lowering verification for unpacked
 STATEMENT: >>>
 Verify C# frontend ``ProceduralForceStatement``/``ProceduralReleaseStatement`` lowering in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Statements.cs`` on ``codex/m10-completion`` paired with Wave 250 native force/release completeness fixes: unpacked fixed arrays (including real elements and element bit/part-selects), wide (>64-bit) part-selects, unpacked struct/mixed-record fields, and partial packed-struct live forces lower cleanly to ``Force``/``Release`` nodes (``t_force``, ``t_force_unpacked``, ``t_force_unpacked_bitsel``, ``t_force_unpacked_struct``, ``t_force_struct_partial``, ``t_force_forceable_rhs_ref``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``: ``wave250_force_release_unpacked_and_wide_slices`` and ``wave250_force_release_unpacked_struct_and_partial_live``. Verification is compile-only per user direction: ``.NET SDK 11.0.101`` ``dotnet build -c Release --no-restore`` exited ``0`` with ``0 Warning(s), 0 Error(s)``. Runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-246
+STATUS: Draft
+TITLE: Wave 251 coroutine/process verification for function fork...join_none, initial local delays, and virtual-interface edge/output args (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Verify C# frontend lowering on ``codex/m10-completion`` paired with Wave 251 native coroutine/process fixes: non-task ``Function`` ``fork...join_none`` emits ``ForkStmt(VpiJoinType=VpiJoinNone)`` (``t_timing_func_join``), ``initial`` blocks declaring local queues/variables with ``#0`` ``DelayControl`` preserve locals and delay nodes (``t_stream_queue``), and virtual-interface ``@(posedge vif.data)`` edge controls and ``output`` member actuals preserve ``EventControl``/``HierPath`` nodes (``t_interface_virtual_if``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``: ``wave251_function_fork_join_none_and_initial_local_delay`` and ``wave251_initial_vif_edge_and_output_arg``. Verification is compile-only per user direction: ``.NET SDK 11.0.101`` ``dotnet build -c Release --no-restore`` exited ``0`` with ``0 Warning(s), 0 Error(s)``. Runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

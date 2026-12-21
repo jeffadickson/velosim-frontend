@@ -13074,6 +13074,59 @@ RunTest("wave250_force_release_unpacked_struct_and_partial_live", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.Release).Count(), 3);
 });
 
+RunTest("wave251_function_fork_join_none_and_initial_local_delay", () =>
+{
+    const string src = """
+        module t;
+          function int fun(int val);
+            fork
+              $display("abc");
+            join_none
+            return val + 2;
+          endfunction
+          initial begin
+            byte q[$];
+            q.push_back(8'h12);
+            #0;
+            $display("%0d %0d", fun(2), q.size());
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w251_coro.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w251_coro");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ForkStmt).Any(f => f.GetFieldInt("VpiJoinType") == UhdmVpi.VpiJoinNone),
+               "expected VpiJoinNone fork in function");
+    AssertEq(rt.GetFactory(UhdmObjectType.DelayControl).Count(), 1);
+});
+
+RunTest("wave251_initial_vif_edge_and_output_arg", () =>
+{
+    const string src = """
+        interface Bus;
+          bit data;
+        endinterface
+        module t;
+          Bus intf();
+          virtual Bus vif = intf;
+          bit ok = 0;
+          function logic write_data(output bit data);
+            data = ~data;
+            return data;
+          endfunction
+          initial @(posedge vif.data) ok = 1;
+          initial begin
+            #1;
+            if (!write_data(vif.data)) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w251_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w251_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.EventControl).Count(), 1);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
