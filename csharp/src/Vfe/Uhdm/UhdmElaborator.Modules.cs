@@ -1236,6 +1236,19 @@ public sealed partial class UhdmElaborator
             control.SetString("VpiDelay", delayText);
             if (delay is DelaySyntax dc)
                 control.SetRef("Delay", LowerExpr(dc.DelayValue, scope, control, sm));
+            else if (delay is Delay3Syntax d3)
+            {
+                var list = db.Create(UhdmObjectType.Operation);
+                list.Parent = control;
+                SetLoc(list, d3, sm);
+                list.SetInt("VpiOpType", UhdmVpi.VpiListOp);
+                list.AddListRef("Operands", LowerExpr(d3.Delay1, scope, list, sm));
+                if (d3.Delay2 is not null)
+                    list.AddListRef("Operands", LowerExpr(d3.Delay2, scope, list, sm));
+                if (d3.Delay3 is not null)
+                    list.AddListRef("Operands", LowerExpr(d3.Delay3, scope, list, sm));
+                control.SetRef("Delay", list);
+            }
             if (net) owner.AddListRef("Exprs", control);
             else owner.SetRef("Delay", control);
         }

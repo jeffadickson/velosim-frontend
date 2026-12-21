@@ -13127,6 +13127,52 @@ RunTest("wave251_initial_vif_edge_and_output_arg", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.EventControl).Count(), 1);
 });
 
+RunTest("wave252_risefall_and_dynamic_realtime_delays", () =>
+{
+    const string src = """
+        module t;
+          logic in = 0;
+          wire out_assign, out_buf;
+          wire #(5,3.3) out_net;
+          realtime d = 2.0;
+          wire out_dyn;
+          assign #(5,3) out_assign = in;
+          buf #(5,3) u_buf (out_buf, in);
+          assign out_net = in;
+          assign #d out_dyn = ~in;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w252_dly.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w252_dly");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var dcs = rt.GetFactory(UhdmObjectType.DelayControl).ToList();
+    AssertTrue(dcs.Any(d => d.GetFieldRef("Delay") is { ObjectType: UhdmObjectType.Operation } op &&
+                            op.GetFieldInt("VpiOpType") == UhdmVpi.VpiListOp &&
+                            op.GetFieldList("Operands").Count == 2),
+               "expected Delay3 list op for #(5,3)");
+    AssertTrue(dcs.Any(d => d.GetFieldString("VpiDelay") == "#d" && d.GetFieldRef("Delay") is not null),
+               "expected dynamic realtime delay expression");
+});
+
+RunTest("wave252_array_bitsel_inertial_and_mixed_sensitivity", () =>
+{
+    const string src = """
+        module t;
+          logic clk = 0;
+          logic [3:0] data = 0;
+          logic [3:0] val [3];
+          logic [3:0] out_q;
+          assign #4 val[1] = val[0];
+          always @(posedge clk or data) out_q <= data;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w252_mix.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w252_mix");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.DelayControl).Count(), 1);
+    AssertEq(rt.GetFactory(UhdmObjectType.EventControl).Count(), 1);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
