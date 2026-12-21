@@ -12938,6 +12938,91 @@ RunTest("wave248_sva_gclk_future_sysfuncs", () =>
         AssertTrue(calls.Contains(fn), $"expected SysFuncCall {fn}");
 });
 
+RunTest("wave249_sva_property_local_vars", () =>
+{
+    const string src = """
+        module t (input logic clk, input logic valid, input int cyc);
+          property p_nonoverlap;
+            int prev;
+            @(posedge clk) (valid, prev = cyc) |=> (cyc == prev + 1);
+          endproperty
+          assert property (p_nonoverlap);
+
+          property p_track(int sig);
+            int prev;
+            @(posedge clk) (1, prev = sig) |=> (sig == prev + 1);
+          endproperty
+          assert property (p_track(cyc));
+
+          property p_init_local;
+            int x = 0;
+            @(posedge clk) valid ##1 (cyc > x);
+          endproperty
+          cover property (p_init_local);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w249_sva_lv.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w249_sva_lv");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.AssertStmt).Count(), 2);
+    AssertEq(rt.GetFactory(UhdmObjectType.Cover).Count(), 1);
+    var pdeclsWithVars = rt.GetFactory(UhdmObjectType.PropertyDecl)
+        .Where(p => p.GetFieldList("Variables").Count > 0)
+        .ToList();
+    AssertTrue(pdeclsWithVars.Count >= 2, $"expected PropertyDecl with Variables, got {pdeclsWithVars.Count}");
+    var matchOps = rt.GetFactory(UhdmObjectType.Operation)
+        .Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiListOp &&
+                    o.GetFieldList("Attributes").Any(a => a.GetFieldString("VpiName") == "vfe.sva.match_item"))
+        .ToList();
+    AssertTrue(matchOps.Count >= 2, $"expected vfe.sva.match_item ops, got {matchOps.Count}");
+});
+
+RunTest("wave249_checker_program_method_calls", () =>
+{
+    const string src = """
+        checker CHK();
+          function void f();
+            $printtimescale;
+          endfunction
+        endchecker
+        program PRG;
+          function void f();
+            $printtimescale;
+          endfunction
+        endprogram
+        module t;
+          CHK chk();
+          PRG prg();
+          initial begin
+            chk.f();
+            prg.f();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w249_chk_prg.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w249_chk_prg");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var mods = rt.GetFactory(UhdmObjectType.ModuleInst).Select(m => m.GetFieldString("VpiName")).ToHashSet(StringComparer.Ordinal);
+    AssertTrue(mods.Contains("chk") && mods.Contains("prg"), "expected chk and prg ModuleInsts");
+});
+
+RunTest("wave249_immediate_assert_and_named_begin_scope", () =>
+{
+    const string src = """
+        module t;
+          initial begin : outer_blk
+            assert (1 == 1);
+            $display("%m");
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w249_blk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w249_blk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.NamedBegin).Count(), 1);
+    AssertEq(rt.GetFactory(UhdmObjectType.ImmediateAssert).Count(), 1);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

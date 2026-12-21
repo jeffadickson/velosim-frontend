@@ -1358,8 +1358,11 @@ public sealed partial class UhdmElaborator
                         sdecl.SetString("VpiName", name);
                         sdecl.SetString("VpiFullName", name);
                         AttachAttributes(sdecl, sd.Attributes, scope, sm, out _, out _);
+                        var sdScope = sd.Variables.Items.Length > 0
+                            ? LowerSvaLocalVars(sd.Variables, scope, sdecl, sm)
+                            : scope;
                         if (sd.SeqExpr is not null)
-                            sdecl.SetRef("Sequence_expr_multiclock_group", LowerPropertyExpr(sd.SeqExpr, scope, sdecl, sm));
+                            sdecl.SetRef("Sequence_expr_multiclock_group", LowerPropertyExpr(sd.SeqExpr, sdScope, sdecl, sm));
                         scopeNode.AddListRef("Sequence_decls", sdecl);
                         scope.Decls[name] = sdecl;
                     }
@@ -1380,8 +1383,11 @@ public sealed partial class UhdmElaborator
                         pdecl.SetString("VpiName", name);
                         pdecl.SetString("VpiFullName", name);
                         AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+                        var pdScope = pd.Variables.Items.Length > 0
+                            ? LowerSvaLocalVars(pd.Variables, scope, pdecl, sm)
+                            : scope;
                         if (pd.PropertySpec is not null)
-                            pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, scope, pdecl, sm));
+                            pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, pdScope, pdecl, sm));
                         scopeNode.AddListRef("Property_decls", pdecl);
                         scope.Decls[name] = pdecl;
                     }

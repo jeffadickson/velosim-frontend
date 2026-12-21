@@ -264,6 +264,69 @@ public sealed partial class UhdmElaborator
             return node;
         }
 
+        /// <summary>Creates a child scope with SVA local variables attached to the enclosing PropertyDecl or SequenceDecl.</summary>
+        private ScopeContext LowerSvaLocalVars(
+            SyntaxList<LocalVariableDeclarationSyntax> vars,
+            ScopeContext parentScope,
+            UhdmNode owner,
+            SourceManager sm)
+        {
+            var localScope = new ScopeContext
+            {
+                ScopeNode = owner,
+                Parent = parentScope,
+                HierPath = parentScope.HierPath,
+                AutomaticLocals = true,
+            };
+            foreach (var lvd in vars.Items)
+            {
+                var ti = ResolveDataType(lvd.Type, parentScope, owner, sm);
+                foreach (var decl in lvd.Declarators.Nodes)
+                {
+                    string vname = decl.Name.ValueText;
+                    if (string.IsNullOrEmpty(vname)) continue;
+                    var lv = db.Create(UhdmObjectType.LogicVar);
+                    lv.Parent = owner;
+                    SetLoc(lv, decl, sm);
+                    lv.SetString("VpiName", vname);
+                    lv.SetString("VpiFullName", string.IsNullOrEmpty(parentScope.HierPath) ? vname : parentScope.HierPath + "." + vname);
+                    lv.SetInt("VpiSize", ti.Width > 0 ? ti.Width : 32);
+                    lv.SetBool("VpiSigned", ti.IsSigned);
+                    if (ti.Typespec is not null) lv.SetRef("Typespec", ti.Typespec);
+                    if (decl.Initializer?.Expr is { } initExpr)
+                        lv.SetRef("Expr", LowerExpr(initExpr, parentScope, lv, sm));
+                    owner.AddListRef("Variables", lv);
+                    localScope.Decls[vname] = lv;
+                    localScope.DeclTypes[vname] = ti;
+                }
+            }
+            return localScope;
+        }
+
+        private UhdmNode LowerPropertyDeclWithLocals(
+            PropertyDeclarationSyntax pd,
+            ScopeContext scope,
+            UhdmNode parent,
+            SourceManager sm)
+        {
+            var pdecl = db.Create(UhdmObjectType.PropertyDecl);
+            pdecl.Parent = parent;
+            SetLoc(pdecl, pd, sm);
+            string pname = pd.Name.ValueText;
+            pdecl.SetString("VpiName", pname);
+            pdecl.SetString("VpiFullName", pname);
+            AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+            var localScope = LowerSvaLocalVars(pd.Variables, scope, pdecl, sm);
+            if (pd.PropertySpec is not null)
+                pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, localScope, pdecl, sm));
+            var pinst = db.Create(UhdmObjectType.PropertyInst);
+            pinst.Parent = parent;
+            SetLoc(pinst, pd, sm);
+            pinst.SetString("VpiName", pname);
+            pinst.SetRef("Property_decl", pdecl);
+            return pinst;
+        }
+
         /// <summary>Lowers an inlined property declaration body to a property_expr (a nested property_spec is not valid inside a property_expr_group).</summary>
         private UhdmNode LowerInlinedPropertySpec(PropertySpecSyntax ps, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -394,6 +457,34 @@ public sealed partial class UhdmElaborator
                 case ParenthesizedSequenceExprSyntax ps when ps.Expr is not null:
                 {
                     var inner = LowerPropertyExpr(ps.Expr, scope, parent, sm);
+                    if (ps.MatchList is { } ml)
+                    {
+                        var matchItems = ml.Items.Nodes.ToList();
+                        if (matchItems.Count > 0)
+                        {
+                            var listOp = db.Create(UhdmObjectType.Operation);
+                            listOp.Parent = parent;
+                            SetLoc(listOp, expr, sm);
+                            listOp.SetInt("VpiOpType", UhdmVpi.VpiListOp);
+                            var miAttr = db.Create(UhdmObjectType.Attribute);
+                            miAttr.Parent = listOp;
+                            miAttr.SetString("VpiName", "vfe.sva.match_item");
+                            miAttr.SetString("VpiValue", "1");
+                            listOp.AddListRef("Attributes", miAttr);
+                            inner.Parent = listOp;
+                            listOp.AddListRef("Operands", inner);
+                            foreach (var mi in matchItems)
+                            {
+                                SyntaxNode unwrapped = (SyntaxNode?)UnwrapPropExpr(mi) ?? mi;
+                                var lowered = unwrapped is ExpressionSyntax me
+                                    ? LowerExpr(me, scope, listOp, sm)
+                                    : LowerPropertyExpr(unwrapped, scope, listOp, sm);
+                                lowered.Parent = listOp;
+                                listOp.AddListRef("Operands", lowered);
+                            }
+                            inner = listOp;
+                        }
+                    }
                     return ps.Repetition is not null
                         ? ApplySequenceRepetition(inner, ps.Repetition, expr, scope, parent, sm)
                         : inner;
@@ -640,7 +731,9 @@ public sealed partial class UhdmElaborator
                     {
                         PushAssertionArgs(xmodProp.PortList, inv.Arguments);
                         letDepth++;
-                        var outN = LowerInlinedPropertySpec(xmodProp.PropertySpec, scope, parent, sm);
+                        var outN = xmodProp.Variables.Items.Length > 0
+                            ? LowerPropertyDeclWithLocals(xmodProp, scope, parent, sm)
+                            : LowerInlinedPropertySpec(xmodProp.PropertySpec, scope, parent, sm);
                         letDepth--;
                         PopAssertionArgs();
                         return outN;
@@ -660,7 +753,9 @@ public sealed partial class UhdmElaborator
                         {
                             PushAssertionArgs(pd.PortList, inv.Arguments);
                             letDepth++;
-                            var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
+                            var outN = pd.Variables.Items.Length > 0
+                                ? LowerPropertyDeclWithLocals(pd, scope, parent, sm)
+                                : LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                             letDepth--;
                             PopAssertionArgs();
                             return outN;
@@ -714,7 +809,9 @@ public sealed partial class UhdmElaborator
                         if (LookupPropDecl(null, nm, scope) is { } pd)
                         {
                             letDepth++;
-                            var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
+                            var outN = pd.Variables.Items.Length > 0
+                                ? LowerPropertyDeclWithLocals(pd, scope, parent, sm)
+                                : LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                             letDepth--;
                             return outN;
                         }
@@ -734,7 +831,9 @@ public sealed partial class UhdmElaborator
                     if (LookupPropDecl(pn, sn, scope) is { } pd)
                     {
                         letDepth++;
-                        var outN = LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
+                        var outN = pd.Variables.Items.Length > 0
+                            ? LowerPropertyDeclWithLocals(pd, scope, parent, sm)
+                            : LowerInlinedPropertySpec(pd.PropertySpec, scope, parent, sm);
                         letDepth--;
                         return outN;
                     }
@@ -757,7 +856,9 @@ public sealed partial class UhdmElaborator
                         {
                             PushAssertionArgs(mp.PortList, null);
                             letDepth++;
-                            var outN = LowerInlinedPropertySpec(mp.PropertySpec, scope, parent, sm);
+                            var outN = mp.Variables.Items.Length > 0
+                                ? LowerPropertyDeclWithLocals(mp, scope, parent, sm)
+                                : LowerInlinedPropertySpec(mp.PropertySpec, scope, parent, sm);
                             letDepth--;
                             PopAssertionArgs();
                             return outN;
