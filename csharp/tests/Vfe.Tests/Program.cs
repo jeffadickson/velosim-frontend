@@ -12603,6 +12603,138 @@ RunTest("wave243_const_func_multidim_packed_return", () =>
         $"expected ONES_INDEX == 96'h00000005_00000000_ffffffff, got {ones}");
 });
 
+RunTest("wave244_multidim_packed_indexed_part_select", () =>
+{
+    const string src = """
+        module t (input logic [3:0] idx, output logic [31:0] y, output logic [31:0] z);
+          logic [11:0][7:0] d;
+          logic [0:11][7:0] a;
+          assign y = d[idx+:4];
+          assign z = a[idx+:4];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w244_mdips.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w244_mdips");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ipsList = rt.GetFactory(UhdmObjectType.IndexedPartSelect).ToList();
+    AssertEq(ipsList.Count, 2);
+    foreach (var ips in ipsList)
+    {
+        AssertEq(ips.GetFieldRef("Width_expr")?.GetFieldString("VpiValue"), "UINT:32");
+        var be = ips.GetFieldRef("Base_expr");
+        AssertTrue(be is not null && be.ObjectType == UhdmObjectType.Operation &&
+            (be.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultOp || be.GetFieldInt("VpiOpType") == UhdmVpi.VpiAddOp),
+            $"expected scaled Base_expr on multi-dim IndexedPartSelect, got {be?.ObjectType}/{be?.GetFieldInt("VpiOpType")}");
+    }
+    AssertEq(ipsList[0].GetFieldInt("VpiIndexedPartSelectType"), UhdmVpi.VpiPosIndexed);
+    AssertEq(ipsList[1].GetFieldInt("VpiIndexedPartSelectType"), UhdmVpi.VpiNegIndexed);
+});
+
+RunTest("wave244_multidim_unpacked_md_index", () =>
+{
+    const string src = """
+        module t (input logic [1:0] i0, input logic [1:0] i1, input logic [2:0] i2, output logic [7:0] y, output logic [7:0] c_oob, output logic [7:0] c_ok);
+          reg [7:0] mem[2:0][1:3][5:2];
+          assign y = mem[i0][i1][i2];
+          assign c_oob = mem[1][0][5];
+          assign c_ok = mem[0][1][3];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w244_mdidx.sv")], new ElaborationOptions { TopModule = "t", FlattenMultidimArrays = true });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w244_mdidx");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.Designs[0].Many(UhdmVpi.UhdmtopModules)[0];
+    var cas = top.Many(UhdmVpi.VpiContAssign).ToList();
+    var dynIdx = cas[0].GetFieldRef("Rhs")?.GetFieldRef("VpiIndex");
+    AssertTrue(dynIdx is not null && dynIdx.ObjectType == UhdmObjectType.Operation &&
+        dynIdx.GetFieldString("VpiDecompile") == "vfe.md_index" && dynIdx.GetFieldList("Operands").Count == 3,
+        $"expected vfe.md_index with 3 operands, got {dynIdx?.ObjectType}/{dynIdx?.GetFieldString("VpiDecompile")}");
+    AssertEq(cas[1].GetFieldRef("Rhs")?.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"), "UINT:36");
+    AssertEq(cas[2].GetFieldRef("Rhs")?.GetFieldRef("VpiIndex")?.GetFieldString("VpiValue"), "UINT:1");
+});
+
+RunTest("wave244_gate_array_and_top_udp", () =>
+{
+    const string srcGates = """
+        module t (input logic [3:0] a, input logic [3:0] b, input logic [1:0] e, output logic [7:0] out);
+          wire [1:0] d;
+          and u0a[3:0] (out[7:4], a[0], b[3:0]);
+          bufif1 bufb[1:0] ({d[1], d[0]}, {b[1], b[0]}, {~e[1], ~e[0]});
+          assign out[1:0] = d;
+        endmodule
+        """;
+    var resG = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(srcGates, "w244_garr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(resG.TryGetValue(out var dbG, out var errG), errG?.Message ?? "w244_garr");
+    var rtG = UhdmDatabase.Load(dbG!.ToPackedBytes());
+    var gates = rtG.GetFactory(UhdmObjectType.Gate).ToList();
+    AssertEq(gates.Count, 6);
+    var bufs = gates.Where(g => g.GetFieldString("VpiDefName") == "bufif1").ToList();
+    AssertEq(bufs.Count, 2);
+    foreach (var bf in bufs)
+    {
+        var outTerm = bf.GetFieldList("Prim_terms")[0].GetFieldRef("Expr");
+        AssertEq(outTerm?.ObjectType, UhdmObjectType.BitSelect);
+    }
+
+    const string srcUdp = """
+        primitive p(output id_2, input id_1);
+          table
+            1 : 0;
+            0 : 1;
+          endtable
+        endprimitive
+        """;
+    var resU = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(srcUdp, "w244_topudp.sv")], new ElaborationOptions());
+    AssertTrue(resU.TryGetValue(out var dbU, out var errU), errU?.Message ?? "w244_topudp");
+    var rtU = UhdmDatabase.Load(dbU!.ToPackedBytes());
+    AssertEq(rtU.Designs[0].Many(UhdmVpi.UhdmtopModules).Count, 1);
+    AssertEq(rtU.GetFactory(UhdmObjectType.Udp).Count, 1);
+});
+
+RunTest("wave244_ranged_localparam_real_rounding", () =>
+{
+    const string src = """
+        module t;
+          localparam [7:0] P1 = 123.45;
+          localparam P4 = 123.45;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w244_realparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w244_realparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First(m => m.Name == "t");
+    string? p1 = null, p4 = null;
+    foreach (var pa in top.GetFieldList("Param_assigns"))
+    {
+        var nm = pa.GetFieldRef("Lhs")?.Name;
+        var val = pa.GetFieldRef("Rhs")?.GetFieldString("VpiValue");
+        if (nm == "P1") p1 = val;
+        if (nm == "P4") p4 = val;
+    }
+    AssertTrue(p1 is not null && !p1.StartsWith("REAL:", StringComparison.Ordinal) && p1.EndsWith(":123", StringComparison.Ordinal),
+        $"expected ranged P1 rounded integral 123, got {p1}");
+    AssertTrue(p4 is not null && p4.StartsWith("REAL:", StringComparison.Ordinal),
+        $"expected untyped P4 to remain REAL, got {p4}");
+});
+
+RunTest("wave244_time_array_fixed_initializer", () =>
+{
+    const string src = """
+        module t;
+          time pEdgeTime[3] = '{-1, -1, -1};
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w244_timearr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w244_timearr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var arr = rt.GetFactory(UhdmObjectType.ArrayVar).FirstOrDefault(a => a.Name == "pEdgeTime");
+    var expr = arr?.GetFieldRef("Expr");
+    AssertTrue(expr is not null && expr.ObjectType == UhdmObjectType.Operation &&
+        expr.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp &&
+        expr.GetFieldList("Operands").Count == 3,
+        $"expected 3-operand VpiAssignmentPatternOp initializer on pEdgeTime, got {expr?.ObjectType}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

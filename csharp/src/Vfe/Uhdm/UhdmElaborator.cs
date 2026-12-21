@@ -1230,6 +1230,19 @@ public sealed partial class UhdmElaborator
                         return new ElaborationResult(db, db.Errors);
                     }
                 }
+                else if (modules.Count == 0 && udps.ContainsKey(options.TopModule))
+                {
+                    ElaborateUdpDefinitions(design);
+                    if (udpDefnNodes.TryGetValue(options.TopModule, out var udpTopDef))
+                    {
+                        var topWrap = SynthesizeTopUdpModule(options.TopModule, udpTopDef, design);
+                        design.AddListRef("TopModules", topWrap);
+                        design.AddListRef("AllModules", topWrap);
+                        return new ElaborationResult(db, db.Errors);
+                    }
+                    AddError($"top module '{options.TopModule}' not found");
+                    return new ElaborationResult(db, db.Errors);
+                }
                 else
                 {
                     AddError($"top module '{options.TopModule}' not found");
@@ -1255,6 +1268,18 @@ public sealed partial class UhdmElaborator
                 if (tops.Count == 0) tops.AddRange(topCandidates);
                 if (tops.Count == 0 && moduleOrder.Count > 0)
                     tops.Add(moduleOrder[^1]);
+            }
+
+            if (tops.Count == 0 && modules.Count == 0 && udps.Count > 0)
+            {
+                ElaborateUdpDefinitions(design);
+                string uname = udps.Keys.First();
+                if (udpDefnNodes.TryGetValue(uname, out var udpTopDef))
+                {
+                    var topWrap = SynthesizeTopUdpModule(uname, udpTopDef, design);
+                    design.AddListRef("TopModules", topWrap);
+                    design.AddListRef("AllModules", topWrap);
+                }
             }
 
             IReadOnlyDictionary<string, long> topOverrides =
@@ -1925,6 +1950,57 @@ public sealed partial class UhdmElaborator
                 design.AddListRef("AllUdps", defn);
                 udpDefnNodes[uname] = defn;
             }
+        }
+
+        private UhdmNode SynthesizeTopUdpModule(string uname, UhdmNode udpDef, UhdmNode design)
+        {
+            var top = db.Create(UhdmObjectType.ModuleInst);
+            top.Parent = design;
+            top.SetString("VpiDefName", uname);
+            top.SetString("VpiName", uname);
+            top.SetString("VpiFullName", uname);
+            top.SetBool("VpiTopModule", true);
+
+            var udp = db.Create(UhdmObjectType.Udp);
+            udp.Parent = top;
+            udp.SetString("VpiDefName", uname);
+            udp.SetString("VpiName", "_udp_" + uname);
+            udp.SetString("VpiFullName", uname + "._udp_" + uname);
+            udp.SetRef("Udp_defn", udpDef);
+
+            int idx = 0;
+            foreach (var ioDef in udpDef.GetFieldList("Io_decls"))
+            {
+                string pname = ioDef.Name;
+                long dir = ioDef.GetFieldInt("VpiDirection");
+                var net = db.Create(UhdmObjectType.LogicNet);
+                net.Parent = top;
+                net.SetString("VpiName", pname);
+                net.SetString("VpiFullName", uname + "." + pname);
+                net.SetInt("VpiSize", 1);
+                net.SetInt("VpiNetType", UhdmVpi.VpiWire);
+                top.AddListRef("Nets", net);
+
+                var port = db.Create(UhdmObjectType.Port);
+                port.Parent = top;
+                port.SetString("VpiName", pname);
+                port.SetInt("VpiDirection", dir);
+                port.SetInt("VpiSize", 1);
+                port.SetInt("VpiPortIndex", idx + 1);
+                port.SetRef("Low_conn", MakeRefObj(pname, net, port));
+                top.AddListRef("Ports", port);
+
+                var term = db.Create(UhdmObjectType.PrimTerm);
+                term.Parent = udp;
+                term.SetInt("VpiTermIndex", idx);
+                term.SetInt("VpiDirection", dir);
+                term.SetRef("Expr", MakeRefObj(pname, net, term));
+                udp.AddListRef("Prim_terms", term);
+                idx++;
+            }
+
+            top.AddListRef("Primitives", udp);
+            return top;
         }
 
     }

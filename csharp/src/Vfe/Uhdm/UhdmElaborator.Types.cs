@@ -1973,9 +1973,17 @@ public sealed partial class UhdmElaborator
                                     pscope.StringParams[pname] = sv;
                                     continue;
                                 }
-                                if (pd.Type is ImplicitTypeSyntax && EvalConstReal(ie, pscope) is double irv)
+                                if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(ie, pscope) is double irv)
                                 {
                                     EmitRealParameter(pscope, pnode, pd.Type, decl, pname, irv, isLocal, false, def.Sm);
+                                    continue;
+                                }
+                                if (EvalConstReal(ie, pscope) is double irvInt && double.IsFinite(irvInt) &&
+                                    explicitWs is not null)
+                                {
+                                    long riv = (long)Math.Round(irvInt, MidpointRounding.AwayFromZero);
+                                    var cb = CoerceParamBits(ie, ConstBits.FromI64(riv, 64, true), explicitWs);
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, cb.ToI64(), isLocal, false, def.Sm, cb);
                                     continue;
                                 }
                                 if (EvalConstStructParam(pd.Type, ie, pscope) is { } stVal)

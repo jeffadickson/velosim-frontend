@@ -3023,18 +3023,39 @@ public sealed partial class UhdmElaborator
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             bool allConst = true;
+            bool oobConst = false;
             long flatConst = 0;
             for (int i = 0; i < adi.Dims.Length; i++)
             {
                 var bs = (BitSelectSyntax)sels[i].Selector!;
                 if (EvalConst(bs.Expr, scope) is not long iv) { allConst = false; break; }
-                flatConst += (iv - adi.Dims[i].Low) * adi.Dims[i].Stride;
+                var d = adi.Dims[i];
+                if (iv < d.Low || iv >= d.Low + d.Length) oobConst = true;
+                flatConst += (iv - d.Low) * d.Stride;
             }
             if (allConst)
             {
-                var c = MakeUIntConst(flatConst);
+                var c = MakeUIntConst(oobConst ? adi.TotalDepth : flatConst);
                 c.Parent = parent;
                 return c;
+            }
+
+            if (adi.Dims.Length >= 2)
+            {
+                var md = db.Create(UhdmObjectType.Operation);
+                md.Parent = parent;
+                md.SetInt("VpiOpType", UhdmVpi.VpiListOp);
+                md.SetString("VpiDecompile", "vfe.md_index");
+                for (int i = 0; i < adi.Dims.Length; i++)
+                {
+                    var bs = (BitSelectSyntax)sels[i].Selector!;
+                    UhdmNode ix = EvalConst(bs.Expr, scope) is long iv
+                        ? MakeUIntConst(iv, isSigned: iv < 0)
+                        : LowerExpr(bs.Expr, scope, md, sm);
+                    ix.Parent = md;
+                    md.AddListRef("Operands", ix);
+                }
+                return md;
             }
 
             UhdmNode? acc = null;
@@ -3663,6 +3684,71 @@ public sealed partial class UhdmElaborator
                                 ps.SetRef("Left_range", lc);
                                 ps.SetRef("Right_range", rc);
                                 res = ps;
+                                idx++;
+                            }
+                            else if (rs0.Kind is SyntaxKind.AscendingRangeSelect or SyntaxKind.DescendingRangeSelect &&
+                                     EvalConst(rs0.Right, scope) is long count && count > 0)
+                            {
+                                var ips = db.Create(UhdmObjectType.IndexedPartSelect);
+                                ips.Parent = parent;
+                                SetLoc(ips, locSyn, sm);
+                                if (idx == 0) ips.SetString("VpiName", baseName);
+                                if (res is not null) ips.SetRef("Actual_group", res);
+                                bool isPos = (l0 >= r0)
+                                    ? (rs0.Kind == SyntaxKind.AscendingRangeSelect)
+                                    : (rs0.Kind == SyntaxKind.DescendingRangeSelect);
+                                ips.SetInt("VpiIndexedPartSelectType", isPos ? UhdmVpi.VpiPosIndexed : UhdmVpi.VpiNegIndexed);
+                                var idxExpr = LowerExpr(rs0.Left, scope, ips, sm);
+                                if ((l0 < r0 || r0 != 0 || elemW != 1) && idxExpr.ObjectType != UhdmObjectType.Constant)
+                                    idxExpr = WrapSelfDetermined(idxExpr, ips);
+                                if (l0 < r0)
+                                {
+                                    var sub = db.Create(UhdmObjectType.Operation);
+                                    sub.Parent = ips;
+                                    sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                                    idxExpr.Parent = sub;
+                                    var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                    sub.AddListRef("Operands", r0c);
+                                    sub.AddListRef("Operands", idxExpr);
+                                    idxExpr = sub;
+                                }
+                                else if (r0 != 0)
+                                {
+                                    var sub = db.Create(UhdmObjectType.Operation);
+                                    sub.Parent = ips;
+                                    sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
+                                    idxExpr.Parent = sub;
+                                    var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                    sub.AddListRef("Operands", idxExpr);
+                                    sub.AddListRef("Operands", r0c);
+                                    idxExpr = sub;
+                                }
+                                if (elemW != 1)
+                                {
+                                    var mul = db.Create(UhdmObjectType.Operation);
+                                    mul.Parent = ips;
+                                    mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
+                                    idxExpr.Parent = mul;
+                                    mul.AddListRef("Operands", idxExpr);
+                                    var ew = MakeUIntConst(elemW); ew.Parent = mul;
+                                    mul.AddListRef("Operands", ew);
+                                    idxExpr = mul;
+                                }
+                                if (!isPos && elemW > 1)
+                                {
+                                    var add = db.Create(UhdmObjectType.Operation);
+                                    add.Parent = ips;
+                                    add.SetInt("VpiOpType", UhdmVpi.VpiAddOp);
+                                    idxExpr.Parent = add;
+                                    add.AddListRef("Operands", idxExpr);
+                                    var eo = MakeUIntConst(elemW - 1); eo.Parent = add;
+                                    add.AddListRef("Operands", eo);
+                                    idxExpr = add;
+                                }
+                                ips.SetRef("Base_expr", idxExpr);
+                                var wc = MakeUIntConst(count * elemW); wc.Parent = ips;
+                                ips.SetRef("Width_expr", wc);
+                                res = ips;
                                 idx++;
                             }
                             break;
