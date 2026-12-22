@@ -14249,6 +14249,45 @@ RunTest("wave270_vif_unused_subiface_bind", () =>
         "expected bound interface instance if_bind inside parameterized module m");
 });
 
+RunTest("wave271_typename_and_plusargs", () =>
+{
+    const string src = """
+        package A;
+          enum { A, B, C = 99 } X;
+          typedef bit [9:1] word_t;
+          localparam type WORD_T = word_t;
+        endpackage
+        module t;
+          int q3[$:3];
+          int q[$];
+          string assoc[longint];
+          string s1, s2, s3, s4, s5;
+          initial begin
+            s1 = $typename(q3);
+            s2 = $typename(q);
+            s3 = $typename(assoc);
+            s4 = $typename(A::WORD_T);
+            s5 = $typename(A::X);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w271.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave271 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var strings = rt.GetFactory(UhdmObjectType.Constant)
+        .Select(c => c.GetFieldString("VpiValue"))
+        .Where(v => v.StartsWith("STRING:", StringComparison.Ordinal))
+        .Select(v => v["STRING:".Length..])
+        .ToHashSet(StringComparer.Ordinal);
+    AssertTrue(strings.Contains("int$[$:3]"), $"expected int$[$:3], got: {string.Join(", ", strings)}");
+    AssertTrue(strings.Contains("int$[$]"), "expected int$[$]");
+    AssertTrue(strings.Contains("string$[longint]"), "expected string$[longint]");
+    AssertTrue(strings.Contains("bit[9:1]"), "expected bit[9:1]");
+    AssertTrue(strings.Any(s => s.StartsWith("enum{", StringComparison.Ordinal) && s.Contains("A::<unspecified>", StringComparison.Ordinal)),
+        $"expected package enum A::<unspecified>, got: {string.Join(", ", strings)}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

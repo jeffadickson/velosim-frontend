@@ -900,7 +900,7 @@ public sealed partial class UhdmElaborator
                     UhdmObjectType.InterfaceTypespec => "virtual interface " + ts.Name,
                     UhdmObjectType.StructTypespec => FormatAggregate("struct", ts, hierPrefix),
                     UhdmObjectType.UnionTypespec => FormatAggregate("union", ts, hierPrefix),
-                    UhdmObjectType.EnumTypespec => FormatEnum(ts, scope.HierPath),
+                    UhdmObjectType.EnumTypespec => FormatEnum(ts, hierPrefix ?? scope.HierPath),
                     _ => ti.VarKind switch
                     {
                         UhdmObjectType.RealVar => "real",
@@ -929,8 +929,13 @@ public sealed partial class UhdmElaborator
                 if (ti.AliasKind == UhdmVpi.VpiQueueArray ||
                     (declNode?.ObjectType == UhdmObjectType.ArrayVar && declNode.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray))
                 {
-                    if (ti.AliasRange is (_, long maxIdx) && maxIdx > 0 && maxIdx < int.MaxValue)
+                    if (ti.AliasRange is (_, long maxIdx) && maxIdx >= 0 && maxIdx < int.MaxValue)
                         return $"{core}$[$:{maxIdx}]";
+                    if (declNode?.ObjectType == UhdmObjectType.ArrayVar &&
+                        declNode.GetFieldList("Ranges") is { Count: > 0 } qRngs &&
+                        qRngs[0].GetFieldRef("Right_expr")?.GetFieldString("VpiDecompile") is { Length: > 0 } qMax &&
+                        qMax != "2147483647")
+                        return $"{core}$[$:{qMax}]";
                     return $"{core}$[$]";
                 }
                 if (ti.AliasKind == UhdmVpi.VpiStaticArray)
@@ -1001,7 +1006,8 @@ public sealed partial class UhdmElaborator
                 }
                 sb.Append('}');
                 if (!string.IsNullOrEmpty(ts.Name)) sb.Append(ts.Name);
-                else if (!string.IsNullOrEmpty(scopeHier)) sb.Append(scopeHier).Append(".<unspecified>");
+                else if (!string.IsNullOrEmpty(scopeHier))
+                    sb.Append(scopeHier.EndsWith("::", StringComparison.Ordinal) ? scopeHier : scopeHier + ".").Append("<unspecified>");
                 return sb.ToString();
             }
 
@@ -1012,8 +1018,8 @@ public sealed partial class UhdmElaborator
                 scUnit.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(scUnit.Left))
             {
                 string sn = symU.Identifier.ValueText;
-                if (rootScope.LookupTypedef(sn) is { } uti) return FormatTypeNode(uti);
-                if (rootScope.LookupDeclType(sn) is { } uvi) return FormatTypeNode(uvi, rootScope.LookupDecl(sn), rootScope.LookupArrayDims(sn));
+                if (rootScope.LookupTypedef(sn) is { } uti) return FormatTypeNode(uti, hierPrefix: "$unit::");
+                if (rootScope.LookupDeclType(sn) is { } uvi) return FormatTypeNode(uvi, rootScope.LookupDecl(sn), rootScope.LookupArrayDims(sn), "$unit::");
                 if (rootScope.LookupStringParam(sn) is not null) return "string";
                 if (rootScope.LookupParam(sn) is not null) return "int";
             }
@@ -1024,12 +1030,12 @@ public sealed partial class UhdmElaborator
                 string pn = pkgS.Identifier.ValueText, sn = symS.Identifier.ValueText;
                 EnsurePackageElaborated(pn);
                 if (pkgTypedefs.TryGetValue(pn, out var ptd) && ptd.TryGetValue(sn, out var pti))
-                    return FormatTypeNode(pti);
+                    return FormatTypeNode(pti, hierPrefix: pn + "::");
                 if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sn, out var pdv))
                 {
                     UhdmNode? pdecl = pkgDecls.TryGetValue(pn, out var pdm) ? pdm.GetValueOrDefault(sn) : null;
                     ArrayDimInfo? pdims = pkgArrayDims.TryGetValue(pn, out var padm) ? padm.GetValueOrDefault(sn) : null;
-                    return FormatTypeNode(pdv, pdecl, pdims);
+                    return FormatTypeNode(pdv, pdecl, pdims, pn + "::");
                 }
                 if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
                     return "string";

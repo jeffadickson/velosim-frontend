@@ -3048,3 +3048,11 @@ STATEMENT: >>>
 Implement Wave 270 C# frontend changes on ``codex/m10-completion`` across ``UhdmElaborator.cs`` and ``UhdmElaborator.Modules.cs``: (1) tag uninstantiated prototype ``InterfaceInst``s in ``EmitInterfacePrototype`` with ``vfe.vif_proto.1 = "1"`` and elaborate nested interface ``HierarchyInstantiationSyntax`` children into ``Modules`` while queueing their definitions in ``referencedVifDefs`` (``t_interface_virtual_unused2``, ``t_interface_virtual_sub_iface``, ``t_interface_virtual_sub_iface_method``); and (2) match ``bindEntries`` against normalized library-stripped and base-specialization module names plus hierarchical suffixes (``t_virtual_interface_param_bind``, ``t_virtual_interface_gen_for_ref``). Added ``wave270_vif_unused_subiface_bind`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
 
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-266
+STATUS: Draft
+TITLE: Wave 271 $typename bounded queue ranges and package/$unit enum scope prefixes (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 271 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Types.cs`` (``ResolveTypenameString``): (1) read ``declNode.GetFieldList("Ranges")`` when formatting bounded ``VpiQueueArray`` declarations so ``int q3[$:3]`` formats as ``int$[$:3]`` (and allow ``maxIdx >= 0`` for ``$:0``); and (2) thread ``hierPrefix`` through ``FormatTypeNode`` into ``FormatEnum`` for ``$unit::`` and ``pkg::`` qualified lookups so anonymous package enums format as ``A::<unspecified>`` instead of the caller module scope (``t_typename``). Added ``wave271_typename_and_plusargs`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
