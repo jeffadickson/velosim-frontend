@@ -13218,6 +13218,66 @@ RunTest("wave253_net_decl_drive_strengths", () =>
                "expected reversed (pull1, strong0) mapped to s0=64, s1=32");
 });
 
+RunTest("wave254_inout_struct_and_interface_tristate_ports", () =>
+{
+    const string src = """
+        typedef struct { bit x; } u_struct_t;
+        typedef struct packed { bit x; } p_struct_t;
+        interface ifc;
+          wire [7:0] data;
+        endinterface
+        module u_mh (inout u_struct_t u_i, inout u_struct_t u_o);
+          assign u_o.x = u_i.x;
+        endmodule
+        module p_mh (inout p_struct_t p_i, inout p_struct_t p_o);
+          assign p_o.x = p_i.x;
+        endmodule
+        module dut (inout wire [7:0] data, input bit oe, input logic [7:0] val);
+          assign data = oe ? val : 8'hzz;
+        endmodule
+        module t;
+          u_struct_t u_i, u_o;
+          p_struct_t p_i, p_o;
+          ifc ifc0();
+          bit oe;
+          logic [7:0] val;
+          u_mh u1 (u_i, u_o);
+          p_mh p1 (p_i, p_o);
+          dut d1 (.data(ifc0.data), .oe(oe), .val(val));
+          assign ifc0.data = 8'hzz;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w254_tri.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w254_tri");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.Port).Count(p => p.GetFieldInt("VpiDirection") == UhdmVpi.VpiInout) >= 5,
+               "expected inout struct and interface net ports");
+});
+
+RunTest("wave254_always_comb_task_call_deps", () =>
+{
+    const string src = """
+        module t (input logic sel, output logic val);
+          logic l0;
+          task do_inner();
+            l0 = 1'b1;
+          endtask
+          task do_outer();
+            do_inner();
+          endtask
+          always_comb begin
+            l0 = 1'b0;
+            if (sel) do_outer();
+          end
+          assign val = l0;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w254_comb.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w254_comb");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.TaskCall).Count(), 2);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
