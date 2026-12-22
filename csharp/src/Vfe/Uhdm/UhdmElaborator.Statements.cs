@@ -685,6 +685,55 @@ public sealed partial class UhdmElaborator
                         };
                     node.SetInt("VpiCaseType", ctype);
                     AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    {
+                        void ScanCasePragma(Token tok)
+                        {
+                            if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
+                            foreach (var tr in tok.TriviaList)
+                            {
+                                if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
+                                if (tr.Payload is not RawTextTrivia rt) continue;
+                                string txt = rt.Text;
+                                if (!txt.Contains("synopsys", StringComparison.OrdinalIgnoreCase) &&
+                                    !txt.Contains("synthesis", StringComparison.OrdinalIgnoreCase) &&
+                                    !txt.Contains("pragma", StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                if (System.Text.RegularExpressions.Regex.IsMatch(txt, @"\bfull_case\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                                    sawFullCase = true;
+                                if (System.Text.RegularExpressions.Regex.IsMatch(txt, @"\bparallel_case\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                                    sawParallelCase = true;
+                            }
+                        }
+                        ScanCasePragma(cs.CaseKeyword);
+                        ScanCasePragma(cs.OpenParen);
+                        ScanCasePragma(cs.CloseParen);
+                        if (cs.Items.Items.Length > 0)
+                        {
+                            bool firstTok = true;
+                            SyntaxPrinter.VisitTokens(cs.Items.Items[0], tok =>
+                            {
+                                if (!firstTok) return;
+                                firstTok = false;
+                                ScanCasePragma(tok);
+                            });
+                        }
+                    }
+                    if (sawFullCase)
+                    {
+                        var fa = db.Create(UhdmObjectType.Attribute);
+                        fa.Parent = node;
+                        fa.SetString("VpiName", "vfe.synth_full_case.1");
+                        fa.SetString("VpiValue", "1");
+                        node.AddListRef("Attributes", fa);
+                    }
+                    if (sawParallelCase)
+                    {
+                        var pa = db.Create(UhdmObjectType.Attribute);
+                        pa.Parent = node;
+                        pa.SetString("VpiName", "vfe.synth_parallel_case.1");
+                        pa.SetString("VpiValue", "1");
+                        node.AddListRef("Attributes", pa);
+                    }
                     if (cs.UniqueOrPriority.Kind == TokenKind.Unique0Keyword)
                     {
                         var u0 = db.Create(UhdmObjectType.Attribute);

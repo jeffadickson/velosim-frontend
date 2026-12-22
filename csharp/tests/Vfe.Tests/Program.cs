@@ -13797,6 +13797,42 @@ RunTest("wave260_verilator_timing_off_on", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.DelayControl).Count() == 2, "only #2->e1 and #3 $stop delays should remain");
 });
 
+RunTest("wave261_synopsys_case_pragmas", () =>
+{
+    const string src = """
+        module t(input logic a, input logic b);
+          always @* begin
+            case ({a, b}) // synopsys full_case
+              2'b00: ;
+              2'b01: ;
+              2'b10: ;
+            endcase
+            case (1'b1) // synopsys full_case parallel_case
+              a: ;
+              b: ;
+            endcase
+            case (1'b1) // synopsys parallel_case
+              a: ;
+              b: ;
+            endcase
+            case (1'b1) // synopsys parallel_full
+              a: ;
+            endcase
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w261_synth.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w261_synth");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var cases = rt.GetFactory(UhdmObjectType.CaseStmt).ToList();
+    AssertTrue(cases.Count == 4, $"expected 4 CaseStmt, got {cases.Count}");
+    bool HasAttr(UhdmNode n, string nm) => n.Many(UhdmVpi.VpiAttribute).Any(a => a.Name == nm);
+    AssertTrue(HasAttr(cases[0], "vfe.synth_full_case.1") && !HasAttr(cases[0], "vfe.synth_parallel_case.1"), "case 0 full_case only");
+    AssertTrue(HasAttr(cases[1], "vfe.synth_full_case.1") && HasAttr(cases[1], "vfe.synth_parallel_case.1"), "case 1 full_case+parallel_case");
+    AssertTrue(!HasAttr(cases[2], "vfe.synth_full_case.1") && HasAttr(cases[2], "vfe.synth_parallel_case.1"), "case 2 parallel_case only");
+    AssertTrue(!HasAttr(cases[3], "vfe.synth_full_case.1") && !HasAttr(cases[3], "vfe.synth_parallel_case.1"), "case 3 parallel_full must not match");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

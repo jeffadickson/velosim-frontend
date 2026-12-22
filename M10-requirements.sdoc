@@ -2967,3 +2967,11 @@ TITLE: Wave 260 $setuphold/$recrem delayed passthrough ContAssigns and verilator
 STATEMENT: >>>
 Implement Wave 260 C# frontend changes on ``codex/m10-completion`` across ``UhdmElaborator.cs``, ``UhdmElaborator.Modules.cs``, and ``UhdmElaborator.Statements.cs``: (1) lower ``$setuphold``/``$recrem`` ``SystemTimingCheckSyntax`` delayed reference/data arguments (indices 7 and 8) to deduplicated passthrough ``ContAssign`` nodes from source arguments (indices 0 and 1), excluding ``VpiInput`` port targets (``t_setuphold``); and (2) add ``ScopeContext.TimingOff`` plus ``ScanTimingPragmasFromToken``/``ScanTimingPragmas`` scanning ``// verilator timing_off`` and ``// verilator timing_on`` trivia so delays, event controls, ``wait(...)``, and intra-assignment timing controls are dropped while ``fork...join*`` lowers as sequential ``Begin`` under ``TimingOff`` (``t_timing_off``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-256
+STATUS: Draft
+TITLE: Wave 261 synopsys full_case and parallel_case comment pragma attributes on CaseStmt (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 261 C# frontend changes on ``codex/m10-completion`` in ``UhdmElaborator.Statements.cs``: scan ``synopsys``/``synthesis``/``pragma`` comment trivia on ``CaseStatementSyntax`` header, close-paren, and first item leading tokens using word-boundary regexes (``\bfull_case\b``, ``\bparallel_case\b`` so ``parallel_full`` does not false-trigger), and attach ``vfe.synth_full_case.1`` and ``vfe.synth_parallel_case.1`` attributes on emitted ``CaseStmt`` nodes alongside ``VpiQualifier`` (``t_assert_synth_full``, ``t_assert_synth_parallel``). Added ``wave261_synopsys_case_pragmas`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
