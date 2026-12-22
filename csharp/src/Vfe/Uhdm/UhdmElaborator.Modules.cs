@@ -1429,10 +1429,8 @@ public sealed partial class UhdmElaborator
             PredeclareImplicitPortNetsInner(members, scope, scopeNode, sm, instNames);
         }
 
-        private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
-            UhdmNode scopeNode, SourceManager sm, int depth)
+        private static void HoistDefaultDisable(IReadOnlyList<MemberSyntax> members, ScopeContext scope)
         {
-            PredeclareImplicitPortNets(members, scope, scopeNode, sm);
             foreach (var m in members)
             {
                 if (m is DefaultDisableDeclarationSyntax dd)
@@ -1440,7 +1438,18 @@ public sealed partial class UhdmElaborator
                     scope.DefaultDisableExpr = dd.Expr;
                     scope.DefaultDisableScope = scope;
                 }
+                else if (m is GenerateRegionSyntax gr)
+                {
+                    HoistDefaultDisable(gr.Members.Items, scope);
+                }
             }
+        }
+
+        private void ElaborateScopeBehavior(IReadOnlyList<MemberSyntax> members, ScopeContext scope,
+            UhdmNode scopeNode, SourceManager sm, int depth)
+        {
+            PredeclareImplicitPortNets(members, scope, scopeNode, sm);
+            HoistDefaultDisable(members, scope);
             foreach (var m in members)
             {
                 if (m is LetDeclarationSyntax ld)
@@ -2596,7 +2605,8 @@ public sealed partial class UhdmElaborator
         private void ElaborateGenerateBlock(GenerateBlockSyntax gb, ScopeContext parent, UhdmNode parentNode,
             string explicitName, long? index, SourceManager sm, int depth)
         {
-            string bname = explicitName.Length > 0 ? explicitName : GetGenBlockName(gb, "genblk" + (++parent.GenBlockCounter));
+            string named = explicitName.Length > 0 ? explicitName : GetGenBlockName(gb, string.Empty);
+            string bname = named.Length > 0 ? named : "genblk" + (++parent.GenBlockCounter);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
             gsa.Parent = parentNode;
             SetLoc(gsa, gb, sm);
@@ -2633,10 +2643,11 @@ public sealed partial class UhdmElaborator
 
         private void ElaborateLoopGenerate(LoopGenerateSyntax lg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
         {
+            ulong genNum = ++parent.GenBlockCounter;
             string varName = lg.Identifier.ValueText;
             if (EvalConst(lg.InitialExpr, parent) is not long initV) return;
 
-            string arrName = GetGenBlockName(lg.Block, "genblk" + (++parent.GenBlockCounter));
+            string arrName = GetGenBlockName(lg.Block, "genblk" + genNum);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
             gsa.Parent = parentNode;
             SetLoc(gsa, lg, sm);
@@ -2709,14 +2720,15 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        private void ElaborateIfGenerate(IfGenerateSyntax ig, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
+        private void ElaborateIfGenerate(IfGenerateSyntax ig, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth, ulong? inheritedGenNum = null)
         {
+            ulong genNum = inheritedGenNum ?? ++parent.GenBlockCounter;
             if (EvalConst(ig.Condition, parent) is not long cond) return;
             MemberSyntax? branch = cond != 0 ? ig.Block : ig.ElseClause?.Clause as MemberSyntax;
             if (branch is null) return;
-            if (branch is IfGenerateSyntax nested) { ElaborateIfGenerate(nested, parent, parentNode, sm, depth); return; }
+            if (branch is IfGenerateSyntax nested) { ElaborateIfGenerate(nested, parent, parentNode, sm, depth, genNum); return; }
 
-            string bname = GetGenBlockName(branch, "genblk" + (++parent.GenBlockCounter));
+            string bname = GetGenBlockName(branch, "genblk" + genNum);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
             gsa.Parent = parentNode;
             SetLoc(gsa, ig, sm);
@@ -2739,6 +2751,7 @@ public sealed partial class UhdmElaborator
 
         private void ElaborateCaseGenerate(CaseGenerateSyntax cg, ScopeContext parent, UhdmNode parentNode, SourceManager sm, int depth)
         {
+            ulong genNum = ++parent.GenBlockCounter;
             ExpressionSyntax condUnw = cg.Condition;
             while (condUnw is ParenthesizedExpressionSyntax peC) condUnw = peC.Expression;
             MemberSyntax? matched = null, defBranch = null;
@@ -2772,7 +2785,7 @@ public sealed partial class UhdmElaborator
             var branch = matched ?? defBranch;
             if (branch is null) return;
 
-            string bname = GetGenBlockName(branch, "genblk" + (++parent.GenBlockCounter));
+            string bname = GetGenBlockName(branch, "genblk" + genNum);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
             gsa.Parent = parentNode;
             SetLoc(gsa, cg, sm);
@@ -4769,8 +4782,10 @@ public sealed partial class UhdmElaborator
                 }
                 case PrefixUnaryExpressionSyntax pu when pu.Kind is SyntaxKind.UnaryBitwiseNotExpression:
                     return InferPrimTermWidth(pu.Operand, scope, sm);
+                case MultipleConcatenationExpressionSyntax mce when EvalConst(mce.Expression, scope) is long rc && rc > 0:
+                    return rc * InferPrimTermWidth(mce.Concatenation, scope, sm);
                 case ElementSelectExpressionSyntax ese when ese.Select.Selector is BitSelectSyntax:
-                    return 1;
+                    return TryInferExprType(ese, scope, null, sm) is { Width: > 0 } bti ? bti.Width : 1;
                 case ElementSelectExpressionSyntax ese when ese.Select.Selector is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs
                     && EvalConst(rs.Left, scope) is long lv && EvalConst(rs.Right, scope) is long rv:
                     return Math.Abs(lv - rv) + 1;

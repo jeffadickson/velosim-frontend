@@ -13955,6 +13955,80 @@ RunTest("wave263_config_libmap", () =>
     }
 });
 
+RunTest("wave264_gate_array_widths", () =>
+{
+    const string src = """
+        module t(input logic [7:0] a, input logic [7:0] b, output logic [7:0] y);
+          and u[7:0] (y[7:0], a[7:0], b[7:0]);
+          logic [3:0] arr[2];
+          logic [3:0] o[2];
+          or u2[1:0] (o[0], arr[0], {4{a[0]}});
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w264_gate.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w264_gate");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.Gate).Count() >= 8, "expected expanded gate array instances");
+});
+
+RunTest("wave264_genblk_ieee27_6", () =>
+{
+    const string src = """
+        module sub(); endmodule
+        module t;
+          generate
+            begin : direct_ignored
+              sub show1();
+              if (1) begin
+                sub show2();
+              end
+            end
+            begin : if_direct
+              if (0) sub unused();
+              else if (1) sub chosen();
+              if (1) begin
+                sub after();
+              end
+            end
+          endgenerate
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w264_genblk.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w264_genblk");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var show2 = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "show2");
+    var chosen = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "chosen");
+    var after = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "after");
+    AssertTrue(show2?.GetFieldString("VpiFullName")?.Contains(".direct_ignored.genblk1.show2") == true, $"unexpected show2 path: {show2?.GetFieldString("VpiFullName")}");
+    AssertTrue(chosen?.GetFieldString("VpiFullName")?.Contains(".if_direct.genblk1.chosen") == true, $"unexpected chosen path: {chosen?.GetFieldString("VpiFullName")}");
+    AssertTrue(after?.GetFieldString("VpiFullName")?.Contains(".if_direct.genblk2.after") == true, $"unexpected after path: {after?.GetFieldString("VpiFullName")}");
+});
+
+RunTest("wave264_default_disable_iff_generate_iface", () =>
+{
+    const string src = """
+        interface if_scope(input bit clk, input bit rst);
+          default disable iff (rst);
+          assert property (@(posedge clk) 1'b1);
+        endinterface
+        module t(input bit clk);
+          bit rst_mod;
+          assert property (@(posedge clk) 1'b1);
+          generate
+            default disable iff (rst_mod);
+          endgenerate
+          if_scope u_if(.clk(clk), .rst(rst_mod));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w264_dd.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w264_dd");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var asserts = rt.GetFactory(UhdmObjectType.AssertStmt).ToList();
+    AssertTrue(asserts.Count >= 2, $"expected >= 2 AssertStmt, got {asserts.Count}");
+    AssertTrue(asserts.All(a => a.GetFieldRef("VpiProperty")?.GetFieldRef("VpiDisableCondition") is not null),
+        "all assertions must inherit hoisted default disable iff");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
