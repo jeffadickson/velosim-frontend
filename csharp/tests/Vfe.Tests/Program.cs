@@ -13833,6 +13833,63 @@ RunTest("wave261_synopsys_case_pragmas", () =>
     AssertTrue(!HasAttr(cases[3], "vfe.synth_full_case.1") && !HasAttr(cases[3], "vfe.synth_parallel_case.1"), "case 3 parallel_full must not match");
 });
 
+RunTest("wave262_static_class_array_return", () =>
+{
+    const string src = """
+        class string_utils;
+          typedef string array_of_string[];
+          static function array_of_string split_by_dash(string s);
+            string parts[$];
+            parts.push_back(s);
+            return parts;
+          endfunction
+        endclass
+        class filter;
+          local function new();
+            string parts[] = string_utils::split_by_dash("*");
+          endfunction
+        endclass
+        module t;
+          const filter f = new();
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w262_cls_arr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w262_cls_arr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var fn = rt.GetFactory(UhdmObjectType.Function).FirstOrDefault(f => f.Name == "split_by_dash");
+    AssertTrue(fn is not null, "expected split_by_dash Function");
+    var retTs = fn!.GetFieldRef("Return")?.GetFieldRef("Typespec");
+    if (retTs?.ObjectType == UhdmObjectType.RefTypespec) retTs = retTs.GetFieldRef("Actual_typespec");
+    AssertTrue(retTs?.ObjectType == UhdmObjectType.ArrayTypespec && retTs.GetFieldInt("VpiArrayType") == UhdmVpi.VpiDynamicArray,
+        "split_by_dash must return dynamic ArrayTypespec");
+    var partsVar = rt.GetFactory(UhdmObjectType.ArrayVar).FirstOrDefault(v => v.Name == "parts" && v.GetFieldInt("VpiArrayType") == UhdmVpi.VpiDynamicArray);
+    AssertTrue(partsVar?.GetFieldRef("Expr") is not null, "local dynamic array parts must retain initializer call Expr");
+});
+
+RunTest("wave262_nested_stream_cast", () =>
+{
+    const string src = """
+        typedef bit bit_q_t[$];
+        module t;
+          byte unsigned p[$];
+          bit bits[$];
+          initial begin
+            p = {8'h84, 8'haa};
+            bits = {<<8{bit_q_t'({<<{p}})}};
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w262_stream.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w262_stream");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var cast = rt.GetFactory(UhdmObjectType.Operation).FirstOrDefault(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp);
+    AssertTrue(cast is not null, "expected VpiCastOp for bit_q_t'(...)");
+    var cts = cast!.GetFieldRef("Typespec");
+    if (cts?.ObjectType == UhdmObjectType.RefTypespec) cts = cts.GetFieldRef("Actual_typespec");
+    AssertTrue(cts?.ObjectType == UhdmObjectType.ArrayTypespec && cts.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray,
+        "bit_q_t cast must carry VpiQueueArray ArrayTypespec");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

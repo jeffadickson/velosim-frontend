@@ -2975,3 +2975,11 @@ TITLE: Wave 261 synopsys full_case and parallel_case comment pragma attributes o
 STATEMENT: >>>
 Implement Wave 261 C# frontend changes on ``codex/m10-completion`` in ``UhdmElaborator.Statements.cs``: scan ``synopsys``/``synthesis``/``pragma`` comment trivia on ``CaseStatementSyntax`` header, close-paren, and first item leading tokens using word-boundary regexes (``\bfull_case\b``, ``\bparallel_case\b`` so ``parallel_full`` does not false-trigger), and attach ``vfe.synth_full_case.1`` and ``vfe.synth_parallel_case.1`` attributes on emitted ``CaseStmt`` nodes alongside ``VpiQualifier`` (``t_assert_synth_full``, ``t_assert_synth_parallel``). Added ``wave261_synopsys_case_pragmas`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-257
+STATUS: Draft
+TITLE: Wave 262 regression coverage for static class array typedef returns and nested streaming queue casts (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Verify existing Wave 262 C# frontend paths on ``codex/m10-completion``: (1) ``generalTd`` in ``UhdmElaborator.Classes.cs`` (``typedef string array_of_string[];``), ``pendingFuncSigs`` + ``StaticMember``/``EnsureFunctionSignature`` in ``UhdmElaborator.Modules.cs`` (``static function array_of_string split_by_dash``), and local dynamic-array initializer ``Expr`` attachment in ``filter::new()`` (``t_static_function_in_class``); and (2) ``bit_q_t'({<<{p}})`` ``VpiCastOp`` ``ArrayTypespec``/``VpiQueueArray`` emission in ``UhdmElaborator.Expressions.cs`` (``t_stream_crc_example``). Added ``wave262_static_class_array_return`` and ``wave262_nested_stream_cast`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
