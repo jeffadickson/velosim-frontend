@@ -3080,3 +3080,11 @@ TITLE: Wave 274 recognize unpacked struct fields via MemberAccessExpressionSynta
 STATEMENT: >>>
 Implement Wave 274 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs``: extend the ``MemberAccessExpressionSyntax`` branch of ``IsStreamableUnpackedExpr`` to mirror ``ScopedNameSyntax`` by recognizing non-packed ``StructVar`` fields on ``ClassDefn`` and non-packed ``StructTypespec`` members on structs so ``{>>{o.inner}}`` and ``{>>{h.s}}`` carry ``vfe.stream_unpacked.1`` (``t_stream_unpacked_struct``, ``t_stream_bitqueue``). Added ``wave274_streaming_unpacked_arrays_and_structs`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-270
+STATUS: Draft
+TITLE: Wave 275 regression lock for block-local arrays, multi-dim fixed returns, ref ports, function-local params, concat/call selects, and interface array params (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audit Wave 275 C# frontend paths on ``codex/m10-completion`` against ``t_var_ref``, ``t_bitsel_concat``, ``t_param_func2``, and ``t_interface_parameter_access``: confirmed HEAD already supports multi-dimensional ``VpiStaticArray`` ``AliasDims`` on function returns (``UhdmElaborator.Modules.cs``), ``TryInterfaceConstant`` on bound interface array ports (``UhdmElaborator.InterfaceTypes.cs``), ``VpiRef`` module/subroutine ports, and function-local ``parameter``/``localparam`` evaluation with ``CoerceParamBits``. Added permanent regression ``wave275_block_arrayvar_ref_and_multidim_return`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking all six shapes across packed reload. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

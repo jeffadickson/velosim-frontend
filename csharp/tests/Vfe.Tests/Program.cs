@@ -14408,6 +14408,90 @@ RunTest("wave274_streaming_unpacked_arrays_and_structs", () =>
         "expected vfe.stream_unpacked.1 on unpacked struct member and bit_q_t cast streams");
 });
 
+RunTest("wave275_block_arrayvar_ref_and_multidim_return", () =>
+{
+    const string src = """
+        interface test_if #(parameter integer FOO = 1);
+          logic data;
+          localparam integer BAR = FOO + 1;
+          modport mp(output data);
+        endinterface
+        module sub #(parameter int WIDTH = 4) (
+            input logic clk,
+            ref int vr,
+            ref int va[2],
+            test_if.mp intf_array[1:0]
+        );
+          function automatic [WIDTH-1:0] orer(input [WIDTH-1:0] in);
+            parameter MASK_W = WIDTH - 2;
+            localparam [MASK_W-1:0] MASK = '1;
+            return in | MASK;
+          endfunction
+          function automatic [WIDTH-1:0] orer2(input [WIDTH-1:0] in);
+            parameter MASK_W = WIDTH - 3;
+            localparam [MASK_W-1:0] MASK = '1;
+            return in | MASK;
+          endfunction
+          always @(posedge clk) begin
+            vr <= 32'h987;
+            va[0] <= intf_array[0].FOO + intf_array[0].BAR;
+            va[1] <= int'(orer(4'b1000)) + int'(orer2(4'b1000));
+          end
+        endmodule
+        module t(input logic clk);
+          typedef int arr_t[1:0][3:0];
+          test_if #(.FOO(7)) array_interface[1:0] ();
+          int vr;
+          int va[2];
+          int q[$];
+          logic [7:0] aa, bb, s8;
+          logic s1;
+          int i;
+          function arr_t valarr();
+            return '{'{1,2,3,4}, '{5,6,7,8}};
+          endfunction
+          function logic [15:0] valf0ed();
+            return 16'hf0ed;
+          endfunction
+          task fun_array(ref int af[2], const ref int cf[2]);
+            af[0] = cf[0];
+            af[1] = cf[1];
+          endtask
+          sub #(.WIDTH(4)) u_sub(.clk(clk), .vr(vr), .va(va), .intf_array(array_interface));
+          initial begin : blk
+            int ca[2];
+            int ra[2];
+            ca[0] = 32'h1234;
+            ca[1] = 32'h2345;
+            fun_array(ra, ca);
+            aa = 8'haa;
+            bb = 8'hbb;
+            s1 = {aa, bb}[8];
+            s8 = valf0ed()[4+:8];
+            q.push_front(32'h10ef);
+            s8 = q.sum()[11-:8];
+            i = valarr()[1][2];
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w275.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave275 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var valarrFn = rt.GetFactory(UhdmObjectType.Function).FirstOrDefault(f => f.Name == "valarr");
+    AssertTrue(valarrFn is not null, "expected valarr Function");
+    var retTs = valarrFn!.GetFieldRef("Return")?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(retTs?.ObjectType == UhdmObjectType.ArrayTypespec && retTs.GetFieldList("Ranges").Count == 2,
+        "expected 2D static ArrayTypespec return for valarr");
+    var ports = rt.GetFactory(UhdmObjectType.Port).ToList();
+    AssertTrue(ports.Any(p => p.Name == "vr" && p.GetFieldInt("VpiDirection") == UhdmVpi.VpiRef),
+        "expected VpiRef module port vr");
+    AssertTrue(ports.Any(p => p.Name == "va" && p.GetFieldInt("VpiDirection") == UhdmVpi.VpiRef),
+        "expected VpiRef module port va");
+    AssertTrue(rt.GetFactory(UhdmObjectType.NamedBegin).Any(b => b.Name == "blk"),
+        "expected NamedBegin blk");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
