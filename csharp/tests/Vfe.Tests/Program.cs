@@ -14648,6 +14648,54 @@ RunTest("wave278_streaming_repeat_and_negative_slice", () =>
         $"expected signed [-10:-4] range on unpack_sig0");
 });
 
+RunTest("wave279_wreal_cont_init_and_array_port", () =>
+{
+    const string src = """
+        module within_range (input wreal vpass, input wreal gnd, output logic out);
+          parameter real V_MIN = 0.5;
+          wreal in_int = vpass - gnd;
+          assign out = (V_MIN <= in_int);
+        endmodule
+        module wreal_bus (input wreal vin_bus[1:0], output wreal vout0);
+          assign vout0 = vin_bus[0];
+        endmodule
+        module second_level (in, out);
+          input in;
+          output out;
+          wreal out;
+          assign out = in ? 1.25 : 2.5;
+        endmodule
+        module t (input logic clk);
+          real vin, gnd;
+          wire out;
+          wreal vin_upper_bus[1:0];
+          wreal vout0;
+          wire out2;
+          within_range u_wr(.vpass(vin), .gnd(gnd), .out(out));
+          wreal_bus u_wb(.vin_bus(vin_upper_bus[1:0]), .vout0(vout0));
+          second_level u_sl(.in(clk), .out(out2));
+          if (1) begin : g_wr
+            wreal g_diff = vin - gnd;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w279.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave279 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var inInt = rt.GetFactory(UhdmObjectType.RealVar).FirstOrDefault(v => v.Name == "in_int");
+    AssertTrue(inInt is not null, "expected wreal RealVar in_int");
+    AssertTrue(inInt!.GetFieldRef("Expr") is null, "expected in_int startup Expr suppressed");
+    AssertTrue(rt.GetFactory(UhdmObjectType.ContAssign)
+        .Any(ca => ca.GetFieldBool("VpiNetDeclAssign") && ca.GetFieldRef("Lhs")?.Name == "in_int"),
+        "expected ContAssign with VpiNetDeclAssign for in_int");
+    var gDiff = rt.GetFactory(UhdmObjectType.RealVar).FirstOrDefault(v => v.Name == "g_diff");
+    AssertTrue(gDiff is not null && gDiff.GetFieldRef("Expr") is null, "expected g_diff startup Expr suppressed");
+    AssertTrue(rt.GetFactory(UhdmObjectType.ContAssign)
+        .Any(ca => ca.GetFieldBool("VpiNetDeclAssign") && ca.GetFieldRef("Lhs")?.Name == "g_diff"),
+        "expected ContAssign with VpiNetDeclAssign for g_diff in generate block");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

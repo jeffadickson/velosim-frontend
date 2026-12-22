@@ -1097,9 +1097,11 @@ public sealed partial class UhdmElaborator
                             }
                         }
                         var ti = ResolveDataType(dd.Type, scope, inst, sm);
+                        bool isWrealNet = IsWrealTypeSyntax(dd.Type);
                         foreach (var decl in dd.Declarators.Nodes)
                         {
                             string dname = decl.Name.ValueText;
+                            bool wrealContInit = isWrealNet && decl.Dimensions.Count == 0 && decl.Initializer?.Expr is not null;
                             if (nonAnsiPortSet.Contains(dname) && portMap.TryGetValue(dname, out var existingPort) &&
                                 scope.Decls.TryGetValue(dname, out var prevSig) && prevSig.ObjectType == UhdmObjectType.LogicNet)
                             {
@@ -1107,10 +1109,12 @@ public sealed partial class UhdmElaborator
                                 inst.RemoveListRef("Nets", prevSig);
                                 inst.RemoveListRef("Variables", prevSig);
                                 inst.RemoveListRef("Array_vars", prevSig);
-                                var pv = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: true, sm);
+                                var pv = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: true, sm, skipScalarInit: wrealContInit);
                                 foreach (var oa in oldAttrs) { oa.Parent = pv; pv.AddListRef("Attributes", oa); }
                                 MarkConstant(pv, dd);
                                 AttachAttributes(pv, dd.Attributes, scope, sm, out _, out _);
+                                if (wrealContInit)
+                                    pendingNetInits.Add(new PendingNetInit(inst, pv, dname, decl.Initializer!.Expr, sm));
                                 existingPort.SetInt("VpiSize", ti.Width);
                                 if (ti.Typespec is not null)
                                     existingPort.SetRef("Typespec", WrapRefTypespec(ti.Typespec, existingPort));
@@ -1137,9 +1141,11 @@ public sealed partial class UhdmElaborator
                                     AddError($"VFE_UNSUPPORTED_RECORD {inst.File}:{sm.GetLineNumber(decl.Name.Location)} unsupported module record {decl.Name.ValueText}");
                                 continue;
                             }
-                            var v = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: false, sm);
+                            var v = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: false, sm, skipScalarInit: wrealContInit);
                             MarkConstant(v,dd);
                             AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
+                            if (wrealContInit)
+                                pendingNetInits.Add(new PendingNetInit(inst, v, dname, decl.Initializer!.Expr, sm));
                         }
                         break;
                     }
@@ -2647,7 +2653,23 @@ public sealed partial class UhdmElaborator
             else if (mem is DataDeclarationSyntax dd)
             {
                 var ti = ResolveDataType(dd.Type, scope, gs, sm);
-                foreach (var d in dd.Declarators.Nodes) MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm),dd);
+                bool isWrealNet = IsWrealTypeSyntax(dd.Type);
+                foreach (var d in dd.Declarators.Nodes)
+                {
+                    bool wrealContInit = isWrealNet && d.Dimensions.Count == 0 && d.Initializer?.Expr is not null;
+                    var v = EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm, skipScalarInit: wrealContInit);
+                    MarkConstant(v, dd);
+                    if (wrealContInit)
+                    {
+                        var ca = db.Create(UhdmObjectType.ContAssign);
+                        ca.Parent = gs;
+                        ca.SetBool("VpiNetDeclAssign", true);
+                        SetLoc(ca, d.Initializer!.Expr, sm);
+                        ca.SetRef("Lhs", MakeRefObj(d.Name.ValueText, v, ca));
+                        ca.SetRef("Rhs", LowerExpr(d.Initializer.Expr, scope, ca, sm));
+                        gs.AddListRef("Cont_assigns", ca);
+                    }
+                }
             }
             else if (mem is DPIImportSyntax genDpiImp)
             {
@@ -4129,8 +4151,11 @@ public sealed partial class UhdmElaborator
         private readonly record struct SequenceAxes((long Left,long Right)? Outer,(long Left,long Right)? Inner);
         private readonly Dictionary<UhdmNode,SequenceAxes> sequenceAxes=new(ReferenceEqualityComparer.Instance);
 
+        private static bool IsWrealTypeSyntax(DataTypeSyntax dt) =>
+            dt is NamedTypeSyntax { Name: IdentifierNameSyntax { Identifier.ValueText: "wreal" } };
+
         private UhdmNode EmitSignalDecl(ScopeContext scope, UhdmNode owner, string name, TypeInfo ti,
-            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire, ScopeContext? dimScope=null)
+            bool isNet, DeclaratorSyntax? decl, bool isPort, SourceManager sm, bool recordColumn=false, bool activationRows=false, int netType=UhdmVpi.VpiWire, ScopeContext? dimScope=null, bool skipScalarInit=false)
         {
             var evalScope = dimScope ?? scope;
             if (decl is not null && (decl.Dimensions.Items.Length > 0 || ti.AliasKind!=null))
@@ -4560,9 +4585,9 @@ public sealed partial class UhdmElaborator
                 sig = CreateVarNode(ti, name, owner);
                 if (decl is not null) SetLoc(sig, decl, sm);
                 sig.SetString("VpiFullName", scope.HierPath + "." + name);
-                if (!isPort && decl!=null && RecordInitialValue(ti,decl,scope,sig,sm) is { } initial)
+                if (!isPort && !skipScalarInit && decl!=null && RecordInitialValue(ti,decl,scope,sig,sm) is { } initial)
                     sig.SetRef("Expr",initial);
-                else if (!isPort && decl?.Initializer?.Expr is { } ie)
+                else if (!isPort && !skipScalarInit && decl?.Initializer?.Expr is { } ie)
                     sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
                 owner.AddListRef("Variables", sig);
             }

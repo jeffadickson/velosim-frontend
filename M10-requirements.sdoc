@@ -3112,3 +3112,11 @@ TITLE: Wave 278 regression lock for replicated dynamic array patterns, 2D unpack
 STATEMENT: >>>
 Audit Wave 278 C# frontend paths on ``codex/m10-completion`` against ``t_stream_dynamic``, ``t_stream_integer_type``, ``t_stream_unpack``, and ``t_unpacked_slice_range``: confirmed ``UhdmElaborator.Expressions.cs`` emits ``vfe.pattern.repeat_one`` for replicated assignment patterns (``'{25{4'b1000}}``, ``'{2{160'h...}}``) and ``MakeRange`` in ``UhdmElaborator.ConstEval.cs`` preserves ``VpiSigned`` (``INT:-10``/``INT:-4``) on negative unpacked array bounds. Added ``wave278_streaming_repeat_and_negative_slice`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-274
+STATUS: Draft
+TITLE: Wave 279 wreal declaration initializers as continuous net assignments (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 279 C# frontend fix on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` (``t_vams_wreal``): added ``IsWrealTypeSyntax`` and optional ``skipScalarInit`` on ``EmitSignalDecl`` so scalar ``wreal`` declarations with initializers (e.g. ``wreal in_int = vpass - gnd;``) suppress one-time startup ``RealVar.Expr`` emission and instead emit continuous ``ContAssign`` nodes with ``VpiNetDeclAssign = true`` in both module bodies (via ``pendingNetInits``, including non-ANSI port redeclarations) and ``generate`` blocks. Added ``wave279_wreal_cont_init_and_array_port`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
