@@ -13418,6 +13418,124 @@ RunTest("wave255_hier_struct_param_through_gen_loop", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Any(p => p.Name == "cb_cfg"), "cb_cfg param");
 });
 
+RunTest("wave256_mda_subarray_and_cond_ternary", () =>
+{
+    const string src = """
+        typedef int arr1_t[3];
+        typedef int arr2_t[2][3];
+        class Cls;
+          int cnt;
+          function arr1_t get_arr(int d);
+            arr1_t r = (d > 1) ? get_arr(d - 1) : '{d, d * 2, d * 3};
+            cnt++;
+            return r;
+          endfunction
+          function arr2_t get_arr2(int d);
+            arr2_t r = (d > 1) ? get_arr2(d - 1) : '{2{'{d, d * 2, d * 3}}};
+            cnt++;
+            return r;
+          endfunction
+        endclass
+        module t (input logic clk, input logic en, input logic a[1], output logic b[1]);
+          logic [31:0] A[8][1];
+          logic [31:0] row[1];
+          always_ff @(posedge clk) begin
+            b <= en ? a : b;
+            row <= A[0];
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w256_mda.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w256_mda");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Count() >= 4, "expected MDA/ternary ArrayVars");
+});
+
+RunTest("wave256_fixed_array_of_class_queues", () =>
+{
+    const string src = """
+        class txn;
+          int cid;
+        endclass
+        typedef txn txn_q_t[$];
+        module t (input logic clk);
+          txn_q_t qs[2];
+          txn cur[2];
+          always_ff @(posedge clk) begin
+            if (qs[0].size() > 0) cur[0] = qs[0].pop_front();
+            else qs[0].push_back(cur[0]);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w256_qcls.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w256_qcls");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Any(a => a.Name == "qs"), "qs ArrayVar");
+});
+
+RunTest("wave256_struct_2d_array_pattern_and_ref_queue", () =>
+{
+    const string src = """
+        module t;
+          typedef struct { int a; int b4[4]; } sab4u_t;
+          typedef struct packed { int a; bit [3:0][31:0] b4; } sab4p_t;
+          typedef integer q_t[$];
+          sab4u_t ab4u[2][3];
+          sab4p_t ab4p[2][3];
+          function void q_set(ref q_t q);
+            q.push_back(42);
+          endfunction
+          function q_t q_ret();
+            return '{101};
+          endfunction
+          initial begin
+            q_t iq;
+            ab4p = '{2{'{3{'{10, '{2{20, 30}}}}}}};
+            ab4u = '{2{'{3{'{10, '{2{20, 30}}}}}}};
+            q_set(iq);
+            iq = q_ret();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w256_spat.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w256_spat");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Any(a => a.Name == "ab4u"), "ab4u ArrayVar");
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Any(a => a.Name == "ab4p"), "ab4p ArrayVar");
+});
+
+RunTest("wave256_dyn_mixed_record_arg_and_member_foreach", () =>
+{
+    const string src = """
+        module t;
+          typedef struct { string path; int offset; int size; } slice_t;
+          class ral_reg;
+            function void add_hdl_path(slice_t slices[]);
+              foreach (slices[i]) $display("%s", slices[i].path);
+            endfunction
+          endclass
+          class Cls;
+            ral_reg m_counters[4];
+            function new();
+              foreach (this.m_counters[i]) this.m_counters[i] = new;
+            endfunction
+            function void build();
+              foreach (this.m_counters[i])
+                this.m_counters[i].add_hdl_path('{'{$sformatf("C[%0d]", i), -1, -1}});
+            endfunction
+          endclass
+          initial begin
+            Cls c = new;
+            c.build();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w256_cast.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w256_cast");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Count() >= 2, "expected ral_reg and Cls");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
