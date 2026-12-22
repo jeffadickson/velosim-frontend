@@ -653,13 +653,25 @@ public sealed partial class UhdmElaborator
         // parent of a class. A nearer non-type also hides a base typedef.
         private TypeInfo? MemberAlias(UhdmNode owner,string key)
         {
-            for (var at=owner;at!=null && classEnvironments.TryGetValue(at,out var env);
-                at=at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
-                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+            var queue = new Queue<UhdmNode>();
+            var visited = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+            queue.Enqueue(owner);
+            while (queue.Count > 0)
             {
-                if (env.Typedefs.TryGetValue(key,out var alias)) return alias;
+                var at = queue.Dequeue();
+                if (!visited.Add(at) || !classEnvironments.TryGetValue(at, out var env)) continue;
+                if (env.Typedefs.TryGetValue(key, out var alias)) return alias;
                 if (env.Decls.ContainsKey(key) || env.Functions.ContainsKey(key) ||
                     env.Params.ContainsKey(key) || env.Enums.ContainsKey(key)) return null;
+                if (at.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
+                    .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn") is { } baseCls)
+                    queue.Enqueue(baseCls);
+                if (at.GetFieldList("Attributes").Any(a => a.Name == "vfe.interface_class"))
+                {
+                    foreach (var cts in at.GetFieldList("Class_typespecs"))
+                        if (cts.GetFieldRef("Class_defn") is { } parentIface && !ReferenceEquals(parentIface, at))
+                            queue.Enqueue(parentIface);
+                }
             }
             return null;
         }
@@ -1382,6 +1394,12 @@ public sealed partial class UhdmElaborator
                         continue;
                     }
                     cls.AddListRef("Class_typespecs",link);
+                    if (contract && classEnvironments.TryGetValue(target, out var parentEnv))
+                    {
+                        foreach (var (tk, tv) in parentEnv.Typedefs) scope.Typedefs.TryAdd(tk, tv);
+                        foreach (var (pk, pv) in parentEnv.Params) scope.Params.TryAdd(pk, pv);
+                        foreach (var (ek, ev) in parentEnv.Enums) scope.Enums.TryAdd(ek, ev);
+                    }
                     // Older readers follow Extends to the first contract.
                     // Keep every parent in Class_typespecs for diamonds.
                     if (contract && seen.Count==1)

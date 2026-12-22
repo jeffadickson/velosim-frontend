@@ -14331,6 +14331,49 @@ RunTest("wave272_union_real_and_mixed_struct_returns", () =>
         "expected VpiAssignmentPatternOp wrapper for single-member queue struct pattern");
 });
 
+RunTest("wave273_class_typedefs_collision_unit_and_gen_class", () =>
+{
+    const string src = """
+        interface class Icls;
+          typedef int int_t;
+          pure virtual function int ifunc(int_t val);
+        endclass
+        interface class IclsExt extends Icls;
+          pure virtual function int ifuncExt(int_t v1, int_t v2);
+        endclass
+        class IclsImp implements Icls;
+          function int ifunc(Icls::int_t val);
+            return val + 1;
+          endfunction
+        endclass
+        virtual class C #(parameter type T = logic, parameter SIZE = 1);
+          typedef logic [SIZE-1:0] t_vector;
+          typedef T t_array[SIZE-1:0];
+          typedef struct {
+            t_vector m0[2*SIZE-1:0];
+            t_array m1;
+          } t_struct;
+        endclass
+        module t;
+          IclsImp i1;
+          C #(bit, 4)::t_struct s0;
+          initial begin
+            i1 = new;
+            if (i1.ifunc(2) != 3) $stop;
+            if ($size(s0.m0) != 8) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w273.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave273 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Any(c => c.Name == "IclsExt"),
+        "expected IclsExt ClassDefn");
+    AssertTrue(rt.GetFactory(UhdmObjectType.StructTypespec).Any(s => s.GetFieldList("Members").Any(m => m.Name == "m0")),
+        "expected parameterized class t_struct member m0");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
