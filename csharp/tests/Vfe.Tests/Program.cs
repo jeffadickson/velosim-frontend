@@ -13890,6 +13890,71 @@ RunTest("wave262_nested_stream_cast", () =>
         "bit_q_t cast must carry VpiQueueArray ArrayTypespec");
 });
 
+RunTest("wave263_config_work_liblist", () =>
+{
+    const string srcTop = """
+        module t;
+          m1 u_1();
+          m2 u_2();
+        endmodule
+        config cfg1;
+          design t;
+          default liblist liba libb;
+        endconfig
+        """;
+    const string srcA = """
+        module m1; m3 u_13(); endmodule
+        module m3; endmodule
+        """;
+    const string srcB = """
+        module m2; m3 u_23(); endmodule
+        module m3; endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult(
+        [SyntaxTree.FromText(srcTop, "top.sv"), SyntaxTree.FromText(srcA, "liba.sv"), SyntaxTree.FromText(srcB, "libb.sv")],
+        new ElaborationOptions
+        {
+            TopModule = "cfg1",
+            SourceLibraries = new Dictionary<string, string> { ["liba.sv"] = "liba", ["libb.sv"] = "libb" },
+        });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w263_cfg");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var u1 = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u_1");
+    var u2 = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u_2");
+    var u23 = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u_23");
+    AssertTrue(u1?.GetFieldString("VpiLibrary") == "liba" && u1.GetFieldString("VpiDefName") == "liba@m1", "u_1 from liba");
+    AssertTrue(u2?.GetFieldString("VpiLibrary") == "libb" && u2.GetFieldString("VpiDefName") == "libb@m2", "u_2 from libb");
+    AssertTrue(u23?.GetFieldString("VpiLibrary") == "liba" && u23.GetFieldString("VpiDefName") == "liba@m3", "u_23 follows default liblist liba");
+});
+
+RunTest("wave263_config_libmap", () =>
+{
+    var tmpDir = Path.Combine(Path.GetTempPath(), "vfe_w263_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tmpDir);
+    try
+    {
+        var fA = Path.Combine(tmpDir, "cell_a.sv");
+        var fT = Path.Combine(tmpDir, "top.sv");
+        var fMap = Path.Combine(tmpDir, "lib.map");
+        File.WriteAllText(fA, "module sub; endmodule\n");
+        File.WriteAllText(fT, "module t; sub u(); endmodule\n");
+        File.WriteAllText(fMap, "// comment\nlibrary mylib cell_*.sv;\n");
+        var smA = new SourceManager(); smA.TryReadSource(fA).TryGetValue(out var bufA, out _);
+        var smT = new SourceManager(); smT.TryReadSource(fT).TryGetValue(out var bufT, out _);
+        var res = UhdmElaborator.ElaborateResult(
+            [SyntaxTree.FromBuffer(bufT, smT), SyntaxTree.FromBuffer(bufA, smA)],
+            new ElaborationOptions { TopModule = "t", LibMapFiles = [fMap] });
+        AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w263_libmap");
+        var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+        var u = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u");
+        AssertTrue(u?.GetFieldString("VpiLibrary") == "mylib" && u.GetFieldString("VpiDefName") == "mylib@sub", "libmap assigns mylib");
+    }
+    finally
+    {
+        Directory.Delete(tmpDir, true);
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

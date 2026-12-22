@@ -64,7 +64,8 @@ public sealed partial class UhdmElaborator
             ScopeContext? callerScope = null,
             IReadOnlyDictionary<string,InterfaceBinding>? genericBindings = null,ParameterActuals? actuals=null,
             IReadOnlyList<PendingDefParam>? childDefParams = null,
-            IReadOnlyDictionary<string, double>? namedRealOverrides = null, List<double?>? orderedRealOverrides = null)
+            IReadOnlyDictionary<string, double>? namedRealOverrides = null, List<double?>? orderedRealOverrides = null,
+            IReadOnlyList<string>? activeLiblist = null)
         {
             if (depth > options.MaxDepth)
             {
@@ -81,7 +82,9 @@ public sealed partial class UhdmElaborator
             var inst = db.Create(UhdmObjectType.ModuleInst);
             inst.Parent = parentNode;
             SetLoc(inst, mod, sm);
-            inst.SetString("VpiDefName", "work@" + defName);
+            string modLib = string.IsNullOrEmpty(def.Library) ? "work" : def.Library;
+            inst.SetString("VpiLibrary", modLib);
+            inst.SetString("VpiDefName", modLib + "@" + defName);
             inst.SetString("VpiName", instName);
             inst.SetString("VpiFullName", hierPath);
             inst.SetBool("VpiTopModule", isTop);
@@ -99,7 +102,7 @@ public sealed partial class UhdmElaborator
             }
 
             var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
-                AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
+                Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
             {
                 bool hdrTracingOff = false;
                 ScanTracingPragmasFromToken(mod.Header.ModuleKeyword, ref hdrTracingOff);
@@ -2962,9 +2965,13 @@ public sealed partial class UhdmElaborator
             string modType = hi.Type.ValueText;
             ModuleDef def;
             bool isIface = false;
-            if (modules.TryGetValue(modType, out var mdef))
+            IReadOnlyList<string>? instLiblist = parent.ActiveLiblist;
+            string firstInstName = hi.Instances.Nodes.FirstOrDefault()?.Decl?.Name.ValueText ?? modType;
+            string firstInstPath = parent.HierPath + "." + firstInstName;
+            if (ResolveConfiguredModule(firstInstPath, modType, parent, out var mdef, out var nextLl))
             {
                 def = mdef;
+                instLiblist = nextLl;
             }
             else if (interfaces.TryGetValue(modType, out var idef))
             {
@@ -3335,11 +3342,18 @@ public sealed partial class UhdmElaborator
                     if (modStr != null) effNamedStrOv = modStr;
                     if (modReal != null) effNamedRealOv = modReal;
                 }
-                var child = ElaborateModule(def, instName, childPath, isTop: false, parentNode,
+                var childDef = def;
+                var childLiblist = instLiblist;
+                if (!isIface && ResolveConfiguredModule(childPath, modType, parent, out var perInstDef, out var perInstLl))
+                {
+                    childDef = perInstDef;
+                    childLiblist = perInstLl;
+                }
+                var child = ElaborateModule(childDef, instName, childPath, isTop: false, parentNode,
                     effNamedOv, orderedOverrides, depth + 1, namedTypeOverrides, orderedTypeOverrides,
                     effNamedStrOv, orderedStrOverrides, effNamedBitsOv, orderedBitsOverrides,
                     ifacePortParamOv, parent, bindings, actuals, childDefParams,
-                    effNamedRealOv, orderedRealOverrides);
+                    effNamedRealOv, orderedRealOverrides, childLiblist);
                 if (child is null) continue;
                 if (unrestrictedBindings != null)
                 {

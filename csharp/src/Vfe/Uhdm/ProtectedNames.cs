@@ -46,8 +46,9 @@ internal sealed class ProtectedNames
 
     private string Qualified(string value)
     {
-        // Preserve the graph's scope boundaries and the work-library prefix.
-        string library=value.StartsWith("work@",StringComparison.Ordinal) ? "work@" : "";
+        // Preserve the graph's scope boundaries and library prefix (e.g. work@, liba@).
+        int at = value.IndexOf('@');
+        string library = at > 0 ? value[..(at + 1)] : "";
         var path=value[library.Length..].Split("::",StringSplitOptions.None);
         for (int i=0;i<path.Length;i++)
             path[i]=string.Join(".",path[i].Split('.').Select(Name));

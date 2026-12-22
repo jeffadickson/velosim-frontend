@@ -39,6 +39,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     List<string> libraryDirs = [];
     List<string> libraryFiles = [];
     List<string> libraryExtensions = [];
+    List<string> libMapFiles = [];
+    Dictionary<string, string> fileLibraries = new(StringComparer.Ordinal);
+    string currentWorkLib = "work";
     List<string> predefines = [];
     List<string> undefines = [];
     Dictionary<string, long> paramOverrides = new(StringComparer.Ordinal);
@@ -101,6 +104,16 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 if (++i >= args.Length)
                     return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires an argument");
                 topModule = args[i];
+                break;
+            case "--work" or "-work":
+                if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]))
+                    return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires a library name");
+                currentWorkLib = args[i];
+                break;
+            case "-libmap" or "--libmap":
+                if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]))
+                    return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires a libmap path");
+                libMapFiles.Add(args[i]);
                 break;
             case "-G" or "--param":
                 if (++i >= args.Length || !TryParseParamOverride(args[i], paramOverrides))
@@ -173,6 +186,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     return new VfeError.InvalidOption("--param", spec, $"invalid --param override '{spec}'");
                 break;
             }
+            case var s when s.StartsWith("--work=", StringComparison.Ordinal):
+                currentWorkLib = s["--work=".Length..];
+                break;
+            case var s when s.StartsWith("-work=", StringComparison.Ordinal):
+                currentWorkLib = s["-work=".Length..];
+                break;
+            case var s when s.StartsWith("--libmap=", StringComparison.Ordinal):
+                libMapFiles.Add(s["--libmap=".Length..]);
+                break;
+            case var s when s.StartsWith("-libmap=", StringComparison.Ordinal):
+                libMapFiles.Add(s["-libmap=".Length..]);
+                break;
             case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
                 uhdmOut = s["--uhdm=".Length..];
                 break;
@@ -195,6 +220,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             }
             default:
                 files.Add(args[i]);
+                if (currentWorkLib != "work")
+                    fileLibraries[args[i]] = currentWorkLib;
                 break;
         }
     }
@@ -221,7 +248,10 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 
     return new CliOptions(
         files, includeDirs, libraryDirs, libraryExtensions, paramOverrides, cstJsonOut, uhdmOut, topModule,
-        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds, arrayLimit, protectIds, libraryFiles);
+        uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds,
+        arrayLimit, protectIds, libraryFiles,
+        fileLibraries.Count > 0 ? fileLibraries : null,
+        libMapFiles.Count > 0 ? libMapFiles : null);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -350,7 +380,8 @@ static void EmitPreprocessed(SourceManager sm, List<SourceBuffer> buffers, Prepr
 static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
-    UhdmCacheKey? cacheKey = cli.ConstraintArrayLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -387,6 +418,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
             LibraryDirs = cli.LibraryDirs.Count > 0 ? cli.LibraryDirs : null,
             LibraryFiles = cli.LibraryFiles?.Count > 0 ? cli.LibraryFiles : null,
+            SourceLibraries = cli.FileLibraries?.Count > 0 ? cli.FileLibraries : null,
+            LibMapFiles = cli.LibMapFiles?.Count > 0 ? cli.LibMapFiles : null,
             LibraryExtensions = cli.LibraryExtensions.Count > 0 ? cli.LibraryExtensions : null,
             IncludeDirs = cli.IncludeDirs.Count > 0 ? cli.IncludeDirs : null,
             ParseOptions = cli.ParseOptions,
@@ -426,7 +459,8 @@ static Result<(List<SyntaxTree> Trees, bool HadErrors), VfeError> ParseAllTrees(
     List<SyntaxTree> trees = [with(capacity: cli.Files.Count)];
     bool hadErrors = false;
 
-    if (cli.SingleUnit && cli.Files.Count > 1)
+    bool separateForLibs = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
+    if (cli.SingleUnit && !separateForLibs && cli.Files.Count > 1)
     {
         var sm = CreateSourceManager(cli.IncludeDirs);
         List<SourceBuffer> buffers = [with(capacity: cli.Files.Count)];
@@ -638,4 +672,6 @@ internal sealed record CliOptions(
     bool SkipIdentical = true,
     int? ConstraintArrayLimit = null,
     bool ProtectIds = false,
-    List<string>? LibraryFiles = null);
+    List<string>? LibraryFiles = null,
+    Dictionary<string, string>? FileLibraries = null,
+    List<string>? LibMapFiles = null);

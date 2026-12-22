@@ -35,6 +35,10 @@ public sealed record ElaborationOptions
     public IReadOnlyList<string>? LibraryDirs { get; init; }
     /// <summary>Explicit library source files (-v) whose modules register as library definitions without becoming auto-tops.</summary>
     public IReadOnlyList<string>? LibraryFiles { get; init; }
+    /// <summary>Optional mapping from source file paths to logical library names (--work).</summary>
+    public IReadOnlyDictionary<string, string>? SourceLibraries { get; init; }
+    /// <summary>Optional IEEE 1800 §33 library mapping files (-libmap).</summary>
+    public IReadOnlyList<string>? LibMapFiles { get; init; }
     /// <summary>Library file extensions (+libext+) tried when resolving -y definitions.</summary>
     public IReadOnlyList<string>? LibraryExtensions { get; init; }
     /// <summary>Include search directories (-I) used when parsing on-demand library files.</summary>
@@ -246,6 +250,8 @@ public sealed partial class UhdmElaborator
         public ulong GenBlockCounter;
         public bool TracingOff;
         public bool TimingOff;
+        public string Library = "work";
+        public IReadOnlyList<string>? ActiveLiblist;
         // Compatibility lookup never contributes extra physical children.
         public Dictionary<string,ScopeContext?>? WrappedLoops;
         public ScopeContext? ArrayChild(string part)
@@ -480,7 +486,7 @@ public sealed partial class UhdmElaborator
     private readonly record struct ModuleDef(ModuleDeclarationSyntax Syntax, SourceManager Sm,
         PackageImportDeclarationSyntax[]? UnitImports=null,
         int? CuUnitExp=null, int? CuPrecExp=null, int? DirUnitExp=null, int? DirPrecExp=null,
-        TokenKind UnconnectedDrive=TokenKind.Unknown);
+        TokenKind UnconnectedDrive=TokenKind.Unknown, string Library="work");
     private readonly record struct PendingNetInit(UhdmNode ScopeNode, UhdmNode NetNode, string Name, ExpressionSyntax RhsExpr, SourceManager Sm);
     private readonly record struct BindEntry(string TargetModule, string RawTarget, HierarchyInstantiationSyntax Instantiation, SourceManager Sm);
 
@@ -490,8 +496,13 @@ public sealed partial class UhdmElaborator
         private UhdmNode? designNode;
         private readonly List<string> moduleOrder = [];
         private readonly Dictionary<string, ModuleDef> modules = [];
+        private readonly Dictionary<(string Lib, string Name), ModuleDef> modulesByLib = [];
         private readonly Dictionary<string, ModuleDef> packages = [];
         private readonly Dictionary<string, ModuleDef> interfaces = [];
+        private readonly List<(string Library, string Pattern, string BaseDir)> libMapRules = [];
+        private IReadOnlyList<string>? configDefaultLiblist;
+        private readonly Dictionary<string, (IReadOnlyList<string>? Liblist, string? UseLib, string? UseCell)> configInstRules = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Lib, string Cell), (IReadOnlyList<string>? Liblist, string? UseLib, string? UseCell)> configCellRules = [];
         private readonly Dictionary<UhdmNode, TokenKind> unconnectedDriveByInst = [];
         private sealed record CheckerDef(CheckerDeclarationSyntax Syntax, SourceManager Sm, int? CuUnitExp, int? CuPrecExp, int? DirUnitExp, int? DirPrecExp);
         private sealed record IfaceSpecOverride(
@@ -764,8 +775,193 @@ public sealed partial class UhdmElaborator
         private readonly HashSet<string> attemptedLibNames = new(StringComparer.Ordinal);
         private readonly HashSet<string> cellDefineModules = new(StringComparer.Ordinal);
 
+        private static string StripLibMapComments(string text)
+        {
+            var sb = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '/')
+                {
+                    while (i < text.Length && text[i] != '\n') i++;
+                    sb.Append('\n');
+                }
+                else if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '*')
+                {
+                    i += 2;
+                    while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/')) i++;
+                    i++;
+                }
+                else sb.Append(text[i]);
+            }
+            return sb.ToString();
+        }
+
+        private void LoadLibMapFiles()
+        {
+            if (options.LibMapFiles is not { Count: > 0 } files) return;
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            void LoadOne(string rawPath, string baseDir)
+            {
+                string path = rawPath.Trim().Trim('"');
+                if (path.Length == 0) return;
+                if (!Path.IsPathRooted(path) && !File.Exists(path) && baseDir.Length > 0)
+                {
+                    string cand = Path.Combine(baseDir, path);
+                    if (File.Exists(cand)) path = cand;
+                }
+                if (!File.Exists(path)) return;
+                string full = Path.GetFullPath(path);
+                if (!visited.Add(full)) return;
+                string dir = Path.GetDirectoryName(full) ?? "";
+                string content = StripLibMapComments(File.ReadAllText(full));
+                foreach (var rawStmt in content.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var toks = rawStmt.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (toks.Length < 2) continue;
+                    if (toks[0] == "include")
+                    {
+                        LoadOne(toks[1], dir);
+                    }
+                    else if (toks[0] == "library")
+                    {
+                        var rest = toks[1].Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                        if (rest.Length < 2) continue;
+                        string libName = rest[0];
+                        foreach (var rawPat in rest[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (rawPat.Length == 0 || rawPat.StartsWith('-')) continue;
+                            libMapRules.Add((libName, rawPat.Replace('\\', '/'), dir));
+                        }
+                    }
+                }
+            }
+            foreach (var f in files) LoadOne(f, "");
+        }
+
+        private static bool MatchLibGlob(string pattern, string candidate)
+        {
+            if (pattern.EndsWith('/'))
+            {
+                string dirPfx = pattern.TrimEnd('/');
+                return candidate.Contains(dirPfx + "/", StringComparison.Ordinal) ||
+                       candidate.StartsWith(dirPfx + "/", StringComparison.Ordinal);
+            }
+            string regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+            return System.Text.RegularExpressions.Regex.IsMatch(candidate, regex);
+        }
+
+        private string ResolveSourceLibrary(SourceManager sm)
+        {
+            foreach (var loaded in sm.LoadedFilePaths)
+            {
+                if (string.IsNullOrEmpty(loaded)) continue;
+                string norm = loaded.Replace('\\', '/');
+                string leaf = Path.GetFileName(norm);
+                if (options.SourceLibraries is { Count: > 0 } sl)
+                {
+                    if (sl.TryGetValue(loaded, out var lib0)) return lib0;
+                    if (sl.TryGetValue(norm, out var lib1)) return lib1;
+                    if (sl.TryGetValue(leaf, out var lib2)) return lib2;
+                    foreach (var (k, v) in sl)
+                    {
+                        string kn = k.Replace('\\', '/');
+                        if (kn == norm || Path.GetFileName(kn) == leaf ||
+                            norm.EndsWith("/" + kn.TrimStart('.','/'), StringComparison.Ordinal))
+                            return v;
+                    }
+                }
+                foreach (var (libName, pat, baseDir) in libMapRules)
+                {
+                    string target = !Path.IsPathRooted(pat) && !pat.Contains('/') ? leaf : norm;
+                    if (MatchLibGlob(pat, target)) return libName;
+                    if (!string.IsNullOrEmpty(baseDir) && !Path.IsPathRooted(pat))
+                    {
+                        string fullPat = Path.GetFullPath(Path.Combine(baseDir, pat)).Replace('\\', '/');
+                        if (MatchLibGlob(fullPat, norm)) return libName;
+                    }
+                }
+            }
+            return "work";
+        }
+
+        private void CompileActiveConfig(ConfigDeclarationSyntax cfg)
+        {
+            configDefaultLiblist = null;
+            configInstRules.Clear();
+            configCellRules.Clear();
+            foreach (var rule in cfg.Rules.Items)
+            {
+                switch (rule)
+                {
+                    case DefaultConfigRuleSyntax def:
+                    {
+                        var libs = def.Liblist.Libraries.Tokens.Select(t => t.ValueText).Where(s => s.Length > 0).ToArray();
+                        if (libs.Length > 0) configDefaultLiblist = libs;
+                        break;
+                    }
+                    case InstanceConfigRuleSyntax ir:
+                    {
+                        var parts = new List<string> { ir.TopModule.ValueText };
+                        foreach (var seg in ir.InstanceNames.Items)
+                            if (seg.Name.ValueText.Length > 0) parts.Add(seg.Name.ValueText);
+                        string hier = string.Join('.', parts);
+                        if (ir.RuleClause is ConfigLiblistSyntax ll)
+                            configInstRules[hier] = (ll.Libraries.Tokens.Select(t => t.ValueText).Where(s => s.Length > 0).ToArray(), null, null);
+                        else if (ir.RuleClause is ConfigUseClauseSyntax use && use.Name is not null)
+                            configInstRules[hier] = (null, use.Name.Library.ValueText.Length > 0 ? use.Name.Library.ValueText : null, use.Name.Cell.ValueText);
+                        break;
+                    }
+                    case CellConfigRuleSyntax cr:
+                    {
+                        string cLib = cr.Name.Library.ValueText;
+                        string cCell = cr.Name.Cell.ValueText;
+                        if (cr.RuleClause is ConfigLiblistSyntax ll)
+                            configCellRules[(cLib, cCell)] = (ll.Libraries.Tokens.Select(t => t.ValueText).Where(s => s.Length > 0).ToArray(), null, null);
+                        else if (cr.RuleClause is ConfigUseClauseSyntax use && use.Name is not null)
+                            configCellRules[(cLib, cCell)] = (null, use.Name.Library.ValueText.Length > 0 ? use.Name.Library.ValueText : null, use.Name.Cell.ValueText);
+                        break;
+                    }
+                }
+            }
+        }
+
+        private bool ResolveConfiguredModule(string instHierPath, string modType, ScopeContext parent,
+            out ModuleDef def, out IReadOnlyList<string>? nextLiblist)
+        {
+            nextLiblist = parent.ActiveLiblist;
+            string parentLib = string.IsNullOrEmpty(parent.Library) ? "work" : parent.Library;
+            string? useLib = null;
+            string targetCell = modType;
+            IReadOnlyList<string>? liblist = null;
+            if (configInstRules.TryGetValue(instHierPath, out var ir))
+            {
+                if (ir.UseCell is { Length: > 0 } uc) { useLib = ir.UseLib; targetCell = uc; }
+                else if (ir.Liblist is { Count: > 0 } ill) { liblist = ill; nextLiblist = ill; }
+            }
+            else if (configCellRules.TryGetValue((parentLib, modType), out var cr) ||
+                     configCellRules.TryGetValue(("", modType), out cr))
+            {
+                if (cr.UseCell is { Length: > 0 } uc) { useLib = cr.UseLib; targetCell = uc; }
+                else if (cr.Liblist is { Count: > 0 } cll) { liblist = cll; nextLiblist = cll; }
+            }
+            if (useLib is { Length: > 0 } && modulesByLib.TryGetValue((useLib, targetCell), out def))
+                return true;
+            var searchLibs = liblist ?? parent.ActiveLiblist ?? configDefaultLiblist;
+            if (searchLibs is { Count: > 0 })
+            {
+                foreach (var lib in searchLibs)
+                    if (modulesByLib.TryGetValue((lib, targetCell), out def)) return true;
+            }
+            if (modulesByLib.TryGetValue((parentLib, targetCell), out def)) return true;
+            if (modulesByLib.TryGetValue(("work", targetCell), out def)) return true;
+            if (modules.TryGetValue(targetCell, out def)) return true;
+            def = default;
+            return false;
+        }
+
         private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm)
         {
+            string cuLib = ResolveSourceLibrary(sm);
             // Each source unit starts with an empty list. Snapshot the
             // immutable prefix so a later import cannot affect a module.
             List<PackageImportDeclarationSyntax> imports = [];
@@ -804,16 +1000,18 @@ public sealed partial class UhdmElaborator
                     {
                         if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
                         {
+                            var mdef = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
-                            modules[name] = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive);
+                            modulesByLib[(cuLib, name)] = mdef;
+                            if (cuLib == "work" || !modules.ContainsKey(name)) modules[name] = mdef;
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
-                            packages[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                            packages[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
                         {
-                            interfaces[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp);
+                            interfaces[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else
                         {
@@ -945,6 +1143,7 @@ public sealed partial class UhdmElaborator
 
         public ElaborationResult Run()
         {
+            LoadLibMapFiles();
             LoadLibraryFiles();
             foreach (var tree in trees)
             {
@@ -1269,20 +1468,20 @@ public sealed partial class UhdmElaborator
                 }
                 else if (configs.TryGetValue(options.TopModule, out var cfg))
                 {
+                    CompileActiveConfig(cfg);
                     var seenTops = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var cell in cfg.TopCells.Items)
                     {
                         string libName = cell.Library.ValueText;
                         string cellName = cell.Cell.ValueText;
                         if (cellName.Length == 0) continue;
-                        if (libName.Length > 0 && libName != "work")
+                        if (libName.Length > 0 && modulesByLib.TryGetValue((libName, cellName), out var libDef))
                         {
-                            AddError($"VFE_UNSUPPORTED_CONFIG {cfg.Name.ValueText} unsupported library '{libName}' for cell '{cellName}'");
-                            return new ElaborationResult(db, db.Errors);
+                            modules[cellName] = libDef;
                         }
-                        if (!modules.ContainsKey(cellName) && !TryLoadLibraryDefinition(cellName))
+                        else if (!modules.ContainsKey(cellName) && !TryLoadLibraryDefinition(cellName))
                         {
-                            AddError($"top module '{cellName}' not found");
+                            AddError($"top module '{(libName.Length > 0 ? libName + "." : "")}{cellName}' not found");
                             return new ElaborationResult(db, db.Errors);
                         }
                         if (seenTops.Add(cellName)) tops.Add(cellName);
