@@ -1777,12 +1777,21 @@ public sealed partial class UhdmElaborator
             var flatMembers = new List<MemberSyntax>();
             FlattenGenRegions(mod.Members.Items, flatMembers);
             var protoFuncs = new List<FunctionDeclarationSyntax>();
+            var protoDpiExports = new List<DPIExportSyntax>();
             foreach (var m in flatMembers)
             {
                 if (m is PackageImportDeclarationSyntax imp)
                 {
                     foreach (var item in imp.Items.Nodes)
                         ImportPackageInto(item.Package.ValueText, item.Item.ValueText, scope);
+                }
+                else if (m is DPIImportSyntax dpiImp)
+                {
+                    ElaborateDpiImport(dpiImp, scope, proto, ifcName + ".", sm);
+                }
+                else if (m is DPIExportSyntax dpiExp)
+                {
+                    protoDpiExports.Add(dpiExp);
                 }
                 else if (m is FunctionDeclarationSyntax fd)
                 {
@@ -1801,6 +1810,8 @@ public sealed partial class UhdmElaborator
                     pendingFuncSigs[tf] = (fd, scope, sm);
                 }
             }
+            foreach (var dpiExp in protoDpiExports)
+                ApplyDpiExport(dpiExp, scope, sm);
 
             if (mod.Header.Parameters is not null)
             {

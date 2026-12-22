@@ -1954,6 +1954,25 @@ public sealed partial class UhdmElaborator
             // IoDecl.VpiSize remains the element width. The sequence
             // dimension belongs to the type, never to the packed bits.
             var dims=decl.Dimensions;
+            bool isDpi = io.Parent is not null && io.Parent.GetFieldList("Attributes")
+                .Any(a => a.Name is "vfe.dpi_import.1" or "vfe.dpi_export.1");
+            if (isDpi && dims.Count > 0 && dims.Items.All(d => d.Specifier is null) && pti.Typespec is not null)
+            {
+                var array = db.Create(UhdmObjectType.ArrayTypespec);
+                array.Parent = io;
+                SetLoc(array, decl, sm);
+                array.SetInt("VpiArrayType", UhdmVpi.VpiDynamicArray);
+                array.SetRef("Elem_typespec", WrapRefTypespec(pti.Typespec, array));
+                io.SetRef("Typespec", WrapRefTypespec(array, io));
+                var oaAttr = db.Create(UhdmObjectType.Attribute);
+                oaAttr.Parent = io;
+                oaAttr.SetString("VpiName", "vfe.dpi_open_array.1");
+                oaAttr.SetString("VpiValue", dims.Count.ToString(CultureInfo.InvariantCulture));
+                io.AddListRef("Attributes", oaAttr);
+                pti.AliasKind = UhdmVpi.VpiDynamicArray;
+                sequenceFormals.Add(io);
+                return pti;
+            }
             bool sequence=dims.Count>0 && dims[0].Specifier is null or QueueDimensionSpecifierSyntax ||
                 pti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
             if (sequence)
@@ -1968,7 +1987,7 @@ public sealed partial class UhdmElaborator
                     UhdmObjectType.ChandleTypespec or UhdmObjectType.InterfaceTypespec;
                 if (dir is not (UhdmVpi.VpiInput or UhdmVpi.VpiOutput or UhdmVpi.VpiInout or UhdmVpi.VpiRef) ||
                     !simple || pti.FixedRow!=null || pti.MapAlias!=null ||
-                    (dims.Count!=0 && (dims.Count!=1 || pti.AliasKind!=null ||
+                    (!isDpi && dims.Count!=0 && (dims.Count!=1 || pti.AliasKind!=null ||
                         dims[0].Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:not null})))
                     AddError($"VFE_SEQUENCE_FORMAL {io.File}:{io.LineNo} {io.Name} requires a one-dimensional integral input queue or dynamic array");
                 else
@@ -2621,6 +2640,14 @@ public sealed partial class UhdmElaborator
             {
                 var ti = ResolveDataType(dd.Type, scope, gs, sm);
                 foreach (var d in dd.Declarators.Nodes) MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm),dd);
+            }
+            else if (mem is DPIImportSyntax genDpiImp)
+            {
+                ElaborateDpiImport(genDpiImp, scope, gs, scope.HierPath + ".", sm);
+            }
+            else if (mem is DPIExportSyntax genDpiExp)
+            {
+                ApplyDpiExport(genDpiExp, scope, sm);
             }
             else if (mem is FunctionDeclarationSyntax fd)
             {

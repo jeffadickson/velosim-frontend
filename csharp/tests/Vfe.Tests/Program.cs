@@ -14085,6 +14085,35 @@ RunTest("wave265_dpi_export_unpack", () =>
         task.GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_export.1"), "deferred $unit DPI export task");
 });
 
+RunTest("wave266_dpi_scopes_and_open_arrays", () =>
+{
+    const string src = """
+        interface my_if;
+          import "DPI-C" function int if_imp(input int a);
+        endinterface
+        module t;
+          typedef struct { int a; int b; } s_t;
+          my_if u_if();
+          generate
+            if (1) begin : g_dpi
+              import "DPI-C" function void gen_open(input int d1[], input int d2[][], input s_t s);
+            end
+          endgenerate
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w266_dpi.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w266_dpi");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var funcs = rt.GetFactory(UhdmObjectType.Function).ToList();
+    AssertTrue(funcs.Any(f => f.Name == "if_imp" && f.GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_import.1")), "interface DPI import");
+    var genOpen = funcs.FirstOrDefault(f => f.Name == "gen_open");
+    AssertTrue(genOpen is not null, "generate DPI import");
+    var ios = genOpen!.GetFieldList("Io_decls").ToList();
+    AssertTrue(ios.Count == 3, $"expected 3 formals, got {ios.Count}");
+    AssertTrue(ios[0].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "1"), "1D open array attr");
+    AssertTrue(ios[1].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "2"), "2D open array attr");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
