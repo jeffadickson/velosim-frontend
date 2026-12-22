@@ -14541,6 +14541,72 @@ RunTest("wave276_sva_inferred_disable_inside_case_and_checker", () =>
     AssertTrue(foundZeroConst, "expected $inferred_disable without default disable iff to lower to 1-bit zero Constant");
 });
 
+RunTest("wave277_const_fn_return_and_packed_sysfunct", () =>
+{
+    const string src = """
+        module t(input logic clk);
+          localparam int WIDTH = 32;
+          localparam int NUM_RAM_BLOCKS = 2;
+          typedef logic [NUM_RAM_BLOCKS:0][31:0] block_index_t;
+          function automatic block_index_t index_calc(input int w, int n);
+            index_calc[0] = '0;
+            for (int i = 0; i < n; i++)
+              index_calc[i+1] = w / n + {31'h0, (i < (w % n))};
+            for (int i = 0; i < n; i++)
+              index_calc[i+1] = index_calc[i+1] + index_calc[i];
+            return index_calc;
+          endfunction
+          function automatic logic [31:0] fill_ones();
+            fill_ones = '1;
+            return fill_ones;
+          endfunction
+          localparam block_index_t RAM_BLOCK_INDEX = index_calc(WIDTH, NUM_RAM_BLOCKS);
+          localparam logic [31:0] FILL32 = fill_ones();
+          logic [3:0][7:0] uarr[2:0];
+          localparam int U_DIMS = $dimensions(uarr);
+          localparam int U_L1 = $left(uarr, 1);
+          localparam int U_L2 = $left(uarr, 2);
+          localparam int U_L3 = $left(uarr, 3);
+          logic [5:2][7:2][9:2] array_dsc;
+          int dim = 1;
+          int qleft;
+          logic [11:0][7:0] d_data = '1, d_data_next;
+          logic [3:0] d_used = 4'd1;
+          time pEdgeTime[3] = '{-1, -1, -1};
+          always_comb begin
+            qleft = $left(array_dsc, dim);
+            d_data_next = d_data;
+            d_data_next[d_used+:4] = 32'd0;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w277.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave277 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First();
+    var parms = top.GetFieldList("Parameters").ToDictionary(p => p.Name, p => p);
+    AssertTrue(parms.TryGetValue("U_DIMS", out var ud) && ud.GetFieldString("VpiValue").EndsWith("3", StringComparison.Ordinal),
+        "expected U_DIMS == 3");
+    AssertTrue(parms.TryGetValue("U_L1", out var ul1) && ul1.GetFieldString("VpiValue").EndsWith("2", StringComparison.Ordinal),
+        "expected U_L1 == 2");
+    AssertTrue(parms.TryGetValue("U_L2", out var ul2) && ul2.GetFieldString("VpiValue").EndsWith("3", StringComparison.Ordinal),
+        "expected U_L2 == 3");
+    AssertTrue(parms.TryGetValue("U_L3", out var ul3) && ul3.GetFieldString("VpiValue").EndsWith("7", StringComparison.Ordinal),
+        "expected U_L3 == 7");
+    AssertTrue(parms.TryGetValue("FILL32", out var f32) &&
+               (f32.GetFieldString("VpiValue").Contains("4294967295", StringComparison.Ordinal) ||
+                f32.GetFieldString("VpiValue").Contains("ffffffff", StringComparison.OrdinalIgnoreCase)),
+        $"expected FILL32 == 32'hffffffff, got {f32?.GetFieldString("VpiValue")}");
+    AssertTrue(parms.ContainsKey("RAM_BLOCK_INDEX"), "expected RAM_BLOCK_INDEX parameter");
+    AssertTrue(rt.GetFactory(UhdmObjectType.IndexedPartSelect)
+        .Any(ips => ips.GetFieldRef("Width_expr")?.GetFieldString("VpiValue") == "UINT:32"),
+        "expected IndexedPartSelect with Width_expr UINT:32");
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar)
+        .Any(a => a.Name == "pEdgeTime" && a.GetFieldRef("Expr") is not null),
+        "expected pEdgeTime ArrayVar initializer Expr");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

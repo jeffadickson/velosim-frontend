@@ -258,17 +258,31 @@ public sealed partial class UhdmElaborator
                             }
                             if (scope.LookupArrayDims(nm) is ArrayDimInfo adi && adi.Dims.Length > 0)
                             {
+                                TypeInfo? dtiOpt = scope.LookupDeclType(nm);
+                                int packedCount = dtiOpt is TypeInfo d0
+                                    ? (d0.PackedDims is { Length: > 0 } epds0 ? epds0.Length
+                                    : (d0.HasExplicitRange || d0.Width > 1 ? 1 : 0))
+                                    : 0;
                                 if (fn == "$unpacked_dimensions") return adi.Dims.Length;
-                                if (fn == "$dimensions")
-                                {
-                                    bool hasPacked = scope.LookupDeclType(nm) is TypeInfo dti2 && dti2.Width > 1;
-                                    return adi.Dims.Length + (hasPacked ? 1 : 0);
-                                }
+                                if (fn == "$dimensions") return adi.Dims.Length + packedCount;
                                 if (dimIdx >= 1 && dimIdx <= adi.Dims.Length)
                                 {
                                     var d = adi.Dims[dimIdx - 1];
                                     return EvalAxisQuery(fn, d.Left, d.Right);
                                 }
+                                if (dtiOpt is TypeInfo dti2 && dimIdx > adi.Dims.Length)
+                                {
+                                    int pIdx = (int)(dimIdx - adi.Dims.Length - 1);
+                                    if (dti2.PackedDims is { Length: > 0 } epds && pIdx < epds.Length)
+                                        return EvalAxisQuery(fn, epds[pIdx].Left, epds[pIdx].Right);
+                                    if (pIdx == 0 && (dti2.HasExplicitRange || dti2.Width > 1))
+                                    {
+                                        long pl = dti2.HasExplicitRange ? dti2.Left : Math.Max(0, dti2.Width - 1);
+                                        long pr = dti2.HasExplicitRange ? dti2.Right : 0;
+                                        return EvalAxisQuery(fn, pl, pr);
+                                    }
+                                }
+                                return null;
                             }
                             if ((scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo ti)
                             {
@@ -3225,8 +3239,9 @@ public sealed partial class UhdmElaborator
                 case SyntaxKind.UnbasedUnsizedLiteralExpression:
                 {
                     var lit = Unsafe.As<LiteralExpressionSyntax>(expr);
-                    if (lit.Literal.RawText == "'0") { result = ConstBits.Zero(1, false); return true; }
-                    if (lit.Literal.RawText == "'1") { result = ConstBits.Ones(1, false); return true; }
+                    uint w = contextWidth > 0 ? contextWidth : 1u;
+                    if (lit.Literal.RawText == "'0") { result = ConstBits.Zero(w, false); return true; }
+                    if (lit.Literal.RawText == "'1") { result = ConstBits.Ones(w, false); return true; }
                     return false;
                 }
                 case SyntaxKind.StringLiteralExpression:
