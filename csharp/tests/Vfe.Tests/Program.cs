@@ -15022,6 +15022,62 @@ RunTest("wave283_hier_mem_slice_and_static_args", () =>
     AssertTrue(vrRes.TryGetValue(out _, out var vrErr), vrErr?.Message ?? "wave283 var_ref elaborate failed");
 });
 
+RunTest("wave284_covergroup_illegal_methods", () =>
+{
+    const string badOverride = """
+        module t;
+          covergroup cg;
+            function sample(); endfunction
+            function get_coverage(); endfunction
+          endgroup
+        endmodule
+        """;
+    var r1 = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badOverride, "w284_ovr.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!r1.TryGetValue(out _, out var e1) && e1 is not null && e1.Message.Contains("VFE_COVERGROUP_METHOD"),
+        "expected VFE_COVERGROUP_METHOD for function sample()/get_coverage() inside covergroup");
+
+    const string badNew = """
+        module t;
+          covergroup cg;
+            function new(); endfunction
+          endgroup
+        endmodule
+        """;
+    var r2 = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badNew, "w284_new.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!r2.TryGetValue(out _, out var e2) && e2 is not null && e2.Message.Contains("VFE_COVERGROUP_METHOD"),
+        "expected VFE_COVERGROUP_METHOD for function new() inside covergroup");
+
+    const string badInClass = """
+        class C;
+          int a;
+          covergroup cg;
+            function void f(); endfunction
+          endgroup
+        endclass
+        module t;
+          C c;
+        endmodule
+        """;
+    var r3 = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badInClass, "w284_cls.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!r3.TryGetValue(out _, out var e3) && e3 is not null && e3.Message.Contains("VFE_COVERGROUP_METHOD"),
+        "expected VFE_COVERGROUP_METHOD for function inside class-embedded covergroup");
+
+    const string goodCg = """
+        module t (input clk, input logic [3:0] a);
+          covergroup cg @(posedge clk);
+            coverpoint a;
+          endgroup
+          cg the_cg = new;
+        endmodule
+        """;
+    var r4 = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(goodCg, "w284_ok.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(r4.TryGetValue(out _, out var e4), e4?.Message ?? "expected valid covergroup to elaborate cleanly");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

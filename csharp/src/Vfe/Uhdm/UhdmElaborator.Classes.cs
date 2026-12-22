@@ -940,8 +940,24 @@ public sealed partial class UhdmElaborator
                             DeclareClass(cls,root,design,tree.SourceManager);
                             if (cls.Parameters!=null && !RegisterTypeTemplate(cls,root,tree.SourceManager)) RegisterValueTemplate(cls,root,tree.SourceManager);
                         }
+                        else if (member is CovergroupDeclarationSyntax unitCg)
+                        {
+                            ValidateCovergroupMembers(unitCg, tree.SourceManager);
+                        }
 
             return classes;
+        }
+
+        private void ValidateCovergroupMembers(CovergroupDeclarationSyntax cg, SourceManager sm)
+        {
+            foreach (var m in cg.Members.Items)
+            {
+                if (m is FunctionDeclarationSyntax or ClassMethodDeclarationSyntax or ClassMethodPrototypeSyntax)
+                {
+                    var loc = m.FirstToken()?.Location ?? cg.Name.Location;
+                    AddError($"VFE_COVERGROUP_METHOD {sm.GetFileName(loc)}:{sm.GetLineNumber(loc)} illegal method declaration inside covergroup {cg.Name.ValueText}");
+                }
+            }
         }
 
         // The short name lives in the enclosing module or package
@@ -953,8 +969,10 @@ public sealed partial class UhdmElaborator
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var member in members)
             {
-                if (member is CovergroupDeclarationSyntax cg && !string.IsNullOrEmpty(cg.Name.ValueText))
+                if (member is CovergroupDeclarationSyntax cg)
                 {
+                    ValidateCovergroupMembers(cg, sm);
+                    if (string.IsNullOrEmpty(cg.Name.ValueText)) continue;
                     string cgName = cg.Name.ValueText;
                     if (!scope.Typedefs.ContainsKey(cgName))
                     {
@@ -1561,7 +1579,8 @@ public sealed partial class UhdmElaborator
             }))
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
-                if (member is CovergroupDeclarationSyntax or ForwardTypedefDeclarationSyntax) continue;
+                if (member is CovergroupDeclarationSyntax cgMem) { ValidateCovergroupMembers(cgMem, sm); continue; }
+                if (member is ForwardTypedefDeclarationSyntax) continue;
                 if (member is ClassDeclarationSyntax nested)
                 {
                     var local=nested.Name.ValueText;

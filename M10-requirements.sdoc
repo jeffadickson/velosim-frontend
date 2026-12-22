@@ -3152,3 +3152,11 @@ TITLE: Wave 283 hierarchical array element slicing and basePdims fallback (compi
 STATEMENT: >>>
 Update ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs`` on ``codex/m10-completion``: (1) relax ``HierarchicalArraySelect`` to accept ``sels.Count >= shape.Dims.Length`` with leading ``BitSelectSyntax`` indices and pass ``child.DeclTypes[path[^1]].PackedDims`` as ``basePdims`` (``t_param_mem_attr``); and (2) update ``LowerSelectorsOnDecl`` to fall back to ``basePdims`` when ``scope.LookupDeclType(baseName)`` is null so dotted hierarchical array names preserve multi-dimensional packed slicing. Added ``wave283_hier_mem_slice_and_static_args`` in ``csharp/tests/Vfe.Tests/Program.cs`` covering ``t_param_mem_attr``, ``t_static_task_args``, ``t_func_complex`` (``TEST_NOINLINE``), and ``t_var_ref`` (``T_NOINLINE``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-279
+STATUS: Draft
+TITLE: Wave 284 reject illegal method declarations inside covergroup bodies (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Update ``csharp/src/Vfe/Uhdm/UhdmElaborator.Classes.cs`` on ``codex/m10-completion`` with ``ValidateCovergroupMembers`` emitting ``VFE_COVERGROUP_METHOD`` for ``FunctionDeclarationSyntax``, ``ClassMethodDeclarationSyntax``, or ``ClassMethodPrototypeSyntax`` inside ``CovergroupDeclarationSyntax.Members``, invoked in ``DeclareClasses`` (``$unit``), ``DeclareScopedClasses`` (before empty/duplicate guards), and ``PopulateClass`` (split from ``ForwardTypedefDeclarationSyntax``), addressing ``t_covergroup_func_override_bad`` and ``t_covergroup_new_override_bad``. Added ``wave284_covergroup_illegal_methods`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
