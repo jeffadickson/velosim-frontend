@@ -3088,3 +3088,11 @@ TITLE: Wave 275 regression lock for block-local arrays, multi-dim fixed returns,
 STATEMENT: >>>
 Audit Wave 275 C# frontend paths on ``codex/m10-completion`` against ``t_var_ref``, ``t_bitsel_concat``, ``t_param_func2``, and ``t_interface_parameter_access``: confirmed HEAD already supports multi-dimensional ``VpiStaticArray`` ``AliasDims`` on function returns (``UhdmElaborator.Modules.cs``), ``TryInterfaceConstant`` on bound interface array ports (``UhdmElaborator.InterfaceTypes.cs``), ``VpiRef`` module/subroutine ports, and function-local ``parameter``/``localparam`` evaluation with ``CoerceParamBits``. Added permanent regression ``wave275_block_arrayvar_ref_and_multidim_return`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking all six shapes across packed reload. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-271
+STATUS: Draft
+TITLE: Wave 276 checker port elaboration/wiring and $inferred_disable zero fallback (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 276 C# frontend changes on ``codex/m10-completion``: (1) in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` (checker instantiation branch), elaborate ``AssertionItemPortSyntax`` checker ports with IEEE 1800-2023 §17.2 direction/type inheritance, emit ``CheckerDataDeclarationSyntax`` members, and wire ``OrderedPortConnectionSyntax``, ``NamedPortConnectionSyntax``, ``WildcardPortConnectionSyntax``, and default values onto ``Port.High_conn`` (``t_checker``); and (2) in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs`` and ``UhdmElaborator.ConstEval.cs``, resolve ``$inferred_disable`` to a 1-bit zero ``Constant`` / ``0L`` when no ``default disable iff`` is in scope per IEEE 1800-2023 §16.15.6 (``t_assert_disable_count``). Added ``wave276_sva_inferred_disable_inside_case_and_checker`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

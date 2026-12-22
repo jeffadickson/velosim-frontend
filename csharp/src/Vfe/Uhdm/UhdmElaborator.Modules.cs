@@ -3124,6 +3124,38 @@ public sealed partial class UhdmElaborator
                         chkScope.SetTimescale(chkTu, chkTp);
                         AttachTimeScale(chkInst, chkTu, chkTp, csm, cdef.Syntax);
                     }
+                    var chkPorts = new List<(string Name, UhdmNode Port, EqualsAssertionArgClauseSyntax? DefaultValue)>();
+                    if (cdef.Syntax.PortList is { } cpl)
+                    {
+                        long lastDir = UhdmVpi.VpiInput;
+                        DataTypeSyntax? lastDt = null;
+                        foreach (var portSyn in cpl.Ports.Nodes)
+                        {
+                            long dir = !portSyn.Direction.IsEmpty ? TokenToVpiDir(portSyn.Direction.Kind) : lastDir;
+                            lastDir = dir;
+                            bool plainImp = portSyn.Type is ImplicitTypeSyntax imp &&
+                                            imp.Dimensions.Items.Length == 0 && imp.Signing.IsEmpty;
+                            DataTypeSyntax effDt = (portSyn.Direction.IsEmpty && plainImp && lastDt is not null)
+                                ? lastDt
+                                : portSyn.Type;
+                            lastDt = effDt;
+                            var pti = ResolveDataType(effDt, chkScope, chkInst, csm);
+                            string pname = portSyn.Name.ValueText;
+                            var pdecl = new DeclaratorSyntax(portSyn.Name, portSyn.Dimensions, null);
+                            var sig = EmitSignalDecl(chkScope, chkInst, pname, pti, isNet: false, pdecl, isPort: true, csm);
+                            var port = db.Create(UhdmObjectType.Port);
+                            port.Parent = chkInst;
+                            SetLoc(port, portSyn, csm);
+                            port.SetString("VpiName", pname);
+                            port.SetInt("VpiDirection", dir);
+                            port.SetInt("VpiSize", pti.Width);
+                            if (pti.Typespec is not null)
+                                port.SetRef("Typespec", WrapRefTypespec(pti.Typespec, port));
+                            port.SetRef("Low_conn", MakeRefObj(pname, sig, port));
+                            chkInst.AddListRef("Ports", port);
+                            chkPorts.Add((pname, port, portSyn.DefaultValue));
+                        }
+                    }
                     var chkFuncs = new List<FunctionDeclarationSyntax>();
                     foreach (var m in chkFlat)
                     {
@@ -3147,6 +3179,65 @@ public sealed partial class UhdmElaborator
                             var dti = ResolveDataType(dd.Type, chkScope, chkInst, csm);
                             foreach (var decl in dd.Declarators.Nodes)
                                 EmitSignalDecl(chkScope, chkInst, decl.Name.ValueText, dti, false, decl, isPort: false, csm);
+                        }
+                        else if (m is CheckerDataDeclarationSyntax cdd)
+                        {
+                            var dti = ResolveDataType(cdd.Data.Type, chkScope, chkInst, csm);
+                            foreach (var decl in cdd.Data.Declarators.Nodes)
+                                EmitSignalDecl(chkScope, chkInst, decl.Name.ValueText, dti, false, decl, isPort: false, csm);
+                        }
+                    }
+                    var chkWired = new HashSet<string>(StringComparer.Ordinal);
+                    var chkExplicitNames = instSyn.Connections.Nodes.OfType<NamedPortConnectionSyntax>()
+                        .Select(x => x.Name.ValueText).ToHashSet(StringComparer.Ordinal);
+                    int chkOrdIdx = 0;
+                    foreach (var conn in instSyn.Connections.Nodes)
+                    {
+                        if (conn is EmptyPortConnectionSyntax) { chkOrdIdx++; continue; }
+                        if (conn is NamedPortConnectionSyntax npc)
+                        {
+                            string pname = npc.Name.ValueText;
+                            var match = chkPorts.FirstOrDefault(p => p.Name == pname);
+                            if (match.Port is not null)
+                            {
+                                match.Port.SetBool("VpiConnByName", true);
+                                if (UnwrapPropExpr(npc.Expr) is { } e)
+                                    match.Port.SetRef("High_conn", LowerExpr(e, parent, match.Port, sm));
+                                else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
+                                    match.Port.SetRef("High_conn", MakeRefObj(pname, d, match.Port));
+                                chkWired.Add(pname);
+                            }
+                        }
+                        else if (conn is OrderedPortConnectionSyntax opc)
+                        {
+                            if (chkOrdIdx < chkPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
+                            {
+                                var cp = chkPorts[chkOrdIdx];
+                                cp.Port.SetRef("High_conn", LowerExpr(e, parent, cp.Port, sm));
+                                chkWired.Add(cp.Name);
+                            }
+                            chkOrdIdx++;
+                        }
+                        else if (conn is WildcardPortConnectionSyntax)
+                        {
+                            foreach (var cp in chkPorts)
+                            {
+                                if (!chkExplicitNames.Contains(cp.Name) && !chkWired.Contains(cp.Name) &&
+                                    parent.LookupDecl(cp.Name) is { } d)
+                                {
+                                    cp.Port.SetBool("VpiConnByName", true);
+                                    cp.Port.SetRef("High_conn", MakeRefObj(cp.Name, d, cp.Port));
+                                    chkWired.Add(cp.Name);
+                                }
+                            }
+                        }
+                    }
+                    foreach (var cp in chkPorts)
+                    {
+                        if (!chkWired.Contains(cp.Name) && cp.DefaultValue?.Expr is { } de &&
+                            UnwrapPropExpr(de) is { } defExpr)
+                        {
+                            cp.Port.SetRef("High_conn", LowerExpr(defExpr, chkScope, cp.Port, csm));
                         }
                     }
                     foreach (var fd in chkFuncs)

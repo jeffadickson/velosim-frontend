@@ -1866,8 +1866,15 @@ public sealed partial class UhdmElaborator
                 }
                 case SystemNameSyntax sn:
                 {
-                    if (sn.SystemIdentifier.ValueText == "$inferred_disable" && scope.LookupDefaultDisable() is var (defDis, defDisScope))
-                        return LowerExpr(defDis, defDisScope, parent, sm);
+                    if (sn.SystemIdentifier.ValueText == "$inferred_disable")
+                    {
+                        if (scope.LookupDefaultDisable() is var (defDis, defDisScope))
+                            return LowerExpr(defDis, defDisScope, parent, sm);
+                        var zero = MakeUIntConst(0, 1, false);
+                        zero.Parent = parent;
+                        SetLoc(zero, sn, sm);
+                        return zero;
+                    }
                     var call = db.Create(UhdmObjectType.SysFuncCall);
                     call.Parent = parent;
                     SetLoc(call, sn, sm);

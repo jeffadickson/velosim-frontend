@@ -14492,6 +14492,55 @@ RunTest("wave275_block_arrayvar_ref_and_multidim_return", () =>
         "expected NamedBegin blk");
 });
 
+RunTest("wave276_sva_inferred_disable_inside_case_and_checker", () =>
+{
+    const string src = """
+        checker mutex(input logic [31:0] sig, input bit clk, output bit failure);
+          logic [31:0] last_sig;
+          assert property (@(negedge clk) $onehot0(sig))
+            failure = 1'b0; else failure = 1'b1;
+          always_ff @(posedge clk) last_sig <= sig;
+        endchecker
+        module sub_nodis(output logic d);
+          initial d = $inferred_disable;
+        endmodule
+        module t(input logic clk);
+          integer cyc = 0;
+          bit failure;
+          logic sub_d;
+          logic [31:0] addr = 32'h380;
+          logic hit;
+          default disable iff (cyc[0]);
+          mutex check_bus(cyc, clk, failure);
+          sub_nodis u_sub(.d(sub_d));
+          a1: assert property (@(posedge clk) disable iff ($inferred_disable) (cyc < 4 || cyc > 9));
+          always_comb begin
+            hit = 0;
+            unique case (addr[11:0]) inside
+              [12'h380 : 12'h388]: hit = 1;
+            endcase
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w276.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave276 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var chk = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "check_bus");
+    AssertTrue(chk is not null, "expected checker ModuleInst check_bus");
+    var cports = chk!.GetFieldList("Ports").ToList();
+    AssertTrue(cports.Count == 3, $"expected 3 checker ports, got {cports.Count}");
+    AssertTrue(cports.All(p => p.GetFieldRef("Low_conn") is not null && p.GetFieldRef("High_conn") is not null),
+        "expected all checker ports wired with Low_conn and High_conn");
+    var subInst = rt.GetFactory(UhdmObjectType.ModuleInst).FirstOrDefault(m => m.Name == "u_sub");
+    AssertTrue(subInst is not null, "expected sub_nodis instance");
+    bool foundZeroConst = rt.GetFactory(UhdmObjectType.Assignment)
+        .Any(a => a.GetFieldRef("Lhs")?.Name == "d" &&
+                  a.GetFieldRef("Rhs")?.ObjectType == UhdmObjectType.Constant &&
+                  a.GetFieldRef("Rhs")?.GetFieldInt("VpiSize") == 1);
+    AssertTrue(foundZeroConst, "expected $inferred_disable without default disable iff to lower to 1-bit zero Constant");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

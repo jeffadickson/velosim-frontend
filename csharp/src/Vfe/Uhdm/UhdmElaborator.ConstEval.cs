@@ -84,6 +84,8 @@ public sealed partial class UhdmElaborator
                     return EvalConstBits(expr, scope, null, 0) is ConstBits ssb ? ssb.ToI64() : null;
                 case ScopedNameSyntax:
                     return null;
+                case SystemNameSyntax sn when sn.SystemIdentifier.ValueText == "$inferred_disable":
+                    return scope.LookupDefaultDisable() is var (defDis, defDisScope) ? EvalConst(defDis, defDisScope) : 0L;
                 case CastExpressionSyntax castE:
                     return EvalConst(castE.Right.Expression, scope);
                 case SignedCastExpressionSyntax scastE:
