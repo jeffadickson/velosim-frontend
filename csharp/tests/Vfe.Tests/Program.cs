@@ -13624,6 +13624,61 @@ RunTest("wave257_timing_dynscope_and_unpacked_slice_cmp", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Count() >= 4, "expected unpacked arrays");
 });
 
+RunTest("wave258_net_port_tri0_tri1_nettype", () =>
+{
+    const string src = """
+        module t_up (inout tri1 z);
+        endmodule
+        module t_down (inout tri0 z);
+        endmodule
+        module t_na (z);
+          inout tri1 z;
+        endmodule
+        interface ifc_tri(inout tri1 p);
+          wire w;
+        endinterface
+        module t;
+          tri z0, z1, zn;
+          t_down u0(.z(z0));
+          t_up u1(.z(z1));
+          t_na u2(.z(zn));
+          ifc_tri u_i(.p(z1));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w258_tri.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w258_tri");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var nets = rt.GetFactory(UhdmObjectType.LogicNet).ToList();
+    AssertTrue(nets.Any(n => n.Name == "z" && n.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri1), "expected VpiTri1 on ANSI inout tri1 port");
+    AssertTrue(nets.Any(n => n.Name == "z" && n.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri0), "expected VpiTri0 on ANSI inout tri0 port");
+    AssertTrue(nets.Any(n => n.Name == "p" && n.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri1), "expected VpiTri1 on interface header port");
+});
+
+RunTest("wave258_interface_plain_wire_tristate_driver", () =>
+{
+    const string src = """
+        interface ifc;
+          wire [1:0] w;
+          logic en;
+          logic [1:0] wint;
+          assign w = en ? wint : 2'bzz;
+        endinterface
+        module drv(ifc io, input logic [1:0] din);
+          assign io.w = din;
+        endmodule
+        module t;
+          ifc u_a();
+          logic [1:0] va;
+          assign u_a.w = va;
+          drv u_d(.io(u_a), .din(2'b11));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w258_if.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w258_if");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ContAssign).Count() >= 3, "expected internal and external ContAssign drivers");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

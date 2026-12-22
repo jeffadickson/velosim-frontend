@@ -2942,3 +2942,12 @@ TITLE: Wave 257 inherited class parameter types, covergroup stub classes, and ve
 STATEMENT: >>>
 Implement Wave 257 C# frontend changes on ``codex/m10-completion``: (1) inherit ``lastValType`` / ``lastIsString`` across comma-separated ``ParameterDeclarationSyntax`` groups in ``RegisterTypeTemplate`` (``UhdmElaborator.Classes.cs``) so ``class ParamClass #(string P = "ABC", R = "GDF")`` preserves ``string`` on ``R`` (``t_param_type5``; ``$typename(struct1.b.a)`` remains IEEE 1800-2023 ``"logic"`` rather than Verilator's ``"MEMBERDTYPE 'a'"``); (2) lower ``CovergroupDeclarationSyntax`` inside ``DeclareScopedClasses`` as a lightweight stub ``ClassDefn`` with constructor ``new()`` and no-op ``sample``/``start``/``stop``/``set_inst_name``/``get_coverage``/``get_inst_coverage`` methods (``t_assert_cover_off``); and (3) add ``ScopeContext.TracingOff`` and ``ScanTracingPragmas`` scanning comment trivia for ``verilator tracing_off`` / ``verilator tracing_on`` and attaching ``vfe.tracing_off.1`` to emitted variables/nets/ports (``t_trace_empty``). Added 3 tests in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``.NET SDK 11.0.101`` ``dotnet build -c Release --no-restore`` exited ``0`` with ``0 Warning(s), 0 Error(s)``. Runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-253
+STATUS: Draft
+TITLE: Wave 258 net port type preservation (tri0/tri1/wand/wor) across ANSI, non-ANSI, and interface ports (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 258 C# frontend changes on ``codex/m10-completion``: preserve ``NetPortHeaderSyntax.NetType.Kind`` via ``NetTypeFromToken`` and pass ``netType`` into ``EmitSignalDecl`` / ``Expose`` across ``AnsiPortListSyntax``, ``PortDeclarationSyntax`` (``UhdmElaborator.Modules.cs``), and ``ElaborateInterfaceAnsiPort`` (``UhdmElaborator.Types.cs``) so ``tri0``/``tri1``/``wand``/``wor``/``supply0``/``supply1`` port declarations are no longer flattened to ``VpiWire`` (``t_tri_gen``, ``t_tri_inout2``, ``t_tri_various``, ``t_interface_tristate_plain_xhier``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``.NET SDK 11.0.101`` ``dotnet build -c Release --no-restore`` exited ``0`` with ``0 Warning(s), 0 Error(s)``. Runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
+

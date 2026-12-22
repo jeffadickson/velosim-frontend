@@ -380,6 +380,7 @@ public sealed partial class UhdmElaborator
             {
                 long curDir = UhdmVpi.VpiInput;
                 bool curIsNet = false;
+                int curNetType = UhdmVpi.VpiWire;
                 var curTi = TypeInfo.Default;
                 bool seenHeaderTypeOrDir = false;
                 long portIdx = 0;
@@ -436,6 +437,7 @@ public sealed partial class UhdmElaborator
                             seenHeaderTypeOrDir = true;
                             if (!vph.Direction.IsEmpty) curDir = TokenToVpiDir(vph.Direction.Kind);
                             curIsNet = false;
+                            curNetType = UhdmVpi.VpiWire;
                             dt = vph.DataType;
                         }
                         else if (!seenHeaderTypeOrDir)
@@ -448,12 +450,13 @@ public sealed partial class UhdmElaborator
                         seenHeaderTypeOrDir = true;
                         if (!nph.Direction.IsEmpty) curDir = TokenToVpiDir(nph.Direction.Kind);
                         curIsNet = true;
+                        curNetType = NetTypeFromToken(nph.NetType.Kind);
                         dt = nph.DataType;
                     }
                     if (dt is not null) curTi = ResolveDataType(dt, scope, inst, sm);
                     string pname = iap.Declarator.Name.ValueText;
                     if (isUntypedBarePort) untypedAnsiPorts.Add(pname);
-                    var sig = EmitSignalDecl(scope, inst, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm);
+                    var sig = EmitSignalDecl(scope, inst, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm, netType: curNetType);
                     AttachAttributes(sig, iap.Attributes, scope, sm, out _, out _);
                     var port = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
                     AttachAttributes(port, iap.Attributes, scope, sm, out _, out _);
@@ -938,6 +941,7 @@ public sealed partial class UhdmElaborator
                         }
                         long dir = UhdmVpi.VpiInput;
                         bool isNet = true;
+                        int portNetType = UhdmVpi.VpiWire;
                         DataTypeSyntax? dt = null;
                         if (pd.Header is VariablePortHeaderSyntax vph)
                         {
@@ -949,6 +953,7 @@ public sealed partial class UhdmElaborator
                         {
                             dir = TokenToVpiDir(nph.Direction.Kind);
                             isNet = true;
+                            portNetType = NetTypeFromToken(nph.NetType.Kind);
                             dt = nph.DataType;
                         }
                         bool implicitPortType = dt is null ||
@@ -983,7 +988,7 @@ public sealed partial class UhdmElaborator
                                 inst.RemoveListRef("Nets", oldSig);
                                 inst.RemoveListRef("Array_vars", oldSig);
                             }
-                            var sig = EmitSignalDecl(scope, inst, pname, ti, isNet, decl, isPort: true, sm);
+                            var sig = EmitSignalDecl(scope, inst, pname, ti, isNet, decl, isPort: true, sm, netType: portNetType);
                             if (dir == UhdmVpi.VpiOutput && !isNet && decl.Initializer?.Expr is { } outInit)
                             {
                                 if (RecordInitialValue(ti, decl, scope, sig, sm) is { } initVal)

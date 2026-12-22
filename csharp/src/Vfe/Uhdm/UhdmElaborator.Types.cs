@@ -2599,7 +2599,8 @@ public sealed partial class UhdmElaborator
                     foreach (var item in header.Ports.Nodes)
                         if (item is ImplicitAnsiPortSyntax input &&
                             specialization.DeclTypes.TryGetValue(input.Declarator.Name.ValueText,out var portType))
-                            Expose(input.Declarator,portType,input.Header is NetPortHeaderSyntax,optIdx,pfx,ref portIdx);
+                            Expose(input.Declarator,portType,input.Header is NetPortHeaderSyntax,optIdx,pfx,ref portIdx,
+                                input.Header is NetPortHeaderSyntax ihNph ? NetTypeFromToken(ihNph.NetType.Kind) : UhdmVpi.VpiWire);
                 foreach (var mem in members)
                 {
                     if (mem is DataDeclarationSyntax dd)
