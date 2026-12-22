@@ -241,6 +241,11 @@ public sealed partial class UhdmElaborator
                                 scope.ConstArrays[pname] = carr;
                                 continue;
                             }
+                            if (TryEvalConstFormatParam(pd, decl, scope, effType) is string fmtVal)
+                            {
+                                scope.FormatParams[pname] = fmtVal;
+                                continue;
+                            }
                             if (effType.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                             {
                                 double rval = decl.Initializer?.Expr is { } rie
@@ -664,6 +669,11 @@ public sealed partial class UhdmElaborator
                 if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                 {
                     scope.ConstArrays[pname] = carr;
+                    return;
+                }
+                if (TryEvalConstFormatParam(pd, decl, scope) is string fmtVal)
+                {
+                    scope.FormatParams[pname] = fmtVal;
                     return;
                 }
                 if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
@@ -2143,10 +2153,33 @@ public sealed partial class UhdmElaborator
                     foreach (var pdDecl in fpd.Declarators.Nodes)
                     {
                         string pname = pdDecl.Name.ValueText;
+                        if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
+                            fnScope.ParamPackedDims[pname] = eti2.PackedDims;
+                        if (EvalConstArrayParam(fpd, pdDecl, fnScope, sm) is { } fcarr)
+                        {
+                            fnScope.ConstArrays[pname] = fcarr;
+                            continue;
+                        }
+                        if (TryEvalConstFormatParam(fpd, pdDecl, fnScope) is string ffmt)
+                        {
+                            fnScope.FormatParams[pname] = ffmt;
+                            continue;
+                        }
                         if (pdDecl.Initializer?.Expr is { } ie)
                         {
                             if (EvalConstString(ie, fnScope) is string sv)
                                 fnScope.StringParams[pname] = sv;
+                            else if (EvalConstStructParam(fpd.Type, ie, fnScope) is { } fst)
+                            {
+                                fnScope.Params[pname] = fst.Full.ToI64();
+                                fnScope.WideParams[pname] = fst.Full;
+                                foreach (var (fnm, ffb) in fst.Fields)
+                                {
+                                    string ffk = $"{pname}.{fnm}";
+                                    fnScope.Params[ffk] = ffb.ToI64();
+                                    fnScope.WideParams[ffk] = ffb;
+                                }
+                            }
                             else if (EvalConstBits(ie, fnScope, null, 0) is ConstBits bv)
                             {
                                 var cb = CoerceParamBits(ie, bv, explicitWs);
@@ -2160,6 +2193,14 @@ public sealed partial class UhdmElaborator
                                     fnScope.WideParams[pname] = ConstBits.FromI64(pv, ew, es);
                             }
                         }
+                    }
+                }
+                else if (item is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax ftpd })
+                {
+                    foreach (var td in ftpd.Declarators.Nodes)
+                    {
+                        if (td.Assignment?.Type is { } fdt)
+                            fnScope.Typedefs[td.Name.ValueText] = ResolveDataType(fdt, fnScope, tf, sm);
                     }
                 }
                 else if (item is PortDeclarationSyntax)
@@ -2189,6 +2230,11 @@ public sealed partial class UhdmElaborator
                     if (EvalConstArrayParam(pd, d, scope,sm) is { } carr)
                     {
                         scope.ConstArrays[pname] = carr;
+                        continue;
+                    }
+                    if (TryEvalConstFormatParam(pd, d, scope) is string gfmt)
+                    {
+                        scope.FormatParams[pname] = gfmt;
                         continue;
                     }
                     if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)

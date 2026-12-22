@@ -1564,6 +1564,11 @@ public sealed partial class UhdmElaborator
                         if (quoted.Length > MaxChars - output.Length) return null;
                         output.Append(quoted);
                     }
+                    else if (arg is IdentifierNameSyntax fpId && scope.LookupFormatParam(fpId.Identifier.ValueText) is string fptext)
+                    {
+                        if (fptext.Length > MaxChars - output.Length) return null;
+                        output.Append(fptext);
+                    }
                     else if (arg is IdentifierNameSyntax arrId && scope.LookupConstArray(arrId.Identifier.ValueText) is { } carr)
                     {
                         output.Append("'{");
@@ -2057,6 +2062,75 @@ public sealed partial class UhdmElaborator
             for (int i=0;i<a.Elems.Length;i++)
                 if (ConstBits.Cmp(in a.Elems[i],in other.Elems[i])!=0) return false;
             return true;
+        }
+
+        private string? TryEvalConstFormatParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl,
+            ScopeContext scope, DataTypeSyntax? overrideType = null)
+        {
+            if (decl.Initializer?.Expr is not { } initExpr) return null;
+            var culture = CultureInfo.InvariantCulture;
+            string? FormatElem(ExpressionSyntax e)
+            {
+                if (EvalConstString(e, scope) is string sv) return "\"" + sv + "\"";
+                if (EvalConstReal(e, scope) is double rv) return rv.ToString("G", culture);
+                if (EvalConstBits(e, scope, null, 0) is { Width: > 0 } bv)
+                    return bv.Width <= 64
+                        ? (bv.IsSigned ? bv.ToI64().ToString(culture) : bv.ToU64().ToString(culture))
+                        : ("'h" + bv.ToHexString());
+                return null;
+            }
+            if (decl.Dimensions.Items.Length == 1 &&
+                (decl.Dimensions.Items[0].Specifier is null or QueueDimensionSpecifierSyntax or WildcardDimensionSpecifierSyntax ||
+                 (decl.Dimensions.Items[0].Specifier is RangeDimensionSpecifierSyntax { Selector: BitSelectSyntax } &&
+                  EvalDimRange(decl.Dimensions.Items[0], scope, false) is null)))
+            {
+                if (initExpr is AssignmentPatternExpressionSyntax { Pattern: SimpleAssignmentPatternSyntax simple })
+                {
+                    var sb = new StringBuilder("'{");
+                    bool first = true;
+                    foreach (var item in simple.Items.Nodes)
+                    {
+                        if (FormatElem(item) is not string fv) return null;
+                        if (!first) sb.Append(", ");
+                        first = false;
+                        sb.Append(fv);
+                    }
+                    return sb.Append('}').ToString();
+                }
+                if (initExpr is AssignmentPatternExpressionSyntax { Pattern: StructuredAssignmentPatternSyntax keyed })
+                {
+                    var sb = new StringBuilder("'{");
+                    bool first = true;
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression) return null;
+                        if (FormatElem(item.Key) is not string kv || FormatElem(item.Expr) is not string vv) return null;
+                        if (!first) sb.Append(", ");
+                        first = false;
+                        sb.Append(kv).Append(':').Append(vv);
+                    }
+                    return sb.Append('}').ToString();
+                }
+                return null;
+            }
+            if (decl.Dimensions.Items.Length == 0 &&
+                (overrideType ?? pd.Type) is NamedTypeSyntax { Name: IdentifierNameSyntax stName } &&
+                scope.LookupTypedef(stName.Identifier.ValueText) is { Typespec: { } stTs } &&
+                UnwrapToStructTypespec(stTs) is not null &&
+                initExpr is AssignmentPatternExpressionSyntax { Pattern: StructuredAssignmentPatternSyntax sKeyed })
+            {
+                var sb = new StringBuilder("'{");
+                bool first = true;
+                foreach (var item in sKeyed.Items.Nodes)
+                {
+                    if (item.Key is not IdentifierNameSyntax fn || FormatElem(item.Expr) is not string fv) return null;
+                    if (!first) sb.Append(", ");
+                    first = false;
+                    sb.Append(fn.Identifier.ValueText).Append(':').Append(fv);
+                }
+                return sb.Append('}').ToString();
+            }
+            return null;
         }
 
         private LocalConstArray? EvalConstArrayParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl, ScopeContext scope,
@@ -3814,6 +3888,40 @@ public sealed partial class UhdmElaborator
                         if (argIdx < args.Count) val = args[argIdx].Resize(effW, effS);
                         else if (decl.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits dv)
                             val = dv.Resize(effW, effS);
+                        else return null;
+                        frame.Vars[pname] = val;
+                        argIdx++;
+                    }
+                }
+            }
+            else if (arrayCall == null)
+            {
+                foreach (var item in fd.Items.Items)
+                {
+                    if (item is not PortDeclarationSyntax pd) continue;
+                    if (pd.Header is VariablePortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword } ||
+                        pd.Header is NetPortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword })
+                        return null;
+                    DataTypeSyntax? dt = pd.Header switch
+                    {
+                        VariablePortHeaderSyntax vph => vph.DataType,
+                        NetPortHeaderSyntax nph => nph.DataType,
+                        _ => null
+                    };
+                    var (pw, ps) = ResolveTypeWidthConst(dt, fscope);
+                    foreach (var decl in pd.Declarators.Nodes)
+                    {
+                        string pname = decl.Name.ValueText;
+                        if (arrayArgs is not null && arrayArgs.ContainsKey(pname))
+                        {
+                            argIdx++;
+                            continue;
+                        }
+                        BindLocalType(pname, dt);
+                        ConstBits val;
+                        if (argIdx < args.Count) val = args[argIdx].Resize(pw, ps);
+                        else if (decl.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1) is ConstBits dv)
+                            val = dv.Resize(pw, ps);
                         else return null;
                         frame.Vars[pname] = val;
                         argIdx++;

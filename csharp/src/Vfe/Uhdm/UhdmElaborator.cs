@@ -219,6 +219,11 @@ public sealed partial class UhdmElaborator
                 ? 8L*(DynamicTextParameters.Contains(name) ? text.Length : Math.Max(1,text.Length))
                 : Parent?.TextParameterWidth(name);
         public Dictionary<string, LocalConstArray> ConstArrays = [];
+        public Dictionary<string, string> FormatParams = [];
+        public string? LookupFormatParam(string name) =>
+            FormatParams.TryGetValue(name, out var s) ? s :
+            Decls.ContainsKey(name) || ConstArrays.ContainsKey(name) || Params.ContainsKey(name) ? null :
+            Parent?.LookupFormatParam(name);
         public Dictionary<string,TextArray> TextArrays = [];
         public TextArray? LookupTextArray(string name) =>
             TextArrays.TryGetValue(name,out var value) ? value :
@@ -1025,6 +1030,11 @@ public sealed partial class UhdmElaborator
                                     rootScope.ConstArrays[pname] = carr;
                                     continue;
                                 }
+                                if (TryEvalConstFormatParam(pd, decl, rootScope) is string fmtVal)
+                                {
+                                    rootScope.FormatParams[pname] = fmtVal;
+                                    continue;
+                                }
                                 if (decl.Initializer?.Expr is { } ie)
                                 {
                                     if (IsUnboundedExpr(ie, rootScope))
@@ -1315,6 +1325,19 @@ public sealed partial class UhdmElaborator
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             PublishClasses(design);
+            if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
+                string.IsNullOrEmpty(options.TopModule) &&
+                (design.GetFieldList("AllClasses").Count > 0 || design.GetFieldList("AllPackages").Count > 0))
+            {
+                var unitTop = db.Create(UhdmObjectType.ModuleInst);
+                unitTop.Parent = design;
+                unitTop.SetString("VpiDefName", "__vfe_unit_top");
+                unitTop.SetString("VpiName", "__vfe_unit_top");
+                unitTop.SetString("VpiFullName", "__vfe_unit_top");
+                unitTop.SetBool("VpiTopModule", true);
+                design.AddListRef("TopModules", unitTop);
+                design.AddListRef("AllModules", unitTop);
+            }
             foreach (var ifcName in referencedVifDefs)
             {
                 if (elaboratedIfaceDefs.Contains(ifcName)) continue;

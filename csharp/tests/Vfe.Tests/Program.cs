@@ -13278,6 +13278,146 @@ RunTest("wave254_always_comb_task_call_deps", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.TaskCall).Count(), 2);
 });
 
+RunTest("wave255_const_func_unpacked_array_and_sformatf_p", () =>
+{
+    const string src = """
+        module t;
+          function integer get_element;
+            input integer index;
+            input integer array_arg[0:3];
+            get_element = array_arg[index];
+          endfunction
+          localparam integer arr[0:3] = '{10, 11, 12, 13};
+          localparam integer elem2 = get_element(2, arr);
+          parameter int Q[$] = '{1, 2};
+          parameter int D[] = '{3, 4};
+          parameter int A[int] = '{1: 10, 2: 20};
+          typedef struct { int f, s; } s_t;
+          parameter s_t S = '{f: 10, s: 20};
+          parameter string QS = $sformatf(">%p<", Q);
+          parameter string DS = $sformatf(">%p<", D);
+          parameter string AS = $sformatf(">%p<", A);
+          parameter string SS = $sformatf(">%p<", S);
+          initial if (elem2 == 12 && QS == ">'{1, 2}<" && DS == ">'{3, 4}<" && AS == ">'{1:10, 2:20}<" && SS == ">'{f:10, s:20}<") $display("ok");
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_avec.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_avec");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First();
+    var pMap = top.GetFieldList("Parameters").ToDictionary(p => p.Name, p => p.GetFieldString("VpiValue"));
+    AssertTrue(pMap["QS"].Contains("'{1, 2}", StringComparison.Ordinal), pMap["QS"]);
+    AssertTrue(pMap["DS"].Contains("'{3, 4}", StringComparison.Ordinal), pMap["DS"]);
+    AssertTrue(pMap["AS"].Contains("'{1:10, 2:20}", StringComparison.Ordinal), pMap["AS"]);
+    AssertTrue(pMap["SS"].Contains("'{f:10, s:20}", StringComparison.Ordinal), pMap["SS"]);
+});
+
+RunTest("wave255_class_only_unit_and_double_colon_collision", () =>
+{
+    const string src = """
+        class setup_coefficients;
+          static function int create();
+            return 1;
+          endfunction
+        endclass
+        class biquad_vseq;
+          int c_setup = setup_coefficients::create();
+          function void setup_coefficients();
+          endfunction
+        endclass
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_col.sv")], new ElaborationOptions());
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_col");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var design = rt.GetFactory(UhdmObjectType.Design).First();
+    AssertEq(design.GetFieldList("TopModules").Count(), 1);
+    AssertEq(design.GetFieldList("AllClasses").Count(), 2);
+});
+
+RunTest("wave255_func_local_params_and_unit_array_port", () =>
+{
+    const string src = """
+        parameter int HwDataAttr[1] = '{1};
+        module sub (input int region_attrs_i[1], output logic [3:0] o);
+          function automatic [3:0] orer(input [3:0] in);
+            parameter MASK_W = 2;
+            localparam [MASK_W-1:0] MASK = '1;
+            return in | MASK;
+          endfunction
+          always_comb o = orer(4'b1000);
+        endmodule
+        module t;
+          logic [3:0] y;
+          sub u_hw_sel (.region_attrs_i(HwDataAttr), .o(y));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_fparam.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_fparam");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.Port).Any(p => p.Name == "region_attrs_i" && p.GetFieldRef("High_conn") != null), "HwDataAttr port conn");
+});
+
+RunTest("wave255_nested_named_genblk_hier", () =>
+{
+    const string src = """
+        module One;
+          logic one = 1'b1;
+        endmodule
+        module t (input logic clk);
+          generate
+            begin : namedif2
+              if (1'b1)
+                One ifcell2();
+            end
+          endgenerate
+          generate
+            begin : genfor
+              for (genvar i = 0; i < 2; i = i + 1)
+                One cellfor20();
+            end
+          endgenerate
+          always @(posedge clk) begin
+            if (namedif2.genblk1.ifcell2.one !== 1'b1) $stop;
+            if (genfor.genblk1[0].cellfor20.one !== 1'b1) $stop;
+            if (genfor.genblk1[1].cellfor20.one !== 1'b1) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_gen.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_gen");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.GenScope).Any(g => g.Name == "namedif2"), "namedif2 GenScope");
+    AssertTrue(rt.GetFactory(UhdmObjectType.GenScope).Any(g => g.Name == "genfor"), "genfor GenScope");
+});
+
+RunTest("wave255_hier_struct_param_through_gen_loop", () =>
+{
+    const string src = """
+        package cfg_pkg;
+          typedef struct packed { int Width; int Depth; } cfg_t;
+        endpackage
+        module tile #(parameter cfg_pkg::cfg_t c = '{Width: 8, Depth: 4});
+          localparam cfg_pkg::cfg_t cb_cfg = c;
+        endmodule
+        module soc;
+          for (genvar i = 0; i < 2; i++) begin : gen_tiles
+            tile #(.c('{Width: 16, Depth: 8})) t_i();
+          end
+        endmodule
+        module t;
+          soc soc_top();
+          initial begin
+            if (soc_top.gen_tiles[0].t_i.cb_cfg.Width != 16) $stop;
+            if (soc_top.gen_tiles[1].t_i.cb_cfg.Depth != 8) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_hier.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_hier");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.Parameter).Any(p => p.Name == "cb_cfg"), "cb_cfg param");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
