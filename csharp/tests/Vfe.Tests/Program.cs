@@ -14607,6 +14607,47 @@ RunTest("wave277_const_fn_return_and_packed_sysfunct", () =>
         "expected pEdgeTime ArrayVar initializer Expr");
 });
 
+RunTest("wave278_streaming_repeat_and_negative_slice", () =>
+{
+    const string src = """
+        module t (input logic clk);
+          bit [3:0] arr4[];
+          bit [159:0] arr160[];
+          logic [191:0] packed_192;
+          logic [95:0] arr2d_w [1][2];
+          bit unpack_sig0[-10:-4];
+          bit unpack_sig2[-4:-10];
+          initial begin
+            arr4 = '{25{4'b1000}};
+            arr160 = '{2{160'h0123456789abcdef0123456789abcdef01234567}};
+            packed_192 = 192'h123456789abcdef012345678_9abcdef01234567812345678;
+            arr2d_w = { >> {packed_192}};
+          end
+          always @(posedge clk) begin
+            unpack_sig0[-7] <= 1'b1;
+            unpack_sig0[-6:-4] <= unpack_sig0[-7:-5];
+            unpack_sig2[-7] <= 1'b1;
+            unpack_sig2[-4:-6] <= unpack_sig2[-5:-7];
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w278.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave278 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var repeatOps = rt.GetFactory(UhdmObjectType.Operation)
+        .Where(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp &&
+                     op.GetFieldList("Attributes").Any(a => a.Name == "vfe.pattern.repeat_one"))
+        .ToList();
+    AssertTrue(repeatOps.Count >= 2, $"expected >= 2 vfe.pattern.repeat_one ops, got {repeatOps.Count}");
+    var negArr = rt.GetFactory(UhdmObjectType.ArrayVar).FirstOrDefault(a => a.Name == "unpack_sig0");
+    AssertTrue(negArr is not null, "expected unpack_sig0 ArrayVar");
+    var negRng = negArr!.GetFieldList("Ranges").FirstOrDefault();
+    AssertTrue(negRng?.GetFieldRef("Left_expr")?.GetFieldString("VpiValue") == "INT:-10" &&
+               negRng.GetFieldRef("Right_expr")?.GetFieldString("VpiValue") == "INT:-4",
+        $"expected signed [-10:-4] range on unpack_sig0");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
