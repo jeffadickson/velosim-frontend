@@ -3120,3 +3120,11 @@ TITLE: Wave 279 wreal declaration initializers as continuous net assignments (co
 STATEMENT: >>>
 Implement Wave 279 C# frontend fix on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` (``t_vams_wreal``): added ``IsWrealTypeSyntax`` and optional ``skipScalarInit`` on ``EmitSignalDecl`` so scalar ``wreal`` declarations with initializers (e.g. ``wreal in_int = vpass - gnd;``) suppress one-time startup ``RealVar.Expr`` emission and instead emit continuous ``ContAssign`` nodes with ``VpiNetDeclAssign = true`` in both module bodies (via ``pendingNetInits``, including non-ANSI port redeclarations) and ``generate`` blocks. Added ``wave279_wreal_cont_init_and_array_port`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-275
+STATUS: Draft
+TITLE: Wave 280 regression lock for virtual interface array formals and parameterized virtual interface specName parity (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audit Wave 280 C# frontend paths on ``codex/m10-completion`` against ``t_interface_dearray``, ``t_interface_array_class_new``, and ``t_interface_virtual_param``: confirmed ``ElaborateSignature`` (``UhdmElaborator.Modules.cs``) emits ``ArrayTypespec`` with ``InterfaceTypespec`` elements for ``virtual AXI_BUS_DV axi_masters_vif[NoMasters-1:0]`` and ``FormatIfaceSpecName``/``EvalIfaceScopeParams`` produce matching specialization names across ``Bus #(6, 3)``, default ``Bus`` vs ``virtual Bus #(.W(1), .X(2))``, and ``BusTyped #(my_logic_t)``. Added ``wave280_vif_dearray_and_param_iface`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

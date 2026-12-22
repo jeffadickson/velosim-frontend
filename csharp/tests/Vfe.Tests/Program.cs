@@ -14696,6 +14696,61 @@ RunTest("wave279_wreal_cont_init_and_array_port", () =>
         "expected ContAssign with VpiNetDeclAssign for g_diff in generate block");
 });
 
+RunTest("wave280_vif_dearray_and_param_iface", () =>
+{
+    const string src = """
+        interface Bus #(parameter int W = 1, X = 2);
+          logic [W-1:0] data;
+        endinterface
+        interface BusTyped #(parameter type T);
+          T data;
+        endinterface
+        typedef struct packed { logic x; } my_logic_t;
+        interface AXI_BUS_DV;
+        endinterface
+        package tb_pkg;
+          class mon #(parameter int unsigned NoMasters);
+            int captured_count;
+            function new(virtual AXI_BUS_DV axi_masters_vif[NoMasters-1:0]);
+              captured_count = NoMasters;
+            endfunction
+          endclass
+        endpackage
+        module t;
+          Bus #(6, 3) intf1 ();
+          virtual Bus #(6, 3) vintf1 = intf1;
+          Bus intf2 ();
+          virtual Bus #(.W(1), .X(2)) vintf2 = intf2;
+          BusTyped #(my_logic_t) intf3 ();
+          virtual BusTyped #(my_logic_t) vintf3 = intf3;
+          AXI_BUS_DV master_dv[5:0] ();
+          initial begin
+            static tb_pkg::mon #(.NoMasters(6)) m = new(master_dv);
+            if (vintf1.X != 3) $stop;
+            if (vintf2.X != 2) $stop;
+            if (m.captured_count != 6) $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w280.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave280 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var intf1 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf1");
+    var intf2 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf2");
+    var intf3 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf3");
+    AssertTrue(intf1 is not null && intf2 is not null && intf3 is not null, "expected intf1/2/3 InterfaceInst");
+    var vintf1 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf1");
+    var vintf2 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf2");
+    var vintf3 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf3");
+    AssertTrue(vintf1 is not null && vintf2 is not null && vintf3 is not null, "expected vintf1/2/3 LogicVar");
+    string DefOf(UhdmNode n) { var d = n.GetFieldString("VpiDefName"); return d.Contains('@') ? d[(d.LastIndexOf('@') + 1)..] : d; }
+    string TsDef(UhdmNode n) => n.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldString("VpiDefName") ?? "";
+    AssertTrue(DefOf(intf1!) == TsDef(vintf1!), $"intf1 ({DefOf(intf1!)}) != vintf1 ({TsDef(vintf1!)})");
+    AssertTrue(DefOf(intf2!) == TsDef(vintf2!), $"intf2 ({DefOf(intf2!)}) != vintf2 ({TsDef(vintf2!)})");
+    AssertTrue(DefOf(intf3!) == TsDef(vintf3!), $"intf3 ({DefOf(intf3!)}) != vintf3 ({TsDef(vintf3!)})");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
