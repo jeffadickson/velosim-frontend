@@ -14751,6 +14751,77 @@ RunTest("wave280_vif_dearray_and_param_iface", () =>
     AssertTrue(DefOf(intf3!) == TsDef(vintf3!), $"intf3 ({DefOf(intf3!)}) != vintf3 ({TsDef(vintf3!)})");
 });
 
+RunTest("wave281_vif_class_field_and_method_sched", () =>
+{
+    const string src = """
+        interface PBus;
+          logic [7:0] addr, data;
+        endinterface
+        class Clsgen #(type T = logic);
+          T x[0:3];
+        endclass
+        class msg;
+          string context_name;
+          function void set_context(string name);
+            context_name = name;
+          endfunction
+        endclass
+        interface intf (output logic a, output logic b);
+          msg m;
+          event e;
+          task go();
+            go_helper();
+          endtask
+          task go_helper();
+            m.set_context("go_helper");
+            ->e;
+            a <= 1;
+          endtask
+        endinterface
+        class driver;
+          virtual intf vif;
+          function new(virtual intf vif);
+            this.vif = vif;
+          endfunction
+          task go();
+            vif.go();
+          endtask
+        endclass
+        module t;
+          PBus ia ();
+          virtual PBus va;
+          Clsgen #(virtual PBus) gen;
+          wire a, b;
+          virtual intf vif;
+          intf i (a, b);
+          initial begin
+            driver d;
+            va = ia;
+            gen = new;
+            gen.x[0] = va;
+            gen.x[0].addr = 8'h5a;
+            vif = t.i;
+            t.i.m = new;
+            d = new(t.i);
+            d.go();
+          end
+          always @(posedge a) vif.b <= 1;
+          always @(*) if (a && b) $finish;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w281.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave281 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Any(c => c.Name.Contains("Clsgen") && c.Name.Contains("PBus")),
+        "expected specialized Clsgen#(virtual PBus) ClassDefn");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Assignment).Any(a =>
+        a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.HierPath &&
+        a.GetFieldRef("Rhs")?.ObjectType == UhdmObjectType.MethodFuncCall &&
+        a.GetFieldRef("Rhs")?.Name == "new"),
+        "expected t.i.m = new assignment");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

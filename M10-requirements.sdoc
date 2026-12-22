@@ -3128,3 +3128,11 @@ TITLE: Wave 280 regression lock for virtual interface array formals and paramete
 STATEMENT: >>>
 Audit Wave 280 C# frontend paths on ``codex/m10-completion`` against ``t_interface_dearray``, ``t_interface_array_class_new``, and ``t_interface_virtual_param``: confirmed ``ElaborateSignature`` (``UhdmElaborator.Modules.cs``) emits ``ArrayTypespec`` with ``InterfaceTypespec`` elements for ``virtual AXI_BUS_DV axi_masters_vif[NoMasters-1:0]`` and ``FormatIfaceSpecName``/``EvalIfaceScopeParams`` produce matching specialization names across ``Bus #(6, 3)``, default ``Bus`` vs ``virtual Bus #(.W(1), .X(2))``, and ``BusTyped #(my_logic_t)``. Added ``wave280_vif_dearray_and_param_iface`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-276
+STATUS: Draft
+TITLE: Wave 281 regression lock for Clsgen#(virtual PBus) and interface-owned class handle assignment (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audit Wave 281 C# frontend paths on ``codex/m10-completion`` against ``t_interface_virtual``, ``t_interface_virtual_inl``, and ``t_virtual_interface_method_sched``: confirmed ``ResolveTypeArgument``/``DescribeArgument`` (``UhdmElaborator.Classes.cs``) specialize ``Clsgen #(virtual PBus)`` with ``T x[0:3]`` and ``t.i.m = new`` lowers as ``Assignment(HierPath, MethodFuncCall("new"))``. Added ``wave281_vif_class_field_and_method_sched`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

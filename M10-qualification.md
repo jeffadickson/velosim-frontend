@@ -2790,3 +2790,7 @@ Updated ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` with ``IsWrealTypeSynt
 ## VFE-M10-INTERVAL-275 | Wave 280 virtual interface array formals and parameterized virtual interface specName parity (compile-verified, tests deferred)
 
 Audited ``ElaborateSignature`` and ``FormatIfaceSpecName``/``EvalIfaceScopeParams`` on HEAD against ``t_interface_dearray``, ``t_interface_array_class_new``, and ``t_interface_virtual_param``. Added ``wave280_vif_dearray_and_param_iface`` in ``csharp/tests/Vfe.Tests/Program.cs``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-276 | Wave 281 Clsgen#(virtual PBus) and interface-owned class handle assignment (compile-verified, tests deferred)
+
+Audited ``Clsgen #(virtual PBus)`` specialization and ``t.i.m = new`` lowering on HEAD against ``t_interface_virtual``, ``t_interface_virtual_inl``, and ``t_virtual_interface_method_sched``. Added ``wave281_vif_class_field_and_method_sched`` in ``csharp/tests/Vfe.Tests/Program.cs``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
