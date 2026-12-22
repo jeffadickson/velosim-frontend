@@ -14174,6 +14174,39 @@ RunTest("wave268_lint_flag_cli_acceptance", () =>
     }
 });
 
+RunTest("wave269_unpacked_array_cmp_and_const_slice", () =>
+{
+    const string src = """
+        module t;
+          typedef struct packed { logic [7:0] a; logic [7:0] b; } pair_t;
+          int arr4[4];
+          int q[$];
+          pair_t p1;
+          pair_t parr[2];
+          parameter int sliceddn[4:-3] = '{1, 2, 3, 4, 5, 6, 7, 8};
+          int twodn[1:0];
+          logic ok;
+          initial begin
+            ok = (arr4 == '{4{10}}) && (q == '{2{1, 2}}) &&
+                 (p1 == '{8'hAA, 8'h55}) && (p1 == pair_t'{a: 8'hAA, b: 8'h55}) &&
+                 (pair_t'{8'h01, 8'h02} == pair_t'{a: 8'h01, b: 8'h02}) &&
+                 (parr == '{'{a: 8'h01, b: 8'h02}, '{8'h03, 8'h04}});
+            twodn = sliceddn[3:2];
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w269.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave269 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ops = rt.GetFactory(UhdmObjectType.Operation).ToList();
+    bool foundMulti = ops.Any(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp);
+    bool foundPat = ops.Any(n => n.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp &&
+        n.GetFieldList("Operands").Count == 2);
+    AssertTrue(foundMulti, "expected VpiMultiConcatOp for replicated pattern comparison");
+    AssertTrue(foundPat, "expected 2-element VpiAssignmentPatternOp for const slice");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

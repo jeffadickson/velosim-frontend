@@ -3032,3 +3032,11 @@ STATEMENT: >>>
 Implement Wave 268 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe.Cli/Program.cs``: accept and ignore harmless Verilator ``-Wall`` and ``-Wno-<CODE>`` lint-suppression flags in ``ParseCliOptions`` instead of treating them as source files, while strictly rejecting ``-Wno-fatal`` and ``-Wno-CONSTRAINTIGN`` with ``VfeError.InvalidOption`` and never silencing elaboration errors. Added ``wave268_lint_flag_cli_acceptance`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
 
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-264
+STATUS: Draft
+TITLE: Wave 269 positional/typed/replicated pattern comparisons and array-of-struct element resolution (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 269 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs``: (1) extend ``LowerPackedStructPatternNode`` to accept positional ``SimpleAssignmentPatternSyntax`` when item count matches member count; (2) extend ``TryLowerComparisonWithPattern`` to support typed packed-struct comparisons (``pair_t'{...} == pair_t'{...}``, ``p1 == pair_t'{...}``, ``p1 == '{...}``), ``ReplicatedAssignmentPatternSyntax`` on unpacked arrays/queues (``arr4 == '{4{10}}``, ``q == '{2{1, 2}}`` emitting ``VpiMultiConcatOp`` inside ``VpiAssignmentPatternOp``), and ``ArrayTypespec.Elem_typespec`` fallback when resolving ``elemStruct`` for arrays of packed structs (``t_assign_pattern_cmp``). Confirmed ``TryLowerConstArraySelect`` already lowers 1D constant array parameter slices (``t_unpacked_slice``). Added ``wave269_unpacked_array_cmp_and_const_slice`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
+
