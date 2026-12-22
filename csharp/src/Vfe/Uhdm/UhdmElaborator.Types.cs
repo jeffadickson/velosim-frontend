@@ -73,6 +73,13 @@ public sealed partial class UhdmElaborator
                 SetLoc(handle,dt,sm);
                 return new TypeInfo {Typespec=handle,Width=64,IsTwoState=true,VarKind=UhdmObjectType.ChandleVar};
             }
+            if (dt.Kind == SyntaxKind.VoidType)
+            {
+                var vts = db.Create(UhdmObjectType.VoidTypespec);
+                vts.Parent = owner;
+                SetLoc(vts, dt, sm);
+                return new TypeInfo { Typespec = vts, Width = 0, IsTwoState = true };
+            }
             if (dt.Kind==SyntaxKind.EventType)
             {
                 var evTs=db.Create(UhdmObjectType.EventTypespec);
@@ -2057,6 +2064,17 @@ public sealed partial class UhdmElaborator
                         pscope.Typedefs[tname] = ti;
                         break;
                     }
+                    case DPIImportSyntax pkgDpiImp:
+                    {
+                        string impName = ExtractNameText(pkgDpiImp.Method.Name);
+                        ElaborateDpiImport(pkgDpiImp, pscope, pnode, pkgName + "::", def.Sm);
+                        if (impName.Length > 0 && pscope.Functions.TryGetValue(impName, out var impTf))
+                            pfuncNodes[impName] = impTf;
+                        break;
+                    }
+                    case DPIExportSyntax pkgDpiExp:
+                        ApplyDpiExport(pkgDpiExp, pscope, def.Sm);
+                        break;
                     case FunctionDeclarationSyntax {Prototype.Name:ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon}}:
                         // An external definition is a class member, never a free function.
                         break;

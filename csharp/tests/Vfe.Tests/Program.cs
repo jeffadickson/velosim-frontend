@@ -14029,6 +14029,62 @@ RunTest("wave264_default_disable_iff_generate_iface", () =>
         "all assertions must inherit hoisted default disable iff");
 });
 
+RunTest("wave265_chandle_and_dpi_import_export", () =>
+{
+    const string src = """
+        package p;
+          import "DPI-C" pure function int pkg_add(input int a, input int b);
+        endpackage
+        module t;
+          import p::*;
+          chandle h = null;
+          import "DPI-C" context c_imp = function void sv_imp(input chandle p, output int y);
+          export "DPI-C" c_exp = function sv_exp;
+          function int sv_exp(input int x);
+            return pkg_add(x, 1);
+          endfunction
+          initial begin
+            int v;
+            sv_imp(h, v);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w265_dpi.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w265_dpi");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var funcs = rt.GetFactory(UhdmObjectType.Function).ToList();
+    var pkgAdd = funcs.FirstOrDefault(f => f.Name == "pkg_add");
+    AssertTrue(pkgAdd is not null && pkgAdd.GetFieldBool("VpiDPIPure") && pkgAdd.GetFieldString("VpiDPICIdentifier") == "pkg_add", "pkg_add pure DPI import");
+    var svImp = funcs.FirstOrDefault(f => f.Name == "sv_imp");
+    AssertTrue(svImp is not null && svImp.GetFieldBool("VpiDPIContext") && svImp.GetFieldString("VpiDPICIdentifier") == "c_imp", "sv_imp context DPI import");
+    AssertTrue(svImp!.GetFieldList("Attributes").Any(a => a.Name == "vfe.void_return.1"), "sv_imp void return attr");
+    var svExp = funcs.FirstOrDefault(f => f.Name == "sv_exp");
+    AssertTrue(svExp is not null && svExp.GetFieldString("VpiDPICIdentifier") == "c_exp" &&
+        svExp.GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_export.1"), "sv_exp DPI export");
+    AssertTrue(rt.GetFactory(UhdmObjectType.ChandleVar).Any(v => v.Name == "h"), "chandle var emitted");
+});
+
+RunTest("wave265_dpi_export_unpack", () =>
+{
+    const string src = """
+        export "DPI-C" task readHEX;
+        task readHEX;
+          input string file;
+          output logic [7:0] stimuli[4];
+        endtask
+        module tb;
+          logic [7:0] res[4];
+          initial readHEX("dummy", res);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w265_exp.sv")], new ElaborationOptions { TopModule = "tb" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w265_exp");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var task = rt.GetFactory(UhdmObjectType.Task).FirstOrDefault(t => t.Name == "readHEX");
+    AssertTrue(task is not null && task.GetFieldString("VpiDPICIdentifier") == "readHEX" &&
+        task.GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_export.1"), "deferred $unit DPI export task");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

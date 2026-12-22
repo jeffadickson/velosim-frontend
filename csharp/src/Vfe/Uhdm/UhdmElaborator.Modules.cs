@@ -357,8 +357,20 @@ public sealed partial class UhdmElaborator
             var scopedClasses=DeclareScopedClasses(flatMembers,scope,inst,sm);
             bool hasTaskFuncs = false;
             var moduleFuncDecls = new List<FunctionDeclarationSyntax>();
+            var moduleDpiExports = new List<DPIExportSyntax>();
             foreach (var m in flatMembers)
             {
+                if (m is DPIImportSyntax dpiImp)
+                {
+                    ElaborateDpiImport(dpiImp, scope, inst, hierPath + ".", sm);
+                    hasTaskFuncs = true;
+                    continue;
+                }
+                if (m is DPIExportSyntax dpiExp)
+                {
+                    moduleDpiExports.Add(dpiExp);
+                    continue;
+                }
                 if (m is not FunctionDeclarationSyntax fd) continue;
                 string fname = ExtractNameText(fd.Prototype.Name);
                 bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
@@ -373,6 +385,8 @@ public sealed partial class UhdmElaborator
                 pendingFuncSigs[tf] = (fd, scope, sm);
                 hasTaskFuncs = true;
             }
+            foreach (var dpiExp in moduleDpiExports)
+                ApplyDpiExport(dpiExp, scope, sm);
             var portMap = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var modLogicalPorts = new List<LogicalPort>();
             var nonAnsiPortNames = new List<string>();
@@ -2091,6 +2105,67 @@ public sealed partial class UhdmElaborator
                     fnScope.DeclTypes[pname] = BindFormalType(io, decl, ti, fnScope, sm);
                 }
             }
+        }
+
+        private void ElaborateDpiImport(DPIImportSyntax dpi, ScopeContext scope, UhdmNode owner,
+            string fullNamePrefix, SourceManager sm)
+        {
+            string fname = ExtractNameText(dpi.Method.Name);
+            if (fname.Length == 0) return;
+            bool isTask = dpi.Method.Keyword.Kind == TokenKind.TaskKeyword;
+            var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+            tf.Parent = owner;
+            SetLoc(tf, dpi, sm);
+            tf.SetString("VpiName", fname);
+            tf.SetString("VpiFullName", fullNamePrefix + fname);
+            if (dpi.Property.Kind == TokenKind.PureKeyword)
+                tf.SetBool("VpiDPIPure", true);
+            else if (dpi.Property.Kind == TokenKind.ContextKeyword)
+                tf.SetBool("VpiDPIContext", true);
+            string cname = !dpi.CIdentifier.IsEmpty ? dpi.CIdentifier.ValueText : fname;
+            tf.SetString("VpiDPICIdentifier", cname);
+            var impAttr = db.Create(UhdmObjectType.Attribute);
+            impAttr.Parent = tf;
+            impAttr.SetString("VpiName", "vfe.dpi_import.1");
+            impAttr.SetString("VpiValue", "1");
+            tf.AddListRef("Attributes", impAttr);
+            var cnameAttr = db.Create(UhdmObjectType.Attribute);
+            cnameAttr.Parent = tf;
+            cnameAttr.SetString("VpiName", "vfe.dpi_cname");
+            cnameAttr.SetString("VpiValue", cname);
+            tf.AddListRef("Attributes", cnameAttr);
+            ElaborateSignature(dpi.Method, !isTask, tf, fname, scope, sm);
+            if (!isTask && dpi.Method.ReturnType?.Kind == SyntaxKind.VoidType)
+            {
+                tf.SetInt("VpiSize", 0);
+                var voidAttr = db.Create(UhdmObjectType.Attribute);
+                voidAttr.Parent = tf;
+                voidAttr.SetString("VpiName", "vfe.void_return.1");
+                voidAttr.SetString("VpiValue", "1");
+                tf.AddListRef("Attributes", voidAttr);
+            }
+            owner.AddListRef("Task_funcs", tf);
+            scope.Functions[fname] = tf;
+        }
+
+        private void ApplyDpiExport(DPIExportSyntax exp, ScopeContext scope, SourceManager sm)
+        {
+            string svName = exp.Name.ValueText;
+            if (svName.Length == 0) return;
+            string cname = !exp.CIdentifier.IsEmpty ? exp.CIdentifier.ValueText : svName;
+            var tf = scope.Functions.TryGetValue(svName, out var localTf) ? localTf : scope.LookupFunction(svName);
+            if (tf is null) return;
+            tf.SetString("VpiDPICIdentifier", cname);
+            var expAttr = db.Create(UhdmObjectType.Attribute);
+            expAttr.Parent = tf;
+            expAttr.SetString("VpiName", "vfe.dpi_export.1");
+            expAttr.SetString("VpiValue", "1");
+            tf.AddListRef("Attributes", expAttr);
+            var cnameAttr = db.Create(UhdmObjectType.Attribute);
+            cnameAttr.Parent = tf;
+            cnameAttr.SetString("VpiName", "vfe.dpi_cname");
+            cnameAttr.SetString("VpiValue", cname);
+            tf.AddListRef("Attributes", cnameAttr);
         }
 
         private void EnsureFunctionSignature(UhdmNode? tf)

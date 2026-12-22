@@ -1168,6 +1168,7 @@ public sealed partial class UhdmElaborator
             // references to bases that appear later in the same unit.
             var declaredClasses=DeclareClasses(rootScope,design);
             List<(FunctionDeclarationSyntax Fd, UhdmNode FnNode, SourceManager Sm, int? UnitExp, int? PrecExp)> cuFuncs = [];
+            List<(DPIExportSyntax Exp, SourceManager Sm)> cuDpiExports = [];
             List<(DataDeclarationSyntax Dd, SourceManager Sm)> cuVars = [];
             List<(NetDeclarationSyntax Nd, SourceManager Sm)> cuNets = [];
             List<(NetAliasSyntax Na, SourceManager Sm)> cuAliases = [];
@@ -1232,7 +1233,17 @@ public sealed partial class UhdmElaborator
                             RegisterExternal("",methodPath,m,sm);
                             continue;
                         }
-                        if (m is FunctionDeclarationSyntax fd)
+                        if (m is DPIImportSyntax cuDpiImp)
+                        {
+                            ElaborateDpiImport(cuDpiImp, rootScope, design, "", sm);
+                            if (effTu.HasValue) unitPkgTu ??= effTu;
+                            if (effTp.HasValue) unitPkgTp ??= effTp;
+                        }
+                        else if (m is DPIExportSyntax cuDpiExp)
+                        {
+                            cuDpiExports.Add((cuDpiExp, sm));
+                        }
+                        else if (m is FunctionDeclarationSyntax fd)
                         {
                             string fname = ExtractNameText(fd.Prototype.Name);
                             if (fname.Length > 0)
@@ -1365,6 +1376,8 @@ public sealed partial class UhdmElaborator
                 try { PreElaborateFunctionSignature(cuFd, rootScope, cuSm); }
                 finally { rootScope.TimeUnitExp = null; rootScope.TimePrecExp = null; }
             }
+            foreach (var (cuExp, cuExpSm) in cuDpiExports)
+                ApplyDpiExport(cuExp, rootScope, cuExpSm);
             bool needUnitPkg = cuNets.Count > 0 || cuVars.Count > 0 || cuAliases.Count > 0 ||
                 (cuFuncs.Count > 0 && (unitPkgTu.HasValue || unitPkgTp.HasValue));
             if (needUnitPkg)
