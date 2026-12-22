@@ -14921,6 +14921,107 @@ RunTest("wave282_gen_class_packed_and_typedef", () =>
         "expected $size(s0.m0), $size(s0.m1), $bits(s0.m1[2]) constant-folded");
 });
 
+RunTest("wave283_hier_mem_slice_and_static_args", () =>
+{
+    const string memSrc = """
+        module memory #(parameter WORDS = 72, parameter BITS = 72) (input clk);
+          reg [BITS-1:0] mem[WORDS-1:0];
+          logic [3:0][7:0] pmem[4];
+        endmodule
+        module t (input clk);
+          wire [71:0] ctrl;
+          wire [7:0] cl;
+          wire [3:0] ph;
+          memory #(.WORDS(72)) i_memory (.clk(clk));
+          assign ctrl = i_memory.mem[0];
+          assign cl = i_memory.mem[0][7:0];
+          assign ph = i_memory.pmem[0][1][3:0];
+        endmodule
+        """;
+    var mRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(memSrc, "w283_mem.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(mRes.TryGetValue(out var mdb, out var mErr), mErr?.Message ?? "wave283 mem elaborate failed");
+    var mrt = UhdmDatabase.Load(mdb!.ToPackedBytes());
+    AssertTrue(mrt.GetFactory(UhdmObjectType.BitSelect).Any(b => b.Name == "i_memory.mem"),
+        "expected BitSelect for i_memory.mem[0]");
+    AssertTrue(mrt.GetFactory(UhdmObjectType.PartSelect).Any(p =>
+        p.GetFieldRef("VpiParent")?.ObjectType == UhdmObjectType.BitSelect &&
+        p.GetFieldRef("VpiParent")?.Name == "i_memory.mem"),
+        "expected PartSelect over BitSelect for i_memory.mem[0][7:0]");
+
+    const string staSrc = """
+        module t;
+          task t1(output int x);
+            x = #1 x + 1;
+          endtask
+          int result;
+          initial begin
+            result = 0;
+            t1(result);
+            fork
+              begin
+                static int x1 = 1;
+                result = x1;
+              end
+            join_none
+          end
+        endmodule
+        """;
+    var sRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(staSrc, "w283_sta.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(sRes.TryGetValue(out var sdb, out var sErr), sErr?.Message ?? "wave283 static_task_args elaborate failed");
+    var srt = UhdmDatabase.Load(sdb!.ToPackedBytes());
+    AssertTrue(srt.GetFactory(UhdmObjectType.Task).Any(tk => tk.Name == "t1" && !tk.GetFieldBool("VpiAutomatic")),
+        "expected t1 VpiAutomatic == false");
+    AssertTrue(srt.GetFactory(UhdmObjectType.IntVar).Any(v =>
+        v.Name == "x1" && v.GetFieldList("Attributes").Any(a => a.Name == "vfe.static_local.1")),
+        "expected x1 inside fork begin to carry vfe.static_local.1");
+
+    const string fcSrc = """
+        module t;
+          typedef integer q_t[$];
+          function void queue_set(ref q_t q);
+            // verilator no_inline_task
+            q.push_back(42);
+          endfunction
+          function q_t queue_ret();
+            // verilator no_inline_task
+            queue_ret = '{101};
+          endfunction
+          initial begin
+            q_t iq;
+            queue_set(iq);
+            iq = queue_ret();
+          end
+        endmodule
+        """;
+    var fcRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(fcSrc, "w283_fc.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(fcRes.TryGetValue(out _, out var fcErr), fcErr?.Message ?? "wave283 func_complex elaborate failed");
+
+    const string vrSrc = """
+        module sub (input clk, ref int vr, ref int va[2]);
+          always @(posedge clk) begin vr <= 32'h987; va[0] <= 32'ha98; end
+        endmodule
+        module t (input clk);
+          // verilator no_inline_module
+          int vr; int va[2];
+          task fun_array(ref int af[2], const ref int cf[2]);
+            // verilator no_inline_task
+            af[0] = cf[0];
+          endtask
+          initial begin
+            int ca[2]; int ra[2];
+            ca[0] = 1; fun_array(ra, ca);
+          end
+          sub sub (.clk, .vr, .va);
+        endmodule
+        """;
+    var vrRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(vrSrc, "w283_vr.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(vrRes.TryGetValue(out _, out var vrErr), vrErr?.Message ?? "wave283 var_ref elaborate failed");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

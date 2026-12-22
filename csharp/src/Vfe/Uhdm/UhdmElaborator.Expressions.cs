@@ -3689,10 +3689,11 @@ public sealed partial class UhdmElaborator
                 return TryLowerConstArraySelect(constant,sels,location,scope,parent,sm);
             if (child==null || !child.Decls.TryGetValue(path[^1],out var array) ||
                 array.ObjectType!=UhdmObjectType.ArrayVar ||
-                !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Count!=shape.Dims.Length ||
-                sels.Any(s=>s.Selector is not BitSelectSyntax)) return null;
+                !child.ArrayDims.TryGetValue(path[^1],out var shape) || sels.Count<shape.Dims.Length ||
+                sels.Take(shape.Dims.Length).Any(s=>s.Selector is not BitSelectSyntax)) return null;
+            var elemPdims = child.DeclTypes.TryGetValue(path[^1], out var elemDt) ? elemDt.PackedDims : null;
             return LowerSelectorsOnDecl(string.Join('.',path),array,sels,location,scope,parent,sm,
-                resolvedShape:shape);
+                basePdims:elemPdims,resolvedShape:shape);
         }
 
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
@@ -3787,12 +3788,11 @@ public sealed partial class UhdmElaborator
                     }
                 }
             }
-            var multiPdims = baseName.Length > 0
-                ? (scope.LookupDeclType(baseName) is TypeInfo dt && dt.PackedDims is { Length: >= 2 } ? dt.PackedDims : null)
+            var declType = baseName.Length > 0 ? scope.LookupDeclType(baseName) : null;
+            var multiPdims = declType?.PackedDims is { Length: >= 2 } dtPdims
+                ? dtPdims
                 : (basePdims is { Length: >= 2 } ? basePdims : null);
-            bool[]? packedLevelSigned = baseName.Length > 0 && scope.LookupDeclType(baseName) is TypeInfo dtS
-                ? dtS.PackedLevelSigned
-                : null;
+            bool[]? packedLevelSigned = declType?.PackedLevelSigned;
             if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
             {
                     int pdimIdx = 0;

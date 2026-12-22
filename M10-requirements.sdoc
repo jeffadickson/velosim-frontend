@@ -3144,3 +3144,11 @@ TITLE: Wave 282 pure virtual automatic lifetime and gen-class/packed-struct/clas
 STATEMENT: >>>
 Update ``csharp/src/Vfe/Uhdm/UhdmElaborator.Classes.cs`` on ``codex/m10-completion`` so ``pure virtual`` method prototypes accept explicit ``automatic`` lifetime (IEEE 1800-2023 §8.21) while still rejecting ``static`` (``t_gen_class``). Verified existing HEAD support for generate-scoped ``ClassDefn`` elaboration (``UhdmElaborator.Modules.cs``), packed struct typedef outer dimensions (``UhdmElaborator.Types.cs``), and ``$size``/``$bits`` folding on parameterized class unpacked struct typedef members (``UhdmElaborator.ConstEval.cs``). Added ``wave282_gen_class_packed_and_typedef`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-278
+STATUS: Draft
+TITLE: Wave 283 hierarchical array element slicing and basePdims fallback (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Update ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs`` on ``codex/m10-completion``: (1) relax ``HierarchicalArraySelect`` to accept ``sels.Count >= shape.Dims.Length`` with leading ``BitSelectSyntax`` indices and pass ``child.DeclTypes[path[^1]].PackedDims`` as ``basePdims`` (``t_param_mem_attr``); and (2) update ``LowerSelectorsOnDecl`` to fall back to ``basePdims`` when ``scope.LookupDeclType(baseName)`` is null so dotted hierarchical array names preserve multi-dimensional packed slicing. Added ``wave283_hier_mem_slice_and_static_args`` in ``csharp/tests/Vfe.Tests/Program.cs`` covering ``t_param_mem_attr``, ``t_static_task_args``, ``t_func_complex`` (``TEST_NOINLINE``), and ``t_var_ref`` (``T_NOINLINE``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
