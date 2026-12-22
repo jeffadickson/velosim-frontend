@@ -13679,6 +13679,68 @@ RunTest("wave258_interface_plain_wire_tristate_driver", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.ContAssign).Count() >= 3, "expected internal and external ContAssign drivers");
 });
 
+RunTest("wave259_modport_clocking_port", () =>
+{
+    const string src = """
+        interface axi_if;
+          logic clk;
+          wire rlast;
+          wire rvalid;
+          clocking cb @(posedge clk);
+            inout rlast, rvalid;
+          endclocking
+          modport md1(clocking cb, inout clk, rlast, rvalid);
+          modport md2(clocking cb);
+        endinterface
+        module sub(axi_if.md1 axi1, axi_if.md2 axi2);
+          initial begin
+            axi1.cb.rvalid <= 1'b1;
+            axi2.cb.rlast <= 1'b1;
+          end
+        endmodule
+        module t;
+          axi_if axi_vi();
+          sub i_sub(.axi1(axi_vi), .axi2(axi_vi));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w259_cb.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w259_cb");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var ports = rt.GetFactory(UhdmObjectType.Port).ToList();
+    AssertTrue(ports.Any(p => p.Name == "axi1" && p.GetFieldInt("VpiDirection") == UhdmVpi.VpiRef), "expected VpiRef scope port axi1");
+    AssertTrue(ports.Any(p => p.Name == "axi2" && p.GetFieldInt("VpiDirection") == UhdmVpi.VpiRef), "expected VpiRef scope port axi2");
+});
+
+RunTest("wave259_iface_packed_struct_array", () =>
+{
+    const string src = """
+        interface types_if #(parameter int N = 4);
+          typedef struct packed {
+            logic en;
+            logic [3:0] tag;
+          } meta_t;
+          typedef struct packed {
+            meta_t meta;
+            logic [N-1:0] data;
+          } pkt_t;
+        endinterface
+        module wrapper;
+          types_if #(8) types();
+          typedef types.pkt_t pkt_t;
+          pkt_t [1:0] out_pkt;
+        endmodule
+        module t;
+          wrapper u_wrapper();
+          logic [3:0] tag0;
+          initial tag0 = u_wrapper.out_pkt[0].meta.tag;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w259_pkt.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w259_pkt");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.HierPath).Any(), "expected HierPath for u_wrapper.out_pkt[0].meta.tag");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

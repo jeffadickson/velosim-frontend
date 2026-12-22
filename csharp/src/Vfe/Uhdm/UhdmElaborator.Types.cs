@@ -2315,6 +2315,26 @@ public sealed partial class UhdmElaborator
             return dirs;
         }
 
+        private static HashSet<string> ExtractModportClockings(ModuleDef idef, string? modportName)
+        {
+            var cbs = new HashSet<string>(StringComparer.Ordinal);
+            if (modportName is null) return cbs;
+            foreach (var mem in idef.Syntax.Members.Items)
+            {
+                if (mem is ModportDeclarationSyntax mpd)
+                {
+                    foreach (var item in mpd.Items.Nodes)
+                    {
+                        if (item.Name.ValueText != modportName) continue;
+                        foreach (var p in item.Ports.Ports.Nodes)
+                            if (p is ModportClockingPortSyntax mcp && !mcp.Name.IsEmpty)
+                                cbs.Add(mcp.Name.ValueText);
+                    }
+                }
+            }
+            return cbs;
+        }
+
         private string? ExtractIfaceFromDataType(DataTypeSyntax? dt) =>
             dt is NamedTypeSyntax { Name: IdentifierNameSyntax id } && interfaces.ContainsKey(id.Identifier.ValueText)
                 ? id.Identifier.ValueText : null;
@@ -2513,6 +2533,7 @@ public sealed partial class UhdmElaborator
             scope.IfaceBindings.TryAdd(pname,new InterfaceBinding(ifaceName,new Dictionary<string,UhdmNode>()));
             if (portParamOv!=null) scope.IfaceInstParams[pname]=new(portParamOv,StringComparer.Ordinal);
             var mpDirs = ExtractModportDirs(ifaceDef, modportName);
+            var mpClockings = ExtractModportClockings(ifaceDef, modportName);
             // An explicit member has a name in the view and a separate path
             // in the interface. Never reinterpret an expression as a wire.
             var aliases=new Dictionary<string,string[]>(StringComparer.Ordinal);
@@ -2526,9 +2547,13 @@ public sealed partial class UhdmElaborator
                     if (!CollectDottedParts(port.Expr,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
                         AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
                 }
-            bool filterByMp = modportName is not null && mpDirs.Count > 0;
+            bool filterByMp = modportName is not null && (mpDirs.Count > 0 || mpClockings.Count > 0);
             if (filterByMp)
-                scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
+            {
+                var mpMembers = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
+                mpMembers.UnionWith(mpClockings);
+                scope.IfacePortMpMembers[pname] = mpMembers;
+            }
             var indices = EvalUnpackedDimIndices(portDims, scope, modNode, pname);
             var actual=scope.IfaceBindings[pname];
             if (indices is not null)
@@ -2641,6 +2666,24 @@ public sealed partial class UhdmElaborator
                         }
                         ancestors.Remove(ifaceName);
                     }
+                }
+            }
+            if (modportName is not null && (mpClockings.Count > 0 || expanded.Count == 0))
+            {
+                foreach (var (optIdx, pfx) in prefixes)
+                {
+                    var scopePort = db.Create(UhdmObjectType.Port);
+                    scopePort.Parent = modNode;
+                    SetLoc(scopePort, locSyn, sm);
+                    scopePort.SetString("VpiName", pfx);
+                    scopePort.SetInt("VpiDirection", UhdmVpi.VpiRef);
+                    var refLow = db.Create(UhdmObjectType.RefObj);
+                    refLow.Parent = scopePort;
+                    refLow.SetString("VpiName", pfx);
+                    scopePort.SetRef("Low_conn", refLow);
+                    modNode.AddListRef("Ports", scopePort);
+                    portIdx++;
+                    expanded.Add((optIdx, [], scopePort));
                 }
             }
             return new IfacePortInfo(ifaceName, indices, expanded);
@@ -2787,6 +2830,27 @@ public sealed partial class UhdmElaborator
 
             foreach (var (optFidx, memberPath, pid) in ifinfo.Expanded)
             {
+                if (memberPath.Length == 0)
+                {
+                    var scopeParts = new List<string>(baseParts);
+                    if (optFidx is int sPos && actualShape != null)
+                        scopeParts[^1] += actualShape.Suffixes[sPos];
+                    if (scopeParts.Count == 1)
+                    {
+                        pid.SetRef("High_conn", MakeRefObj(scopeParts[0], scope.LookupDecl(scopeParts[0]), pid));
+                    }
+                    else
+                    {
+                        var hpScope = db.Create(UhdmObjectType.HierPath);
+                        hpScope.Parent = pid;
+                        if (innerExpr is not null) SetLoc(hpScope, innerExpr, sm);
+                        hpScope.SetString("VpiFullName", string.Join('.', scopeParts));
+                        for (int i = 0; i < scopeParts.Count; i++)
+                            hpScope.AddListRef("Path_elems", MakeRefObj(scopeParts[i], i == 0 ? scope.LookupDecl(scopeParts[0]) : null, hpScope));
+                        pid.SetRef("High_conn", hpScope);
+                    }
+                    continue;
+                }
                 // A restricted parent already exposes the alias, whereas an
                 // actual interface instance exposes the physical path.
                 var target=memberPath;

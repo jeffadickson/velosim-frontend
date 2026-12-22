@@ -2951,3 +2951,11 @@ STATEMENT: >>>
 Implement Wave 258 C# frontend changes on ``codex/m10-completion``: preserve ``NetPortHeaderSyntax.NetType.Kind`` via ``NetTypeFromToken`` and pass ``netType`` into ``EmitSignalDecl`` / ``Expose`` across ``AnsiPortListSyntax``, ``PortDeclarationSyntax`` (``UhdmElaborator.Modules.cs``), and ``ElaborateInterfaceAnsiPort`` (``UhdmElaborator.Types.cs``) so ``tri0``/``tri1``/``wand``/``wor``/``supply0``/``supply1`` port declarations are no longer flattened to ``VpiWire`` (``t_tri_gen``, ``t_tri_inout2``, ``t_tri_various``, ``t_interface_tristate_plain_xhier``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``.NET SDK 11.0.101`` ``dotnet build -c Release --no-restore`` exited ``0`` with ``0 Warning(s), 0 Error(s)``. Runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
 
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-254
+STATUS: Draft
+TITLE: Wave 259 modport clocking block filtering and VpiRef interface-scope ports (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 259 C# frontend changes on ``codex/m10-completion`` in ``UhdmElaborator.Types.cs``: (1) add ``ExtractModportClockings`` collecting ``ModportClockingPortSyntax`` names; (2) include clocking names in ``filterByMp`` and ``scope.IfacePortMpMembers`` inside ``ElaborateInterfaceAnsiPort``; and (3) emit a ``VpiRef`` interface-scope ``Port`` (``memberPath = []``) whenever ``mpClockings.Count > 0 || expanded.Count == 0``, wired in ``WireInterfacePortConn`` to a ``RefObj`` or ``HierPath`` targeting the bound ``InterfaceInst`` so ``modport md2(clocking cb)`` exposes its clocking scope to downstream hierarchical resolution (``t_mod_interface_clocking``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs`` (``wave259_modport_clocking_port``, ``wave259_iface_packed_struct_array``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

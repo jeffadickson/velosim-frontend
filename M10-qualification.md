@@ -2701,3 +2701,7 @@ Inherited ``lastValType`` / ``lastIsString`` across comma-separated class parame
 
 Passed ``NetTypeFromToken(nph.NetType.Kind)`` into ``EmitSignalDecl`` / ``Expose`` across ``AnsiPortListSyntax``, ``PortDeclarationSyntax``, and ``ElaborateInterfaceAnsiPort`` so ``tri0``/``tri1``/``wand``/``wor`` net ports preserve their exact ``VpiNetType`` (``t_tri_gen``, ``t_tri_inout2``, ``t_tri_various``, ``t_interface_tristate_plain_xhier``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
 
+
+## VFE-M10-INTERVAL-254 | Wave 259 modport clocking block VpiRef scope ports (compile-verified, tests deferred)
+
+Added ``ExtractModportClockings`` and emitted ``VpiRef`` interface-scope ``Port`` nodes (``memberPath = []``) wired in ``WireInterfacePortConn`` whenever a modport exports clocking blocks or has zero flattened signal ports (``t_mod_interface_clocking``). Added 2 tests in ``csharp/tests/Vfe.Tests/Program.cs`` covering clocking modports and interface packed-struct array hierarchical references. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
