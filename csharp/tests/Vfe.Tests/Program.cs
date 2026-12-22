@@ -13741,6 +13741,62 @@ RunTest("wave259_iface_packed_struct_array", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.HierPath).Any(), "expected HierPath for u_wrapper.out_pkt[0].meta.tag");
 });
 
+RunTest("wave260_setuphold_delayed_ports", () =>
+{
+    const string src = """
+        module t(input clk, input d, input t_in);
+          wire delayed_CLK, delayed_D;
+          reg notifier;
+          logic [3:0] sh1 = 1, sh2;
+          wire [5:0] BL_X2;
+          wire [3:0] BL_1 = 4'b1100;
+          specify
+            $setuphold(posedge clk, negedge d, 0, 0, notifier, (0:0:0), 0, delayed_CLK, delayed_D);
+            $setuphold(posedge sh1, negedge d, 0, 0, notifier, , , sh2);
+            $setuphold(posedge clk &&& sh1, BL_1, 0, 0, , , , delayed_CLK, BL_X2[4:1]);
+            $setuphold(posedge clk, negedge d, 0, 0, notifier, (0:0:0), 0, t_in);
+          endspecify
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w260_sh.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w260_sh");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var cas = rt.GetFactory(UhdmObjectType.ContAssign).ToList();
+    AssertTrue(cas.Count >= 4, $"expected >=4 passthrough ContAssigns, got {cas.Count}");
+    AssertTrue(!cas.Any(c => c.One(UhdmVpi.VpiLhs)?.Name == "t_in"), "must not drive VpiInput port t_in");
+});
+
+RunTest("wave260_verilator_timing_off_on", () =>
+{
+    const string src = """
+        module t;
+          event e1, e2;
+          initial begin
+            int x;
+            // verilator timing_off
+            #1 fork
+              @e1;
+              @e2;
+            join
+            @e1 wait (x == 4) x = #1 8;
+            // verilator timing_on
+            @e1;
+          end
+          initial #2 ->e1;
+          // verilator timing_off
+          initial #2 ->e2;
+          // verilator timing_on
+          initial #3 $stop;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w260_toff.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w260_toff");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ForkStmt).Count() == 0, "fork under timing_off must lower as Begin");
+    AssertTrue(rt.GetFactory(UhdmObjectType.WaitStmt).Count() == 0, "wait under timing_off must be dropped");
+    AssertTrue(rt.GetFactory(UhdmObjectType.DelayControl).Count() == 2, "only #2->e1 and #3 $stop delays should remain");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

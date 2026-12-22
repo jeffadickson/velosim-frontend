@@ -321,7 +321,10 @@ public sealed partial class UhdmElaborator
                         ? blk.BlockName.Name
                         : (blk.Label is not null && !blk.Label.Name.IsEmpty ? blk.Label.Name : null);
                     bool hasName = nameTok is { IsEmpty: false };
-                    bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement;
+                    bool blkStartTimingOff = scope.TimingOff;
+                    ScanTimingPragmasFromToken(blk.Begin, ref blkStartTimingOff);
+                    scope.TimingOff = blkStartTimingOff;
+                    bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement && !scope.TimingOff;
                     var kind = isFork
                         ? (hasName ? UhdmObjectType.NamedFork : UhdmObjectType.ForkStmt)
                         : (hasName ? UhdmObjectType.NamedBegin : UhdmObjectType.Begin);
@@ -333,6 +336,7 @@ public sealed partial class UhdmElaborator
                         b.Parent = parent;
                         blkScope.Parent = scope;
                         blkScope.AutomaticLocals = scope.AutomaticLocals;
+                        blkScope.TimingOff = scope.TimingOff;
                         blkScope.HierPath = scope.HierPath + "." + nameTok!.ValueText;
                         RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
                     }
@@ -355,6 +359,7 @@ public sealed partial class UhdmElaborator
                         blkScope = new ScopeContext
                         {
                             AutomaticLocals = scope.AutomaticLocals,
+                            TimingOff = scope.TimingOff,
                             ScopeNode = b,
                             Parent = scope,
                             HierPath = hasName ? scope.HierPath + "." + nameTok!.ValueText : scope.HierPath,
@@ -362,8 +367,17 @@ public sealed partial class UhdmElaborator
                         if (hasName)
                             RegisterNamedBlock(scope, nameTok!.ValueText, b, blkScope);
                     }
+                    bool prevBlkTimingOff = blkScope.TimingOff;
+                    try
+                    {
                     foreach (var item in blk.Items.Items)
                     {
+                        bool itemTimingOff = blkScope.TimingOff;
+                        if (item is TimingControlStatementSyntax tcsItem)
+                            ScanTimingPragmas(tcsItem.TimingControl, ref itemTimingOff);
+                        else if (item is not BlockStatementSyntax)
+                            ScanTimingPragmas(item, ref itemTimingOff);
+                        blkScope.TimingOff = itemTimingOff;
                         if (item is TypedefDeclarationSyntax alias)
                         {
                             // Keep a class alias attached to its canonical typespec.
@@ -484,10 +498,31 @@ public sealed partial class UhdmElaborator
                             b.AddListRef("Stmts", lowered);
                         }
                     }
+                    }
+                    finally
+                    {
+                        bool endTimingOff = blkScope.TimingOff;
+                        ScanTimingPragmasFromToken(blk.End, ref endTimingOff);
+                        blkScope.TimingOff = endTimingOff;
+                        scope.TimingOff = blkScope.TimingOff;
+                    }
                     return b;
                 }
                 case TimingControlStatementSyntax tcs:
                 {
+                    bool tcTimingOff = scope.TimingOff;
+                    ScanTimingPragmas(tcs.TimingControl, ref tcTimingOff);
+                    scope.TimingOff = tcTimingOff;
+                    if (scope.TimingOff)
+                    {
+                        if (tcs.Statement is BlockStatementSyntax subBlk)
+                        {
+                            bool subOff = scope.TimingOff;
+                            ScanTimingPragmasFromToken(subBlk.Begin, ref subOff);
+                            scope.TimingOff = subOff;
+                        }
+                        return LowerStmt(tcs.Statement, scope, parent, sm);
+                    }
                     if (tcs.TimingControl is DelaySyntax dc)
                     {
                         var node = db.Create(UhdmObjectType.DelayControl);
@@ -1088,6 +1123,8 @@ public sealed partial class UhdmElaborator
                 }
                 case WaitStatementSyntax wait:
                 {
+                    if (scope.TimingOff)
+                        return LowerStmt(wait.Statement, scope, parent, sm);
                     // Preserve the suspension point independently of the body.
                     var node = db.Create(UhdmObjectType.WaitStmt);
                     node.Parent = parent;
@@ -1672,7 +1709,7 @@ public sealed partial class UhdmElaborator
                     textLiteral.Literal.ValueText.Contains('\0'))
                     rhs.SetString("VpiValue","STRING:"+textLiteral.Literal.ValueText.Replace("\0",string.Empty));
                 asgn.SetRef("Rhs", rhs);
-                if (intraTiming != null)
+                if (intraTiming != null && !scope.TimingOff)
                 {
                     switch (intraTiming)
                     {

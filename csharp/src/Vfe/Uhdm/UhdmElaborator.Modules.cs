@@ -1505,8 +1505,26 @@ public sealed partial class UhdmElaborator
                 }
             }
             PreRegisterModuleNamedBlocks(members, scope);
+            var delayedTargetsSeen = new HashSet<string>(StringComparer.Ordinal);
+            bool savedBehaviorTimingOff = scope.TimingOff;
+            bool curBehaviorTimingOff = savedBehaviorTimingOff;
+            scope.TimingOff = curBehaviorTimingOff;
+            try
+            {
             foreach (var m in members)
             {
+                if (m is ProceduralBlockSyntax pbScan)
+                {
+                    // Scan only the procedural header keyword trivia so inner timing_off/timing_on
+                    // toggles inside the statement body are handled sequentially by LowerStmt.
+                    ScanTimingPragmasFromToken(pbScan.Keyword, ref curBehaviorTimingOff);
+                    scope.TimingOff = curBehaviorTimingOff;
+                }
+                else
+                {
+                    ScanTimingPragmas(m, ref curBehaviorTimingOff);
+                    scope.TimingOff = curBehaviorTimingOff;
+                }
                 switch (m)
                 {
                     case CheckerDeclarationSyntax chkDecl:
@@ -1514,6 +1532,20 @@ public sealed partial class UhdmElaborator
                             scope.Checkers.Add(chkDecl.Name.ValueText);
                         break;
                     case SpecifyBlockSyntax sb:
+                    {
+                        var inputPortDecls = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+                        foreach (var pNode in scopeNode.Many(UhdmVpi.VpiPort))
+                        {
+                            if (pNode.GetFieldInt("VpiDirection") != UhdmVpi.VpiInput) continue;
+                            if (pNode.One(UhdmVpi.VpiLowConn) is { } lc && lc.GetFieldRef("Actual_group") is { } ag)
+                                inputPortDecls.Add(ag);
+                        }
+                        ExpressionSyntax? GetTimingCheckExpr(TimingCheckArgSyntax arg) => arg switch
+                        {
+                            ExpressionTimingCheckArgSyntax ea => ea.Expr,
+                            TimingCheckEventArgSyntax ta => ta.Terminal,
+                            _ => null,
+                        };
                         foreach (var sbItem in sb.Items.Items)
                         {
                             if (sbItem is not SystemTimingCheckSyntax stc) continue;
@@ -1522,11 +1554,28 @@ public sealed partial class UhdmElaborator
                             var tcArgs = stc.Args.Nodes.ToList();
                             for (int ai = 7; ai <= 8 && ai < tcArgs.Count; ai++)
                             {
-                                if (tcArgs[ai] is ExpressionTimingCheckArgSyntax { Expr: IdentifierNameSyntax dnm } dArg)
+                                var dstExpr = GetTimingCheckExpr(tcArgs[ai]);
+                                var srcExpr = GetTimingCheckExpr(tcArgs[ai - 7]);
+                                if (dstExpr is null || srcExpr is null) continue;
+                                if (dstExpr is IdentifierNameSyntax dnm)
                                     EnsureImplicitNetExpr(dnm, scope, scopeNode, sm);
+                                string key = new SyntaxPrinter { IncludeTrivia = false }.Print(dstExpr).ToString().Trim();
+                                if (string.IsNullOrEmpty(key) || !delayedTargetsSeen.Add(key)) continue;
+                                var ca = db.Create(UhdmObjectType.ContAssign);
+                                ca.Parent = scopeNode;
+                                SetLoc(ca, stc, sm);
+                                var lhsNode = LowerExpr(dstExpr, scope, ca, sm);
+                                if (lhsNode.ObjectType == UhdmObjectType.RefObj &&
+                                    lhsNode.GetFieldRef("Actual_group") is { } targetDecl &&
+                                    inputPortDecls.Contains(targetDecl))
+                                    continue;
+                                ca.SetRef("Lhs", lhsNode);
+                                ca.SetRef("Rhs", LowerExpr(srcExpr, scope, ca, sm));
+                                scopeNode.AddListRef("Cont_assigns", ca);
                             }
                         }
                         break;
+                    }
                     case ContinuousAssignSyntax caSyn:
                         foreach (var expr in caSyn.Assignments.Nodes)
                         {
@@ -1716,6 +1765,7 @@ public sealed partial class UhdmElaborator
                         try
                         {
                             if (LowerStmt(pb.Statement, scope, proc, sm) is { } stmt) proc.SetRef("Stmt", stmt);
+                            curBehaviorTimingOff = scope.TimingOff;
                         }
                         finally
                         {
@@ -1752,6 +1802,11 @@ public sealed partial class UhdmElaborator
                         ElaborateCaseGenerate(cg, scope, scopeNode, sm, depth);
                         break;
                 }
+            }
+            }
+            finally
+            {
+                scope.TimingOff = savedBehaviorTimingOff;
             }
         }
 

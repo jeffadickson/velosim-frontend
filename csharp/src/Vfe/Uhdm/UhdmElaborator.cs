@@ -245,6 +245,7 @@ public sealed partial class UhdmElaborator
         public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
         public ulong GenBlockCounter;
         public bool TracingOff;
+        public bool TimingOff;
         // Compatibility lookup never contributes extra physical children.
         public Dictionary<string,ScopeContext?>? WrappedLoops;
         public ScopeContext? ArrayChild(string part)
@@ -669,6 +670,30 @@ public sealed partial class UhdmElaborator
             bool cur = tracingOff;
             SyntaxPrinter.VisitTokens(node, tok => ScanTracingPragmasFromToken(tok, ref cur));
             tracingOff = cur;
+        }
+
+        private static void ScanTimingPragmasFromToken(Token tok, ref bool timingOff)
+        {
+            if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
+            foreach (var tr in tok.TriviaList)
+            {
+                if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
+                if (tr.Payload is not RawTextTrivia rt) continue;
+                string text = rt.Text;
+                if (text.Contains("verilator", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (text.Contains("timing_off", StringComparison.OrdinalIgnoreCase)) timingOff = true;
+                    else if (text.Contains("timing_on", StringComparison.OrdinalIgnoreCase)) timingOff = false;
+                }
+            }
+        }
+
+        private static void ScanTimingPragmas(SyntaxNode? node, ref bool timingOff)
+        {
+            if (node is null) return;
+            bool cur = timingOff;
+            SyntaxPrinter.VisitTokens(node, tok => ScanTimingPragmasFromToken(tok, ref cur));
+            timingOff = cur;
         }
 
         private static void ExtractLocalTimeUnits(IReadOnlyList<MemberSyntax> members, out int? unitExp, out int? precExp)
