@@ -1003,6 +1003,7 @@ public sealed partial class UhdmElaborator
                                     existingPort.SetRef("Typespec", WrapRefTypespec(ti.Typespec, existingPort));
                                 existingPort.SetRef("Low_conn", MakeRefObj(name, netPort, existingPort));
                                 AttachDriverDelay(netPort, nd.Delay, scope, sm, true);
+                                AttachDriveStrength(netPort, nd.Strength);
                                 if (decl.Initializer?.Expr is { } iePort)
                                     pendingNetInits.Add(new PendingNetInit(inst, netPort, name, iePort, sm));
                                 continue;
@@ -1010,6 +1011,7 @@ public sealed partial class UhdmElaborator
                             var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
                             AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
+                            AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(inst, net, name, ie, sm));
                             else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
@@ -1143,6 +1145,7 @@ public sealed partial class UhdmElaborator
                 var ca = db.Create(UhdmObjectType.ContAssign);
                 ca.Parent = inst;
                 ca.SetBool("VpiNetDeclAssign", true);
+                CopyDriveStrength(pni.NetNode, ca);
                 SetLoc(ca, pni.RhsExpr, pni.Sm);
                 ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
                 ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, scope, ca, pni.Sm));
@@ -1251,6 +1254,59 @@ public sealed partial class UhdmElaborator
             }
             if (net) owner.AddListRef("Exprs", control);
             else owner.SetRef("Delay", control);
+        }
+
+        private static int ParseStrengthValue(string tok) => tok switch
+        {
+            "highz0" or "highz1" => 1,
+            "small" => 2,
+            "medium" => 4,
+            "weak0" or "weak1" => 8,
+            "large" => 16,
+            "pull0" or "pull1" => 32,
+            "strong0" or "strong1" => 64,
+            "supply0" or "supply1" => 128,
+            _ => 0,
+        };
+
+        private static void AttachDriveStrength(UhdmNode owner, NetStrengthSyntax? strength)
+        {
+            if (strength is null) return;
+            if (strength is DriveStrengthSyntax ds)
+            {
+                string a = ds.Strength0.ValueText;
+                string b = ds.Strength1.ValueText;
+                foreach (string t in (string[])[a, b])
+                {
+                    int v = ParseStrengthValue(t);
+                    if (v == 0) continue;
+                    if (t.EndsWith('0')) owner.SetInt("VpiStrength0", v);
+                    else if (t.EndsWith('1')) owner.SetInt("VpiStrength1", v);
+                }
+            }
+            else if (strength is PullStrengthSyntax ps)
+            {
+                string t = ps.Strength.ValueText;
+                int v = ParseStrengthValue(t);
+                if (v == 0) return;
+                if (t.EndsWith('0')) owner.SetInt("VpiStrength0", v);
+                else if (t.EndsWith('1')) owner.SetInt("VpiStrength1", v);
+                else { owner.SetInt("VpiStrength0", v); owner.SetInt("VpiStrength1", v); }
+            }
+            else if (strength is ChargeStrengthSyntax cs)
+            {
+                int v = ParseStrengthValue(cs.Strength.ValueText);
+                if (v != 0 && owner.ObjectType == UhdmObjectType.LogicNet)
+                    owner.SetInt("VpiChargeStrength", v);
+            }
+        }
+
+        private static void CopyDriveStrength(UhdmNode src, UhdmNode dst)
+        {
+            long s0 = src.GetFieldInt("VpiStrength0");
+            long s1 = src.GetFieldInt("VpiStrength1");
+            if (s0 != 0) dst.SetInt("VpiStrength0", s0);
+            if (s1 != 0) dst.SetInt("VpiStrength1", s1);
         }
 
         private void EnsureImplicitNetExpr(ExpressionSyntax? expr, ScopeContext scope,
@@ -1448,6 +1504,7 @@ public sealed partial class UhdmElaborator
                                 ca.Parent = scopeNode;
                                 SetLoc(ca, caSyn, sm);
                                 AttachDriverDelay(ca, caSyn.Delay, scope, sm, false);
+                                AttachDriveStrength(ca, caSyn.Strength);
                                 var target = bin.Left is StreamingConcatenationExpressionSyntax lhsSt
                                     ? LowerStreamLhs(lhsSt, scope, ca, sm)
                                     : LowerExpr(bin.Left, scope, ca, sm);
@@ -2264,11 +2321,13 @@ public sealed partial class UhdmElaborator
                             string n = d.Name.ValueText;
                             var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm, netType: netType);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
+                            AttachDriveStrength(net, nd.Strength);
                             if (d.Initializer?.Expr is { } ie)
                             {
                                 var ca = db.Create(UhdmObjectType.ContAssign);
                                 ca.Parent = gs;
                                 ca.SetBool("VpiNetDeclAssign", true);
+                                CopyDriveStrength(net, ca);
                                 ca.SetRef("Lhs", MakeRefObj(n, net, ca));
                                 ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
                                 gs.AddListRef("Cont_assigns", ca);
@@ -2320,11 +2379,13 @@ public sealed partial class UhdmElaborator
                     string n = d.Name.ValueText;
                     var net = EmitSignalDecl(scope, gs, n, ti, true, d, false, sm, netType: netType);
                     AttachDriverDelay(net, nd.Delay, scope, sm, true);
+                    AttachDriveStrength(net, nd.Strength);
                     if (d.Initializer?.Expr is { } ie)
                     {
                         var ca = db.Create(UhdmObjectType.ContAssign);
                         ca.Parent = gs;
                         ca.SetBool("VpiNetDeclAssign", true);
+                        CopyDriveStrength(net, ca);
                         ca.SetRef("Lhs", MakeRefObj(n, net, ca));
                         ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
                         gs.AddListRef("Cont_assigns", ca);
@@ -4290,6 +4351,8 @@ public sealed partial class UhdmElaborator
             var ca = db.Create(UhdmObjectType.ContAssign);
             ca.Parent = owner;
             ca.SetBool("VpiNetDeclAssign", true);
+            ca.SetInt("VpiStrength0", 128);
+            ca.SetInt("VpiStrength1", 128);
             SetLoc(ca, decl, sm);
             ca.SetRef("Lhs", MakeRefObj(name, net, ca));
             var rhs = MakeBitsConst(in bits);
@@ -4680,6 +4743,17 @@ public sealed partial class UhdmElaborator
                     gate.SetString("VpiName", instName);
                     gate.SetString("VpiFullName", scope.HierPath + "." + instName);
                     if (pi.Delay is not null) AttachDriverDelay(gate, pi.Delay, scope, sm, false);
+                    AttachDriveStrength(gate, pi.Strength);
+                    if (kindName == "pullup" && gate.GetFieldInt("VpiStrength1") == 0)
+                    {
+                        gate.SetInt("VpiStrength0", 1);
+                        gate.SetInt("VpiStrength1", 32);
+                    }
+                    else if (kindName == "pulldown" && gate.GetFieldInt("VpiStrength0") == 0)
+                    {
+                        gate.SetInt("VpiStrength0", 32);
+                        gate.SetInt("VpiStrength1", 1);
+                    }
 
                     for (int idx = 0; idx < conns.Count; idx++)
                     {

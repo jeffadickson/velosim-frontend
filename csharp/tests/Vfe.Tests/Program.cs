@@ -13173,6 +13173,51 @@ RunTest("wave252_array_bitsel_inertial_and_mixed_sensitivity", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.EventControl).Count(), 1);
 });
 
+RunTest("wave253_drive_strength_gates_and_cont_assigns", () =>
+{
+    const string src = """
+        module t (input logic clk1, input logic clk2);
+          wire [1:0] bus;
+          pullup u_pu0 (bus[0]);
+          buf (strong0, pull1) u_buf0 (bus[0], clk1);
+          not (strong0, pull1) u_not1 (bus[1], clk2);
+          wire a;
+          assign (supply0, supply1) a = 1'b0;
+          assign (pull0, pull1) a = 1'b1;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w253_str.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w253_str");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var gates = rt.GetFactory(UhdmObjectType.Gate).ToList();
+    AssertTrue(gates.Any(g => g.GetFieldInt("VpiStrength0") == 64 && g.GetFieldInt("VpiStrength1") == 32),
+               "expected (strong0, pull1) on buf/not gate");
+    AssertTrue(gates.Any(g => g.GetFieldInt("VpiStrength0") == 1 && g.GetFieldInt("VpiStrength1") == 32),
+               "expected (highz0, pull1) default on pullup");
+    var cas = rt.GetFactory(UhdmObjectType.ContAssign).ToList();
+    AssertTrue(cas.Any(c => c.GetFieldInt("VpiStrength0") == 128 && c.GetFieldInt("VpiStrength1") == 128),
+               "expected (supply0, supply1) on ContAssign");
+});
+
+RunTest("wave253_net_decl_drive_strengths", () =>
+{
+    const string src = """
+        module t;
+          wire (weak0, weak1) a = 1'b0;
+          assign (pull0, pull1) a = 1'b1;
+          wire (pull1, strong0) b = 1'b1;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w253_ndstr.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w253_ndstr");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var cas = rt.GetFactory(UhdmObjectType.ContAssign).ToList();
+    AssertTrue(cas.Any(c => c.GetFieldInt("VpiStrength0") == 8 && c.GetFieldInt("VpiStrength1") == 8),
+               "expected (weak0, weak1) copied onto net-decl ContAssign");
+    AssertTrue(cas.Any(c => c.GetFieldInt("VpiStrength0") == 64 && c.GetFieldInt("VpiStrength1") == 32),
+               "expected reversed (pull1, strong0) mapped to s0=64, s1=32");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

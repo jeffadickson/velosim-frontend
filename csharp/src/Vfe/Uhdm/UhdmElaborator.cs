@@ -1137,6 +1137,7 @@ public sealed partial class UhdmElaborator
                             var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
                             AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
                             AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
+                            AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
                                 pendingNetInits.Add(new PendingNetInit(unitPkg, net, name, ie, sm));
                             else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
@@ -1162,6 +1163,7 @@ public sealed partial class UhdmElaborator
                         var ca = db.Create(UhdmObjectType.ContAssign);
                         ca.Parent = unitPkg;
                         ca.SetBool("VpiNetDeclAssign", true);
+                        CopyDriveStrength(pni.NetNode, ca);
                         SetLoc(ca, pni.RhsExpr, pni.Sm);
                         ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
                         ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, rootScope, ca, pni.Sm));
