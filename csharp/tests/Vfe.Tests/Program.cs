@@ -14374,6 +14374,40 @@ RunTest("wave273_class_typedefs_collision_unit_and_gen_class", () =>
         "expected parameterized class t_struct member m0");
 });
 
+RunTest("wave274_streaming_unpacked_arrays_and_structs", () =>
+{
+    const string src = """
+        module t;
+          typedef struct { byte a; logic [3:0] b; } inner_t;
+          typedef struct { inner_t inner; byte c; } outer_t;
+          typedef bit bit_q_t[$];
+          class Holder;
+            inner_t s;
+          endclass
+          outer_t o;
+          Holder h;
+          logic [31:0] w;
+          bit_q_t q;
+          initial begin
+            h = new;
+            w = {>>{o.inner}};
+            w = {>>{h.s}};
+            q = {>>{bit_q_t'(4'he)}};
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w274.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave274 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var streams = rt.GetFactory(UhdmObjectType.Operation)
+        .Where(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamLROp)
+        .ToList();
+    AssertTrue(streams.Count >= 3, $"expected >= 3 VpiStreamLROp nodes, got {streams.Count}");
+    AssertTrue(streams.All(op => op.GetFieldList("Attributes").Any(a => a.Name == "vfe.stream_unpacked.1")),
+        "expected vfe.stream_unpacked.1 on unpacked struct member and bit_q_t cast streams");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

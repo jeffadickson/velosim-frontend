@@ -3072,3 +3072,11 @@ TITLE: Wave 273 interface class extends typedef inheritance and multi-parent Mem
 STATEMENT: >>>
 Implement Wave 273 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Classes.cs``: (1) extend ``MemberAlias`` to traverse ``Class_typespecs`` parents via BFS/worklist for ``vfe.interface_class`` definitions while preserving immediate-owner non-type hiding; and (2) when ``contract == true`` (``interface class`` ``extends``), inherit parent ``classEnvironments`` ``Typedefs``, ``Params``, and ``Enums`` into ``scope`` while keeping ``implements`` non-inheriting per IEEE 1800-2023 §8.26.4 (``t_implements_typed``). Added ``wave273_class_typedefs_collision_unit_and_gen_class`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-269
+STATUS: Draft
+TITLE: Wave 274 recognize unpacked struct fields via MemberAccessExpressionSyntax in IsStreamableUnpackedExpr (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 274 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs``: extend the ``MemberAccessExpressionSyntax`` branch of ``IsStreamableUnpackedExpr`` to mirror ``ScopedNameSyntax`` by recognizing non-packed ``StructVar`` fields on ``ClassDefn`` and non-packed ``StructTypespec`` members on structs so ``{>>{o.inner}}`` and ``{>>{h.s}}`` carry ``vfe.stream_unpacked.1`` (``t_stream_unpacked_struct``, ``t_stream_bitqueue``). Added ``wave274_streaming_unpacked_arrays_and_structs`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

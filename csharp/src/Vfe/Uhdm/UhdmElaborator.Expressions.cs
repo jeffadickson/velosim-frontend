@@ -2944,9 +2944,20 @@ public sealed partial class UhdmElaborator
                     return rcv.DeclTypes.TryGetValue(parts[^1], out var it) && (it.AliasKind != null || rcv.ArrayDims.ContainsKey(parts[^1]));
                 var lt = TryInferExprType(ma.Left, scope, null, sm ?? new SourceManager());
                 if (lt?.Typespec?.GetFieldRef("Class_defn") is { } cls)
-                    return cls.GetFieldList("Variables").FirstOrDefault(v => v.Name == ma.Name.ValueText)?.ObjectType == UhdmObjectType.ArrayVar;
+                {
+                    var fv = cls.GetFieldList("Variables").FirstOrDefault(v => v.Name == ma.Name.ValueText);
+                    if (fv?.ObjectType == UhdmObjectType.ArrayVar) return true;
+                    if (fv?.ObjectType == UhdmObjectType.StructVar &&
+                        UnwrapRefTypespec(fv.GetFieldRef("Typespec")) is { ObjectType: UhdmObjectType.StructTypespec } fsts &&
+                        !fsts.GetFieldBool("VpiPacked"))
+                        return true;
+                }
                 if (ResolveExprStructTypespec(ma.Left, scope) is { } sts)
-                    return UnwrapRefTypespec(sts.GetFieldList("Members").FirstOrDefault(m => m.Name == ma.Name.ValueText)?.GetFieldRef("Typespec"))?.ObjectType == UhdmObjectType.ArrayTypespec;
+                {
+                    var mts = UnwrapRefTypespec(sts.GetFieldList("Members").FirstOrDefault(m => m.Name == ma.Name.ValueText)?.GetFieldRef("Typespec"));
+                    if (mts?.ObjectType == UhdmObjectType.ArrayTypespec) return true;
+                    if (mts?.ObjectType == UhdmObjectType.StructTypespec && !mts.GetFieldBool("VpiPacked")) return true;
+                }
                 if (TryInferExprType(ma, scope, null, sm ?? new SourceManager())?.Typespec is { } mwt &&
                     UnwrapRefTypespec(mwt) is { ObjectType: UhdmObjectType.StructTypespec } msts &&
                     !msts.GetFieldBool("VpiPacked"))
