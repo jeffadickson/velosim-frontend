@@ -1605,16 +1605,25 @@ public sealed partial class UhdmElaborator
                 design.AddListRef("TopModules", unitTop);
                 design.AddListRef("AllModules", unitTop);
             }
-            foreach (var ifcName in referencedVifDefs)
+            var emittedVifProtos = new HashSet<string>(StringComparer.Ordinal);
+            var vifProtoQueue = new Queue<string>(referencedVifDefs);
+            while (vifProtoQueue.Count > 0)
             {
-                if (elaboratedIfaceDefs.Contains(ifcName)) continue;
+                string ifcName = vifProtoQueue.Dequeue();
+                if (!emittedVifProtos.Add(ifcName) || elaboratedIfaceDefs.Contains(ifcName)) continue;
                 IfaceSpecOverride? specOv = null;
                 bool foundIdef = ifaceSpecOverrides.TryGetValue(ifcName, out specOv)
                     ? interfaces.TryGetValue(specOv.BaseName, out var idef)
                     : interfaces.TryGetValue(ifcName, out idef);
                 if (!foundIdef) continue;
+                int prevCount = referencedVifDefs.Count;
                 var proto = EmitInterfacePrototype(ifcName, idef, design, specOv);
                 if (proto is not null) design.AddListRef("AllInterfaces", proto);
+                if (referencedVifDefs.Count > prevCount)
+                {
+                    foreach (var added in referencedVifDefs)
+                        if (!emittedVifProtos.Contains(added)) vifProtoQueue.Enqueue(added);
+                }
             }
             ValidatePairedUses();
             return new ElaborationResult(db, db.Errors);
@@ -1757,6 +1766,11 @@ public sealed partial class UhdmElaborator
             proto.SetString("VpiDefName", "work@" + ifcName);
             proto.SetString("VpiName", ifcName);
             proto.SetString("VpiFullName", ifcName);
+            var protoAttr = db.Create(UhdmObjectType.Attribute);
+            protoAttr.Parent = proto;
+            protoAttr.SetString("VpiName", "vfe.vif_proto.1");
+            protoAttr.SetString("VpiValue", "1");
+            proto.AddListRef("Attributes", protoAttr);
 
             Dictionary<string, (long Val, ConstBits? Bits)>? namedPortOv = null;
             if (specOv is not null && (specOv.NamedOv.Count > 0 || specOv.NamedBitsOv.Count > 0))
@@ -1918,6 +1932,27 @@ public sealed partial class UhdmElaborator
                             string name = decl.Name.ValueText;
                             if (name.Length > 0)
                                 EmitSignalDecl(scope, proto, name, ti, isNet: false, decl, isPort: false, sm);
+                        }
+                        break;
+                    }
+                    case HierarchyInstantiationSyntax hi:
+                    {
+                        string subDefName = hi.Type.ValueText;
+                        if (interfaces.ContainsKey(subDefName))
+                        {
+                            referencedVifDefs.Add(subDefName);
+                            foreach (var hiInst in hi.Instances.Nodes)
+                            {
+                                string subName = hiInst.Decl?.Name.ValueText ?? "";
+                                if (subName.Length == 0) continue;
+                                var subNode = db.Create(UhdmObjectType.InterfaceInst);
+                                subNode.Parent = proto;
+                                SetLoc(subNode, hiInst, sm);
+                                subNode.SetString("VpiDefName", "work@" + subDefName);
+                                subNode.SetString("VpiName", subName);
+                                subNode.SetString("VpiFullName", ifcName + "." + subName);
+                                proto.AddListRef("Modules", subNode);
+                            }
                         }
                         break;
                     }

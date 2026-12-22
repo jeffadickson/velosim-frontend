@@ -14207,6 +14207,48 @@ RunTest("wave269_unpacked_array_cmp_and_const_slice", () =>
     AssertTrue(foundPat, "expected 2-element VpiAssignmentPatternOp for const slice");
 });
 
+RunTest("wave270_vif_unused_subiface_bind", () =>
+{
+    const string src = """
+        interface inner_if;
+          logic data;
+        endinterface
+        interface outer_if;
+          inner_if a ();
+        endinterface
+        class drv;
+          virtual outer_if vif;
+        endclass
+        interface b_if;
+          int x = 1;
+        endinterface
+        module m #(parameter int P = 1)();
+        endmodule
+        module t;
+          bind m b_if if_bind ();
+          m #(.P(2)) m_i ();
+          drv d;
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w270.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave270 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var design = rt.GetFactory(UhdmObjectType.Design).Single();
+    var allIfs = design.GetFieldList("AllInterfaces").ToList();
+    AssertTrue(allIfs.Any(i => i.Name == "outer_if" &&
+        i.GetFieldList("Attributes").Any(a => a.Name == "vfe.vif_proto.1")),
+        "expected vfe.vif_proto.1 on uninstantiated outer_if prototype");
+    AssertTrue(allIfs.Any(i => i.Name == "inner_if"),
+        "expected nested sub-interface inner_if prototype in AllInterfaces");
+    var outer = allIfs.First(i => i.Name == "outer_if");
+    AssertTrue(outer.GetFieldList("Modules").Any(m => m.Name == "a"),
+        "expected sub-interface instance 'a' inside outer_if prototype");
+    var ifaces = rt.GetFactory(UhdmObjectType.InterfaceInst).ToList();
+    AssertTrue(ifaces.Any(i => i.Name == "if_bind"),
+        "expected bound interface instance if_bind inside parameterized module m");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

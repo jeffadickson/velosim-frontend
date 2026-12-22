@@ -1206,7 +1206,15 @@ public sealed partial class UhdmElaborator
 
             foreach (var be in bindEntries)
             {
-                if (be.TargetModule == defName || be.RawTarget == hierPath)
+                string rawDef = defName;
+                int atPos = rawDef.IndexOf('@');
+                if (atPos >= 0) rawDef = rawDef[(atPos + 1)..];
+                string baseDef = rawDef;
+                int specPos = baseDef.IndexOf('#');
+                if (specPos >= 0) baseDef = baseDef[..specPos];
+                if (be.TargetModule == defName || be.TargetModule == rawDef || be.TargetModule == baseDef ||
+                    be.RawTarget == hierPath ||
+                    (be.RawTarget.Contains('.') && hierPath.EndsWith("." + be.RawTarget, StringComparison.Ordinal)))
                 {
                     PredeclareImplicitPortNetsHi(be.Instantiation, scope, inst, be.Sm);
                     ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
