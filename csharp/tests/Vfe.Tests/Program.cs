@@ -14288,6 +14288,49 @@ RunTest("wave271_typename_and_plusargs", () =>
         $"expected package enum A::<unspecified>, got: {string.Join(", ", strings)}");
 });
 
+RunTest("wave272_union_real_and_mixed_struct_returns", () =>
+{
+    const string src = """
+        class Cls;
+        endclass
+        module t;
+          typedef struct { int b[$]; } st_t;
+          typedef struct { string a; string b; } pair_t;
+          typedef struct { Cls obj; int n; } obj_st_t;
+          union { bit [7:0] val1; real r; } u;
+          function automatic st_t make_st();
+            return st_t'{b: '{1, 2}};
+          endfunction
+          function automatic pair_t make_pair(string x, string y);
+            return '{x, y};
+          endfunction
+          function automatic obj_st_t make_obj();
+            Cls c = new;
+            return '{c, 43};
+          endfunction
+          st_t s;
+          pair_t p;
+          obj_st_t o;
+          initial begin
+            u.r = 1.25;
+            s = make_st();
+            s = st_t'{'{3, 4}};
+            p = make_pair("a", "b");
+            o = make_obj();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w272.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave272 elaborate failed");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.UnionTypespec).Any(u => u.GetFieldList("Members").Any(m => m.Name == "r")),
+        "expected unpacked union member r");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Operation)
+        .Any(op => op.GetFieldInt("VpiOpType") == UhdmVpi.VpiAssignmentPatternOp),
+        "expected VpiAssignmentPatternOp wrapper for single-member queue struct pattern");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

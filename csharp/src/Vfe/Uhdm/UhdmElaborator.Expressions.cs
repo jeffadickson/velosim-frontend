@@ -2247,7 +2247,22 @@ public sealed partial class UhdmElaborator
                         return packed;
                     }
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
+                    {
+                        if (ape.Type is not null && sp.Items.Count == 1 &&
+                            ResolveDataType(ape.Type, scope, parent, sm) is { Typespec.ObjectType: UhdmObjectType.StructTypespec } spTi &&
+                            !spTi.Typespec.GetFieldBool("VpiPacked") &&
+                            spTi.Typespec.GetFieldList("Members") is { Count: 1 } spMems &&
+                            spMems[0].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec") is { ObjectType: UhdmObjectType.ArrayTypespec or UhdmObjectType.StructTypespec })
+                        {
+                            var wrap = db.Create(UhdmObjectType.Operation);
+                            wrap.Parent = parent;
+                            SetLoc(wrap, ape, sm);
+                            wrap.SetInt("VpiOpType", UhdmVpi.VpiAssignmentPatternOp);
+                            wrap.AddListRef("Operands", LowerExpr(sp.Items.Nodes.First(), scope, wrap, sm));
+                            return wrap;
+                        }
                         return LowerConcatList(sp.Items, ape, scope, parent, sm);
+                    }
                     if (ape.Pattern is ReplicatedAssignmentPatternSyntax rp)
                     {
                         var cntV = EvalConst(rp.CountExpr, scope);
@@ -2293,11 +2308,13 @@ public sealed partial class UhdmElaborator
                         if (named.Count == 0 && defExpr is not null)
                             return LowerExpr(defExpr, scope, parent, sm);
                         var ordered = new List<ExpressionSyntax>();
+                        UhdmNode? structTs = null;
                         if (ape.Type is not null)
                         {
                             var ti = ResolveDataType(ape.Type, scope, parent, sm);
                             if (ti.Typespec?.ObjectType == UhdmObjectType.StructTypespec)
                             {
+                                structTs = ti.Typespec;
                                 foreach (var mem in ti.Typespec.GetFieldList("Members"))
                                 {
                                     ExpressionSyntax? chosen = defExpr;
@@ -2311,7 +2328,21 @@ public sealed partial class UhdmElaborator
                         }
                         if (ordered.Count == 0)
                             foreach (var (_, e) in named) ordered.Add(e);
-                        if (ordered.Count == 1) return LowerExpr(ordered[0], scope, parent, sm);
+                        if (ordered.Count == 1)
+                        {
+                            if (structTs is not null && !structTs.GetFieldBool("VpiPacked") &&
+                                structTs.GetFieldList("Members") is { Count: 1 } stMems &&
+                                stMems[0].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec") is { ObjectType: UhdmObjectType.ArrayTypespec or UhdmObjectType.StructTypespec })
+                            {
+                                var wrap = db.Create(UhdmObjectType.Operation);
+                                wrap.Parent = parent;
+                                SetLoc(wrap, ape, sm);
+                                wrap.SetInt("VpiOpType", UhdmVpi.VpiAssignmentPatternOp);
+                                wrap.AddListRef("Operands", LowerExpr(ordered[0], scope, wrap, sm));
+                                return wrap;
+                            }
+                            return LowerExpr(ordered[0], scope, parent, sm);
+                        }
                         var op = db.Create(UhdmObjectType.Operation);
                         op.Parent = parent;
                         SetLoc(op, ape, sm);

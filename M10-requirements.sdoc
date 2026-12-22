@@ -3056,3 +3056,11 @@ TITLE: Wave 271 $typename bounded queue ranges and package/$unit enum scope pref
 STATEMENT: >>>
 Implement Wave 271 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Types.cs`` (``ResolveTypenameString``): (1) read ``declNode.GetFieldList("Ranges")`` when formatting bounded ``VpiQueueArray`` declarations so ``int q3[$:3]`` formats as ``int$[$:3]`` (and allow ``maxIdx >= 0`` for ``$:0``); and (2) thread ``hierPrefix`` through ``FormatTypeNode`` into ``FormatEnum`` for ``$unit::`` and ``pkg::`` qualified lookups so anonymous package enums format as ``A::<unspecified>`` instead of the caller module scope (``t_typename``). Added ``wave271_typename_and_plusargs`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-267
+STATUS: Draft
+TITLE: Wave 272 preserve outer VpiAssignmentPatternOp for single-member unpacked structs with queue/struct members (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 272 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs``: preserve an outer ``VpiAssignmentPatternOp`` wrapper for single-member unpacked ``StructTypespec`` positional and structured assignment patterns whose sole member is an ``ArrayTypespec`` or ``StructTypespec`` (e.g., ``st_t'{'{1, 2}}`` and ``st_t'{b: '{1, 2}}``) so downstream consumers do not mistake inner elements for top-level struct fields (``t_queue_struct``, ``t_unpacked_str_pair``, ``t_class_null_struct``, ``t_union_unpacked``). Added ``wave272_union_real_and_mixed_struct_returns`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
