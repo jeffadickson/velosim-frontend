@@ -100,6 +100,15 @@ public sealed partial class UhdmElaborator
 
             var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
                 AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
+            {
+                bool hdrTracingOff = false;
+                ScanTracingPragmasFromToken(mod.Header.ModuleKeyword, ref hdrTracingOff);
+                ScanTracingPragmasFromToken(mod.Header.Lifetime, ref hdrTracingOff);
+                ScanTracingPragmasFromToken(mod.Header.Name, ref hdrTracingOff);
+                foreach (var imp in mod.Header.Imports.Items) ScanTracingPragmas(imp, ref hdrTracingOff);
+                ScanTracingPragmas(mod.Header.Parameters, ref hdrTracingOff);
+                scope.TracingOff = hdrTracingOff;
+            }
 
             ExtractLocalTimeUnits(mod.Members.Items, out var localTu, out var localTp);
             var (effTu, effTp) = ResolveEffectiveTimeScale(localTu, localTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
@@ -377,6 +386,11 @@ public sealed partial class UhdmElaborator
                 (string Name,string? View)? currentInterface=null;
                 foreach (var pm in apl.Ports.Nodes)
                 {
+                    {
+                        bool pTracingOff = scope.TracingOff;
+                        ScanTracingPragmas(pm, ref pTracingOff);
+                        scope.TracingOff = pTracingOff;
+                    }
                     if (pm is not ImplicitAnsiPortSyntax iap) { currentInterface=null; continue; }
                     currentInterface=InterfaceHeader(iap,currentInterface);
                     if (currentInterface is { } header)
@@ -815,6 +829,11 @@ public sealed partial class UhdmElaborator
 
             foreach (var m in flatMembers)
             {
+                {
+                    bool mTracingOff = scope.TracingOff;
+                    ScanTracingPragmas(m, ref mTracingOff);
+                    scope.TracingOff = mTracingOff;
+                }
                 if (deferredBodyParams.Count > 0 &&
                     m is not (ParameterDeclarationStatementSyntax or TypedefDeclarationSyntax or FunctionDeclarationSyntax
                         or PackageImportDeclarationSyntax or LetDeclarationSyntax or ForwardTypedefDeclarationSyntax))
@@ -2356,40 +2375,51 @@ public sealed partial class UhdmElaborator
                 if (genClasses.Count != 0) PopulateClasses(scope, genClasses);
                 foreach (var fd in genFuncs)
                     PreElaborateFunctionSignature(fd, scope, sm);
-                foreach (var m in gb.Members.Items)
+                bool prevGbTracingOff = scope.TracingOff;
+                try
                 {
-                    if (m is NetDeclarationSyntax nd)
+                    foreach (var m in gb.Members.Items)
                     {
-                        var ti = ResolveDataType(nd.Type, scope, gs, sm);
-                        int netType = NetTypeFromToken(nd.NetType.Kind);
-                        foreach (var d in nd.Declarators.Nodes)
+                        bool gmTracingOff = scope.TracingOff;
+                        ScanTracingPragmas(m, ref gmTracingOff);
+                        scope.TracingOff = gmTracingOff;
+                        if (m is NetDeclarationSyntax nd)
                         {
-                            string n = d.Name.ValueText;
-                            var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm, netType: netType);
-                            AttachDriverDelay(net, nd.Delay, scope, sm, true);
-                            AttachDriveStrength(net, nd.Strength);
-                            if (d.Initializer?.Expr is { } ie)
+                            var ti = ResolveDataType(nd.Type, scope, gs, sm);
+                            int netType = NetTypeFromToken(nd.NetType.Kind);
+                            foreach (var d in nd.Declarators.Nodes)
                             {
-                                var ca = db.Create(UhdmObjectType.ContAssign);
-                                ca.Parent = gs;
-                                ca.SetBool("VpiNetDeclAssign", true);
-                                CopyDriveStrength(net, ca);
-                                ca.SetRef("Lhs", MakeRefObj(n, net, ca));
-                                ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
-                                gs.AddListRef("Cont_assigns", ca);
+                                string n = d.Name.ValueText;
+                                var net = EmitSignalDecl(scope, gs, n, ti, isNet: true, d, isPort: false, sm, netType: netType);
+                                AttachDriverDelay(net, nd.Delay, scope, sm, true);
+                                AttachDriveStrength(net, nd.Strength);
+                                if (d.Initializer?.Expr is { } ie)
+                                {
+                                    var ca = db.Create(UhdmObjectType.ContAssign);
+                                    ca.Parent = gs;
+                                    ca.SetBool("VpiNetDeclAssign", true);
+                                    CopyDriveStrength(net, ca);
+                                    ca.SetRef("Lhs", MakeRefObj(n, net, ca));
+                                    ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
+                                    gs.AddListRef("Cont_assigns", ca);
+                                }
+                                else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
+                                    EmitSupplyDriver(gs, net, n, ti, nd.NetType.Kind, d, sm);
                             }
-                            else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
-                                EmitSupplyDriver(gs, net, n, ti, nd.NetType.Kind, d, sm);
+                        }
+                        else if (m is DataDeclarationSyntax dd)
+                        {
+                            var ti = ResolveDataType(dd.Type, scope, gs, sm);
+                            foreach (var d in dd.Declarators.Nodes)
+                                MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm),dd);
                         }
                     }
-                    else if (m is DataDeclarationSyntax dd)
-                    {
-                        var ti = ResolveDataType(dd.Type, scope, gs, sm);
-                        foreach (var d in dd.Declarators.Nodes)
-                            MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm),dd);
-                    }
+                    ElaborateScopeBehavior(gb.Members.Items, scope, gs, sm, depth);
                 }
-                ElaborateScopeBehavior(gb.Members.Items, scope, gs, sm, depth);
+                finally
+                {
+                    scope.TracingOff = prevGbTracingOff;
+                }
             }
             else if (mem is TypedefDeclarationSyntax td)
             {
@@ -4247,6 +4277,14 @@ public sealed partial class UhdmElaborator
                 else if (!isPort && decl?.Initializer?.Expr is { } ie)
                     sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
                 owner.AddListRef("Variables", sig);
+            }
+            if (scope.TracingOff)
+            {
+                var toff = db.Create(UhdmObjectType.Attribute);
+                toff.Parent = sig;
+                toff.SetString("VpiName", "vfe.tracing_off.1");
+                toff.SetString("VpiValue", "1");
+                sig.AddListRef("Attributes", toff);
             }
             scope.Decls[name] = sig;
             scope.DeclTypes[name] = ti;

@@ -244,6 +244,7 @@ public sealed partial class UhdmElaborator
         public Dictionary<string,ScopeContext> ChildScopes = [];
         public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
         public ulong GenBlockCounter;
+        public bool TracingOff;
         // Compatibility lookup never contributes extra physical children.
         public Dictionary<string,ScopeContext?>? WrappedLoops;
         public ScopeContext? ArrayChild(string part)
@@ -644,6 +645,30 @@ public sealed partial class UhdmElaborator
             dirUnit = u;
             dirPrec = p;
             unconnectedDrive = ud;
+        }
+
+        private static void ScanTracingPragmasFromToken(Token tok, ref bool tracingOff)
+        {
+            if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
+            foreach (var tr in tok.TriviaList)
+            {
+                if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
+                if (tr.Payload is not RawTextTrivia rt) continue;
+                string text = rt.Text;
+                if (text.Contains("verilator", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (text.Contains("tracing_off", StringComparison.OrdinalIgnoreCase)) tracingOff = true;
+                    else if (text.Contains("tracing_on", StringComparison.OrdinalIgnoreCase)) tracingOff = false;
+                }
+            }
+        }
+
+        private static void ScanTracingPragmas(SyntaxNode? node, ref bool tracingOff)
+        {
+            if (node is null) return;
+            bool cur = tracingOff;
+            SyntaxPrinter.VisitTokens(node, tok => ScanTracingPragmasFromToken(tok, ref cur));
+            tracingOff = cur;
         }
 
         private static void ExtractLocalTimeUnits(IReadOnlyList<MemberSyntax> members, out int? unitExp, out int? precExp)

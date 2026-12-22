@@ -13536,6 +13536,94 @@ RunTest("wave256_dyn_mixed_record_arg_and_member_foreach", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Count() >= 2, "expected ral_reg and Cls");
 });
 
+RunTest("wave257_typename_pkg_typeparam_and_inherited_param_types", () =>
+{
+    const string src = """
+        package A;
+          typedef bit [9:1] word_t;
+          localparam type WORD_T = word_t;
+        endpackage
+        class ParamClass #(string P = "ABC", R = "GDF");
+        endclass
+        module t #(parameter int X = 0, Y = 1);
+          parameter bit G = 1'b0, H = 1'b1;
+          typedef struct packed { struct packed { logic a; } b; } f_t;
+          f_t s1;
+          initial begin
+            automatic ParamClass pc = new;
+            if ($typename(A::WORD_T) != "bit[9:1]") $stop;
+            if ($typename(Y) != "int") $stop;
+            if ($typename(H) != "bit") $stop;
+            if ($typename(pc.R) != "string") $stop;
+            if ($typename(s1.b.a) != "logic") $stop;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w257_tn.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w257_tn");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ModuleInst).Any(), "expected elaborated module t");
+});
+
+RunTest("wave257_covergroup_stub_and_tracing_off_attr", () =>
+{
+    const string src = """
+        module t (input logic clk);
+          /* verilator tracing_off */
+          reg [7:0] cyc = 8'd0;
+          covergroup counter1 @(posedge clk);
+            cp: coverpoint cyc;
+          endgroup
+          counter1 c1 = new();
+          always @(posedge clk) begin
+            cyc <= cyc + 1;
+            c1.sample();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w257_cg.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w257_cg");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Any(c => c.Name.EndsWith("counter1", StringComparison.Ordinal)), "counter1 stub class");
+    var cycVar = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "cyc");
+    AssertTrue(cycVar != null && cycVar.GetFieldList("Attributes").Any(a => a.Name == "vfe.tracing_off.1"), "expected vfe.tracing_off.1 on cyc");
+});
+
+RunTest("wave257_timing_dynscope_and_unpacked_slice_cmp", () =>
+{
+    const string src = """
+        static int counts[10];
+        class Foo;
+          static task do_something();
+            for (int i = 0; i < 4; i++) begin
+              int ci = i;
+              fork begin
+                counts[ci] = i;
+              end join_none
+              ci++;
+            end
+          endtask
+        endclass
+        module t;
+          bit a[5:0];
+          bit b[5:0];
+          initial begin
+            int desired[10];
+            counts = '{10{0}};
+            desired = '{10{1}};
+            a = '{1, 1, 1, 0, 0, 0};
+            b = '{0, 0, 0, 1, 1, 1};
+            if (!(a[5:3] == b[2:0])) $stop;
+            if (counts != desired) Foo::do_something();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w257_dyn.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w257_dyn");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ArrayVar).Count() >= 4, "expected unpacked arrays");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

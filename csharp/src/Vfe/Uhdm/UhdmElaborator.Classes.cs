@@ -115,35 +115,48 @@ public sealed partial class UhdmElaborator
         {
             if (cls.Parameters?.Declarations is not { } list) return false;
             var ports=new List<ClassFormal>();
+            DataTypeSyntax? lastValType = null;
+            bool lastIsString = false;
             foreach (var group in list.Nodes)
             {
                 if (group.Keyword.Kind==TokenKind.LocalParamKeyword) return false;
                 if (group is TypeParameterDeclarationSyntax {TypeRestriction:null} types)
                 {
+                    lastValType = null;
+                    lastIsString = false;
                     foreach (var t in types.Declarators.Nodes)
                         ports.Add(new(t.Name.ValueText,t,null,null,default,false));
                 }
                 else if (group is ParameterDeclarationSyntax values)
                 {
-                    bool isStringParam = values.Type.Kind == SyntaxKind.StringType ||
-                        (values.Type is ImplicitTypeSyntax && values.Declarators.Count > 0 &&
+                    bool plainImplicit = values.Keyword.IsEmpty &&
+                        values.Type is ImplicitTypeSyntax { Signing.IsEmpty: true, Dimensions.Count: 0 };
+                    DataTypeSyntax effType = plainImplicit && lastValType != null ? lastValType : values.Type;
+                    bool isStringParam = (plainImplicit && lastIsString) ||
+                        effType.Kind == SyntaxKind.StringType ||
+                        (effType is ImplicitTypeSyntax && values.Declarators.Count > 0 &&
                          values.Declarators.Nodes.All(v => v.Dimensions.Count == 0 &&
                              v.Initializer?.Expr != null && EvalConstString(v.Initializer.Expr, parent) != null));
+                    if (!plainImplicit)
+                    {
+                        lastValType = values.Type;
+                        lastIsString = isStringParam;
+                    }
                     if (isStringParam)
                     {
                         foreach (var v in values.Declarators.Nodes)
                         {
                             if (v.Dimensions.Count != 0) return false;
-                            ports.Add(new(v.Name.ValueText, null, v, values.Type, default, false, IsString: true));
+                            ports.Add(new(v.Name.ValueText, null, v, effType, default, false, IsString: true));
                         }
                     }
-                    else if (ValueLayout(values.Type) is { } layout)
+                    else if (ValueLayout(effType) is { } layout)
                     {
                         foreach (var v in values.Declarators.Nodes)
                         {
                             if (v.Dimensions.Count!=0) return false;
                             var name=v.Name.ValueText;
-                            ports.Add(new(name,null,v,values.Type,layout,IsClassExtent(cls,name)));
+                            ports.Add(new(name,null,v,effType,layout,IsClassExtent(cls,name)));
                         }
                     }
                     else return false;
@@ -928,6 +941,65 @@ public sealed partial class UhdmElaborator
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var member in members)
             {
+                if (member is CovergroupDeclarationSyntax cg && !string.IsNullOrEmpty(cg.Name.ValueText))
+                {
+                    string cgName = cg.Name.ValueText;
+                    if (!scope.Typedefs.ContainsKey(cgName))
+                    {
+                        var cgCls = db.Create(UhdmObjectType.ClassDefn);
+                        cgCls.Parent = rootScope.ScopeNode ?? inst;
+                        SetLoc(cgCls, cg, sm);
+                        string fullCgName = scope == rootScope ? cgName : scope.HierPath + "::" + cgName;
+                        cgCls.SetString("VpiName", fullCgName);
+                        cgCls.SetString("VpiFullName", fullCgName);
+                        classDeclarations.Add(cgCls);
+                        var cgTs = db.Create(UhdmObjectType.ClassTypespec);
+                        cgTs.Parent = cgCls;
+                        cgTs.SetString("VpiName", fullCgName);
+                        cgTs.SetRef("Class_defn", cgCls);
+                        cgCls.AddListRef("Class_typespecs", cgTs);
+                        UhdmNode AddStubMethod(string mname, bool isTask, bool returnsReal)
+                        {
+                            var m = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
+                            m.Parent = cgCls;
+                            SetLoc(m, cg, sm);
+                            m.SetString("VpiName", mname);
+                            m.SetString("VpiFullName", fullCgName + "::" + mname);
+                            m.SetBool("VpiAutomatic", true);
+                            if (!isTask && returnsReal)
+                            {
+                                var rts = db.Create(UhdmObjectType.RealTypespec);
+                                rts.Parent = m;
+                                var rv = db.Create(UhdmObjectType.RealVar);
+                                rv.Parent = m;
+                                rv.SetString("VpiName", mname);
+                                rv.SetInt("VpiSize", 64);
+                                rv.SetRef("Typespec", WrapRefTypespec(rts, rv));
+                                m.SetRef("Return", rv);
+                            }
+                            var body = db.Create(UhdmObjectType.Begin);
+                            body.Parent = m;
+                            m.SetRef("Stmt", body);
+                            cgCls.AddListRef("Task_funcs", m);
+                            return m;
+                        }
+                        AddStubMethod("new", false, false);
+                        AddStubMethod("sample", false, false);
+                        AddStubMethod("start", false, false);
+                        AddStubMethod("stop", false, false);
+                        AddStubMethod("set_inst_name", false, false);
+                        AddStubMethod("get_coverage", false, true);
+                        AddStubMethod("get_inst_coverage", false, true);
+                        scope.Typedefs[cgName] = new TypeInfo
+                        {
+                            Typespec = cgTs,
+                            Width = 64,
+                            IsTwoState = true,
+                            VarKind = UhdmObjectType.ClassVar,
+                        };
+                    }
+                    continue;
+                }
                 if (member is not ClassDeclarationSyntax cls) continue;
                 var local=cls.Name.ValueText;
                 if (scope.Typedefs.ContainsKey(local) || !classes.TryAdd(local,(cls,sm)))
