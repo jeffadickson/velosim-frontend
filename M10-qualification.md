@@ -2737,3 +2737,8 @@ Extended ``DPIImportSyntax`` / ``DPIExportSyntax`` to ``ElaborateInterfaceProtot
 ## VFE-M10-INTERVAL-262 | Wave 267 configurable replication limit (compile-verified, tests deferred)
 
 Added ``ElaborationOptions.DefaultReplicationLimit`` (``VFE_REPLICATION_LIMIT``, default ``65536``) and ``ReplicationLimit``, CLI ``--replication-limit`` (bypassing cache when explicit), and ``VFE_REPLICATION_LIMIT`` enforcement in both ``MultipleConcatenationExpressionSyntax`` lowering and constant evaluation. Added ``wave267_replication_limit`` in ``csharp/tests/Vfe.Tests/Program.cs``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-263 | Wave 268 safe Verilator lint-suppression CLI flags (compile-verified, tests deferred)
+
+Updated ``ParseCliOptions`` in ``csharp/src/Vfe.Cli/Program.cs`` to accept and ignore harmless ``-Wall`` and ``-Wno-<CODE>`` flags while keeping ``-Wno-fatal`` and ``-Wno-CONSTRAINTIGN`` rejected as ``VfeError.InvalidOption``. Added ``wave268_lint_flag_cli_acceptance`` in ``csharp/tests/Vfe.Tests/Program.cs``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+

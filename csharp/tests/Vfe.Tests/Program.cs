@@ -14138,6 +14138,42 @@ RunTest("wave267_replication_limit", () =>
     AssertTrue(zeroRes.IsOk, "ReplicationLimit = 0 must disable the limit");
 });
 
+RunTest("wave268_lint_flag_cli_acceptance", () =>
+{
+    var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+    var dll = Path.Combine(dir, "src", "Vfe.Cli", "bin", "Release", "net11.0", "vfe-cs.dll");
+    if (!File.Exists(dll))
+        dll = Path.Combine(dir, "src", "Vfe.Cli", "bin", "Debug", "net11.0", "vfe-cs.dll");
+    AssertTrue(File.Exists(dll), $"expected vfe-cs.dll at {dll}");
+    var tmp = Path.Combine(Path.GetTempPath(), $"vfe_w268_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var sv = Path.Combine(tmp, "t.sv");
+        File.WriteAllText(sv, "module t; logic x; endmodule\n");
+        var outUhdm = Path.Combine(tmp, "t.uhdm");
+        static int RunCli(string dllPath, params string[] cliArgs)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true };
+            psi.ArgumentList.Add(dllPath);
+            foreach (var a in cliArgs) psi.ArgumentList.Add(a);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+        AssertTrue(RunCli(dll, "--no-skip-identical", "-Wall", "-Wno-WIDTH", "--uhdm", outUhdm, sv) == 0,
+            "-Wall and -Wno-WIDTH must be accepted");
+        AssertTrue(RunCli(dll, "--no-skip-identical", "-Wno-fatal", "--uhdm", outUhdm, sv) != 0,
+            "-Wno-fatal must be rejected");
+        AssertTrue(RunCli(dll, "--no-skip-identical", "-Wno-CONSTRAINTIGN", "--uhdm", outUhdm, sv) != 0,
+            "-Wno-CONSTRAINTIGN must be rejected");
+    }
+    finally
+    {
+        Directory.Delete(tmp, true);
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

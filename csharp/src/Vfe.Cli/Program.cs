@@ -99,6 +99,12 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case var protection when protection.StartsWith('-') && protection.TrimStart('-').StartsWith("protect-",StringComparison.Ordinal):
                 return new VfeError.InvalidOption("--protect-ids","","use --protect-ids with VFE_PROTECT_KEY");
+            case "-Wall":
+                break;
+            case var wno when wno.StartsWith("-Wno-", StringComparison.Ordinal) && wno.Length > 5:
+                if (wno is "-Wno-fatal" or "-Wno-CONSTRAINTIGN")
+                    return new VfeError.InvalidOption(wno, "", $"unsupported warning flag '{wno}'");
+                break;
             case "--no-skip-identical":
                 skipIdentical = false;
                 break;

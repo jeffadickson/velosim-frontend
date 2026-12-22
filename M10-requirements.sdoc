@@ -3023,3 +3023,12 @@ TITLE: Wave 267 configurable --replication-limit / VFE_REPLICATION_LIMIT enforce
 STATEMENT: >>>
 Implement Wave 267 C# frontend changes on ``codex/m10-completion`` across ``UhdmElaborator.cs``, ``Vfe.Cli/Program.cs``, ``UhdmElaborator.Expressions.cs``, and ``UhdmElaborator.ConstEval.cs``: (1) add ``ElaborationOptions.DefaultReplicationLimit`` (reading ``VFE_REPLICATION_LIMIT``, default ``65536``) and ``ElaborationOptions.ReplicationLimit``; (2) parse ``--replication-limit`` (space or ``=``) in ``Vfe.Cli/Program.cs``, forward to ``ElaborationOptions``, and bypass the build cache when explicitly specified; and (3) enforce ``options.ReplicationLimit`` with ``VFE_REPLICATION_LIMIT`` diagnostics in both ``MultipleConcatenationExpressionSyntax`` lowering and constant evaluation. Added ``wave267_replication_limit`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-263
+STATUS: Draft
+TITLE: Wave 268 accept harmless Verilator -Wall / -Wno-* flags in Vfe.Cli (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 268 C# frontend changes on ``codex/m10-completion`` in ``csharp/src/Vfe.Cli/Program.cs``: accept and ignore harmless Verilator ``-Wall`` and ``-Wno-<CODE>`` lint-suppression flags in ``ParseCliOptions`` instead of treating them as source files, while strictly rejecting ``-Wno-fatal`` and ``-Wno-CONSTRAINTIGN`` with ``VfeError.InvalidOption`` and never silencing elaboration errors. Added ``wave268_lint_flag_cli_acceptance`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
+
