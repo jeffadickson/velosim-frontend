@@ -1658,7 +1658,7 @@ public sealed partial class UhdmElaborator
                         signature.Qualifiers.Tokens[0].Kind!=TokenKind.PureKeyword ||
                         signature.Qualifiers.Tokens[1].Kind!=TokenKind.VirtualKeyword ||
                         signature.Prototype.Name is not IdentifierNameSyntax id ||
-                        !signature.Prototype.Lifetime.IsEmpty || signature.Prototype.Specifiers.Count!=0 ||
+                        (!signature.Prototype.Lifetime.IsEmpty && signature.Prototype.Lifetime.Kind!=TokenKind.AutomaticKeyword) || signature.Prototype.Specifiers.Count!=0 ||
                         scope.Functions.ContainsKey(id.Identifier.ValueText) ||
                         syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>
                             ExtractNameText(m.Declaration.Prototype.Name)==id.Identifier.ValueText))

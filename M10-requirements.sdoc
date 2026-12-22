@@ -3136,3 +3136,11 @@ TITLE: Wave 281 regression lock for Clsgen#(virtual PBus) and interface-owned cl
 STATEMENT: >>>
 Audit Wave 281 C# frontend paths on ``codex/m10-completion`` against ``t_interface_virtual``, ``t_interface_virtual_inl``, and ``t_virtual_interface_method_sched``: confirmed ``ResolveTypeArgument``/``DescribeArgument`` (``UhdmElaborator.Classes.cs``) specialize ``Clsgen #(virtual PBus)`` with ``T x[0:3]`` and ``t.i.m = new`` lowers as ``Assignment(HierPath, MethodFuncCall("new"))``. Added ``wave281_vif_class_field_and_method_sched`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-277
+STATUS: Draft
+TITLE: Wave 282 pure virtual automatic lifetime and gen-class/packed-struct/class-typedef locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Update ``csharp/src/Vfe/Uhdm/UhdmElaborator.Classes.cs`` on ``codex/m10-completion`` so ``pure virtual`` method prototypes accept explicit ``automatic`` lifetime (IEEE 1800-2023 §8.21) while still rejecting ``static`` (``t_gen_class``). Verified existing HEAD support for generate-scoped ``ClassDefn`` elaboration (``UhdmElaborator.Modules.cs``), packed struct typedef outer dimensions (``UhdmElaborator.Types.cs``), and ``$size``/``$bits`` folding on parameterized class unpacked struct typedef members (``UhdmElaborator.ConstEval.cs``). Added ``wave282_gen_class_packed_and_typedef`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

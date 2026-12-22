@@ -14822,6 +14822,105 @@ RunTest("wave281_vif_class_field_and_method_sched", () =>
         "expected t.i.m = new assignment");
 });
 
+RunTest("wave282_gen_class_packed_and_typedef", () =>
+{
+    const string genSrc = """
+        module Child;
+          int ch_value;
+        endmodule
+        module Parent;
+          for (genvar i = 0; i < 4; i++) begin : gfor_c
+            Child child ();
+          end
+        endmodule
+        module t;
+          Parent parent ();
+          virtual class ChildAgentBase;
+            pure virtual task automatic preload(int value);
+            pure virtual function string name();
+          endclass
+          ChildAgentBase child_agents[4];
+          for (genvar i = 0; i < 4; i++) begin : gfor
+            class ChildAgent extends ChildAgentBase;
+              task automatic preload(int value);
+                parent.gfor_c[i].child.ch_value = value;
+              endtask
+              function string name();
+                return $sformatf("%m");
+              endfunction
+            endclass
+            ChildAgent agent = new();
+            initial child_agents[i] = agent;
+          end
+        endmodule
+        """;
+    var gRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(genSrc, "w282_gen.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(gRes.TryGetValue(out var gdb, out var gErr), gErr?.Message ?? "wave282 gen_class elaborate failed");
+    var grt = UhdmDatabase.Load(gdb!.ToPackedBytes());
+    var agentDefs = grt.GetFactory(UhdmObjectType.ClassDefn)
+        .Where(c => c.Name.Contains("gfor[") && c.Name.EndsWith("::ChildAgent"))
+        .ToList();
+    AssertEq(4, agentDefs.Count, "expected 4 distinct generate-scoped ChildAgent ClassDefns");
+    AssertTrue(agentDefs.All(c => c.GetFieldRef("Extends") is not null), "expected Extends on each ChildAgent");
+    AssertTrue(grt.GetFactory(UhdmObjectType.ClassVar).Any(v =>
+        v.Name == "agent" && v.GetFieldRef("Expr")?.ObjectType == UhdmObjectType.FuncCall &&
+        v.GetFieldRef("Expr")?.Name == "new"),
+        "expected agent ClassVar initialized by FuncCall(new)");
+
+    const string packedSrc = """
+        module sub;
+          parameter WIDTH = 5;
+          typedef struct packed { logic [WIDTH-1:0] data; } [15:0] w_t;
+          class WrReqQ;
+            w_t w;
+          endclass
+          localparam int WBITS = $bits(w_t);
+        endmodule
+        module t;
+          sub #(.WIDTH(5)) w5 ();
+        endmodule
+        """;
+    var pRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(packedSrc, "w282_packed.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(pRes.TryGetValue(out var pdb, out var pErr), pErr?.Message ?? "wave282 class_packed elaborate failed");
+    var prt = UhdmDatabase.Load(pdb!.ToPackedBytes());
+    AssertTrue(prt.GetFactory(UhdmObjectType.Parameter).Any(p => p.Name == "WBITS" && p.GetFieldString("VpiValue").EndsWith(":80") || p.Name == "WBITS" && p.GetFieldString("VpiValue").EndsWith(":50")),
+        "expected $bits(w_t) == 80");
+    AssertTrue(prt.GetFactory(UhdmObjectType.LogicVar).Any(v => v.Name == "w" && v.GetFieldInt("VpiSize") == 80),
+        "expected class field w VpiSize == 80");
+
+    const string tdSrc = """
+        virtual class C #(
+            parameter type T = logic,
+            parameter SIZE = 1
+        );
+          typedef logic [SIZE-1:0] t_vector;
+          typedef T t_array[SIZE-1:0];
+          typedef struct {
+            t_vector m0[2*SIZE-1:0];
+            t_array m1;
+          } t_struct;
+        endclass
+        module t;
+          initial begin
+            C #(bit, 4)::t_struct s0;
+            if ($size(s0.m0) != 8) $stop;
+            if ($size(s0.m1) != 4) $stop;
+            if ($bits(s0.m1[2]) != 1) $stop;
+          end
+        endmodule
+        """;
+    var tRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(tdSrc, "w282_td.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(tRes.TryGetValue(out var tdb, out var tErr), tErr?.Message ?? "wave282 class_typedef elaborate failed");
+    var trt = UhdmDatabase.Load(tdb!.ToPackedBytes());
+    AssertTrue(trt.GetFactory(UhdmObjectType.StructVar).Any(v => v.Name == "s0"),
+        "expected StructVar s0");
+    AssertTrue(!trt.GetFactory(UhdmObjectType.SysFuncCall).Any(c => c.Name is "$size" or "$bits"),
+        "expected $size(s0.m0), $size(s0.m1), $bits(s0.m1[2]) constant-folded");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
