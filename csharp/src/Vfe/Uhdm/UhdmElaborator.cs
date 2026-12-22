@@ -20,6 +20,11 @@ public sealed record ElaborationOptions
 {
     /// <summary>Optional maximum fixed extent for projected reductions in constraints.</summary>
     public int? ConstraintArrayLimit { get; init; }
+    /// <summary>Default maximum constant replication count from VFE_REPLICATION_LIMIT or 65536.</summary>
+    public static int DefaultReplicationLimit =>
+        int.TryParse(Environment.GetEnvironmentVariable("VFE_REPLICATION_LIMIT"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) && v >= 0 ? v : 65536;
+    /// <summary>Maximum constant replication count in multiple concatenations.</summary>
+    public int ReplicationLimit { get; init; } = DefaultReplicationLimit;
     /// <summary>Optional compatibility formatter. Exceeding the limit always fails elaboration.</summary>
     public Func<ReductionLimitDiagnostic,string>? FormatReductionLimit { get; init; }
     public string TopModule { get; init; } = string.Empty;

@@ -3333,7 +3333,12 @@ public sealed partial class UhdmElaborator
                     var mce = Unsafe.As<MultipleConcatenationExpressionSyntax>(expr);
                     if (!TryEvalConstBits(mce.Expression, scope, frame, depth + 1, out var cntB)) return false;
                     long c = cntB.ToI64();
-                    if (c < 0 || c > 65536) return false;
+                    if (c < 0) return false;
+                    if (options.ReplicationLimit > 0 && c > options.ReplicationLimit)
+                    {
+                        AddError($"VFE_REPLICATION_LIMIT replication count {c} exceeds limit {options.ReplicationLimit}");
+                        return false;
+                    }
                     if (c == 0) { result = ConstBits.Zero(0, false); return true; }
                     if (!TryEvalConstBits(mce.Concatenation, scope, frame, depth + 1, out var body)) return false;
                     result = ConstBits.Replicate((uint)c, in body);

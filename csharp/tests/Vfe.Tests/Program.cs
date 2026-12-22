@@ -14114,6 +14114,30 @@ RunTest("wave266_dpi_scopes_and_open_arrays", () =>
     AssertTrue(ios[1].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "2"), "2D open array attr");
 });
 
+RunTest("wave267_replication_limit", () =>
+{
+    const string srcOk = """
+        module t;
+          logic [7:0] x = {8{1'b1}};
+        endmodule
+        """;
+    var okRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(srcOk, "w267_ok.sv")],
+        new ElaborationOptions { TopModule = "t", ReplicationLimit = 8 });
+    AssertTrue(okRes.IsOk, "replication at limit must pass");
+    const string srcBad = """
+        module t;
+          logic [15:0] x = {16{1'b1}};
+        endmodule
+        """;
+    var badRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(srcBad, "w267_bad.sv")],
+        new ElaborationOptions { TopModule = "t", ReplicationLimit = 8 });
+    AssertTrue(badRes.TryGetError(out var err) && err.Message.Contains("VFE_REPLICATION_LIMIT"),
+        $"expected VFE_REPLICATION_LIMIT error, got {badRes}");
+    var zeroRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(srcBad, "w267_zero.sv")],
+        new ElaborationOptions { TopModule = "t", ReplicationLimit = 0 });
+    AssertTrue(zeroRes.IsOk, "ReplicationLimit = 0 must disable the limit");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

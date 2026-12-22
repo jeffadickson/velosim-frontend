@@ -54,6 +54,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     bool singleUnit = false;
     bool skipIdentical = true;
     int? arrayLimit = null;
+    int? replicationLimit = null;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -79,6 +80,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out int limit))
                     return new VfeError.InvalidOption("--constraint-array-limit","","expected one nonnegative array limit");
                 arrayLimit=limit;
+                break;
+            case "--replication-limit":
+                if (replicationLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
+                    System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out int rlimit) || rlimit < 0)
+                    return new VfeError.InvalidOption("--replication-limit","","expected one nonnegative replication limit");
+                replicationLimit=rlimit;
+                break;
+            case var rls when rls.StartsWith("--replication-limit=", StringComparison.Ordinal):
+                if (replicationLimit!=null || !int.TryParse(rls["--replication-limit=".Length..],
+                    System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out int rlimitEq) || rlimitEq < 0)
+                    return new VfeError.InvalidOption("--replication-limit","","expected one nonnegative replication limit");
+                replicationLimit=rlimitEq;
                 break;
             case "--protect-ids":
                 if (protectIds) return new VfeError.InvalidOption("--protect-ids","","duplicate protection request");
@@ -251,7 +264,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         uhdmDump, singleUnit, cstJsonMode, preprocessOnly, roundtrip, parseOptions, skipIdentical && !protectIds,
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
-        libMapFiles.Count > 0 ? libMapFiles : null);
+        libMapFiles.Count > 0 ? libMapFiles : null,
+        replicationLimit);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -381,7 +395,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -414,6 +428,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
         {
             TopModule = cli.TopModule,
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
+            ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
             ParamOverrides = cli.ParamOverrides.Count > 0 ? cli.ParamOverrides : null,
             LibraryDirs = cli.LibraryDirs.Count > 0 ? cli.LibraryDirs : null,
@@ -674,4 +689,5 @@ internal sealed record CliOptions(
     bool ProtectIds = false,
     List<string>? LibraryFiles = null,
     Dictionary<string, string>? FileLibraries = null,
-    List<string>? LibMapFiles = null);
+    List<string>? LibMapFiles = null,
+    int? ReplicationLimit = null);

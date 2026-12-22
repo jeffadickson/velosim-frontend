@@ -3015,3 +3015,11 @@ TITLE: Wave 266 DPI-C Part 2 (generate/interface scopes, 1D/multi-dim open array
 STATEMENT: >>>
 Implement Wave 266 C# frontend changes on ``codex/m10-completion`` in ``UhdmElaborator.cs`` and ``UhdmElaborator.Modules.cs``: (1) wire ``DPIImportSyntax`` and ``DPIExportSyntax`` inside ``ElaborateInterfacePrototype`` and ``ElaborateGenItem``; and (2) extend ``BindFormalType`` to detect DPI parent routines (``vfe.dpi_import.1``/``vfe.dpi_export.1``), emit ``ArrayTypespec`` (``VpiDynamicArray``) plus ``vfe.dpi_open_array.1`` (rank string) for unsized 1D/multi-dim open array formals without rejecting with ``VFE_SEQUENCE_FORMAL``, and permit unpacked struct/union formals on DPI prototypes. Added ``wave266_dpi_scopes_and_open_arrays`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-262
+STATUS: Draft
+TITLE: Wave 267 configurable --replication-limit / VFE_REPLICATION_LIMIT enforcement (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Implement Wave 267 C# frontend changes on ``codex/m10-completion`` across ``UhdmElaborator.cs``, ``Vfe.Cli/Program.cs``, ``UhdmElaborator.Expressions.cs``, and ``UhdmElaborator.ConstEval.cs``: (1) add ``ElaborationOptions.DefaultReplicationLimit`` (reading ``VFE_REPLICATION_LIMIT``, default ``65536``) and ``ElaborationOptions.ReplicationLimit``; (2) parse ``--replication-limit`` (space or ``=``) in ``Vfe.Cli/Program.cs``, forward to ``ElaborationOptions``, and bypass the build cache when explicitly specified; and (3) enforce ``options.ReplicationLimit`` with ``VFE_REPLICATION_LIMIT`` diagnostics in both ``MultipleConcatenationExpressionSyntax`` lowering and constant evaluation. Added ``wave267_replication_limit`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

@@ -1821,6 +1821,14 @@ public sealed partial class UhdmElaborator
                 case MultipleConcatenationExpressionSyntax mce:
                 {
                     var repConst = EvalConst(mce.Expression, scope);
+                    if (options.ReplicationLimit > 0 && repConst is long rcLim && rcLim > options.ReplicationLimit)
+                    {
+                        var zlim = MakeUIntConst(0, 1, false);
+                        zlim.Parent = parent;
+                        SetLoc(zlim, mce, sm);
+                        AddError($"VFE_REPLICATION_LIMIT {zlim.File}:{zlim.LineNo} replication count {rcLim} exceeds limit {options.ReplicationLimit}");
+                        return zlim;
+                    }
                     if (repConst is <= 0 || IsEmptyConcat(mce.Concatenation, scope))
                     {
                         var z = MakeUIntConst(0, 0, false);
