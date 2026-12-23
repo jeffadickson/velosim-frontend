@@ -15126,6 +15126,43 @@ RunTest("wave285_net_alias_chains", () =>
         "expected VFE_UNSUPPORTED_NET_ALIAS for non-net variable alias");
 });
 
+RunTest("wave286_real_param_and_shortreal", () =>
+{
+    const string src = """
+        module demo_001 (output [7:0] y1, y2, y3, y4);
+          localparam [7:0] P1 = 123.45;
+          localparam real P2 = 123.45;
+          localparam real P3 = 123;
+          localparam P4 = 123.45;
+          assign y1 = P1 + 0.2;
+          assign y2 = P2 + 0.2;
+          assign y3 = P3 + 0.2;
+          assign y4 = P4 + 0.2;
+        endmodule
+        module t (output [7:0] y1, y2, y3, y4, output [31:0] z1, output [63:0] rb);
+          shortreal r;
+          real r2;
+          demo_001 d1 (.y1(y1), .y2(y2), .y3(y3), .y4(y4));
+          assign z1 = 1 ? 1 ? -1 : 'd0 : 0.0;
+          initial begin
+            r = $bitstoshortreal($shortrealtobits(1.414));
+            rb = $realtobits(r);
+            r2 = $bitstoreal(rb);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w286.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 286 module to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var d1 = top.GetFieldList("Modules").Single(m => m.Name == "d1");
+    var parms = d1.GetFieldList("Parameters").ToDictionary(p => p.Name);
+    AssertTrue(parms["P1"].GetFieldRef("Expr")?.GetFieldString("VpiValue")?.StartsWith("REAL:", StringComparison.Ordinal) != true,
+        "localparam [7:0] P1 = 123.45 must be integral, not real");
+    AssertTrue(parms["P4"].GetFieldRef("Expr")?.GetFieldString("VpiValue")?.StartsWith("REAL:", StringComparison.Ordinal) == true,
+        "untyped localparam P4 = 123.45 must preserve real value");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

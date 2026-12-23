@@ -3168,3 +3168,11 @@ TITLE: Wave 285 net alias chain and generate-scope lowering lock (compile-verifi
 STATEMENT: >>>
 Audited ``LowerNetAlias`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` (paired with native ``Sig::alias_of`` VPI/VCD sharing and ``VerilatedVcdC`` duplicate-timestamp suppression for ``t_force_release_net_trace`` and ``t_trace_timing1``). Confirmed 2-net and 3+ net ``alias`` chains emit ``ContAssign`` nodes with ``VpiValue = "alias"`` across modules, interfaces, checkers, and generate blocks (via ``ElaborateBehavior``), and reject non-net or mismatched-width aliases with ``VFE_UNSUPPORTED_NET_ALIAS``. Added ``wave285_net_alias_chains`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-281
+STATUS: Draft
+TITLE: Wave 286 packed-vs-untyped real parameter lock and shortreal conversion tests (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audited ``ResolveExplicitParamType`` and ``ElaborateBodyValueParam`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` and ``UhdmElaborator.ConstEval.cs`` confirming ``localparam [7:0] P1 = 123.45`` rounds to integral ``8'd123`` while untyped ``localparam P4 = 123.45`` emits ``REAL:123.45`` (``t_math_yosys``), paired with native ``$realtobits`` double-conversion fix (``t_math_shortreal``). Added ``wave286_real_param_and_shortreal`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
