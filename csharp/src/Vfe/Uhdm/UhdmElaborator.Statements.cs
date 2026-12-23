@@ -200,7 +200,7 @@ public sealed partial class UhdmElaborator
                     bool KnownString(ExpressionSyntax v) =>
                         v.Kind is (SyntaxKind.StringLiteralExpression or SyntaxKind.IdentifierName) &&
                         EvalConstString(v, scope) is not null;
-                    if (c0?.Expr is { } predicate &&
+                    if (cs.Predicate.Conditions.Count == 1 && c0 is { MatchesClause: null, Expr: { } predicate } &&
                         (predicate is IdentifierNameSyntax ||
                          (predicate is BinaryExpressionSyntax b &&
                           b.Kind is (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression) &&
@@ -224,6 +224,8 @@ public sealed partial class UhdmElaborator
                             PreRegisterNamedBlocks(st, scope, sm);
                         else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2)
                             PreRegisterNamedBlocks(st2, scope, sm);
+                        else if (item is PatternCaseItemSyntax pci)
+                            PreRegisterNamedBlocks(pci.Statement, scope, sm);
                     }
                     break;
                 case ForLoopStatementSyntax fl:
@@ -376,7 +378,7 @@ public sealed partial class UhdmElaborator
                     bool prevBlkTimingOff = blkScope.TimingOff;
                     try
                     {
-                    foreach (var item in blk.Items.Items)
+                    foreach (var item in blk.Items.Items.SelectMany(i => SplitTaggedInitializers(i, blkScope.AutomaticLocals)))
                     {
                         bool itemTimingOff = blkScope.TimingOff;
                         if (item is TimingControlStatementSyntax tcsItem)
@@ -384,39 +386,8 @@ public sealed partial class UhdmElaborator
                         else if (item is not BlockStatementSyntax)
                             ScanTimingPragmas(item, ref itemTimingOff);
                         blkScope.TimingOff = itemTimingOff;
-                        if (item is TypedefDeclarationSyntax alias)
-                        {
-                            // Keep a class alias attached to its canonical typespec.
-                            var resolved=ResolveAlias(alias,blkScope,b,sm);
-                            if (resolved.Typespec==null || !blkScope.Typedefs.TryAdd(alias.Name.ValueText,resolved))
-                                AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {b.File}:{b.LineNo} {alias.Name.ValueText}");
-                        }
-                        else if (item is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
-                        {
-                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, blkScope);
-                            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
-                            foreach (var pdDecl in pd.Declarators.Nodes)
-                            {
-                                string pname = pdDecl.Name.ValueText;
-                                if (pdDecl.Initializer?.Expr is { } ie)
-                                {
-                                    if (EvalConstString(ie, blkScope) is string sv)
-                                        blkScope.StringParams[pname] = sv;
-                                    else if (EvalConstBits(ie, blkScope, null, 0) is ConstBits bv)
-                                    {
-                                        var cb = CoerceParamBits(ie, bv, explicitWs);
-                                        blkScope.Params[pname] = cb.ToI64();
-                                        blkScope.WideParams[pname] = cb;
-                                    }
-                                    else if (EvalConst(ie, blkScope) is long pv)
-                                    {
-                                        blkScope.Params[pname] = pv;
-                                        if (explicitWs is (uint ew, bool es))
-                                            blkScope.WideParams[pname] = ConstBits.FromI64(pv, ew, es);
-                                    }
-                                }
-                            }
-                        }
+                        if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
+                            ElaborateLocalDeclaration(item, blkScope, b, sm);
                         else if (item is DataDeclarationSyntax dd)
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
@@ -603,6 +574,8 @@ public sealed partial class UhdmElaborator
                 }
                 case RandSequenceStatementSyntax seq:
                     return LowerRandomSequence(seq,scope,parent,sm);
+                case ConditionalStatementSyntax matching when matching.Predicate.Conditions.Nodes.Any(c => c.MatchesClause is not null):
+                    return LowerMatchingIf(matching, scope, parent, sm);
                 case ConditionalStatementSyntax cs:
                 {
                     var c0 = cs.Predicate.Conditions.FirstNode;
@@ -610,7 +583,7 @@ public sealed partial class UhdmElaborator
                     bool KnownString(ExpressionSyntax v) =>
                         v.Kind is (SyntaxKind.StringLiteralExpression or SyntaxKind.IdentifierName) &&
                         EvalConstString(v, scope) is not null;
-                    if (c0?.Expr is { } predicate &&
+                    if (cs.Predicate.Conditions.Count == 1 && c0 is { MatchesClause: null, Expr: { } predicate } &&
                         (predicate is IdentifierNameSyntax ||
                          (predicate is BinaryExpressionSyntax b &&
                           b.Kind is (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression) &&
@@ -641,13 +614,14 @@ public sealed partial class UhdmElaborator
                         u0.SetString("VpiName", "vfe.unique0.1");
                         node.AddListRef("Attributes", u0);
                     }
-                    if (c0 is not null)
-                        node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
+                    node.SetRef("VpiCondition", LowerPredicate(cs.Predicate, scope, node, sm, out _));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
                     if (hasElse && cs.ElseClause!.Clause is StatementSyntax es && LowerStmt(es, scope, node, sm) is { } elseS)
                         node.SetRef("VpiElseStmt", elseS);
                     return node;
                 }
+                case CaseStatementSyntax { MatchesOrInside.Kind: TokenKind.MatchesKeyword } matching:
+                    return LowerMatchingCase(matching, scope, parent, sm);
                 case CaseStatementSyntax cs:
                 {
                     ExpressionSyntax condUnw = cs.Expr;
@@ -1272,7 +1246,7 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(UhdmObjectType.ReturnStmt);
                     node.Parent = parent;
                     SetLoc(node, rs, sm);
-                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerExpr(rs.ReturnValue, scope, node, sm));
+                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerTyped(rs.ReturnValue, ReturnType(scope), scope, node, sm));
                     return node;
                 }
                 case VoidCastedCallStatementSyntax ignored:
@@ -1287,45 +1261,19 @@ public sealed partial class UhdmElaborator
                     return LowerExprAsStmt(es.Expr, scope, parent, sm);
                 case ProceduralAssignStatementSyntax pa:
                 {
-                    if (pa.Kind == SyntaxKind.ProceduralForceStatement)
+                    bool isForce = pa.Kind == SyntaxKind.ProceduralForceStatement;
+                    if (pa.Expr is not BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
                     {
-                        if (pa.Expr is not BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } bin)
-                        {
-                            AddError($"VFE_MALFORMED_FORCE {sm.GetFileName(pa.Keyword.Location)}:{sm.GetLineNumber(pa.Keyword.Location)} expected assignment expression in force");
-                            var errNode = db.Create(UhdmObjectType.NullStmt);
-                            errNode.Parent = parent;
-                            SetLoc(errNode, pa, sm);
-                            return errNode;
-                        }
-                        var node = db.Create(UhdmObjectType.Force);
-                        node.Parent = parent;
-                        SetLoc(node, pa, sm);
-                        node.SetRef("Lhs", LowerExpr(bin.Left, scope, node, sm));
-                        node.SetRef("Rhs", LowerExpr(bin.Right, scope, node, sm));
-                        return node;
+                        AddError($"{(isForce ? "VFE_MALFORMED_FORCE" : "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN")} {sm.GetFileName(pa.Keyword.Location)}:{sm.GetLineNumber(pa.Keyword.Location)} expected assignment expression in {pa.Keyword.ValueText}");
+                        var errNode = db.Create(UhdmObjectType.NullStmt);
+                        errNode.Parent = parent;
+                        SetLoc(errNode, pa, sm);
+                        return errNode;
                     }
-                    AddError($"VFE_UNSUPPORTED_PROCEDURAL_ASSIGN {sm.GetFileName(pa.Keyword.Location)}:{sm.GetLineNumber(pa.Keyword.Location)} procedural assign is unsupported");
-                    var nAssign = db.Create(UhdmObjectType.NullStmt);
-                    nAssign.Parent = parent;
-                    SetLoc(nAssign, pa, sm);
-                    return nAssign;
+                    return LowerOverride(bin.Left, bin.Right, isForce, pa.Keyword, pa, scope, parent, sm);
                 }
                 case ProceduralDeassignStatementSyntax pd:
-                {
-                    if (pd.Kind == SyntaxKind.ProceduralReleaseStatement)
-                    {
-                        var node = db.Create(UhdmObjectType.Release);
-                        node.Parent = parent;
-                        SetLoc(node, pd, sm);
-                        node.SetRef("Lhs", LowerExpr(pd.Variable, scope, node, sm));
-                        return node;
-                    }
-                    AddError($"VFE_UNSUPPORTED_PROCEDURAL_ASSIGN {sm.GetFileName(pd.Keyword.Location)}:{sm.GetLineNumber(pd.Keyword.Location)} procedural deassign is unsupported");
-                    var nDeassign = db.Create(UhdmObjectType.NullStmt);
-                    nDeassign.Parent = parent;
-                    SetLoc(nDeassign, pd, sm);
-                    return nDeassign;
-                }
+                    return LowerOverride(pd.Variable, null, pd.Kind == SyntaxKind.ProceduralReleaseStatement, pd.Keyword, pd, scope, parent, sm);
                 case EventTriggerStatementSyntax ev:
                 {
                     var target = LowerExpr(ev.Name, scope, parent, sm);
@@ -1648,7 +1596,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(ctor,init,sm);
                 ctor.SetString("VpiName","new");
                 ctor.SetRef("Prefix",LowerExpr(receiver.Left,scope,ctor,sm));
-                if (init.ArgList!=null)
+                var derived=scope;
+                while (derived is not null && derived.ScopeNode?.ObjectType!=UhdmObjectType.ClassDefn) derived=derived.Parent;
+                var baseClass=derived?.ScopeNode?.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+                if (init.ArgList!=null && !BindConstructor(ctor,baseClass,init.ArgList,scope,sm))
                     foreach (var a in init.ArgList.Parameters.Nodes)
                         if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
@@ -1677,6 +1628,7 @@ public sealed partial class UhdmElaborator
                 or SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.LogicalRightShiftAssignmentExpression
                 or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression)
             {
+                if (LowerTaggedAssignment(bin, scope, parent, sm) is { } tagged) return tagged;
                 var intraTiming = (bin.Right as TimingControlExpressionSyntax)?.Timing;
                 var rhsSyn = bin.Right is TimingControlExpressionSyntax tce ? tce.Expr : bin.Right;
                 if (intraTiming == null && FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
@@ -1746,6 +1698,9 @@ public sealed partial class UhdmElaborator
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
+                    bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
+                    rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
+                    LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
                     LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)

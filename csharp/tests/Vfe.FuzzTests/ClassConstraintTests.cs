@@ -4692,8 +4692,8 @@ public sealed class ClassConstraintTests
             var (lo, typ, hi, mode) = sample;
             string unsupportedStmt = (mode % 3) switch
             {
-                0 => "assign x = y;",
-                1 => "deassign x;",
+                0 => "assign x[3:0] = y;",
+                1 => "deassign x[0];",
                 _ => "force x;",
             };
             string expectedErr = (mode % 3) switch
