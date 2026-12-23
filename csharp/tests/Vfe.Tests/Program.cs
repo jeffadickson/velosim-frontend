@@ -16265,16 +16265,12 @@ RunTest("dpi_formals_resolve_named_types", () =>
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_named");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
     UhdmNode[] Formals(string name) => rt.GetFactory(UhdmObjectType.Function).First(n => n.Name == name).GetFieldList("Io_decls").ToArray();
-    static UhdmNode Resolve(UhdmNode? n)
-    {
-        while (n!.GetFieldRef("Typespec_alias") is { } alias) n = alias;
-        return n;
-    }
     var imp = Formals("p_imp");
     AssertEq(string.Join(",", imp.Select(f => f.GetFieldInt("VpiSize"))), "16,70");
     AssertEq(Formals("m_imp").Length, 1);
-    var array = Resolve(Formals("m_imp")[0].GetFieldRef("Typespec"));
-    AssertEq(array.ObjectType, UhdmObjectType.ArrayTypespec);
+    var type = Formals("m_imp")[0].GetFieldRef("Typespec");
+    if (type?.ObjectType == UhdmObjectType.RefTypespec) type = type.GetFieldRef("Actual_typespec");
+    AssertEq(type!.ObjectType, UhdmObjectType.ArrayTypespec);
 });
 
 RunTest("dpi_system_style_names_call_the_import", () =>
