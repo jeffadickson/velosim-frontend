@@ -3192,3 +3192,11 @@ TITLE: Wave 288 unpacked continuous concat replication, ArrayNet guard, and tris
 STATEMENT: >>>
 Updated continuous-assignment lowering in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` so ``isFixed1dUnpackedTarget`` accepts ``ArrayNet`` alongside ``ArrayVar`` and lowers ``MultipleConcatenationExpressionSyntax`` via ``QueueValues`` (preserving unflattened inner packed concats such as ``{16'hffff, 16'h0000}`` for ``t_concat_unpack``). Added ``wave288_xhier_tri_and_cont_concat_unpack`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking 8-element unpacked concat, replicated unpacked concat, cross-hierarchy interface tristate (``t_interface_tristate_plain_xhier``), and non-ANSI ``output t2; tri1 t2;`` net type preservation (``t_tri_pull01``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-284
+STATUS: Draft
+TITLE: Wave 289 signed offset/stride constants on multi-dim packed IndexedPartSelect and array-query/type-param locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Updated multi-dimensional packed ``IndexedPartSelect`` lowering in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs`` so synthetic ``r0``, ``elemW``, and ``elemW - 1`` offset/stride constants are emitted as signed 32-bit integers (``MakeUIntConst(..., 32, true)``), preserving unsigned narrow wrap via ``WrapSelfDetermined`` (``t_select_mul_extend``) while keeping signed negative indices negative/out-of-bounds instead of zero-extending. Added ``wave289_packed_sysfunct_type_param_and_select`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``t_array_packed_sysfunct``, ``t_select_mul_extend``, ``t_type_param``, and ``t_select_plus``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

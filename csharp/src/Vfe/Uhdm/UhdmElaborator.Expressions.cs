@@ -3863,7 +3863,7 @@ public sealed partial class UhdmElaborator
                                     sub.Parent = ips;
                                     sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
                                     idxExpr.Parent = sub;
-                                    var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                    var r0c = MakeUIntConst(r0, 32, true); r0c.Parent = sub;
                                     sub.AddListRef("Operands", r0c);
                                     sub.AddListRef("Operands", idxExpr);
                                     idxExpr = sub;
@@ -3874,7 +3874,7 @@ public sealed partial class UhdmElaborator
                                     sub.Parent = ips;
                                     sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
                                     idxExpr.Parent = sub;
-                                    var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                    var r0c = MakeUIntConst(r0, 32, true); r0c.Parent = sub;
                                     sub.AddListRef("Operands", idxExpr);
                                     sub.AddListRef("Operands", r0c);
                                     idxExpr = sub;
@@ -3886,7 +3886,7 @@ public sealed partial class UhdmElaborator
                                     mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
                                     idxExpr.Parent = mul;
                                     mul.AddListRef("Operands", idxExpr);
-                                    var ew = MakeUIntConst(elemW); ew.Parent = mul;
+                                    var ew = MakeUIntConst(elemW, 32, true); ew.Parent = mul;
                                     mul.AddListRef("Operands", ew);
                                     idxExpr = mul;
                                 }
@@ -3897,7 +3897,7 @@ public sealed partial class UhdmElaborator
                                     add.SetInt("VpiOpType", UhdmVpi.VpiAddOp);
                                     idxExpr.Parent = add;
                                     add.AddListRef("Operands", idxExpr);
-                                    var eo = MakeUIntConst(elemW - 1); eo.Parent = add;
+                                    var eo = MakeUIntConst(elemW - 1, 32, true); eo.Parent = add;
                                     add.AddListRef("Operands", eo);
                                     idxExpr = add;
                                 }
@@ -3945,7 +3945,7 @@ public sealed partial class UhdmElaborator
                                 sub.Parent = ips;
                                 sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
                                 idxExpr.Parent = sub;
-                                var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                var r0c = MakeUIntConst(r0, 32, true); r0c.Parent = sub;
                                 sub.AddListRef("Operands", r0c);
                                 sub.AddListRef("Operands", idxExpr);
                                 idxExpr = sub;
@@ -3956,7 +3956,7 @@ public sealed partial class UhdmElaborator
                                 sub.Parent = ips;
                                 sub.SetInt("VpiOpType", UhdmVpi.VpiSubOp);
                                 idxExpr.Parent = sub;
-                                var r0c = MakeUIntConst(r0); r0c.Parent = sub;
+                                var r0c = MakeUIntConst(r0, 32, true); r0c.Parent = sub;
                                 sub.AddListRef("Operands", idxExpr);
                                 sub.AddListRef("Operands", r0c);
                                 idxExpr = sub;
@@ -3968,7 +3968,7 @@ public sealed partial class UhdmElaborator
                                 mul.SetInt("VpiOpType", UhdmVpi.VpiMultOp);
                                 idxExpr.Parent = mul;
                                 mul.AddListRef("Operands", idxExpr);
-                                var ew = MakeUIntConst(elemW); ew.Parent = mul;
+                                var ew = MakeUIntConst(elemW, 32, true); ew.Parent = mul;
                                 mul.AddListRef("Operands", ew);
                                 idxExpr = mul;
                             }

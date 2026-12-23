@@ -15303,6 +15303,62 @@ RunTest("wave288_xhier_tri_and_cont_concat_unpack", () =>
         "expected non-ANSI output t2; tri1 t2; to preserve VpiTri1");
 });
 
+RunTest("wave289_packed_sysfunct_type_param_and_select", () =>
+{
+    const string src = """
+        package some_package;
+          typedef logic [15:0] two_bytes_t;
+        endpackage
+        module foo #(parameter type bar = logic) (output int bar_size);
+          localparam baz = $bits(bar);
+          assign bar_size = baz;
+        endmodule
+        module t (input logic clk, input integer dim, input logic [31:0] in_v, input logic [2:0] cnt, input logic signed [3:0] sidx);
+          localparam WA = 4, WB = 6, WC = 8;
+          logic [WA+1:2][WB+1:2][WC+1:2] array_dsc;
+          int q_left = $left(array_dsc, dim);
+          int q_elem = $left(array_dsc[2], dim);
+          int q_half = $size(array_dsc[WA/2+1:2], dim);
+          typedef struct packed { logic a; logic b; } some_struct_t;
+          int bar_size4, bar_size5, bar_size6;
+          foo #(.bar(some_struct_t[7:0])) fi4 (.bar_size(bar_size4));
+          foo #(.bar(some_struct_t[2:0][5:0])) fi5 (.bar_size(bar_size5));
+          foo #(.bar(some_package::two_bytes_t[4-1:0])) fi6 (.bar_size(bar_size6));
+          logic [7:0][30:0] q;
+          logic [30:0] qu = q[3'd2 - cnt];
+          logic [30:0] qs = q[sidx];
+          reg [83:4] from, to;
+          reg [6:0] bitn;
+          reg [23:0] a;
+          reg [3:0] b;
+          always @* begin
+            to = from;
+            to[bitn+:4] = 4'd3;
+            to[bitn-:4] = 4'd3;
+            a[3*(b[2:0]+0)+:3] = 3'd7;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w289.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 289 design to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var mods = top.GetFieldList("Modules").ToDictionary(m => m.Name);
+    AssertTrue(mods["fi4"].GetFieldList("Parameters").Single(p => p.Name == "baz").GetFieldRef("Expr")?.GetFieldString("VpiValue") == "INT:16",
+        "expected fi4 baz == 16");
+    AssertTrue(mods["fi5"].GetFieldList("Parameters").Single(p => p.Name == "baz").GetFieldRef("Expr")?.GetFieldString("VpiValue") == "INT:36",
+        "expected fi5 baz == 36");
+    AssertTrue(mods["fi6"].GetFieldList("Parameters").Single(p => p.Name == "baz").GetFieldRef("Expr")?.GetFieldString("VpiValue") == "INT:64",
+        "expected fi6 baz == 64");
+    var qsVar = top.GetFieldList("Variables").Single(v => v.Name == "qs");
+    var qsExpr = qsVar.GetFieldRef("Expr");
+    AssertTrue(qsExpr?.ObjectType == UhdmObjectType.IndexedPartSelect, "expected q[sidx] to lower to IndexedPartSelect");
+    var qsBase = qsExpr!.GetFieldRef("Base_expr");
+    AssertTrue(qsBase?.ObjectType == UhdmObjectType.Operation &&
+        qsBase.GetFieldList("Operands")[1].GetFieldString("VpiValue")?.StartsWith("INT:", StringComparison.Ordinal) == true,
+        "expected signed 32-bit stride constant INT:31 on multi-dim packed IndexedPartSelect");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
