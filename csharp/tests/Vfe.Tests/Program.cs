@@ -15078,6 +15078,54 @@ RunTest("wave284_covergroup_illegal_methods", () =>
     AssertTrue(r4.TryGetValue(out _, out var e4), e4?.Message ?? "expected valid covergroup to elaborate cleanly");
 });
 
+RunTest("wave285_net_alias_chains", () =>
+{
+    const string okSrc = """
+        module t (input logic x, output logic y);
+          wire [7:0] a, b, c;
+          alias a = b = c;
+          assign a = {8{x}};
+          assign y = c[0];
+          generate
+            if (1) begin : g
+              wire g1, g2;
+              alias g1 = g2;
+              assign g1 = x;
+            end
+          endgenerate
+        endmodule
+        """;
+    var okRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(okSrc, "w285_ok.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(okRes.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected net alias chain to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var aliasConts = top.GetFieldList("Cont_assigns").Where(c => c.GetFieldString("VpiValue") == "alias").ToList();
+    AssertTrue(aliasConts.Count == 2, $"expected 2 alias ContAssign links for 3-net chain, got {aliasConts.Count}");
+
+    const string badWidthSrc = """
+        module t;
+          wire [7:0] a;
+          wire [3:0] b;
+          alias a = b;
+        endmodule
+        """;
+    var badWidth = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badWidthSrc, "w285_w.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!badWidth.TryGetValue(out _, out var we) && we is not null && we.Message.Contains("VFE_UNSUPPORTED_NET_ALIAS"),
+        "expected VFE_UNSUPPORTED_NET_ALIAS for mismatched width alias");
+
+    const string badVarSrc = """
+        module t;
+          logic a, b;
+          alias a = b;
+        endmodule
+        """;
+    var badVar = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(badVarSrc, "w285_v.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!badVar.TryGetValue(out _, out var ve) && ve is not null && ve.Message.Contains("VFE_UNSUPPORTED_NET_ALIAS"),
+        "expected VFE_UNSUPPORTED_NET_ALIAS for non-net variable alias");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
