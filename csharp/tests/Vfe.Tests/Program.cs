@@ -16018,6 +16018,32 @@ RunTest("virtual_interface_prototype_keeps_nested_interface", () =>
     AssertTrue(rt.GetFactory(UhdmObjectType.InterfaceInst).Any(i => i.GetFieldList("Interfaces").Any(n => n.Name == "a")), "nested interface 'a'");
 });
 
+RunTest("array_initializers_in_generate_and_constant_patterns", () =>
+{
+    const string src = """
+        module t;
+          localparam int P = 7;
+          for (genvar i = 1; i < 2; i++) begin : g
+            int a[3] = '{10, i + 1, P};
+            int d[2][2] = '{default: 4};
+            int r[4] = '{2{5, 6}};
+            int q[$] = '{8, 9};
+          end
+          int m[2] = '{P, P * 2};
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "gen_init.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "gen_init");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    string Init(string name) => string.Join(",", rt.GetFactory(UhdmObjectType.ArrayVar).Single(v => v.Name == name)
+        .GetFieldRef("Expr")!.GetFieldList("Operands").Select(o => o.GetFieldString("VpiValue").Split(':')[1]));
+    AssertEq(Init("a"), "10,2,7");
+    AssertEq(Init("d"), "4,4,4,4");
+    AssertEq(Init("r"), "5,6,5,6");
+    AssertEq(Init("q"), "8,9");
+    AssertEq(Init("m"), "7,14");
+});
+
 RunTest("dpi_open_array_formals_named_on_function", () =>
 {
     const string src = """
