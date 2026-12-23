@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using RailwayForge;
+using Vfe;
 using Vfe.Diagnostics;
 using Vfe.Parsing;
 using Vfe.Syntax;
@@ -19,18 +20,29 @@ if (args.Any(static a => a is "-h" or "--help"))
     return 0;
 }
 
-var outcome = ParseCliOptions(args)
-    .Bind(static cli => cli.PreprocessOnly
-        ? RunPreprocess(cli)
-        : RunCompile(cli));
-
-if (outcome.TryGetError(out var error))
+try
 {
-    ReportError(error);
-    return 1;
-}
+    var outcome = DeepStack.Run(() => ParseCliOptions(args)
+        .Bind(static cli => cli.PreprocessOnly
+            ? RunPreprocess(cli)
+            : RunCompile(cli)));
 
-return 0;
+    if (outcome.TryGetError(out var error))
+    {
+        ReportError(error);
+        return 1;
+    }
+
+    return 0;
+}
+catch (Exception ex)
+{
+    // Every expected failure is a VfeError. Anything else is a defect in this program, so say
+    // so and keep the stack trace for the report instead of aborting the process.
+    Console.Error.WriteLine($"error: internal error, please report this: {ex.GetType().Name}: {ex.Message}");
+    Console.Error.WriteLine(ex.StackTrace);
+    return 70;
+}
 
 static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
 {

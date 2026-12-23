@@ -6,6 +6,8 @@ namespace Vfe.Parsing;
 public sealed class ParserOptions
 {
     public int MaxRecursionDepth { get; init; } = 1024;
+    /// <summary>Tallest expression tree accepted, counting each operator of a left-associative chain.</summary>
+    public int MaxTreeHeight { get; init; } = 8192;
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
 }
 
@@ -35,7 +37,7 @@ public sealed partial class Parser
     public Parser(Preprocessor preprocessor, ParserOptions? options = null)
     {
         Options = options ?? new ParserOptions();
-        Base = new ParserBase(preprocessor, Options.MaxRecursionDepth);
+        Base = new ParserBase(preprocessor, Options.MaxRecursionDepth, Options.MaxTreeHeight);
     }
 
     public CompilationUnitSyntax ParseCompilationUnit()
@@ -225,6 +227,7 @@ public sealed partial class Parser
 
     public NameSyntax ParseName(NameOptions opts = NameOptions.None)
     {
+        int outerTree = Base.BeginTree();
         var left = ParseNamePrimary(opts);
         while (true)
         {
@@ -234,16 +237,17 @@ public sealed partial class Parser
                 if (opts == NameOptions.NoClassScope) break;
                 var sep = Base.Consume();
                 var right = ParseNamePrimary(opts);
-                left = new ScopedNameSyntax(left, sep, right);
+                left = Base.GrowTree() ? new ScopedNameSyntax(left, sep, right) : right;
             }
             else if (k == TokenKind.Dot && opts is not (NameOptions.IsType or NameOptions.ExpectingExpression))
             {
                 var sep = Base.Consume();
                 var right = ParseNamePrimary(opts);
-                left = new ScopedNameSyntax(left, sep, right);
+                left = Base.GrowTree() ? new ScopedNameSyntax(left, sep, right) : right;
             }
             else break;
         }
+        Base.EndTree(outerTree);
         return left;
     }
 
@@ -467,7 +471,8 @@ public sealed partial class Parser
         var signing = ConsumeSigning();
         var ob = Base.Expect(TokenKind.OpenBrace);
         List<StructUnionMemberSyntax> members = [];
-        while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
+        bool nested = Base.EnterRecursion();
+        while (nested && !Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
         {
             long before = Base.ConsumedCount;
             var attrs = ParseAttributes();
@@ -478,6 +483,7 @@ public sealed partial class Parser
             members.Add(new StructUnionMemberSyntax(attrs, rand, dt, decls, semi));
             if (Base.ConsumedCount == before) Base.SkipToken();
         }
+        if (nested) Base.LeaveRecursion();
         var cb = Base.Expect(TokenKind.CloseBrace);
         var dims = ParseVariableDimensions();
         return new StructUnionTypeSyntax(kind, kw, taggedOrSoft, packed, signing, ob, new SyntaxList<StructUnionMemberSyntax>(members), cb, dims);

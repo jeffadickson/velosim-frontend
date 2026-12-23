@@ -120,7 +120,7 @@ public sealed class SyntaxTree
         for (int i = buffers.Count - 1; i >= 0; i--)
             pp.PushSource(buffers[i]);
         var parser = new Parser(pp, opts.Parser);
-        var unit = parser.ParseCompilationUnit();
+        var unit = DeepStack.Run(parser.ParseCompilationUnit);
         return new SyntaxTree(unit, sourceManager, diags, parser.Meta,
             buffers.Count > 0 ? sourceManager.GetRawFileName(buffers[0].Id) : "");
     }
@@ -134,7 +134,7 @@ public sealed class SyntaxTree
         var pp = new Preprocessor(sm, diags, opts.Preprocessor);
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
-        var expr = parser.ParseExpression();
+        var expr = DeepStack.Run(parser.ParseExpression);
         return new SyntaxTree(expr, sm, diags, parser.Meta, "<expression>");
     }
 
@@ -147,7 +147,7 @@ public sealed class SyntaxTree
         var pp = new Preprocessor(sm, diags, opts.Preprocessor);
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
-        var stmt = parser.ParseStatement();
+        var stmt = DeepStack.Run(parser.ParseStatement);
         return new SyntaxTree(stmt, sm, diags, parser.Meta, "<statement>");
     }
 
@@ -156,9 +156,9 @@ public sealed class SyntaxTree
 
     /// <summary>Reconstructs the lossless source text of the parsed CST.</summary>
     public string ToSourceString() =>
-        SyntaxPrinter.PrintNode(Root, SourceManager);
+        DeepStack.Run(() => SyntaxPrinter.PrintNode(Root, SourceManager));
 
     /// <summary>Serializes the CST to JSON matching upstream <c>slang --cst-json</c>.</summary>
     public string ToCstJson(CstJsonMode mode = CstJsonMode.Full, bool pretty = false) =>
-        CstSerializer.SerializeTreeToString(Root, SourceManager, mode, pretty);
+        DeepStack.Run(() => CstSerializer.SerializeTreeToString(Root, SourceManager, mode, pretty));
 }

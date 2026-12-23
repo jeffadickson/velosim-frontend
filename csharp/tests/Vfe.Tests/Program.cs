@@ -15888,6 +15888,149 @@ RunTest("wave299_language_versions_and_cli_options", () =>
         "expected 'logic' to be a keyword in 1800-2005+ and an identifier in 1364-2005");
 });
 
+// Runs body on a thread with a 1 MB stack, less than any real caller has, so these
+// tests fail if the front end goes back to relying on the caller's stack.
+static void OnSmallStack(Action body)
+{
+    Exception? failure = null;
+    var thread = new Thread(() => { try { body(); } catch (Exception ex) { failure = ex; } }, 1 << 20);
+    thread.Start();
+    thread.Join();
+    if (failure is not null) throw new Exception(failure.Message, failure);
+}
+
+RunTest("long_and_nested_source_elaborates_on_small_stack", () => OnSmallStack(() =>
+{
+    static string Repeat(string s, int n) => new StringBuilder(s.Length * n).Insert(0, s, n).ToString();
+    (string Name, string Body)[] cases =
+    [
+        ("operator chain", "assign y = a" + Repeat(" | a", 4000) + ";"),
+        ("parentheses", "assign y = " + Repeat("(", 900) + "a" + Repeat(")", 900) + ";"),
+        ("ternary chain", "assign y = " + Repeat("a ? 1'b1 : ", 900) + "1'b0;"),
+        ("else-if chain", "always_comb " + Repeat("if (a) y = 1; else ", 900) + "y = 0;"),
+        ("nested blocks", "initial " + Repeat("begin ", 900) + "y = 1; " + Repeat("end ", 900)),
+        ("event list", "always @(a" + Repeat(" or a", 4000) + ") y = 1;"),
+    ];
+    foreach (var (name, body) in cases)
+    {
+        var tree = SyntaxTree.FromText($"module t(input logic a, output logic y); {body} endmodule", "deep.sv");
+        AssertTrue(!tree.Diagnostics.HasErrors, $"{name}: {tree.FormatDiagnostics()}");
+        var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(res.TryGetValue(out var db, out var err), $"{name}: {err?.Message}");
+        AssertTrue(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ModuleInst).Count > 0, name);
+        AssertTrue(tree.ToSourceString().Length > body.Length, $"{name}: source round trip");
+    }
+}));
+
+RunTest("nesting_past_the_limit_reports_one_error", () => OnSmallStack(() =>
+{
+    static string Repeat(string s, int n) => new StringBuilder(s.Length * n).Insert(0, s, n).ToString();
+    const int n = 20_000;
+    (string Name, string Source)[] cases =
+    [
+        ("operator chain", "module t; assign y = a" + Repeat("|a", n) + "; endmodule"),
+        ("parentheses", "module t; assign y = " + Repeat("(", n) + "a" + Repeat(")", n) + "; endmodule"),
+        ("nested blocks", "module t; initial " + Repeat("begin ", n) + Repeat("end ", n) + "endmodule"),
+        ("generate blocks", "module t; " + Repeat("if (1) begin ", n) + Repeat("end ", n) + "endmodule"),
+        ("structs", "module t; " + Repeat("struct packed { ", n) + "logic f; " + Repeat("} f; ", n) + "endmodule"),
+        ("constraints", "class c; constraint k { " + Repeat("if (x) { ", n) + "x > 1; " + Repeat("} ", n) + "} endclass"),
+        ("sequences", "module t; assert property (@(posedge a) " + Repeat("(a ##1 ", 3000) + "a" + Repeat(")", 3000) + "); endmodule"),
+        ("properties", "module t; assert property (@(posedge a) " + Repeat("not ", n) + "a); endmodule"),
+        ("event parentheses", "module t; always @" + Repeat("(", n) + "posedge a" + Repeat(")", n) + " y = 1; endmodule"),
+        ("scoped name", "module t; initial y = a" + Repeat("::a", n) + "; endmodule"),
+        ("ifdef parentheses", "`ifdef " + Repeat("(", n) + "A" + Repeat(")", n) + "\n`endif\nmodule t; endmodule"),
+        ("ifdef chain", "`ifdef A" + Repeat("||A", n) + "\n`endif\nmodule t; endmodule"),
+    ];
+    foreach (var (name, source) in cases)
+    {
+        var tree = SyntaxTree.FromText(source, "too_deep.sv");
+        AssertEq(tree.Diagnostics.Items.Count(d => d.Code == DiagCode.ParseTreeTooDeep), 1, $"{name}: one depth error");
+        AssertEq(tree.Diagnostics.Items.Count(d => d.Code.DefaultSeverity == DiagnosticSeverity.Error), 1, $"{name}: no follow-on errors");
+        // The CLI elaborates after parse errors too, so a cut-off tree must stay safe to walk.
+        _ = UhdmElaborator.Elaborate(tree);
+    }
+}));
+
+RunTest("diagnostics_for_very_long_lines_stay_bounded", () =>
+{
+    string source = "module t; " + new StringBuilder().Insert(0, ") ", 20_000) + "endmodule\n";
+    var tree = SyntaxTree.FromText(source, "junk.sv");
+    AssertTrue(tree.Diagnostics.Items.Count > 1000, "expected many errors");
+    AssertTrue(tree.FormatDiagnostics().Length < 32 << 20, "formatted diagnostics must stay bounded");
+});
+
+RunTest("config_design_with_bad_cell_terminates", () =>
+{
+    foreach (var cell in new[] { "123", "work.", "work.123", "(", "a 5 b" })
+    {
+        var tree = SyntaxTree.FromText($"config c; design {cell}; endconfig module t; endmodule", "config_bad.sv");
+        AssertTrue(tree.Diagnostics.HasErrors, $"design {cell} must be rejected");
+        AssertTrue(((CompilationUnitSyntax)tree.Root).Members.Items.Any(m => m is ModuleDeclarationSyntax), $"design {cell}: parser must recover");
+    }
+    var good = SyntaxTree.FromText("config c; design work.t u; endconfig module t; endmodule", "config_ok.sv");
+    AssertTrue(!good.Diagnostics.HasErrors, good.FormatDiagnostics());
+});
+
+RunTest("end_label_on_unnamed_block_is_an_error", () =>
+{
+    foreach (var body in new[] { "begin end : foo", "fork join : foo", "fork join_none : foo" })
+    {
+        var res = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; initial {body} endmodule", "end_label.sv"));
+        AssertTrue(res.Errors.Count == 1 && res.Errors[0].StartsWith("VFE_END_LABEL_WITHOUT_NAME end_label.sv:1 "), $"{body}: {string.Join("; ", res.Errors)}");
+    }
+    var ok = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; initial begin : a end : a initial fork : b join : b endmodule", "end_label.sv"));
+    AssertTrue(ok.Ok, string.Join("; ", ok.Errors));
+});
+
+RunTest("class_without_a_name_is_an_error", () =>
+{
+    foreach (var src in new[]
+    {
+        "typedef enum int {Z = class} E; class Foo; int b; endclass module t; endmodule",
+        "module t; class ; int b; endclass endmodule",
+        "class Outer; class ; int b; endclass endclass module t; endmodule",
+    })
+    {
+        var tree = SyntaxTree.FromText(src, "unnamed_class.sv");
+        AssertTrue(tree.Diagnostics.HasErrors, "parser must reject the source");
+        var res = UhdmElaborator.Elaborate(tree);
+        AssertTrue(res.Errors.Any(e => e.StartsWith("VFE_UNNAMED_CLASS unnamed_class.sv:1 ")), $"{src}: {string.Join("; ", res.Errors)}");
+    }
+});
+
+RunTest("self_instantiation_stops_at_the_depth_limit", () =>
+{
+    foreach (var body in new[] { "m a(); m b();", "m a[3:0]();", "n a(); n b(); endmodule module n; m c(); m d();" })
+    {
+        var res = UhdmElaborator.Elaborate([SyntaxTree.FromText($"module m; {body} endmodule module t; m x(); endmodule", "self.sv")],
+            new ElaborationOptions { TopModule = "t" });
+        AssertEq(res.Errors.Count(e => e.StartsWith("module instantiation depth exceeded")), 1, body);
+    }
+    // Recursion that a parameter ends is legal and must still build every instance.
+    var ok = UhdmElaborator.ElaborateResult([SyntaxTree.FromText("""
+        module m #(parameter N = 4);
+          if (N > 0) begin : g m #(N-1) a(); m #(N-1) b(); end
+        endmodule
+        module t; m #(3) x(); endmodule
+        """, "recursive.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(ok.TryGetValue(out var db, out var err), err?.Message ?? "recursive");
+    AssertEq(UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.ModuleInst).Count(i => i.GetFieldString("VpiDefName") == "work@m"), 15);
+});
+
+RunTest("constant_functions_have_bounded_work", () =>
+{
+    static IReadOnlyList<string> Errors(string decls, string value, string type = "string") =>
+        UhdmElaborator.Elaborate([SyntaxTree.FromText($"module t; {decls} localparam {type} V = {value}; endmodule", "bounded.sv")],
+            new ElaborationOptions { TopModule = "t" }).Errors;
+
+    AssertTrue(Errors("""function automatic string f(); int a; f = "x"; for (a = 0; a < 40; a++) f = {f, f}; endfunction""", "f()").Count > 0,
+        "a string that doubles 40 times must be rejected");
+    AssertTrue(Errors("""function automatic string f(); int a; f = "x"; for (a = 0; a < 3; a = a) f = {f, "abcdefgh"}; endfunction""", "f()").Count > 0,
+        "a string that grows forever must be rejected");
+    var ok = Errors("""function automatic string f(); int a; f = "x"; for (a = 0; a < 12; a++) f = {f, f}; endfunction""", "f()");
+    AssertTrue(ok.Count == 0, string.Join("; ", ok));
+});
+
 RunTest("wave300_m10_consolidation_lock", () =>
 {
     AssertTrue(LexerFacts.ParseLanguageSpec("1364-1995") is not null &&
