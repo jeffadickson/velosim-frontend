@@ -20,8 +20,9 @@ public union UhdmFieldValue(
     IReadOnlyList<UhdmNode>);
 
 /// <summary>
-/// Zero-boxing internal field storage slot (scalar stored unboxed in <see cref="Scalar"/>,
-/// reference types stored in <see cref="Ref"/>).
+/// Zero-boxing internal field storage slot: 16 bytes, because a node holds one slot for every field
+/// of its class, set or not. A scalar lives in <see cref="Scalar"/>, and <see cref="Ref"/> then holds
+/// a shared marker for its type. Otherwise <see cref="Ref"/> is the value, and its type is the tag.
 /// </summary>
 internal struct UhdmSlot
 {
@@ -37,9 +38,32 @@ internal struct UhdmSlot
 
     public long Scalar;
     public object? Ref;
-    public byte Tag;
 
-    public readonly bool HasValue => Tag != Empty;
+    private sealed class ScalarMark(byte tag) { public readonly byte Tag = tag; }
+    private static readonly ScalarMark[] ScalarMarks =
+        [new(Empty), new(BoolTag), new(Int64Tag), new(UInt64Tag), new(UInt32Tag), new(UInt16Tag)];
+
+    /// <summary>
+    /// Setting a string, node or list tag changes nothing, so assign <see cref="Ref"/> as well.
+    /// </summary>
+    public byte Tag
+    {
+        readonly get => Ref switch
+        {
+            null => Empty,
+            ScalarMark mark => mark.Tag,
+            string => StringTag,
+            UhdmNode => NodeTag,
+            _ => ListTag,
+        };
+        set
+        {
+            if (value == Empty) Ref = null;
+            else if (value <= UInt16Tag) Ref = ScalarMarks[value];
+        }
+    }
+
+    public readonly bool HasValue => Ref is not null;
 }
 
 /// <summary>
@@ -639,7 +663,9 @@ public sealed class UhdmDatabase
         foreach (var (_, list) in factories)
             for (int i = 0; i < list.Count; i++) nodeIndex[list[i]] = (ulong)(i + 1);
 
-        var writer = new CapnpMessageWriter(Math.Max(totalNodes * 12, 1024));
+        // One delegate for the whole graph, not one per node.
+        Func<string?, ulong> intern = Intern;
+        var writer = new CapnpMessageWriter(EstimateWords());
         int rootStart = writer.AllocateStruct(0, UhdmSchema.RootDataWords, UhdmSchema.RootPointerCount);
         writer.SetUInt32(rootStart, 0, Version);
         writer.SetUInt32(rootStart, 4, (uint)nextObjectId);
@@ -668,7 +694,7 @@ public sealed class UhdmDatabase
             int firstElemWord = writer.AllocateCompositeStructList(listPtrWord, list.Count, spec.DataWords, spec.PointerCount);
             int stride = spec.DataWords + spec.PointerCount;
             for (int i = 0; i < list.Count; i++)
-                WriteNodeChain(writer, list[i], firstElemWord + i * stride, Intern, nodeIndex, protection);
+                WriteNodeChain(writer, list[i], firstElemWord + i * stride, intern, nodeIndex, protection);
         }
 
         int symPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootSymbolsPointerSlot;
@@ -676,6 +702,32 @@ public sealed class UhdmDatabase
         for (int i = 0; i < symbolList.Count; i++) writer.WriteText(symListStart + i, symbolList[i]);
 
         return writer.ToPackedBytes();
+    }
+
+    /// <summary>
+    /// Words the message will need, so the writer's buffer does not double (and copy) its way up.
+    /// Text is only covered by the margin. A low estimate costs a resize, never correctness.
+    /// </summary>
+    private int EstimateWords()
+    {
+        long words = 1024;
+        foreach (var (_, list) in factories)
+        {
+            if (list.Count == 0) continue;
+            // Every node ends its chain with the common base, which points at the parent object.
+            int perNode = UhdmSchema.AnyDataWords + UhdmSchema.AnyPointerCount + UhdmSchema.ObjIndexDataWords;
+            foreach (var level in list[0].Spec.Chain) perNode += level.DataWords + level.PointerCount;
+            words += (long)perNode * list.Count;
+            foreach (var node in list)
+            {
+                foreach (ref readonly var slot in node.Slots.AsSpan())
+                {
+                    if (slot.Ref is UhdmNode) words += UhdmSchema.ObjIndexDataWords;
+                    else if (slot.Ref is List<UhdmNode> refs) words += 1 + (long)UhdmSchema.ObjIndexDataWords * refs.Count;
+                }
+            }
+        }
+        return (int)Math.Min(words + words / 16, int.MaxValue / 16);
     }
 
     private static void WriteNodeChain(CapnpMessageWriter writer, UhdmNode node, int structStartWord,
