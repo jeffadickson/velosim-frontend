@@ -15359,6 +15359,78 @@ RunTest("wave289_packed_sysfunct_type_param_and_select", () =>
         "expected signed 32-bit stride constant INT:31 on multi-dim packed IndexedPartSelect");
 });
 
+RunTest("wave290_inferred_disable_genblk_and_signed5", () =>
+{
+    const string src = """
+        module show #(parameter LINE = 0) (); endmodule
+        module Sub (output logic d);
+          initial d = $inferred_disable;
+        endmodule
+        module t (input logic clk, input logic [7:0] a, input logic [7:0] b, output logic [63:0] out, output logic [63:0] out2);
+          int cyc;
+          logic sub_d;
+          Sub sub (.d(sub_d));
+          default disable iff (cyc[0]);
+          int a0_false, a1_false, a2_false;
+          a0 : assert property (@(posedge clk) disable iff (cyc[0]) (cyc < 4 || cyc > 9)) else a0_false = a0_false + 1;
+          a1 : assert property (@(posedge clk) disable iff ($inferred_disable) (cyc < 4 || cyc > 9)) else a1_false = a1_false + 1;
+          a2 : assert property (@(posedge clk) (cyc < 4 || cyc > 9)) else a2_false = a2_false + 1;
+          generate
+            begin : direct_ignored
+              show #(1) show1 ();
+              if (1) begin
+                show #(2) show2 ();
+              end
+            end
+            begin : case_named_counts
+              case (1)
+                0: begin : subnamed show #(3) show1a (); end
+                1: begin : subnamed show #(4) show1b (); end
+              endcase
+              if (1) begin
+                show #(5) show2 ();
+              end
+            end
+            begin : if_direct_counts
+              if (0);
+              else if (0);
+              else if (1) show #(6) show1 ();
+              if (1) begin
+                show #(7) show2 ();
+              end
+            end
+          endgenerate
+          and u0a[7:0] (out[7:0], a[7:0], b[7:0]), u0b[7:0] (out2[7:0], a[7:0], b[7:0]);
+          and u1a[7:0] (out[15:8], a[0], b[7:0]), u1b[7:0] (out2[15:8], a[0], b[7:0]);
+          nand u3a[7:0] (out[31:24], a[0], b[7:0]), u3b[7:0] (out2[31:24], a[0], b[7:0]);
+          or u4a[7:0] (out[39:32], a[0], b[7:0]), u4b[7:0] (out2[39:32], a[0], b[7:0]);
+          nor u5a[7:0] (out[47:40], a[0], b[7:0]), u5b[7:0] (out2[47:40], a[0], b[7:0]);
+          xor u6a[7:0] (out[55:48], a[0], b[7:0]), u6b[7:0] (out2[55:48], a[0], b[7:0]);
+          xnor u7a[7:0] (out[63:56], a[0], b[7:0]), u7b[7:0] (out2[63:56], a[0], b[7:0]);
+          logic [31:0] w32_u = 32'(signed'({4'b0011, 5'b10000}) << 3);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w290.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 290 design to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var a1 = top.GetFieldList("Assertions").Single(a => a.Name == "a1");
+    var a1Dis = a1.GetFieldRef("VpiProperty")?.GetFieldRef("VpiDisableCondition");
+    AssertTrue(a1Dis is not null && a1Dis.ObjectType == UhdmObjectType.BitSelect,
+        "expected a1 $inferred_disable to resolve to default disable cyc[0] BitSelect");
+    var gsArrays = top.GetFieldList("Gen_scope_arrays").ToDictionary(g => g.Name);
+    var di = gsArrays["direct_ignored"].GetFieldList("Gen_scopes")[0];
+    AssertTrue(di.GetFieldList("Gen_scope_arrays").Any(g => g.Name == "genblk1"),
+        "expected direct_ignored child if(1) to be named genblk1 (per-scope counter)");
+    var cnc = gsArrays["case_named_counts"].GetFieldList("Gen_scopes")[0];
+    AssertTrue(cnc.GetFieldList("Gen_scope_arrays").Any(g => g.Name == "subnamed"),
+        "expected matched case branch to be named subnamed");
+    AssertTrue(cnc.GetFieldList("Gen_scope_arrays").Any(g => g.Name == "genblk2"),
+        "expected case_named_counts trailing if(1) to be named genblk2");
+    AssertTrue(top.GetFieldList("Primitives").Count == 112,
+        $"expected 112 primitive gate instances (14*8), got {top.GetFieldList("Primitives").Count}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

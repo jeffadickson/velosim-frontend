@@ -3200,3 +3200,11 @@ TITLE: Wave 289 signed offset/stride constants on multi-dim packed IndexedPartSe
 STATEMENT: >>>
 Updated multi-dimensional packed ``IndexedPartSelect`` lowering in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Expressions.cs`` so synthetic ``r0``, ``elemW``, and ``elemW - 1`` offset/stride constants are emitted as signed 32-bit integers (``MakeUIntConst(..., 32, true)``), preserving unsigned narrow wrap via ``WrapSelfDetermined`` (``t_select_mul_extend``) while keeping signed negative indices negative/out-of-bounds instead of zero-extending. Added ``wave289_packed_sysfunct_type_param_and_select`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``t_array_packed_sysfunct``, ``t_select_mul_extend``, ``t_type_param``, and ``t_select_plus``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-285
+STATUS: Draft
+TITLE: Wave 290 $inferred_disable, per-scope genblk numbering, gate instance arrays, and signed5 locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audited ``$inferred_disable`` (``UhdmElaborator.Expressions.cs`` / ``UhdmElaborator.Sva.cs``), per-scope ``parent.GenBlockCounter`` across ``ElaborateGenerateBlock`` / ``ElaborateLoopGenerate`` / ``ElaborateIfGenerate`` / ``ElaborateCaseGenerate`` (superseding X514's global counter), and ``LowerPrimitiveInstantiation`` / ``LowerPrimTermBit`` (comma-separated gate arrays with scalar broadcast) in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs``. Added ``wave290_inferred_disable_genblk_and_signed5`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``t_assert_disable_count``, ``t_gen_genblk`` / ``t_gen_genblk_noinl``, ``t_gate_array``, and ``t_math_signed5``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
