@@ -220,14 +220,14 @@ public sealed partial class UhdmElaborator
                                 if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)bov.ToI64(), isLocal, true, sm); continue; }
-                                    var cb = CoerceParamBits(null, bov, explicitWs);
+                                    var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
                                 }
                                 if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                                 {
                                     if (isRealType) { EmitRealParameter(scope, inst, effType, decl, pname, (double)obov.ToI64(), isLocal, true, sm); continue; }
-                                    var cb = CoerceParamBits(null, obov, explicitWs);
+                                    var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                                     continue;
                                 }
@@ -306,7 +306,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                                if (EvalConstBits(ie, scope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, overridden, sm, cb);
@@ -672,14 +672,14 @@ public sealed partial class UhdmElaborator
                     if (namedBitsOverrides is not null && namedBitsOverrides.TryGetValue(pname, out var bov))
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)bov.ToI64(), isLocal, true, sm); return; }
-                        var cb = CoerceParamBits(null, bov, explicitWs);
+                        var cb = CoerceOverride(bov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
                     }
                     if (orderedBitsOverrides is not null && curPos < orderedBitsOverrides.Count && orderedBitsOverrides[curPos] is ConstBits obov)
                     {
                         if (isRealType) { EmitRealParameter(scope, inst, pd.Type, decl, pname, (double)obov.ToI64(), isLocal, true, sm); return; }
-                        var cb = CoerceParamBits(null, obov, explicitWs);
+                        var cb = CoerceOverride(obov, explicitWs, actuals, pname, curPos, callerScope);
                         EmitParameter(scope, inst, pd.Type, decl, pname, cb.ToI64(), isLocal, true, sm, cb);
                         return;
                     }
@@ -762,7 +762,7 @@ public sealed partial class UhdmElaborator
                     // manager only during parameter evaluation.
                     ConstBits? evaluated;
                     scope.ParameterSource=sm;
-                    try { evaluated=EvalConstBits(ie,scope,null); }
+                    try { evaluated=EvalConstBits(ie,scope,null,0,explicitWs?.Width ?? 0); }
                     finally { scope.ParameterSource=null; }
                     if (evaluated is ConstBits bv)
                     {
@@ -2409,7 +2409,7 @@ public sealed partial class UhdmElaborator
                                     fnScope.WideParams[ffk] = ffb;
                                 }
                             }
-                            else if (EvalConstBits(ie, fnScope, null, 0) is ConstBits bv)
+                            else if (EvalConstBits(ie, fnScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                             {
                                 var cb = CoerceParamBits(ie, bv, explicitWs);
                                 fnScope.Params[pname] = cb.ToI64();
@@ -2508,7 +2508,7 @@ public sealed partial class UhdmElaborator
                             }
                             continue;
                         }
-                        if (EvalConstBits(ie, scope, null, 0) is ConstBits bv)
+                        if (EvalConstBits(ie, scope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                         {
                             var cb = CoerceParamBits(ie, bv, explicitWs);
                             EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);

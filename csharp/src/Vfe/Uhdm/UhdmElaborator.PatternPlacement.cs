@@ -72,7 +72,7 @@ public sealed partial class UhdmElaborator
                     return true;
                 }
                 if (cursor>=occupied.Length || occupied[cursor] ||
-                    EvalConstBits(value,scope,null,0) is not ConstBits bits) return false;
+                    EvalConstBits(value,scope,null,0,target.ElemWidth) is not ConstBits bits) return false;
                 target.Elems[cursor]=CoerceParamBits(value,bits,(target.ElemWidth,target.IsSigned));
                 occupied[cursor++]=true;
                 return true;
@@ -107,7 +107,7 @@ public sealed partial class UhdmElaborator
             else return false;
             if (occupied.Contains(false))
             {
-                if (fallback==null || EvalConstBits(fallback,scope,null,0) is not ConstBits fill)
+                if (fallback==null || EvalConstBits(fallback,scope,null,0,target.ElemWidth) is not ConstBits fill)
                 {
                     reason="missing elements or invalid default";
                     return false;

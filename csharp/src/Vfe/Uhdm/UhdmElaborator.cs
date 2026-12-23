@@ -1331,7 +1331,7 @@ public sealed partial class UhdmElaborator
                                         }
                                         continue;
                                     }
-                                    if (EvalConstBits(ie, rootScope, null, 0) is ConstBits bv)
+                                    if (EvalConstBits(ie, rootScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         rootScope.Params[pname] = cb.ToI64();

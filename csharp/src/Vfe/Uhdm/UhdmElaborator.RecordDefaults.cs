@@ -36,7 +36,7 @@ public sealed partial class UhdmElaborator
                     bool signed=ts.GetFieldBool("VpiSigned");
                     if (decl.Initializer?.Expr is { } expr)
                     {
-                        if (EvalConstBits(expr,scope,null,0) is not ConstBits value)
+                        if (EvalConstBits(expr,scope,null,0,bits) is not ConstBits value)
                         {
                             AddError($"VFE_RECORD_DEFAULT {field.File}:{field.LineNo} expected a constant initializer for {field.Name}");
                             return;

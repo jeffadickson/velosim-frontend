@@ -406,7 +406,7 @@ public sealed partial class UhdmElaborator
                             // expand unbased fills to the enum base width.
                             if (wide)
                             {
-                                if (EvalConstBits(ie,scope,null,0) is ConstBits raw)
+                                if (EvalConstBits(ie,scope,null,0,(uint)baseTi.Width) is ConstBits raw)
                                     wideNext=CoerceParamBits(ie,raw,((uint)baseTi.Width,baseTi.IsSigned));
                                 else if (TryEvalFourStateEnumInit(ie, scope, (int)Math.Clamp(baseTi.Width, 1L, 65536L)) is { } fsBin)
                                 {
@@ -416,7 +416,7 @@ public sealed partial class UhdmElaborator
                                 else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
                             }
                             else if (baseTi.Width is >0 and <=64 &&
-                                EvalConstBits(ie,scope,null,0) is ConstBits bits && bits.Width is >0 and <=64)
+                                EvalConstBits(ie,scope,null,0,(uint)baseTi.Width) is ConstBits bits && bits.Width is >0 and <=64)
                                 nextVal=CoerceParamBits(ie,bits,((uint)baseTi.Width,baseTi.IsSigned)).ToI64();
                             else if (EvalConst(ie,scope) is long ev) nextVal=ev;
                             else if (TryEvalFourStateEnumInit(ie, scope, (int)Math.Clamp(baseTi.Width, 1L, 64L)) is { } fsBin)
@@ -2033,7 +2033,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, pscope, null, 0) is ConstBits bv)
+                                if (EvalConstBits(ie, pscope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                                 {
                                     if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
                                     {

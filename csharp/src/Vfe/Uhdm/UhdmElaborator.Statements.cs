@@ -396,7 +396,7 @@ public sealed partial class UhdmElaborator
                                 {
                                     if (EvalConstString(ie, blkScope) is string sv)
                                         blkScope.StringParams[pname] = sv;
-                                    else if (EvalConstBits(ie, blkScope, null, 0) is ConstBits bv)
+                                    else if (EvalConstBits(ie, blkScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         blkScope.Params[pname] = cb.ToI64();

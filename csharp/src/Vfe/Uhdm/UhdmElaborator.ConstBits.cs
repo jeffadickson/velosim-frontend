@@ -20,7 +20,7 @@ public sealed partial class UhdmElaborator
     /// immutable/copy-on-write <c>ulong[]</c> in the thread-local pool indexed by <see cref="_wideIdx"/>.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
-    private struct ConstBits
+    private partial struct ConstBits
     {
         public ulong Lo;
         private uint _widthSign;
