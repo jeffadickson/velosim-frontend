@@ -1797,11 +1797,13 @@ RunTest("uhdm_inside_assign_pattern_streaming_and_port_defaults", () =>
     AssertEq(stOps[0].Name, "b");
     AssertEq(stOps[1].GetFieldString("VpiValue"), "HEX:5a");
     var revRhs = cas[2].GetFieldRef("Rhs")!;
-    AssertEq(revRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiConcatOp);
+    // The reversal stays one stream operator so that a wider target can still be
+    // left-aligned (IEEE 1800-2023 11.4.14). VpiSize carries the slice size.
+    AssertEq(revRhs.GetInt(UhdmVpi.VpiOpType), (long)UhdmVpi.VpiStreamRLOp);
+    AssertEq(revRhs.GetFieldInt("VpiSize"), 8L);
     var revOps = revRhs.Many(UhdmVpi.VpiOperand);
-    AssertEq(revOps.Count, 4);
-    AssertEq(revOps[0].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:7");
-    AssertEq(revOps[3].GetFieldRef("Left_range")?.GetFieldString("VpiValue"), "UINT:31");
+    AssertEq(revOps.Count, 1);
+    AssertEq(revOps[0].Name, "x");
     var citems = reloaded.GetFactory(UhdmObjectType.CaseItem);
     AssertTrue(citems.Count >= 1, "expected CaseItem");
     var bounds = citems[0].Many(UhdmVpi.VpiExpr);
@@ -6227,7 +6229,7 @@ RunTest("fixed_initializer_tracks_each_declared_direction", () =>
     AssertTrue(init!=null,"lost declaration initializer");
     var values=init!.GetFieldList("Operands");
     AssertEq(values.Count,4);
-    AssertEq(string.Join(",",values.Select(v=>v.GetFieldString("VpiValue"))),"INT:3,INT:4,INT:1,INT:2");
+    AssertEq(string.Join(",",values.Select(v=>v.GetFieldString("VpiValue"))),"INT:1,INT:2,INT:3,INT:4");
     AssertEq(arrays["single"].GetFieldRef("Expr")!.GetFieldList("Operands").Count,1);
     foreach (var bad in new[]{source.Replace("1,2","1"),source.Replace("3,4","3,4,5"),
         source.Replace("'{1,2},'{3,4}","1,2,3,4")})
@@ -9554,8 +9556,10 @@ RunTest("uhdm_sv_tests_and_interface_array_regressions", () =>
     var syRhs = fzTop.GetFieldList("Cont_assigns")
         .First(ca => ca.GetFieldRef("Lhs")?.GetFieldString("VpiName") == "sy")
         .GetFieldRef("Rhs");
-    AssertTrue(syRhs is not null && syRhs.ObjectType == UhdmObjectType.Operation && syRhs.GetFieldList("Operands").Count == 4,
-        "streaming {<<{ps_w.hi}} should expand to 4 operands");
+    AssertTrue(syRhs is not null && syRhs.ObjectType == UhdmObjectType.Operation &&
+        syRhs.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp && syRhs.GetFieldInt("VpiSize") == 1 &&
+        syRhs.GetFieldList("Operands").Count == 1,
+        "streaming {<<{ps_w.hi}} should be a one-bit reverse stream of one operand");
     bool hasLoopVarRef = dbFz.GetFactory(UhdmObjectType.RefObj)
         .Any(ro => ro.GetFieldString("VpiName") == "i" && ro.GetFieldRef("Actual_group")?.ObjectType == UhdmObjectType.IntVar);
     AssertTrue(hasLoopVarRef, "expected child for-loop var 'i' not folded to outer genvar");
@@ -11488,12 +11492,12 @@ RunTest("wave236_package_const_struct_typespec", () =>
     var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_pkg_dot.sv")], new ElaborationOptions { TopModule = "t" });
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w236_pkg_dot");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
-    var hp = rt.GetFactory(UhdmObjectType.HierPath).FirstOrDefault();
-    AssertTrue(hp is not null, "expected HierPath for csr_pkg::REG_RST.msk");
-    var elems = hp!.GetFieldList("Path_elems");
-    AssertTrue(elems.Count == 2 && elems[0].ObjectType == UhdmObjectType.Constant, "expected Constant root in Path_elems");
-    var ts = elems[0].GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
-    AssertTrue(ts is { ObjectType: UhdmObjectType.StructTypespec }, "expected StructTypespec on package struct Constant");
+    // Since wave 247 a member of a constant package struct folds to its value.
+    AssertEq(rt.GetFactory(UhdmObjectType.HierPath).Count(), 0);
+    var rhs = rt.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs");
+    AssertTrue(rhs is { ObjectType: UhdmObjectType.Constant }, $"expected folded Constant RHS, got {rhs?.ObjectType}");
+    AssertEq(rhs!.GetFieldInt("VpiSize"), 4L);
+    AssertEq(rhs.GetFieldString("VpiValue"), "HEX:3");
 });
 
 RunTest("wave236_inferred_disable_uses_default", () =>
@@ -11594,6 +11598,8 @@ RunTest("wave236_typename_typed_associative_array", () =>
         module t;
           int aa[string];
           localparam string TN = $typename(aa);
+          // String parameters fold at each use and have no node of their own.
+          initial $display("%s", TN);
         endmodule
         """;
     var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w236_tn_aa.sv")], new ElaborationOptions { TopModule = "t" });
@@ -11818,9 +11824,12 @@ RunTest("wave237_integer_queue_typedef_return_and_multidim_fixed_return", () =>
                arrTs.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray &&
                arrTs.GetFieldList("Ranges").Count == 2,
         $"expected valarr Return 2-range ArrayTypespec, got {arrTs?.ObjectType} ranges={arrTs?.GetFieldList("Ranges").Count}");
-    var subAsgn = rt.GetFactory(UhdmObjectType.Assignment).FirstOrDefault(a => a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.BitSelect);
-    AssertTrue(subAsgn?.GetFieldRef("Lhs")?.GetFieldString("VpiDecompile") == "vfe.subarray:1",
-        $"expected vfe.subarray:1 on data[0], got {subAsgn?.GetFieldRef("Lhs")?.GetFieldString("VpiDecompile")}");
+    // A literal row store at module scope is one store per element. The leftmost
+    // item goes to the declared left bound, so 1 lands in data[0][3].
+    var stores = string.Join(",", rt.GetFactory(UhdmObjectType.Assignment)
+        .Where(a => a.GetFieldRef("Lhs") is { ObjectType: UhdmObjectType.BitSelect, Name: "data" })
+        .Select(a => $"{a.GetFieldRef("Lhs")!.GetFieldRef("VpiIndex")!.GetFieldString("VpiValue")}={a.GetFieldRef("Rhs")!.GetFieldString("VpiValue")}"));
+    AssertEq(stores, "UINT:3=INT:1,UINT:2=INT:2,UINT:1=INT:3,UINT:0=INT:4");
 });
 
 RunTest("wave237_uninstantiated_virtual_interface_all_interfaces", () =>
@@ -12361,17 +12370,12 @@ RunTest("wave241_union_real_member_width", () =>
     var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w241_ureal.sv")], new ElaborationOptions { TopModule = "t" });
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w241_ureal");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
-    var asgn = rt.GetFactory(UhdmObjectType.Assignment).FirstOrDefault(a =>
-        a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.PartSelect &&
-        a.GetFieldRef("Lhs")!.GetFieldBool("VpiStructMember"));
-    var lhs = asgn?.GetFieldRef("Lhs");
-    AssertTrue(lhs is not null, "expected PartSelect VpiStructMember assignment for u.r");
-    var lr = lhs!.GetFieldRef("Left_range")?.GetFieldString("VpiValue") ?? "";
-    var rr = lhs.GetFieldRef("Right_range")?.GetFieldString("VpiValue") ?? "";
-    var ts = lhs.GetFieldRef("Typespec");
-    if (ts?.ObjectType == UhdmObjectType.RefTypespec) ts = ts.GetFieldRef("Actual_typespec");
-    AssertTrue(lr.Contains("63") && rr.Contains("0") && ts?.ObjectType == UhdmObjectType.RealTypespec,
-        $"expected u.r PartSelect [63:0] RealTypespec, got [{lr}:{rr}] {ts?.ObjectType}");
+    // Members of unpacked unions are paths. The reader takes the 64-bit width
+    // from the member's real typespec.
+    var lhs = rt.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Lhs");
+    AssertTrue(lhs is { ObjectType: UhdmObjectType.HierPath, Name: "u.r" }, $"expected HierPath u.r, got {lhs?.ObjectType} {lhs?.Name}");
+    var ts = rt.GetFactory(UhdmObjectType.TypespecMember).Single(m => m.Name == "r").GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+    AssertTrue(ts?.ObjectType == UhdmObjectType.RealTypespec, $"expected RealTypespec on member r, got {ts?.ObjectType}");
 });
 
 RunTest("wave242_genvar_compound_assignments", () =>
@@ -12711,8 +12715,8 @@ RunTest("wave244_ranged_localparam_real_rounding", () =>
         if (nm == "P1") p1 = val;
         if (nm == "P4") p4 = val;
     }
-    AssertTrue(p1 is not null && !p1.StartsWith("REAL:", StringComparison.Ordinal) && p1.EndsWith(":123", StringComparison.Ordinal),
-        $"expected ranged P1 rounded integral 123, got {p1}");
+    AssertTrue(p1 is not null && !p1.StartsWith("REAL:", StringComparison.Ordinal) && p1 == "HEX:7b",
+        $"expected ranged P1 rounded integral 123 (hex 7b), got {p1}");
     AssertTrue(p4 is not null && p4.StartsWith("REAL:", StringComparison.Ordinal),
         $"expected untyped P4 to remain REAL, got {p4}");
 });
@@ -12796,7 +12800,9 @@ RunTest("wave245_packed_typedef_level_signedness", () =>
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w245_packsign");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
     var signedPs = rt.GetFactory(UhdmObjectType.PartSelect)
-        .Where(ps => ps.GetFieldBool("VpiSigned"))
+        // UHDM part-selects have no VpiSigned field; the typespec carries the sign.
+        .Where(ps => ps.GetFieldBool("VpiStructMember") &&
+            ps.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned") == true)
         .ToList();
     AssertEq(signedPs.Count, 2);
 });
@@ -12873,7 +12879,7 @@ RunTest("wave247_package_struct_param_member_access", () =>
     var rhs = rt.GetFactory(UhdmObjectType.ContAssign).Single().GetFieldRef("Rhs");
     AssertTrue(rhs is { ObjectType: UhdmObjectType.Constant }, $"expected folded Constant RHS, got {rhs?.ObjectType}");
     AssertEq(rhs!.GetFieldInt("VpiSize"), 4L);
-    AssertEq(rhs.GetFieldString("VpiValue"), "UINT:3");
+    AssertEq(rhs.GetFieldString("VpiValue"), "HEX:3");
 });
 
 RunTest("wave247_tristate_inout_pullup_net_types", () =>
@@ -13304,12 +13310,12 @@ RunTest("wave255_const_func_unpacked_array_and_sformatf_p", () =>
     var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w255_avec.sv")], new ElaborationOptions { TopModule = "t" });
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "w255_avec");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
-    var top = rt.GetFactory(UhdmObjectType.ModuleInst).First();
-    var pMap = top.GetFieldList("Parameters").ToDictionary(p => p.Name, p => p.GetFieldString("VpiValue"));
-    AssertTrue(pMap["QS"].Contains("'{1, 2}", StringComparison.Ordinal), pMap["QS"]);
-    AssertTrue(pMap["DS"].Contains("'{3, 4}", StringComparison.Ordinal), pMap["DS"]);
-    AssertTrue(pMap["AS"].Contains("'{1:10, 2:20}", StringComparison.Ordinal), pMap["AS"]);
-    AssertTrue(pMap["SS"].Contains("'{f:10, s:20}", StringComparison.Ordinal), pMap["SS"]);
+    // String parameters have no node. Each of the four text comparisons
+    // folds, leaving a constant 1 in the condition when the text is right.
+    var constants = rt.GetFactory(UhdmObjectType.Constant).ToList();
+    var line = constants.Single(c => c.GetFieldString("VpiValue") == "STRING:ok").LineNo;
+    var checks = constants.Where(c => c.LineNo == line).Select(c => c.GetFieldString("VpiValue")).Where(v => v is "UINT:0" or "UINT:1");
+    AssertEq(string.Join(",", checks), "UINT:1,UINT:1,UINT:1,UINT:1");
 });
 
 RunTest("wave255_class_only_unit_and_double_colon_collision", () =>
@@ -14242,10 +14248,13 @@ RunTest("wave270_vif_unused_subiface_bind", () =>
     AssertTrue(allIfs.Any(i => i.Name == "inner_if"),
         "expected nested sub-interface inner_if prototype in AllInterfaces");
     var outer = allIfs.First(i => i.Name == "outer_if");
-    AssertTrue(outer.GetFieldList("Modules").Any(m => m.Name == "a"),
+    // InterfaceInst has no Modules relation, and elaborated interface instances
+    // are ModuleInst nodes marked as interfaces.
+    AssertTrue(outer.GetFieldList("Interfaces").Any(m => m.Name == "a"),
         "expected sub-interface instance 'a' inside outer_if prototype");
-    var ifaces = rt.GetFactory(UhdmObjectType.InterfaceInst).ToList();
-    AssertTrue(ifaces.Any(i => i.Name == "if_bind"),
+    var mi = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name == "m_i");
+    AssertTrue(mi.GetFieldList("Modules").Any(i => i.Name == "if_bind" &&
+        i.GetFieldList("Attributes").Any(a => a.Name == "vfe.interface_inst.1")),
         "expected bound interface instance if_bind inside parameterized module m");
 });
 
@@ -14736,10 +14745,13 @@ RunTest("wave280_vif_dearray_and_param_iface", () =>
         new ElaborationOptions { TopModule = "t" });
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "wave280 elaborate failed");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
-    var intf1 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf1");
-    var intf2 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf2");
-    var intf3 = rt.GetFactory(UhdmObjectType.InterfaceInst).FirstOrDefault(i => i.Name == "intf3");
-    AssertTrue(intf1 is not null && intf2 is not null && intf3 is not null, "expected intf1/2/3 InterfaceInst");
+    // Elaborated interface instances are ModuleInst nodes marked as interfaces.
+    var insts = rt.GetFactory(UhdmObjectType.ModuleInst)
+        .Where(i => i.GetFieldList("Attributes").Any(a => a.Name == "vfe.interface_inst.1")).ToList();
+    var intf1 = insts.FirstOrDefault(i => i.Name == "intf1");
+    var intf2 = insts.FirstOrDefault(i => i.Name == "intf2");
+    var intf3 = insts.FirstOrDefault(i => i.Name == "intf3");
+    AssertTrue(intf1 is not null && intf2 is not null && intf3 is not null, "expected intf1/2/3 interface instances");
     var vintf1 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf1");
     var vintf2 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf2");
     var vintf3 = rt.GetFactory(UhdmObjectType.LogicVar).FirstOrDefault(v => v.Name == "vintf3");
@@ -14815,9 +14827,10 @@ RunTest("wave281_vif_class_field_and_method_sched", () =>
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
     AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Any(c => c.Name.Contains("Clsgen") && c.Name.Contains("PBus")),
         "expected specialized Clsgen#(virtual PBus) ClassDefn");
+    // A constructor has no receiver object, so every new is a FuncCall.
     AssertTrue(rt.GetFactory(UhdmObjectType.Assignment).Any(a =>
-        a.GetFieldRef("Lhs")?.ObjectType == UhdmObjectType.HierPath &&
-        a.GetFieldRef("Rhs")?.ObjectType == UhdmObjectType.MethodFuncCall &&
+        a.GetFieldRef("Lhs") is { ObjectType: UhdmObjectType.HierPath, Name: "t.i.m" } &&
+        a.GetFieldRef("Rhs")?.ObjectType == UhdmObjectType.FuncCall &&
         a.GetFieldRef("Rhs")?.Name == "new"),
         "expected t.i.m = new assignment");
 });
@@ -14945,8 +14958,8 @@ RunTest("wave283_hier_mem_slice_and_static_args", () =>
     AssertTrue(mrt.GetFactory(UhdmObjectType.BitSelect).Any(b => b.Name == "i_memory.mem"),
         "expected BitSelect for i_memory.mem[0]");
     AssertTrue(mrt.GetFactory(UhdmObjectType.PartSelect).Any(p =>
-        p.GetFieldRef("VpiParent")?.ObjectType == UhdmObjectType.BitSelect &&
-        p.GetFieldRef("VpiParent")?.Name == "i_memory.mem"),
+        // The selected value is Actual_group. PartSelect has no VpiParent field.
+        p.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.BitSelect, Name: "i_memory.mem" }),
         "expected PartSelect over BitSelect for i_memory.mem[0][7:0]");
 
     const string staSrc = """
@@ -15235,8 +15248,10 @@ RunTest("wave287_vif_proto_bind_and_iface_array_params", () =>
     AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 287 design to elaborate");
     var dnode = design!.GetFactory(UhdmObjectType.Design).Single();
     var qbus = dnode.GetFieldList("AllInterfaces").FirstOrDefault(i => i.DefName.EndsWith("QBus", StringComparison.Ordinal));
-    AssertTrue(qbus is not null, "expected uninstantiated QBus prototype in AllInterfaces");
-    AssertTrue(qbus!.GetFieldList("Array_vars").Any(a => a.Name == "arr"), "expected QBus prototype to retain Array_vars member 'arr'");
+    // Nothing instantiates QBus or names it in a virtual interface, so it is not
+    // part of the design. unreferenced_and_referenced_interface_prototypes
+    // checks that a referenced one keeps its members.
+    AssertTrue(qbus is null, "QBus is unused and needs no prototype");
     var top = dnode.GetFieldList("TopModules")[0];
     var pm = top.GetFieldList("Modules").Single(m => m.Name == "pm");
     AssertTrue(pm.GetFieldList("Modules").Any(m => m.Name == "if_bind"), "expected bind target on parameterized module pm");
@@ -15938,6 +15953,164 @@ RunTest("wave300_m10_consolidation_lock", () =>
                rt.GetFactory(UhdmObjectType.ContAssign).Count >= 1 &&
                rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllPackages").Any(x => x.Name == "p"),
         "expected Wave 300 consolidated UHDM graph to retain classes, ANSI tie ContAssign, and package p");
+});
+
+RunTest("void_function_returns_elaborate_in_every_scope", () =>
+{
+    // Module, package, class, extern, pure virtual and interface-class
+    // prototypes all reach the shared return-variable path.
+    const string src = """
+        package p;
+          function automatic void pkg_f(); endfunction
+        endpackage
+        interface class ic;
+          pure virtual function void ic_f();
+        endclass
+        virtual class base;
+          pure virtual function void pure_f();
+        endclass
+        class c extends base implements ic;
+          virtual function void ic_f(); endfunction
+          virtual function void pure_f(); endfunction
+          extern function void ext_f();
+          static function void st_f(); endfunction
+        endclass
+        function void c::ext_f(); endfunction
+        module t;
+          function automatic void mod_f(input int n); endfunction
+          initial begin
+            c h = new;
+            mod_f(1); p::pkg_f(); h.ic_f(); h.pure_f(); h.ext_f(); c::st_f();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "void_fn.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "void_fn");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var funcs = rt.GetFactory(UhdmObjectType.Function).ToList();
+    foreach (var name in new[] { "pkg_f", "ic_f", "pure_f", "ext_f", "st_f", "mod_f" })
+    {
+        var matches = funcs.Where(f => f.Name == name).ToList();
+        AssertTrue(matches.Count > 0, $"missing function {name}");
+        AssertTrue(matches.All(f => f.GetFieldRef("Return")?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType
+            == UhdmObjectType.VoidTypespec), $"{name} must keep a void return typespec");
+    }
+});
+
+RunTest("packed_level_select_keeps_sign_in_packed_graph", () =>
+{
+    const string src = """
+        module t;
+          typedef logic signed [3:0] nib_t;
+          typedef nib_t [1:0] pair_t;
+          typedef struct packed { pair_t p; } s_t;
+          s_t s; int i; int r;
+          initial begin r = s.p[1]; r = s.p[i]; end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "packed_level.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "packed_level");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var kind in new[] { UhdmObjectType.PartSelect, UhdmObjectType.IndexedPartSelect })
+    {
+        var sel = rt.GetFactory(kind).FirstOrDefault(n => n.GetFieldBool("VpiStructMember"));
+        AssertTrue(sel is not null, $"expected a member {kind}");
+        AssertTrue(sel!.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned") == true, $"{kind} must keep a signed typespec");
+    }
+});
+
+RunTest("virtual_interface_prototype_keeps_nested_interface", () =>
+{
+    const string src = """
+        interface inner_if; int v; endinterface
+        interface outer_if; inner_if a(); endinterface
+        class drv; virtual outer_if vif; endclass
+        module t; drv d; endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "nested_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "nested_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.InterfaceInst).Any(i => i.GetFieldList("Interfaces").Any(n => n.Name == "a")), "nested interface 'a'");
+});
+
+RunTest("unreferenced_and_referenced_interface_prototypes", () =>
+{
+    const string src = """
+        interface QBus (input logic k); logic data; logic [7:0] arr[0:1]; endinterface
+        interface Unused; logic data; endinterface
+        class drv; virtual QBus vif; endclass
+        module t; drv d; endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "vif_proto.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "vif_proto");
+    var protos = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllInterfaces");
+    AssertTrue(protos.Single(i => i.Name == "QBus").GetFieldList("Variables").Any(a => a.Name == "arr"), "QBus prototype keeps array 'arr'");
+    AssertTrue(protos.All(i => i.Name != "Unused"), "no prototype for an unused interface");
+});
+
+RunTest("array_initializers_in_generate_and_constant_patterns", () =>
+{
+    const string src = """
+        module t;
+          localparam int P = 7;
+          for (genvar i = 1; i < 2; i++) begin : g
+            int a[3] = '{10, i + 1, P};
+            int d[2][2] = '{default: 4};
+            int r[4] = '{2{5, 6}};
+            int q[$] = '{8, 9};
+          end
+          int m[2] = '{P, P * 2};
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "gen_init.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "gen_init");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    string Init(string name) => string.Join(",", rt.GetFactory(UhdmObjectType.ArrayVar).Single(v => v.Name == name)
+        .GetFieldRef("Expr")!.GetFieldList("Operands").Select(o => o.GetFieldString("VpiValue").Split(':')[1]));
+    AssertEq(Init("a"), "10,2,7");
+    AssertEq(Init("d"), "4,4,4,4");
+    AssertEq(Init("r"), "5,6,5,6");
+    AssertEq(Init("q"), "8,9");
+    AssertEq(Init("m"), "7,14");
+});
+
+RunTest("dpi_open_array_formals_named_on_function", () =>
+{
+    const string src = """
+        module t;
+          import "DPI-C" function void f(input int d1[], input int plain, input int d2[][]);
+          if (1) begin : g
+            import "DPI-C" function void h(input int d1[]);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_open.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_open");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    string Open(string name) => string.Join(",", rt.GetFactory(UhdmObjectType.Function).Single(n => n.Name == name)
+        .GetFieldList("Attributes").Where(a => a.Name == "vfe.dpi_open_array.1").Select(a => a.GetFieldString("VpiValue")));
+    AssertEq(Open("f"), "d1:1,d2:2");
+    AssertEq(Open("h"), "d1:1");
+});
+
+RunTest("string_params_fold_typename_and_pattern_format", () =>
+{
+    const string src = """
+        module t;
+          int aa[string];
+          localparam string TN = $typename(aa);
+          typedef struct { int f, s; } s_t;
+          parameter s_t S = '{f: 10, s: 20};
+          parameter string SS = $sformatf(">%p<", S);
+          initial $display(TN, SS);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "text_param.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "text_param");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var texts = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToList();
+    AssertTrue(texts.Any(v => v.Contains("[string]", StringComparison.Ordinal)), "folded $typename text");
+    AssertTrue(texts.Any(v => v.Contains("'{f:10, s:20}", StringComparison.Ordinal)), "folded %p text");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

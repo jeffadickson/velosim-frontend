@@ -564,6 +564,7 @@ public sealed partial class UhdmElaborator
         private readonly HashSet<UhdmNode> sequenceFormals = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, bool[]> packedSignsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
@@ -855,9 +856,10 @@ public sealed partial class UhdmElaborator
             return System.Text.RegularExpressions.Regex.IsMatch(candidate, regex);
         }
 
-        private string ResolveSourceLibrary(SourceManager sm)
+        private string ResolveSourceLibrary(SourceManager sm, string unitName)
         {
-            foreach (var loaded in sm.LoadedFilePaths)
+            // The unit's own source decides first. In-memory sources have no loaded path.
+            foreach (var loaded in sm.LoadedFilePaths.Prepend(unitName))
             {
                 if (string.IsNullOrEmpty(loaded)) continue;
                 string norm = loaded.Replace('\\', '/');
@@ -964,9 +966,9 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm)
+        private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName)
         {
-            string cuLib = ResolveSourceLibrary(sm);
+            string cuLib = ResolveSourceLibrary(sm, sourceName);
             // Each source unit starts with an empty list. Snapshot the
             // immutable prefix so a later import cannot affect a module.
             List<PackageImportDeclarationSyntax> imports = [];
@@ -1095,7 +1097,7 @@ public sealed partial class UhdmElaborator
                     foreach (var cellMod in tree.Metadata.CellDefineModules)
                         cellDefineModules.Add(cellMod);
                     if (tree.Root is CompilationUnitSyntax cu)
-                        RegisterCompilationUnitMembers(cu, libSm);
+                        RegisterCompilationUnitMembers(cu, libSm, tree.SourceName);
                     return modules.ContainsKey(name) || interfaces.ContainsKey(name) ||
                            packages.ContainsKey(name) || knownNonModules.Contains(name);
                 }
@@ -1141,7 +1143,7 @@ public sealed partial class UhdmElaborator
                             md.Header.Name.ValueText.Length > 0)
                             cellDefineModules.Add(md.Header.Name.ValueText);
                     }
-                    RegisterCompilationUnitMembers(cu, libSm);
+                    RegisterCompilationUnitMembers(cu, libSm, tree.SourceName);
                 }
             }
         }
@@ -1155,7 +1157,7 @@ public sealed partial class UhdmElaborator
                 foreach (var cellMod in tree.Metadata.CellDefineModules)
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
-                RegisterCompilationUnitMembers(cu, tree.SourceManager);
+                RegisterCompilationUnitMembers(cu, tree.SourceManager, tree.SourceName);
             }
 
             var design = db.Create(UhdmObjectType.Design);
@@ -1298,7 +1300,7 @@ public sealed partial class UhdmElaborator
                                 if (TryEvalConstFormatParam(pd, decl, rootScope) is string fmtVal)
                                 {
                                     rootScope.FormatParams[pname] = fmtVal;
-                                    continue;
+                                    if (!HasPackedParamValue(decl, pd.Type, rootScope)) continue;
                                 }
                                 if (decl.Initializer?.Expr is { } ie)
                                 {
@@ -1312,7 +1314,7 @@ public sealed partial class UhdmElaborator
                                             rootScope.WideParams[pname] = ConstBits.FromI64(0, 32, esU2);
                                         continue;
                                     }
-                                    if (EvalConstString(ie, rootScope) is string sv)
+                                    if (EvalParamText(ie, rootScope, design, sm) is string sv)
                                     {
                                         rootScope.StringParams[pname] = sv;
                                         continue;
@@ -1951,7 +1953,8 @@ public sealed partial class UhdmElaborator
                                 subNode.SetString("VpiDefName", "work@" + subDefName);
                                 subNode.SetString("VpiName", subName);
                                 subNode.SetString("VpiFullName", ifcName + "." + subName);
-                                proto.AddListRef("Modules", subNode);
+                                // InterfaceInst has no Modules relation; nested interfaces belong here.
+                                proto.AddListRef("Interfaces", subNode);
                             }
                         }
                         break;

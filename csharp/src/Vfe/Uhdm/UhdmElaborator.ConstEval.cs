@@ -1026,6 +1026,18 @@ public sealed partial class UhdmElaborator
                 scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType);
         }
 
+        // $typename needs declaration types, so parameter binding supplies the
+        // owner and source that ordinary constant evaluation does not have.
+        private string? EvalParamText(ExpressionSyntax expr, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            var call = expr;
+            while (call is ParenthesizedExpressionSyntax p) call = p.Expression;
+            if (call is InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$typename" } } query)
+                return query.Arguments?.Parameters is { Count: 1 } args && args.FirstNode is OrderedArgumentSyntax arg
+                    ? ResolveTypenameString(UnwrapPropExpr(arg.Expr), scope, owner, sm) : null;
+            return EvalConstString(expr, scope);
+        }
+
         private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
         {
             if (expr==null || depth>32) return null;
@@ -2080,6 +2092,12 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // A %p rendering supplements an evaluable struct parameter. Its value and
+        // graph node are still required; array parameters have neither.
+        private bool HasPackedParamValue(DeclaratorSyntax decl, DataTypeSyntax type, ScopeContext scope) =>
+            decl.Dimensions.Items.Length == 0 && decl.Initializer?.Expr is { } init &&
+            EvalConstStructParam(type, init, scope) is not null;
+
         private string? TryEvalConstFormatParam(ParameterDeclarationSyntax pd, DeclaratorSyntax decl,
             ScopeContext scope, DataTypeSyntax? overrideType = null)
         {
@@ -2132,17 +2150,23 @@ public sealed partial class UhdmElaborator
             if (decl.Dimensions.Items.Length == 0 &&
                 (overrideType ?? pd.Type) is NamedTypeSyntax { Name: IdentifierNameSyntax stName } &&
                 scope.LookupTypedef(stName.Identifier.ValueText) is { Typespec: { } stTs } &&
-                UnwrapToStructTypespec(stTs) is not null &&
+                UnwrapToStructTypespec(stTs) is { } layout &&
                 initExpr is AssignmentPatternExpressionSyntax { Pattern: StructuredAssignmentPatternSyntax sKeyed })
             {
+                var values = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var item in sKeyed.Items.Nodes)
+                    if (item.Key is not IdentifierNameSyntax fn || FormatElem(item.Expr) is not string fv ||
+                        !values.TryAdd(fn.Identifier.ValueText, fv)) return null;
+                // Print every member in declaration order. An omitted member takes
+                // a default that this text does not model.
                 var sb = new StringBuilder("'{");
                 bool first = true;
-                foreach (var item in sKeyed.Items.Nodes)
+                foreach (var member in layout.GetFieldList("Members"))
                 {
-                    if (item.Key is not IdentifierNameSyntax fn || FormatElem(item.Expr) is not string fv) return null;
+                    if (!values.TryGetValue(member.Name, out var fv)) return null;
                     if (!first) sb.Append(", ");
                     first = false;
-                    sb.Append(fn.Identifier.ValueText).Append(':').Append(fv);
+                    sb.Append(member.Name).Append(':').Append(fv);
                 }
                 return sb.Append('}').ToString();
             }
@@ -4704,6 +4728,9 @@ public sealed partial class UhdmElaborator
                 {
                     case SyntaxKind.PortDeclaration:
                     {
+                        // Scalar calls bind non-ANSI formals before the body runs.
+                        // Binding again here would overwrite them with defaults.
+                        if (arrayCall==null) return ConstFlow.Normal;
                         var pd = Unsafe.As<PortDeclarationSyntax>(item);
                         if (pd.Header is VariablePortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword }
                             or NetPortHeaderSyntax { Direction.Kind: TokenKind.OutputKeyword or TokenKind.InOutKeyword or TokenKind.RefKeyword })

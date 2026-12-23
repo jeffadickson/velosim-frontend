@@ -685,6 +685,9 @@ public sealed partial class UhdmElaborator
                         };
                     node.SetInt("VpiCaseType", ctype);
                     AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    // Only comment pragmas become synthesis checks. Verilator ignores the
+                    // (* full_case *) attribute form, which stays a plain attribute here.
+                    bool fullPragma = false, parallelPragma = false;
                     {
                         void ScanCasePragma(Token tok)
                         {
@@ -699,9 +702,9 @@ public sealed partial class UhdmElaborator
                                     !txt.Contains("pragma", StringComparison.OrdinalIgnoreCase))
                                     continue;
                                 if (System.Text.RegularExpressions.Regex.IsMatch(txt, @"\bfull_case\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                                    sawFullCase = true;
+                                    fullPragma = true;
                                 if (System.Text.RegularExpressions.Regex.IsMatch(txt, @"\bparallel_case\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                                    sawParallelCase = true;
+                                    parallelPragma = true;
                             }
                         }
                         ScanCasePragma(cs.CaseKeyword);
@@ -718,7 +721,9 @@ public sealed partial class UhdmElaborator
                             });
                         }
                     }
-                    if (sawFullCase)
+                    sawFullCase |= fullPragma;
+                    sawParallelCase |= parallelPragma;
+                    if (fullPragma)
                     {
                         var fa = db.Create(UhdmObjectType.Attribute);
                         fa.Parent = node;
@@ -726,7 +731,7 @@ public sealed partial class UhdmElaborator
                         fa.SetString("VpiValue", "1");
                         node.AddListRef("Attributes", fa);
                     }
-                    if (sawParallelCase)
+                    if (parallelPragma)
                     {
                         var pa = db.Create(UhdmObjectType.Attribute);
                         pa.Parent = node;

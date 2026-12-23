@@ -71,13 +71,16 @@ public sealed class SyntaxTree
     public SourceManager SourceManager { get; }
     public DiagnosticCollection Diagnostics { get; }
     public ParserMetadata Metadata { get; }
+    /// <summary>Name of the first source buffer, for in-memory text as well as files.</summary>
+    public string SourceName { get; }
 
-    private SyntaxTree(SyntaxNode root, SourceManager sourceManager, DiagnosticCollection diagnostics, ParserMetadata metadata)
+    private SyntaxTree(SyntaxNode root, SourceManager sourceManager, DiagnosticCollection diagnostics, ParserMetadata metadata, string sourceName)
     {
         Root = root;
         SourceManager = sourceManager;
         Diagnostics = diagnostics;
         Metadata = metadata;
+        SourceName = sourceName;
     }
 
     public static SyntaxTree FromText(string text, string name = "<source>", ParseOptions? options = null)
@@ -118,7 +121,8 @@ public sealed class SyntaxTree
             pp.PushSource(buffers[i]);
         var parser = new Parser(pp, opts.Parser);
         var unit = parser.ParseCompilationUnit();
-        return new SyntaxTree(unit, sourceManager, diags, parser.Meta);
+        return new SyntaxTree(unit, sourceManager, diags, parser.Meta,
+            buffers.Count > 0 ? sourceManager.GetRawFileName(buffers[0].Id) : "");
     }
 
     public static SyntaxTree ParseExpression(string text, ParseOptions? options = null)
@@ -131,7 +135,7 @@ public sealed class SyntaxTree
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
         var expr = parser.ParseExpression();
-        return new SyntaxTree(expr, sm, diags, parser.Meta);
+        return new SyntaxTree(expr, sm, diags, parser.Meta, "<expression>");
     }
 
     public static SyntaxTree ParseStatement(string text, ParseOptions? options = null)
@@ -144,7 +148,7 @@ public sealed class SyntaxTree
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
         var stmt = parser.ParseStatement();
-        return new SyntaxTree(stmt, sm, diags, parser.Meta);
+        return new SyntaxTree(stmt, sm, diags, parser.Meta, "<statement>");
     }
 
     public string FormatDiagnostics() =>

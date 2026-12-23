@@ -1682,7 +1682,8 @@ public sealed partial class UhdmElaborator
                         try { baseActual = LowerExpr(cur, scope, parent, sm); }
                         finally { inElementSelectBase--; }
                     }
-                    var basePdims = baseName.Length == 0 ? ResolveExprPackedDims(cur, scope) : null;
+                    var baseMemberTs = baseName.Length == 0 ? ResolveMemberTypespec(cur, scope) : null;
+                    var basePdims = baseMemberTs is not null ? packedDimsByTs.GetValueOrDefault(baseMemberTs) : null;
                     if (baseName.Length==0 && RecordFieldAxis(cur,scope) is { } field)
                     {
                         var axis=field.Axis;
@@ -1696,8 +1697,9 @@ public sealed partial class UhdmElaborator
                             return invalid;
                         }
                         basePdims=[(axis.Left,axis.Right),((long)field.Width-1,0)];
+                        baseMemberTs=null;
                     }
-                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims);
+                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims, baseMemberTs);
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
@@ -3332,15 +3334,17 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
-        private (long Left, long Right)[]? ResolveExprPackedDims(ExpressionSyntax? expr, ScopeContext scope)
+        private (long Left, long Right)[]? ResolveExprPackedDims(ExpressionSyntax? expr, ScopeContext scope) =>
+            ResolveMemberTypespec(expr, scope) is { } mts ? packedDimsByTs.GetValueOrDefault(mts) : null;
+
+        private UhdmNode? ResolveMemberTypespec(ExpressionSyntax? expr, ScopeContext scope)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (expr is MemberAccessExpressionSyntax mae &&
                 ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
                 FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } rawMts)
             {
-                var mts = UnwrapRefTypespec(rawMts);
-                if (mts is not null && packedDimsByTs.TryGetValue(mts, out var pdims)) return pdims;
+                return UnwrapRefTypespec(rawMts);
             }
             return null;
         }
@@ -3699,7 +3703,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
             UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
-            ArrayDimInfo? resolvedShape = null)
+            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -3792,7 +3796,9 @@ public sealed partial class UhdmElaborator
             var multiPdims = declType?.PackedDims is { Length: >= 2 } dtPdims
                 ? dtPdims
                 : (basePdims is { Length: >= 2 } ? basePdims : null);
-            bool[]? packedLevelSigned = declType?.PackedLevelSigned;
+            bool[]? packedLevelSigned = declType?.PackedLevelSigned ??
+                (baseMemberTs is not null ? packedSignsByTs.GetValueOrDefault(baseMemberTs) : null);
+            bool isTwoState = declType?.IsTwoState ?? baseMemberTs?.ObjectType == UhdmObjectType.BitTypespec;
             if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
             {
                     int pdimIdx = 0;
@@ -3984,7 +3990,14 @@ public sealed partial class UhdmElaborator
                         packedLevelSigned is not null && pdimIdx < packedLevelSigned.Length && packedLevelSigned[pdimIdx] &&
                         res is { ObjectType: UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect })
                     {
-                        res.SetBool("VpiSigned", true);
+                        // Selects have no VpiSigned field in UHDM. Carry the sign on a
+                        // typespec, using the same marker as a packed member select.
+                        long levelW = 1;
+                        for (int d = pdimIdx; d < pdims.Length; d++)
+                            levelW *= Math.Abs(pdims[d].Left - pdims[d].Right) + 1;
+                        res.SetBool("VpiStructMember", true);
+                        res.SetRef("Typespec", WrapRefTypespec(
+                            MakeVecType(levelW, isSigned: true, isTwoState, res).Typespec!, res));
                     }
                 }
             for (; idx < sels.Count; idx++)
