@@ -15569,6 +15569,53 @@ RunTest("wave293_real_and_typedef_cast_const_eval", () =>
         "expected bit_q_t'(4'he) to retain VpiCastOp with VpiQueueArray ArrayTypespec");
 });
 
+RunTest("wave294_ansi_output_net_init_and_unconnected_drive", () =>
+{
+    const string src = """
+        module Test (
+            output wire out1 = 1'b1,
+            output integer out18 = 32'h18,
+            output var out1b = 1'b1,
+            output var logic out19 = 1'b1
+        );
+        endmodule
+        `unconnected_drive pull0
+        module sub_0 (input i, output wire o_0);
+          assign o_0 = i;
+        endmodule
+        `unconnected_drive pull1
+        module sub_1 (input i, output wire o_1);
+          assign o_1 = i;
+        endmodule
+        module t;
+          wire out1, out1b, out19, o_0, o_1;
+          integer out18;
+          Test test (.out1(out1), .out18(out18), .out1b(out1b), .out19(out19));
+          sub_0 u0 (.o_0(o_0));
+          sub_1 u1 (.o_1(o_1));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w294.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 294 design to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var mods = top.GetFieldList("Modules").ToDictionary(m => m.Name);
+    var testMod = mods["test"];
+    AssertTrue(testMod.GetFieldList("Cont_assigns").Any(c => c.GetFieldRef("Lhs")?.Name == "out1"),
+        "expected ContAssign driving ANSI output wire initializer out1 = 1'b1");
+    var testVars = testMod.GetFieldList("Variables").ToDictionary(v => v.Name);
+    AssertTrue(testVars["out18"].GetFieldRef("Expr") is not null &&
+               testVars["out1b"].GetFieldRef("Expr") is not null &&
+               testVars["out19"].GetFieldRef("Expr") is not null,
+        "expected Expr initializers on out18, out1b, and out19");
+    var u0In = mods["u0"].GetFieldList("Ports").Single(p => p.Name == "i").GetFieldRef("High_conn");
+    var u1In = mods["u1"].GetFieldList("Ports").Single(p => p.Name == "i").GetFieldRef("High_conn");
+    AssertTrue(u0In?.ObjectType == UhdmObjectType.Constant && u0In.GetFieldString("VpiValue").EndsWith(":0", StringComparison.Ordinal),
+        "expected `unconnected_drive pull0 on sub_0.i");
+    AssertTrue(u1In?.ObjectType == UhdmObjectType.Constant && u1In.GetFieldString("VpiValue").EndsWith(":1", StringComparison.Ordinal),
+        "expected `unconnected_drive pull1 on sub_1.i");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

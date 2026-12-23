@@ -1013,6 +1013,15 @@ public sealed partial class UhdmElaborator
                                 else
                                     sig.SetRef("Expr", LowerExpr(outInit, scope, sig, sm));
                             }
+                            else if (dir == UhdmVpi.VpiOutput && isNet && decl.Initializer?.Expr is { } outNetInit)
+                            {
+                                var ca = db.Create(UhdmObjectType.ContAssign);
+                                ca.Parent = inst;
+                                SetLoc(ca, decl, sm);
+                                ca.SetRef("Lhs", MakeRefObj(pname, sig, ca));
+                                ca.SetRef("Rhs", LowerExpr(outNetInit, scope, ca, sm));
+                                inst.AddListRef("Cont_assigns", ca);
+                            }
                             if (oldAttrs is { Count: > 0 })
                                 foreach (var oa in oldAttrs)
                                 {

@@ -3232,3 +3232,11 @@ TITLE: Wave 293 real/shortreal/string/named-typedef cast const-fold fix and wide
 STATEMENT: >>>
 Fixed two constant-evaluation bugs in ``csharp/src/Vfe/Uhdm/UhdmElaborator.ConstBits.cs`` and ``csharp/src/Vfe/Uhdm/UhdmElaborator.ConstEval.cs``: (1) added exact multi-word two's-complement ``ConstBits.ToDouble()`` and used it across ``EvalConstReal`` (including ``$itor`` and ``$floor``/``$ceil``/``$sqrt``) so ``>64``-bit signed/unsigned integers (e.g. ``96'hf000...`` and ``96'shf000...``) are not truncated to low 64 bits; (2) guarded ``TryEvalConstBits`` ``CastExpressionSyntax`` so ``real``/``realtime``/``shortreal``/``string``/``chandle``/``event`` casts return ``false``, and ``NamedTypeSyntax`` typedef casts route through ``TryResolveTypeExpr`` (preserving ``VpiCastOp``/``ArrayTypespec`` on queue/dynamic/array/class/unpacked-struct casts such as ``bit_q_t'(4'he)`` and preserving signed ``VpiCastOp`` on ``real'(4'sb1111)``). Added ``wave293_real_and_typedef_cast_const_eval`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-289
+STATUS: Draft
+TITLE: Wave 294 ANSI output net port initializers and unconnected_drive audit (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Fixed ANSI output net port initializer omission in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs``: emit a ``ContAssign`` driving ``pname`` from ``decl.Initializer.Expr`` when ``dir == UhdmVpi.VpiOutput && isNet`` (fixing ``output wire out1 = 1'b1`` in ``t_var_tieout`` alongside existing ``!isNet`` ``Expr`` initializers). Audited ``unconnectedDriveByInst`` (``UhdmElaborator.Modules.cs:91-92,3721-3731``, added in commit ``53d2435`` after X514) confirming ``pull0``/``pull1`` tie-off constants bind onto omitted ``VpiInput`` ports (``t_unconnected``). Added ``wave294_ansi_output_net_init_and_unconnected_drive`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
