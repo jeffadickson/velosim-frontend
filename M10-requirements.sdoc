@@ -3208,3 +3208,11 @@ TITLE: Wave 290 $inferred_disable, per-scope genblk numbering, gate instance arr
 STATEMENT: >>>
 Audited ``$inferred_disable`` (``UhdmElaborator.Expressions.cs`` / ``UhdmElaborator.Sva.cs``), per-scope ``parent.GenBlockCounter`` across ``ElaborateGenerateBlock`` / ``ElaborateLoopGenerate`` / ``ElaborateIfGenerate`` / ``ElaborateCaseGenerate`` (superseding X514's global counter), and ``LowerPrimitiveInstantiation`` / ``LowerPrimTermBit`` (comma-separated gate arrays with scalar broadcast) in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs``. Added ``wave290_inferred_disable_genblk_and_signed5`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``t_assert_disable_count``, ``t_gen_genblk`` / ``t_gen_genblk_noinl``, ``t_gate_array``, and ``t_math_signed5``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-286
+STATUS: Draft
+TITLE: Wave 291 covergroup ClassDefn stub new() preservation, always @* process::self(), and vif event locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audited ``DeclareScopedClasses`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Classes.cs`` confirming covergroup declarations already emit ``ClassDefn`` stubs with ``new``, ``sample``, ``start``, ``stop``, ``set_inst_name``, ``get_coverage``, and ``get_inst_coverage`` (preserving ``wave257_covergroup_stub_and_tracing_off_attr`` and ``VFE_COVERGROUP_METHOD`` from Wave 284; superseding X514's pre-Wave-257 ``unresolved function call 'new'`` in ``t_assert_cover_off``). Added ``wave291_covergroup_new_and_vif_sched`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``t_assert_cover_off``, ``t_wait_iface_vif``, ``t_interface_virtual_sched_nba``, and ``t_interface_virtual_timing``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

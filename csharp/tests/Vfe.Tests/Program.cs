@@ -15431,6 +15431,57 @@ RunTest("wave290_inferred_disable_genblk_and_signed5", () =>
         $"expected 112 primitive gate instances (14*8), got {top.GetFieldList("Primitives").Count}");
 });
 
+RunTest("wave291_covergroup_new_and_vif_sched", () =>
+{
+    const string src = """
+        interface Bus;
+          logic [15:0] data;
+        endinterface
+        interface my_if;
+          logic clk_active = 0;
+          realtime clk_period = 0;
+          always @* begin
+            if (clk_active && clk_period == 0.0) begin
+              automatic process p = process::self();
+              if (p == null) $stop;
+            end
+          end
+        endinterface
+        module t (input logic clk, input logic [7:0] cyc, input logic toggle);
+          covergroup counter1 @(posedge clk);
+            cp: coverpoint cyc;
+            tg: coverpoint toggle { bins off = {0}; bins on = {1}; }
+          endgroup
+          counter1 c1 = new();
+          Bus intf1();
+          virtual Bus vif1 = intf1;
+          int combo_timing_count = 0;
+          my_if mif();
+          always @* begin
+            combo_timing_count = combo_timing_count + 1;
+            #1;
+          end
+          always @(intf1.data) begin
+            $display("%h", intf1.data);
+          end
+          always @(vif1.data) begin
+            $display("%h", vif1.data);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w291.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 291 design to elaborate");
+    var dnode = design!.GetFactory(UhdmObjectType.Design).Single();
+    var cgDef = dnode.GetFieldList("AllClasses").FirstOrDefault(c => c.Name.EndsWith("counter1", StringComparison.Ordinal));
+    AssertTrue(cgDef is not null && cgDef.GetFieldList("Task_funcs").Any(f => f.Name == "new") &&
+        cgDef.GetFieldList("Task_funcs").Any(f => f.Name == "sample"),
+        "expected counter1 covergroup ClassDefn stub with new() and sample()");
+    var top = dnode.GetFieldList("TopModules")[0];
+    var c1Var = top.GetFieldList("Variables").Single(v => v.Name == "c1");
+    AssertTrue(c1Var.ObjectType == UhdmObjectType.ClassVar, "expected c1 to elaborate as ClassVar");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
