@@ -90,6 +90,8 @@ internal sealed class ProtectedNames
             return Name(value);
         }
         if (field is "VpiFullName" or "VpiDefName") return Qualified(value);
+        // Library names already appear as the preserved VpiDefName prefix.
+        if (field=="VpiLibrary") return value;
         throw new InvalidDataException("Unsupported symbol in identifier-protected output");
     }
 }
