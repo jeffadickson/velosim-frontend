@@ -9285,6 +9285,49 @@ RunTest("driver_delay_slots", () =>
     AssertTrue(arrDb!.GetFactory(UhdmObjectType.ArrayVar)
         .Any(a => a.Name == "n" && a.GetFieldList("Attributes").Any(attr => attr.Name == "vfe.net_delay.1" && attr.GetFieldString("VpiValue") == "#5")),
         "expected vfe.net_delay.1 attribute on array net");
+    AssertTrue(arrDb.GetFactory(UhdmObjectType.ArrayVar)
+        .Any(a => a.Name == "n" && a.GetFieldList("Variable_drivers").Any(c =>
+            c.ObjectType == UhdmObjectType.DelayControl && c.GetFieldString("VpiDelay") == "#5" && c.GetFieldRef("Delay") is not null)),
+        "expected the declaration delay as a control of the array net");
+});
+
+RunTest("wide_unsized_decimal", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+            localparam logic [128:0] P = 442093479423423857275364882039482723489;
+            logic [128:0] x;
+            initial x = 442093479423423857275364882039482723489;
+        endmodule
+        """);
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    const string digits = "4c981b65ec9f1518056baf835155aca1";
+    var stored = db!.GetFactory(UhdmObjectType.Assignment).Single().GetFieldRef("Rhs")!;
+    AssertTrue(stored.GetFieldInt("VpiSize") > 129 && stored.GetFieldString("VpiValue").EndsWith("1" + digits, StringComparison.OrdinalIgnoreCase),
+        $"truncated literal {stored.GetFieldInt("VpiSize")} {stored.GetFieldString("VpiValue")}");
+    AssertTrue(db.GetFactory(UhdmObjectType.Parameter).Any(p => p.Name == "P" &&
+        p.GetFieldString("VpiValue").EndsWith("1" + digits, StringComparison.OrdinalIgnoreCase)), "truncated parameter");
+});
+
+RunTest("automatic_array_pattern", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+            task automatic k(int n);
+                int a[3] = '{n, n, n};
+                int b[3] = '{3{n}};
+            endtask
+            initial begin automatic int c[3] = '{0: 1, default: 2}; k(1); end
+        endmodule
+        """);
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), $"unexpected elab error: {err?.Message}");
+    foreach (var name in new[] { "a", "b", "c" })
+    {
+        AssertTrue(db!.GetFactory(UhdmObjectType.ArrayVar).Any(v => v.Name == name && v.GetFieldBool("VpiAutomatic")), $"static storage {name}");
+        AssertTrue(db.GetFactory(UhdmObjectType.Assignment).Any(s => s.GetFieldRef("Lhs")?.Name == name), $"lost initializer {name}");
+    }
 });
 
 RunTest("uhdm_packed_union_localparam_regression", () =>

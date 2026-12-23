@@ -448,15 +448,18 @@ public sealed partial class UhdmElaborator
                                     else if (d.Initializer?.Expr is ConcatenationExpressionSyntax values)
                                         variable.SetRef("Expr",QueueValues(values,blkScope,variable,sm));
                                 }
+                                var fixedPattern=FixedPattern(variable,d);
                                 bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
                                     blkScope.AutomaticLocals && (variable.ObjectType!=UhdmObjectType.ArrayVar ||
-                                    HasMapDomain(variable) || IsSequence(variable) &&
+                                    HasMapDomain(variable) || fixedPattern!=null || IsSequence(variable) &&
                                     (variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
                                      variable.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall)) &&
                                     !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
                                 if (!activation && IsSequence(variable) && variable.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall)
                                     AddError($"VFE_ARRAY_RETURN {variable.File}:{variable.LineNo} static block call initializer for {variable.Name}");
-                                if (activation && IsSequence(variable) &&
+                                if (activation && !isFork && fixedPattern is {Type:null,Pattern:not SimpleAssignmentPatternSyntax})
+                                    b.AddListRef("Stmts",AssignPattern(d,fixedPattern,blkScope,b,sm));
+                                else if (activation && IsSequence(variable) &&
                                     d.Initializer?.Expr is { } init &&
                                     (init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax } ||
                                      init is NewArrayExpressionSyntax && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray))
@@ -1444,6 +1447,18 @@ public sealed partial class UhdmElaborator
                 }
             }
         }
+
+        // The pattern that initializes a fixed unpacked array, if any.
+        private AssignmentPatternExpressionSyntax? FixedPattern(UhdmNode variable,DeclaratorSyntax decl) =>
+            variable.ObjectType==UhdmObjectType.ArrayVar && !sequenceAxes.ContainsKey(variable) &&
+            variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray
+                ? decl.Initializer?.Expr as AssignmentPatternExpressionSyntax : null;
+
+        // Initialize at each activation, exactly like the statement "name = pattern".
+        private UhdmNode AssignPattern(DeclaratorSyntax decl,AssignmentPatternExpressionSyntax pattern,
+            ScopeContext scope,UhdmNode block,SourceManager sm) =>
+            LowerExprAsStmt(new BinaryExpressionSyntax(SyntaxKind.AssignmentExpression,new IdentifierNameSyntax(decl.Name),
+                new Token(TokenKind.Equals,"=",decl.Name.Location,[]),new([]),pattern),scope,block,sm);
 
         // A typed map's domain is its keys, not its element sequence.
         private static bool IsSequence(UhdmNode? declaration) =>
