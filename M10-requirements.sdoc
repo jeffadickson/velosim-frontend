@@ -3184,3 +3184,11 @@ TITLE: Wave 287 virtual interface array member, proto array var, bind, and iface
 STATEMENT: >>>
 Audited ``CollectBindsInMembers`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.cs`` (invoked across all ``moduleOrder`` definitions before top/child elaboration), ``EmitInterfacePrototype`` (emitting uninstantiated ``AllInterfaces`` including ``Array_vars``), and ``TryInterfaceConstant`` / ``CollectDottedPartsEval`` for constant-indexed interface-array port parameters (``t_interface_virtual``, ``t_interface_virtual_inl``, ``t_interface_virtual_unused2``, ``t_interface_parameter_access``, ``t_virtual_interface_param_bind``, ``t_virtual_interface_gen_for_ref``). Added ``wave287_vif_proto_bind_and_iface_array_params`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-283
+STATUS: Draft
+TITLE: Wave 288 unpacked continuous concat replication, ArrayNet guard, and tristate locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Updated continuous-assignment lowering in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` so ``isFixed1dUnpackedTarget`` accepts ``ArrayNet`` alongside ``ArrayVar`` and lowers ``MultipleConcatenationExpressionSyntax`` via ``QueueValues`` (preserving unflattened inner packed concats such as ``{16'hffff, 16'h0000}`` for ``t_concat_unpack``). Added ``wave288_xhier_tri_and_cont_concat_unpack`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking 8-element unpacked concat, replicated unpacked concat, cross-hierarchy interface tristate (``t_interface_tristate_plain_xhier``), and non-ANSI ``output t2; tri1 t2;`` net type preservation (``t_tri_pull01``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

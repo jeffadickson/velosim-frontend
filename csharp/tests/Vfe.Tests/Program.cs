@@ -15242,6 +15242,67 @@ RunTest("wave287_vif_proto_bind_and_iface_array_params", () =>
     AssertTrue(pm.GetFieldList("Modules").Any(m => m.Name == "if_bind"), "expected bind target on parameterized module pm");
 });
 
+RunTest("wave288_xhier_tri_and_cont_concat_unpack", () =>
+{
+    const string src = """
+        interface ifc;
+          wire [1:0] w;
+          logic en;
+          logic [1:0] wint;
+          assign w = en ? wint : 2'bzz;
+        endinterface
+        module driver (ifc io, input logic [1:0] din);
+          assign io.w = din;
+        endmodule
+        module t_tri2 (output t2, input d, input oe);
+          tri1 t2;
+          bufif1 (t2, d, oe);
+        endmodule
+        module t (input logic clk, input logic [1:0] va, input logic [1:0] vc, input logic d, input logic oe);
+          wire [31:0] arr[0:7];
+          assign arr[0:7] = {
+            {16'hffff, 16'h0000},
+            {16'h0000, 16'h0000},
+            {16'h0a0a, 16'h0000},
+            {16'ha0a0, 16'h0000},
+            {16'hffff, 16'h0000},
+            {16'h0000, 16'h0000},
+            {16'h0a0a, 16'h0000},
+            {16'ha0a0, 16'h0000}
+          };
+          wire [31:0] rarr[0:3];
+          assign rarr[0:3] = {2{{16'hffff, 16'h0000}, {16'h0a0a, 16'h0000}}};
+          ifc u_a();
+          ifc u_c();
+          assign u_a.w = va;
+          driver u_drv (.io(u_c), .din(vc));
+          tri t2;
+          t_tri2 u_t2 (.t2(t2), .d(d), .oe(oe));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w288.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 288 design to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var conts = top.GetFieldList("Cont_assigns");
+    var arrCa = conts.Single(c => c.GetFieldRef("Lhs")?.Name == "arr");
+    var arrRhs = arrCa.GetFieldRef("Rhs");
+    AssertTrue(arrRhs is not null && arrRhs.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp,
+        "expected arr[0:7] RHS to remain VpiConcatOp");
+    AssertTrue(arrRhs!.GetFieldList("Operands").Count == 8,
+        $"expected 8 unflattened elements for arr[0:7], got {arrRhs.GetFieldList("Operands").Count}");
+    var rarrCa = conts.Single(c => c.GetFieldRef("Lhs")?.Name == "rarr");
+    var rarrRhs = rarrCa.GetFieldRef("Rhs");
+    AssertTrue(rarrRhs is not null && rarrRhs.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp,
+        "expected rarr[0:3] RHS to emit VpiMultiConcatOp");
+    AssertTrue(rarrRhs!.GetFieldList("Operands")[1].GetFieldList("Operands").Count == 2,
+        "expected inner replicated unpacked concat to keep 2 unflattened elements");
+    var uT2 = top.GetFieldList("Modules").Single(m => m.Name == "u_t2");
+    var t2Net = uT2.GetFieldList("Nets").Single(n => n.Name == "t2");
+    AssertTrue(t2Net.GetFieldInt("VpiNetType") == UhdmVpi.VpiTri1,
+        "expected non-ANSI output t2; tri1 t2; to preserve VpiTri1");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

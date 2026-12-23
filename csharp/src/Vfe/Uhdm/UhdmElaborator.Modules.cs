@@ -1635,17 +1635,37 @@ public sealed partial class UhdmElaborator
                                 ca.SetRef("Lhs",target);
                                 bool isFixed1dUnpackedTarget =
                                     (target.ObjectType == UhdmObjectType.RefObj &&
-                                     target.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } contFixedArr &&
+                                     target.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet } contFixedArr &&
                                      contFixedArr.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray &&
                                      scope.LookupArrayDims(target.Name) is { Dims.Length: 1 }) ||
                                     (target.ObjectType is UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
-                                     target.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } contFixedSliceArr &&
+                                     target.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar or UhdmObjectType.ArrayNet } contFixedSliceArr &&
                                      contFixedSliceArr.GetFieldInt("VpiArrayType") == UhdmVpi.VpiStaticArray &&
                                      scope.LookupArrayDims(contFixedSliceArr.Name) is { Dims.Length: 1 });
-                                var contRhs = PackedRecord(bin, scope, ca, sm)
-                                    ?? (isFixed1dUnpackedTarget && bin.Right is ConcatenationExpressionSyntax contValues
-                                        ? QueueValues(contValues, scope, ca, sm)
-                                        : LowerExpr(bin.Right, scope, ca, sm));
+                                UhdmNode? contRhs = PackedRecord(bin, scope, ca, sm);
+                                if (contRhs is null && isFixed1dUnpackedTarget && bin.Right is ConcatenationExpressionSyntax contValues)
+                                    contRhs = QueueValues(contValues, scope, ca, sm);
+                                else if (contRhs is null && isFixed1dUnpackedTarget && bin.Right is MultipleConcatenationExpressionSyntax contRep &&
+                                    EvalConst(contRep.Expression, scope) is long contCnt && contCnt > 0)
+                                {
+                                    if (contCnt == 1)
+                                    {
+                                        contRhs = QueueValues(contRep.Concatenation, scope, ca, sm);
+                                    }
+                                    else
+                                    {
+                                        var mc = db.Create(UhdmObjectType.Operation);
+                                        mc.Parent = ca;
+                                        SetLoc(mc, contRep, sm);
+                                        mc.SetInt("VpiOpType", UhdmVpi.VpiMultiConcatOp);
+                                        var cntNode = MakeUIntConst(contCnt, 32, true);
+                                        cntNode.Parent = mc;
+                                        mc.AddListRef("Operands", cntNode);
+                                        mc.AddListRef("Operands", QueueValues(contRep.Concatenation, scope, mc, sm));
+                                        contRhs = mc;
+                                    }
+                                }
+                                contRhs ??= LowerExpr(bin.Right, scope, ca, sm);
                                 ca.SetRef("Rhs", contRhs);
                                 scopeNode.AddListRef("Cont_assigns", ca);
                             }
