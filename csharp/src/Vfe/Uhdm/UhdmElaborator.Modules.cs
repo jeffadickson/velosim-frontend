@@ -371,7 +371,7 @@ public sealed partial class UhdmElaborator
             {
                 if (m is DPIImportSyntax dpiImp)
                 {
-                    ElaborateDpiImport(dpiImp, scope, inst, hierPath + ".", sm);
+                    ElaborateDpiImport(dpiImp, scope, inst, hierPath + ".", sm, deferSignature: true);
                     hasTaskFuncs = true;
                     continue;
                 }
@@ -1174,6 +1174,9 @@ public sealed partial class UhdmElaborator
                     case FunctionDeclarationSyntax fd:
                         EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
                         break;
+                    case DPIImportSyntax dpi:
+                        EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
+                        break;
                 }
             }
             if (deferredBodyParams.Count > 0)
@@ -1181,6 +1184,8 @@ public sealed partial class UhdmElaborator
 
             foreach (var fd in moduleFuncDecls)
                 EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)));
+            foreach (var dpi in flatMembers.OfType<DPIImportSyntax>())
+                EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
 
             if (scopedClasses.Count!=0) PopulateClasses(scope,scopedClasses);
             if (nonAnsiPortNames.Count > 0)
@@ -2182,7 +2187,7 @@ public sealed partial class UhdmElaborator
         }
 
         private void ElaborateDpiImport(DPIImportSyntax dpi, ScopeContext scope, UhdmNode owner,
-            string fullNamePrefix, SourceManager sm)
+            string fullNamePrefix, SourceManager sm, bool deferSignature = false)
         {
             string fname = ExtractNameText(dpi.Method.Name);
             if (fname.Length == 0) return;
@@ -2208,7 +2213,18 @@ public sealed partial class UhdmElaborator
             cnameAttr.SetString("VpiName", "vfe.dpi_cname");
             cnameAttr.SetString("VpiValue", cname);
             tf.AddListRef("Attributes", cnameAttr);
-            ElaborateSignature(dpi.Method, !isTask, tf, fname, scope, sm);
+            // A module body registers its functions before its typedefs and
+            // parameters are bound. Wait for those, as native functions do.
+            if (deferSignature) pendingDpiSigs[tf] = (dpi, scope, sm);
+            else ElaborateDpiSignature(dpi, scope, tf, sm);
+            owner.AddListRef("Task_funcs", tf);
+            scope.Functions[fname] = tf;
+        }
+
+        private void ElaborateDpiSignature(DPIImportSyntax dpi, ScopeContext scope, UhdmNode tf, SourceManager sm)
+        {
+            bool isTask = tf.ObjectType == UhdmObjectType.Task;
+            ElaborateSignature(dpi.Method, !isTask, tf, tf.Name, scope, sm);
             if (!isTask && dpi.Method.ReturnType?.Kind == SyntaxKind.VoidType)
             {
                 tf.SetInt("VpiSize", 0);
@@ -2218,8 +2234,6 @@ public sealed partial class UhdmElaborator
                 voidAttr.SetString("VpiValue", "1");
                 tf.AddListRef("Attributes", voidAttr);
             }
-            owner.AddListRef("Task_funcs", tf);
-            scope.Functions[fname] = tf;
         }
 
         private void ApplyDpiExport(DPIExportSyntax exp, ScopeContext scope, SourceManager sm)
@@ -2246,6 +2260,8 @@ public sealed partial class UhdmElaborator
         {
             if (tf is not null && pendingFuncSigs.Remove(tf, out var info))
                 PreElaborateFunctionSignature(info.Fd, info.Scope, info.Sm);
+            else if (tf is not null && pendingDpiSigs.Remove(tf, out var import))
+                ElaborateDpiSignature(import.Dpi, import.Scope, tf, import.Sm);
         }
 
         private void PreElaborateFunctionSignature(FunctionDeclarationSyntax fd, ScopeContext parentScope, SourceManager sm)

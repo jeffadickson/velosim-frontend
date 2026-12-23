@@ -2005,7 +2005,8 @@ public sealed partial class UhdmElaborator
                             ScopedNameSyntax scFn => ExtractNameText(scFn),
                             _ => string.Empty,
                         };
-                    bool isSys = !unitCall && fn.StartsWith('$');
+                    var named = inv.Left is SystemNameSyntax ? scope.LookupFunction(fn) : null;
+                    bool isSys = !unitCall && fn.StartsWith('$') && named is null;
                     if (!isSys && inv.Left is IdentifierNameSyntax &&
                         scope.LookupFunction(fn) is null &&
                         scope.LookupDecl(fn) is null &&
@@ -2043,7 +2044,7 @@ public sealed partial class UhdmElaborator
                     call.SetString("VpiName", fn);
                     if (!isSys)
                     {
-                        if (!unitCall && StaticMember(inv.Left,scope,"Task_funcs",sm) is { } methodDecl)
+                        if (!unitCall && (named ?? StaticMember(inv.Left,scope,"Task_funcs",sm)) is { } methodDecl)
                         {
                             if (methodDecl.ObjectType==UhdmObjectType.Task)
                                 AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
