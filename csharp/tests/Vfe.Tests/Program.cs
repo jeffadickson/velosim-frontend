@@ -15647,6 +15647,39 @@ RunTest("wave295_unformatted_uz_and_autoflush_locks", () =>
     AssertTrue(stmts.Count >= 8, $"expected at least 8 statements for %u/%z IO lock, got {stmts.Count}");
 });
 
+RunTest("wave296_dynamic_queue_ternary_and_bounded_queue", () =>
+{
+    const string src = """
+        module t (input logic clk, input logic sel);
+          int a[4] = '{1, 2, 3, 4};
+          int b[4] = '{5, 6, 7, 8};
+          int d1[] = '{1, 2};
+          int d2[] = '{3, 4};
+          int d_out[];
+          int q1[$] = '{10, 20};
+          int q2[$] = '{30, 40};
+          int q_out[$];
+          int qi[$:5];
+          always_ff @(posedge clk) begin
+            a[1:3] <= b[0:2];
+            d_out = sel ? d1 : d2;
+            q_out = sel ? q1 : q2;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w296.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 296 design to elaborate");
+    var rt = UhdmDatabase.Load(design!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var qi = top.GetFieldList("Variables").Single(v => v.Name == "qi");
+    var rng = qi.GetFieldList("Ranges").Single();
+    AssertTrue(qi.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray &&
+               rng.GetFieldRef("Left_expr")?.GetFieldString("VpiValue").EndsWith(":0", StringComparison.Ordinal) == true &&
+               rng.GetFieldRef("Right_expr")?.GetFieldString("VpiValue").EndsWith(":5", StringComparison.Ordinal) == true,
+        "expected int qi[$:5] to emit VpiQueueArray with [0:5] max-index range (IEEE 1800-2023 §7.10.1)");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

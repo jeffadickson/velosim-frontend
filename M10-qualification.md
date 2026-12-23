@@ -2850,3 +2850,7 @@ Emitted ``ContAssign`` driving ANSI ``output wire``/net port initializers in ``U
 ## VFE-M10-INTERVAL-290 | Wave 295 IEEE %u/%z unformatted binary I/O and autoflush UHDM locks (compile-verified, tests deferred)
 
 Added ``wave295_unformatted_uz_and_autoflush_locks`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``$fwrite``/``$sformatf``/``$fscanf`` ``%u``/``%z`` elaboration (paired with native ``fmt_append_uz`` and ``--autoflush`` runtime support in ``VeloSim``). Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-291 | Wave 296 dynamic/queue ternary, NBA fixed-array slice store, and bounded queue UHDM locks (compile-verified, tests deferred)
+
+Added ``wave296_dynamic_queue_ternary_and_bounded_queue`` locking dynamic/queue ternary, nonblocking ``a[1:3] <= b[0:2]``, and ``int qi[$:5]`` ``[0:5]`` range emission (IEEE 1800-2023 §7.10.1 vs ``t_queue_slice.v:131``). Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
