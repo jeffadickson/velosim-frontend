@@ -9,8 +9,11 @@ public sealed partial class UhdmElaborator
     {
         // Keep the unpacked axis in UHDM. The flat constant evaluator uses the
         // leftmost element as the most significant lane, in declaration order.
-        private readonly record struct RecordAxis(ArrayDim Axis,uint Width,bool Signed);
+        private readonly record struct RecordAxis(ArrayDim Axis,uint Width,bool Signed,TypeInfo Element);
         private readonly Dictionary<UhdmNode,RecordAxis> recordAxes=new(ReferenceEqualityComparer.Instance);
+        // An integral member with several unpacked dimensions. Elements are stored row by
+        // row with the leftmost one in the most significant lane, as for a single axis.
+        private readonly Dictionary<UhdmNode,(ArrayDim[] Axes,TypeInfo Element)> recordMatrices=new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> constantRecordLayouts=new(ReferenceEqualityComparer.Instance);
 
         // UHDM retains an unpacked range. Only the final storage access is
@@ -25,6 +28,40 @@ public sealed partial class UhdmElaborator
                 UnwrapRefTypespec(type) is not { } array ||
                 !recordAxes.TryGetValue(array,out var field)) return null;
             return field;
+        }
+
+        // A record with a string or another unpackable leaf keeps its arrays as arrays,
+        // so only a record that is one packed word is addressed by lanes.
+        private (ArrayDim[] Axes,TypeInfo Element)? RecordFieldMatrix(ExpressionSyntax? expression,ScopeContext scope,out bool packed)
+        {
+            packed=true;
+            if (recordMatrices.Count==0 || ResolveMemberTypespec(expression,scope) is not { } type ||
+                !recordMatrices.TryGetValue(type,out var field)) return null;
+            var owner=expression;
+            while (owner is not null)
+            {
+                owner=owner switch
+                {
+                    ParenthesizedExpressionSyntax inner=>inner.Expression,
+                    ElementSelectExpressionSyntax element=>element.Left,
+                    MemberAccessExpressionSyntax member=>member.Left,
+                    _=>null
+                };
+                if (owner is not null && ResolveExprStructTypespec(owner,scope) is { } record && !IsFlatRecord(record)) packed=false;
+            }
+            return field;
+        }
+
+        private static (long Left,long Right)[] ElementAxes(TypeInfo element) =>
+            element.PackedDims is { Length: >0 } packed ? packed :
+            element.HasExplicitRange && element.Typespec?.ObjectType is UhdmObjectType.LogicTypespec or UhdmObjectType.BitTypespec
+                ? [(element.Left,element.Right)] : [((long)element.Width-1,0)];
+
+        private static bool[] ElementSigns(int unpacked,TypeInfo element)
+        {
+            var signs=new bool[unpacked+Math.Max(1,ElementAxes(element).Length)];
+            signs[unpacked]=element.IsSigned;
+            return signs;
         }
 
         // A simple slice must follow the declaration, even for negative
@@ -55,6 +92,7 @@ public sealed partial class UhdmElaborator
             var values=new ConstBits[axis.Length];
             if (!FillConstArrayPattern(pattern,field.Width,field.Signed,null,[axis],0,0,values,scope,exact:true))
             {
+                if (select==null && RecordPattern(pattern,ResolveMemberTypespec(assignment.Left,scope),scope,owner,sm) is { } dynamic) return dynamic;
                 AddError($"VFE_RECORD_ARRAY {owner.File}:{owner.LineNo} expected {axis.Length} constant elements in field assignment");
                 return null;
             }
@@ -83,7 +121,7 @@ public sealed partial class UhdmElaborator
             array.AddListRef("Ranges",MakeRange(left,right,array));
             array.SetRef("Elem_typespec",WrapRefTypespec(leaf.Typespec,array));
             member.SetRef("Typespec",WrapRefTypespec(array,member));
-            recordAxes[array]=new(new(left,right,Math.Min(left,right),count,1),(uint)leaf.Width,leaf.IsSigned);
+            recordAxes[array]=new(new(left,right,Math.Min(left,right),count,1),(uint)leaf.Width,leaf.IsSigned,leaf);
             constantRecordLayouts.Add(record);
             // The common field path adds the first element.
             width+=(count-1)*leaf.Width;

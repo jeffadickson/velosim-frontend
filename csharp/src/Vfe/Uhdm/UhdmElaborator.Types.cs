@@ -177,11 +177,13 @@ public sealed partial class UhdmElaborator
                 case StructUnionTypeSyntax su:
                 {
                     bool isUnion = su.Kind == SyntaxKind.UnionType;
+                    bool isTagged = isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword;
+                    if (isTagged && su.Packed.IsEmpty) return ResolveUnpackedTagged(su, scope, owner, sm);
                     var ts = db.Create(isUnion ? UhdmObjectType.UnionTypespec : UhdmObjectType.StructTypespec);
                     ts.Parent = owner;
                     SetLoc(ts, dt, sm);
                     ts.SetBool("VpiPacked", !su.Packed.IsEmpty);
-                    if (isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword) ts.SetBool("VpiTagged", true);
+                    if (isTagged) ts.SetBool("VpiTagged", true);
                     bool plain=!isUnion && su.TaggedOrSoft.IsEmpty;
                     bool strings=plain && su.Packed.IsEmpty;
                     HashSet<string>? names=null;
@@ -190,6 +192,7 @@ public sealed partial class UhdmElaborator
                     bool anyFour = false;
                     foreach (var mem in su.Members.Items)
                     {
+                        if (isTagged && mem.Type.Kind == SyntaxKind.VoidType) continue;
                         var mti = ResolveDataType(mem.Type, scope, ts, sm);
                         if (!mti.IsTwoState) anyFour = true;
                         foreach (var decl in mem.Declarators.Nodes)
@@ -198,6 +201,7 @@ public sealed partial class UhdmElaborator
                             tm.Parent = ts;
                             SetLoc(tm, decl, sm);
                             tm.SetString("VpiName", decl.Name.ValueText);
+                            memberTypes[tm] = new MemberType(mti, decl);
                             // A field's packed dimensions are independent of
                             // the flattened bit offsets in its enclosing record.
                             if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && mti.HasExplicitRange)
@@ -277,6 +281,24 @@ public sealed partial class UhdmElaborator
                                             elemCount = elemCount > 65536L / axisLen ? 65536L : elemCount * axisLen;
                                         }
                                         tm.SetRef("Typespec", WrapRefTypespec(curTs, tm));
+                                        if (dimRanges.Count > 1 && mti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar or UhdmObjectType.IntVar or
+                                                UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar)
+                                        {
+                                            if (elemCount * mti.Width > 65536)
+                                                AddError($"VFE_RECORD_ARRAY {tm.File}:{tm.LineNo} field {tm.Name} exceeds 65536 bits");
+                                            else
+                                            {
+                                                var axes = new ArrayDim[dimRanges.Count];
+                                                long stride = 1;
+                                                for (int di = axes.Length - 1; di >= 0; di--)
+                                                {
+                                                    var (dl, dr) = dimRanges[di];
+                                                    axes[di] = new ArrayDim(dl, dr, Math.Min(dl, dr), Math.Abs(dl - dr) + 1, stride);
+                                                    stride *= axes[di].Length;
+                                                }
+                                                recordMatrices[curTs] = (axes, mti);
+                                            }
+                                        }
                                         long extra = Math.Max(0L, elemCount - 1) * Math.Max(1L, mti.Width);
                                         totalWidth += Math.Min(extra, 65536L);
                                     }
@@ -294,6 +316,7 @@ public sealed partial class UhdmElaborator
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }
                     }
+                    if (isTagged) totalWidth = AddPackedTag(su, ts, totalWidth, !anyFour, sm);
                     info.Typespec = ts;
                     if (strings && names is {Count:>0}) stringRecords.Add(ts);
                     if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count==1 &&

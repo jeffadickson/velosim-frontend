@@ -2120,7 +2120,7 @@ public sealed partial class UhdmElaborator
                 // QueueValues retains the braces of a singleton unpacked
                 // concatenation. A scalar default has a different contract.
                 io.SetRef("Expr", sequence && defaultExpr is ConcatenationExpressionSyntax values
-                    ? QueueValues(values, fnScope, io, sm) : LowerExpr(defaultExpr, fnScope, io, sm));
+                    ? QueueValues(values, fnScope, io, sm) : LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
             }
             return pti;
         }
@@ -4635,7 +4635,7 @@ public sealed partial class UhdmElaborator
                 if (!isPort && !skipScalarInit && decl!=null && RecordInitialValue(ti,decl,scope,sig,sm) is { } initial)
                     sig.SetRef("Expr",initial);
                 else if (!isPort && !skipScalarInit && decl?.Initializer?.Expr is { } ie)
-                    sig.SetRef("Expr", LowerExpr(ie, scope, sig, sm));
+                    sig.SetRef("Expr", LowerTyped(ie, ti.AliasKind is null ? ti.Typespec : null, scope, sig, sm));
                 owner.AddListRef("Variables", sig);
             }
             if (scope.TracingOff)
@@ -5010,13 +5010,13 @@ public sealed partial class UhdmElaborator
             {
                 if (boundExpr[i] is { } actualExpr)
                 {
-                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerExpr(actualExpr, scope, call, sm));
+                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerTyped(actualExpr, ioDecls[i].GetFieldRef("Typespec"), scope, call, sm));
                 }
                 else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
                 {
                     var loweredDefault = sequenceFormals.Contains(ioDecls[i]) && def.Expr is ConcatenationExpressionSyntax values
                         ? QueueValues(values, def.DefScope, call, def.Sm)
-                        : LowerExpr(def.Expr, def.DefScope, call, def.Sm);
+                        : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
                     call.AddListRef("Tf_call_args", loweredDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))

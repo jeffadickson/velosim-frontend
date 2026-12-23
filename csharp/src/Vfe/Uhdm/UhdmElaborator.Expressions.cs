@@ -1688,6 +1688,30 @@ public sealed partial class UhdmElaborator
                     }
                     var baseMemberTs = baseName.Length == 0 ? ResolveMemberTypespec(cur, scope) : null;
                     var basePdims = baseMemberTs is not null ? packedDimsByTs.GetValueOrDefault(baseMemberTs) : null;
+                    bool[]? baseSigns = null;
+                    if (baseName.Length==0 && RecordFieldMatrix(cur,scope,out bool packedRecord) is { } matrix)
+                    {
+                        for (int i=0;i<sels.Count && i<matrix.Axes.Length;i++)
+                        {
+                            var axis=matrix.Axes[i];
+                            if (sels[i].Selector is BitSelectSyntax index && (EvalConst(index.Expr,scope) is not long at ||
+                                at>=axis.Low && at<=Math.Max(axis.Left,axis.Right))) continue;
+                            var invalid=db.Create(UhdmObjectType.UnsupportedExpr);
+                            SetLoc(invalid,ese,sm);
+                            AddError($"VFE_RECORD_ARRAY {invalid.File}:{invalid.LineNo} invalid or unsupported select on [{axis.Left}:{axis.Right}]");
+                            return invalid;
+                        }
+                        if (!packedRecord)
+                        {
+                            int rank=matrix.Axes.Length;
+                            if (sels.Count<=rank) return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm);
+                            var element=LowerSelectorsOnDecl(baseName, baseActual, sels.GetRange(0,rank), ese, scope, parent, sm);
+                            return LowerSelectorsOnDecl(baseName, element, sels.GetRange(rank,sels.Count-rank), ese, scope, parent, sm, ElementAxes(matrix.Element));
+                        }
+                        basePdims=[..matrix.Axes.Select(a=>(a.Left,a.Right)),..ElementAxes(matrix.Element)];
+                        baseSigns=ElementSigns(matrix.Axes.Length,matrix.Element);
+                        baseMemberTs=null;
+                    }
                     if (baseName.Length==0 && RecordFieldAxis(cur,scope) is { } field)
                     {
                         var axis=field.Axis;
@@ -1700,10 +1724,11 @@ public sealed partial class UhdmElaborator
                             AddError($"VFE_RECORD_ARRAY {invalid.File}:{invalid.LineNo} invalid or unsupported select on [{axis.Left}:{axis.Right}]");
                             return invalid;
                         }
-                        basePdims=[(axis.Left,axis.Right),((long)field.Width-1,0)];
+                        basePdims=[(axis.Left,axis.Right),..ElementAxes(field.Element)];
+                        baseSigns=ElementSigns(1,field.Element);
                         baseMemberTs=null;
                     }
-                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims, baseMemberTs);
+                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims, baseMemberTs, baseSigns: baseSigns);
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
@@ -1860,8 +1885,10 @@ public sealed partial class UhdmElaborator
                     op.Parent = parent;
                     SetLoc(op, ce, sm);
                     op.SetInt("VpiOpType", UhdmVpi.VpiConditionOp);
-                    op.AddListRef("Operands", LowerPredicate(ce.Predicate, scope, op, sm));
+                    op.AddListRef("Operands", LowerPredicate(ce.Predicate, scope, op, sm, out var bound));
+                    if (bound is not null) RejectBoundSelects(ce.Left, bound, sm);
                     var left=LowerExpr(ce.Left,scope,op,sm);
+                    if (bound is not null) letArgFrames.RemoveAt(letArgFrames.Count - 1);
                     var right=LowerExpr(ce.Right,scope,op,sm);
                     op.AddListRef("Operands",left);
                     op.AddListRef("Operands",right);
@@ -2258,6 +2285,9 @@ public sealed partial class UhdmElaborator
                         SetLoc(packed,ape,sm);
                         return packed;
                     }
+                    if (ape.Type is not null && RecordPattern(new AssignmentPatternExpressionSyntax(null, ape.Pattern),
+                            ResolveStructTypespecNode(ape.Type, scope), scope, parent, sm) is { } typed)
+                        return typed;
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                     {
                         if (ape.Type is not null && sp.Items.Count == 1 &&
@@ -3706,7 +3736,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
             UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
-            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null)
+            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -3800,7 +3830,7 @@ public sealed partial class UhdmElaborator
                 ? dtPdims
                 : (basePdims is { Length: >= 2 } ? basePdims : null);
             bool[]? packedLevelSigned = declType?.PackedLevelSigned ??
-                (baseMemberTs is not null ? packedSignsByTs.GetValueOrDefault(baseMemberTs) : null);
+                (baseMemberTs is not null ? packedSignsByTs.GetValueOrDefault(baseMemberTs) : baseSigns);
             bool isTwoState = declType?.IsTwoState ?? baseMemberTs?.ObjectType == UhdmObjectType.BitTypespec;
             if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
             {

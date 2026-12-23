@@ -224,6 +224,8 @@ public sealed partial class UhdmElaborator
                             PreRegisterNamedBlocks(st, scope, sm);
                         else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2)
                             PreRegisterNamedBlocks(st2, scope, sm);
+                        else if (item is PatternCaseItemSyntax pci)
+                            PreRegisterNamedBlocks(pci.Statement, scope, sm);
                     }
                     break;
                 case ForLoopStatementSyntax fl:
@@ -376,7 +378,7 @@ public sealed partial class UhdmElaborator
                     bool prevBlkTimingOff = blkScope.TimingOff;
                     try
                     {
-                    foreach (var item in blk.Items.Items)
+                    foreach (var item in blk.Items.Items.SelectMany(i => SplitTaggedInitializers(i, blkScope.AutomaticLocals)))
                     {
                         bool itemTimingOff = blkScope.TimingOff;
                         if (item is TimingControlStatementSyntax tcsItem)
@@ -603,6 +605,8 @@ public sealed partial class UhdmElaborator
                 }
                 case RandSequenceStatementSyntax seq:
                     return LowerRandomSequence(seq,scope,parent,sm);
+                case ConditionalStatementSyntax matching when matching.Predicate.Conditions.Nodes.Any(c => c.MatchesClause is not null):
+                    return LowerMatchingIf(matching, scope, parent, sm);
                 case ConditionalStatementSyntax cs:
                 {
                     var c0 = cs.Predicate.Conditions.FirstNode;
@@ -641,12 +645,14 @@ public sealed partial class UhdmElaborator
                         u0.SetString("VpiName", "vfe.unique0.1");
                         node.AddListRef("Attributes", u0);
                     }
-                    node.SetRef("VpiCondition", LowerPredicate(cs.Predicate, scope, node, sm));
+                    node.SetRef("VpiCondition", LowerPredicate(cs.Predicate, scope, node, sm, out _));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
                     if (hasElse && cs.ElseClause!.Clause is StatementSyntax es && LowerStmt(es, scope, node, sm) is { } elseS)
                         node.SetRef("VpiElseStmt", elseS);
                     return node;
                 }
+                case CaseStatementSyntax { MatchesOrInside.Kind: TokenKind.MatchesKeyword } matching:
+                    return LowerMatchingCase(matching, scope, parent, sm);
                 case CaseStatementSyntax cs:
                 {
                     ExpressionSyntax condUnw = cs.Expr;
@@ -791,10 +797,6 @@ public sealed partial class UhdmElaborator
                         else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2 && LowerStmt(st2, scope, ci, sm) is { } lowered2)
                         {
                             ci.SetRef("Stmt", lowered2);
-                        }
-                        else if (item is PatternCaseItemSyntax)
-                        {
-                            AddError($"VFE_UNSUPPORTED_PATTERN {ci.File}:{ci.LineNo} pattern matching case item");
                         }
                         node.AddListRef("Case_items", ci);
                     }
@@ -1275,7 +1277,7 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(UhdmObjectType.ReturnStmt);
                     node.Parent = parent;
                     SetLoc(node, rs, sm);
-                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerExpr(rs.ReturnValue, scope, node, sm));
+                    if (rs.ReturnValue is not null) node.SetRef("VpiCondition", LowerTyped(rs.ReturnValue, ReturnType(scope), scope, node, sm));
                     return node;
                 }
                 case VoidCastedCallStatementSyntax ignored:
@@ -1680,6 +1682,7 @@ public sealed partial class UhdmElaborator
                 or SyntaxKind.LogicalLeftShiftAssignmentExpression or SyntaxKind.LogicalRightShiftAssignmentExpression
                 or SyntaxKind.ArithmeticLeftShiftAssignmentExpression or SyntaxKind.ArithmeticRightShiftAssignmentExpression)
             {
+                if (LowerTaggedAssignment(bin, scope, parent, sm) is { } tagged) return tagged;
                 var intraTiming = (bin.Right as TimingControlExpressionSyntax)?.Timing;
                 var rhsSyn = bin.Right is TimingControlExpressionSyntax tce ? tce.Expr : bin.Right;
                 if (intraTiming == null && FixedPatternStores(bin,scope,parent,sm) is { } stores) return stores;
@@ -1749,6 +1752,9 @@ public sealed partial class UhdmElaborator
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax {Items.Count:0}} empty &&
                     lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } target &&
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
+                    bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
+                    rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
+                    LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
                     LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)

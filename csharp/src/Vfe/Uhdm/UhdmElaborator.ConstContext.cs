@@ -537,20 +537,34 @@ public sealed partial class UhdmElaborator
         }
 
         // Terms joined by &&& hold when all of them do, evaluated left to right,
-        // which is the logical-and operator when no term binds a pattern variable.
-        private UhdmNode LowerPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        // which is the logical-and operator. An expression has no place to declare the
+        // variables a pattern binds, so later terms and the first arm of a conditional
+        // operator read the matched members instead. The caller removes their frame.
+        private UhdmNode LowerPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, UhdmNode parent, SourceManager sm,
+            out Dictionary<string, SyntaxNode>? bound)
         {
+            bound = null;
             UhdmNode? result = null;
             foreach (var condition in predicate.Conditions.Nodes)
             {
+                var term = condition.Expr;
+                if (bound is not null) RejectBoundSelects(term, bound, sm);
                 if (condition.MatchesClause is { } matches)
                 {
-                    var location = matches.MatchesKeyword.Location;
-                    AddError($"VFE_UNSUPPORTED_PATTERN {sm.GetFileName(location)}:{sm.GetLineNumber(location)} matches clause");
+                    List<ExpressionSyntax> tests = [];
+                    List<PatternBinding> bindings = [];
+                    string? reason = !IsRepeatable(term) ? "the matched value is not a variable"
+                        : bound is not null && StripParens(term) is IdentifierNameSyntax earlier && bound.ContainsKey(earlier.Identifier.ValueText)
+                            ? MatchPattern((ExpressionSyntax)bound[earlier.Identifier.ValueText], matches.Pattern, false, scope, tests, bindings)
+                            : MatchPattern(term, matches.Pattern, false, scope, tests, bindings);
+                    if (reason is not null) ReportPattern(reason, matches, sm);
+                    term = JoinTests(tests, matches.MatchesKeyword.Location);
+                    if (bindings.Count > 0 && bound is null) letArgFrames.Add(bound = new(StringComparer.Ordinal));
+                    foreach (var binding in bindings) bound![binding.Name.ValueText] = binding.Value;
                 }
                 if (result is null)
                 {
-                    result = LowerExpr(condition.Expr, scope, parent, sm);
+                    result = LowerExpr(term, scope, parent, sm);
                     continue;
                 }
                 var both = db.Create(UhdmObjectType.Operation);
@@ -559,10 +573,26 @@ public sealed partial class UhdmElaborator
                 both.SetInt("VpiOpType", UhdmVpi.VpiLogAndOp);
                 result.Parent = both;
                 both.AddListRef("Operands", result);
-                both.AddListRef("Operands", LowerExpr(condition.Expr, scope, both, sm));
+                both.AddListRef("Operands", LowerExpr(term, scope, both, sm));
                 result = both;
             }
             return result ?? MakeUIntConst(0);
+        }
+
+        // Substitution replaces whole names only, not the root of a longer selection.
+        private void RejectBoundSelects(ExpressionSyntax expr, Dictionary<string, SyntaxNode> bound, SourceManager sm)
+        {
+            Token? previous = null;
+            bool rejected = false;
+            SyntaxPrinter.VisitTokens(expr, token =>
+            {
+                if (!rejected && token.Kind is TokenKind.Dot or TokenKind.OpenBracket && previous is { Kind: TokenKind.Identifier } && bound.ContainsKey(previous.ValueText))
+                {
+                    rejected = true;
+                    ReportPattern($"a select of {previous.ValueText} in an expression", expr, sm);
+                }
+                previous = token;
+            });
         }
 
         // An override is written in the caller but takes the type of the formal, which

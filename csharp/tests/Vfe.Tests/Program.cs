@@ -16352,8 +16352,9 @@ RunTest("unresolved_values_are_errors_not_zero", () =>
     }
     Rejects("int v; localparam int P = v;", "VFE_UNRESOLVED_PARAMETER");
     Rejects("int v; sub #(.V(v)) s();", "VFE_UNRESOLVED_PARAMETER");
-    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial u = tagged B 3;", "VFE_UNSUPPORTED_EXPR");
-    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial if (u matches tagged B .n) $finish;", "VFE_UNSUPPORTED_PATTERN");
+    Rejects("typedef union tagged { void A; int B; } u_t; initial $display(\"%p\", tagged B 3);", "VFE_UNSUPPORTED_EXPR");
+    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial if (u matches tagged C .n) $finish;", "VFE_UNSUPPORTED_PATTERN");
+    Rejects("typedef struct { int m[2][3]; } r_t; r_t r; initial r.m[2][0] = 1;", "VFE_RECORD_ARRAY");
 });
 
 RunTest("if_condition_accepts_implication_and_equivalence", () =>
@@ -16373,6 +16374,87 @@ RunTest("if_condition_accepts_implication_and_equivalence", () =>
     var ops = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation).Select(o => o.GetFieldInt("VpiOpType")).ToList();
     AssertEq(ops.Count(o => o == UhdmVpi.VpiLogAndOp), 2);
     AssertEq(ops.Count(o => o != UhdmVpi.VpiLogAndOp), 2);
+});
+
+static UhdmDatabase ElabOk(string src, string file)
+{
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, file)], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? file);
+    return UhdmDatabase.Load(db!.ToPackedBytes());
+}
+
+static string CastWidths(UhdmNode concat) => string.Join(",", concat.GetFieldList("Operands").Select(o => o.GetFieldInt("VpiSize")));
+
+// The names and values below were simulated end to end with VeloSim.
+RunTest("tagged_unions_lower_to_tag_and_members", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef union tagged { void None; int Num; struct { logic [3:0] x, y; } Pos; } u_t;
+          typedef union tagged packed { void None; bit [7:0] B; bit [15:0] W; } p_t;
+          u_t u; p_t p; int r;
+          initial begin
+            u = tagged Num 5;
+            u = tagged None;
+            p = tagged W 16'h1234;
+            if (u matches tagged Pos '{.x, .y} &&& x < y) r = x; else r = 1;
+            case (u) matches
+              tagged Num .n &&& n > 3: r = n;
+              tagged None: r = 2;
+              default: r = 3;
+            endcase
+            r = u matches tagged Num .n ? n : 0;
+          end
+        endmodule
+        """, "tagged.sv");
+    var tagged = rt.GetFactory(UhdmObjectType.StructTypespec).First(s => s.GetFieldList("Members").Any(m => m.Name == "__vfe_tag"));
+    AssertEq(string.Join(",", tagged.GetFieldList("Members").Select(m => m.Name)), "__vfe_tag,Num,Pos");
+    var packed = rt.GetFactory(UhdmObjectType.UnionTypespec).First(s => s.GetFieldBool("VpiTagged"));
+    AssertEq(string.Join(",", packed.GetFieldList("Members").Select(m => m.Name)), "B,W,__vfe_all");
+    var all = packed.GetFieldList("Members")[2].GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!;
+    AssertEq(all.GetFieldList("Ranges")[0].GetFieldRef("Left_expr")!.GetFieldString("VpiValue").Split(':')[1], "17");
+    // Two matches need a flag: one has a guard and an else, the other a guarded item.
+    AssertEq(rt.GetFactory(UhdmObjectType.BitVar).Count(v => v.Name == "__vfe_hit"), 2);
+});
+
+RunTest("struct_patterns_size_each_member", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef struct { bit [4:0] a; byte b; } in_t;
+          typedef struct { in_t s; logic [39:0] w; byte v[2]; } out_t;
+          out_t o; in_t arr[2]; int x, y;
+          function automatic void f(in_t i); endfunction
+          function automatic in_t g(int p); return '{b: p, a: 1}; endfunction
+          initial begin
+            o.s = '{b: x, a: y};
+            arr[1] = '{b: x, a: y};
+            f('{b: x, a: y});
+            o = '{w: x, s: '{b: x, a: y}, v: '{default: y}};
+          end
+        endmodule
+        """, "record_pattern.sv");
+    var concats = rt.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp).ToList();
+    AssertEq(concats.Count(c => CastWidths(c) == "5,8"), 4);
+    AssertEq(concats.Count(c => CastWidths(c) == "5,8,40,8,8"), 1);
+    foreach (var c in concats.Where(c => CastWidths(c) == "5,8" && c.GetFieldList("Operands")[0].ObjectType == UhdmObjectType.Operation))
+        AssertEq(c.GetFieldList("Operands")[0].GetFieldList("Operands")[0].Name, "y");
+});
+
+RunTest("struct_member_matrix_selects_whole_elements", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef struct { int k; byte m[2][3]; } r_t;
+          r_t r; int x;
+          initial x = r.m[1][0];
+        endmodule
+        """, "record_matrix.sv");
+    AssertEq(rt.GetFactory(UhdmObjectType.BitSelect).Count, 0);
+    var element = rt.GetFactory(UhdmObjectType.PartSelect).Single(p => p.GetFieldBool("VpiStructMember"));
+    string Bound(string name) => element.GetFieldRef(name)!.GetFieldString("VpiValue").Split(':')[1];
+    AssertEq(Bound("Left_range") + ":" + Bound("Right_range"), "23:16");
+    AssertTrue(element.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldBool("VpiSigned"), "a byte element is signed");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
