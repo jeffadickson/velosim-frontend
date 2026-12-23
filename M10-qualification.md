@@ -2846,3 +2846,7 @@ Added exact multi-word two's-complement ``ConstBits.ToDouble()`` in ``UhdmElabor
 ## VFE-M10-INTERVAL-289 | Wave 294 ANSI output net port initializers and unconnected_drive audit (compile-verified, tests deferred)
 
 Emitted ``ContAssign`` driving ANSI ``output wire``/net port initializers in ``UhdmElaborator.Modules.cs`` (``t_var_tieout``) and verified ``unconnectedDriveByInst`` (commit ``53d2435``) binds ``pull0``/``pull1`` constants onto omitted ``VpiInput`` ports (``t_unconnected``). Added ``wave294_ansi_output_net_init_and_unconnected_drive``. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-290 | Wave 295 IEEE %u/%z unformatted binary I/O and autoflush UHDM locks (compile-verified, tests deferred)
+
+Added ``wave295_unformatted_uz_and_autoflush_locks`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking ``$fwrite``/``$sformatf``/``$fscanf`` ``%u``/``%z`` elaboration (paired with native ``fmt_append_uz`` and ``--autoflush`` runtime support in ``VeloSim``). Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

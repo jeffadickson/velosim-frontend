@@ -15616,6 +15616,37 @@ RunTest("wave294_ansi_output_net_init_and_unconnected_drive", () =>
         "expected `unconnected_drive pull1 on sub_1.i");
 });
 
+RunTest("wave295_unformatted_uz_and_autoflush_locks", () =>
+{
+    const string src = """
+        module t;
+          integer fd, rc;
+          byte b;
+          logic [31:0] w;
+          string su, sz;
+          initial begin
+            fd = $fopen("out.bin", "wb");
+            $fwrite(fd, "%u", 32'd0);
+            $fwrite(fd, "%z", w);
+            su = $sformatf("%u", 8'ha5);
+            sz = $sformatf("%z", w);
+            $fclose(fd);
+            fd = $fopen("out.bin", "rb");
+            rc = $fscanf(fd, "%u", w);
+            rc = $fscanf(fd, "%z", b);
+            $fclose(fd);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w295.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 295 design to elaborate");
+    var rt = UhdmDatabase.Load(design!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var stmts = top.GetFieldList("Process")[0].GetFieldRef("Stmt")!.GetFieldList("Stmts");
+    AssertTrue(stmts.Count >= 8, $"expected at least 8 statements for %u/%z IO lock, got {stmts.Count}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

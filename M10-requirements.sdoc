@@ -3240,3 +3240,11 @@ TITLE: Wave 294 ANSI output net port initializers and unconnected_drive audit (c
 STATEMENT: >>>
 Fixed ANSI output net port initializer omission in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs``: emit a ``ContAssign`` driving ``pname`` from ``decl.Initializer.Expr`` when ``dir == UhdmVpi.VpiOutput && isNet`` (fixing ``output wire out1 = 1'b1`` in ``t_var_tieout`` alongside existing ``!isNet`` ``Expr`` initializers). Audited ``unconnectedDriveByInst`` (``UhdmElaborator.Modules.cs:91-92,3721-3731``, added in commit ``53d2435`` after X514) confirming ``pull0``/``pull1`` tie-off constants bind onto omitted ``VpiInput`` ports (``t_unconnected``). Added ``wave294_ansi_output_net_init_and_unconnected_drive`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-290
+STATUS: Draft
+TITLE: Wave 295 IEEE %u/%z unformatted binary I/O and autoflush UHDM locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Added ``wave295_unformatted_uz_and_autoflush_locks`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking packed UHDM roundtrip elaboration for ``$fwrite("%u")``, ``$fwrite("%z")``, ``$sformatf("%u")``, ``$sformatf("%z")``, ``$fscanf("%u")``, and ``$fscanf("%z")`` across 8-bit ``byte`` and 32-bit vectors (paired with native ``fmt_append_uz`` in ``sv_format_str`` and ``--autoflush`` runtime support in ``VeloSim``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
