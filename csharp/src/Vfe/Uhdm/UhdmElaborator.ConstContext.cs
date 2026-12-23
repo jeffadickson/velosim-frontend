@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Vfe.Parsing;
 using Vfe.Syntax;
+using Vfe.Text;
 
 namespace Vfe.Uhdm;
 
@@ -357,6 +358,212 @@ public sealed partial class UhdmElaborator
         private ConstBits? EvalConstForTarget(ExpressionSyntax? expr, ScopeContext scope, (uint? Width, bool IsSigned)? target,
             ConstEvalFrame? frame = null, int depth = 0) =>
             EvalConstBits(expr, scope, frame, depth, target?.Width ?? 0) is ConstBits value ? CoerceParamBits(expr, value, target) : null;
+
+        private static bool IsRealDataType(DataTypeSyntax? type, ScopeContext scope) =>
+            type?.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType ||
+            type is NamedTypeSyntax named && scope.LookupTypedef(ExtractNameText(named.Name)) is
+                { AliasKind: null, VarKind: UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar };
+
+        // An assignment pattern has no type of its own, so a parameter initializer
+        // needs the declared packed dimensions and not only the total width.
+        private ConstBits? EvalParamBits(ExpressionSyntax expr, ScopeContext scope,
+            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? type)
+        {
+            if (StripParens(expr) is AssignmentPatternExpressionSyntax pattern)
+            {
+                if (pattern.Type is not null)
+                {
+                    if (EvalConstStructParam(pattern.Type, pattern, scope) is { } record) return record.Full;
+                    type = ResolveExplicitParamType(pattern.Type, scope);
+                }
+                return type is (uint width, bool signed, var dims) &&
+                    TryEvalPackedPattern(pattern, width, dims, 0, scope, null, 0, out var value) ? value.Resize(width, signed) : null;
+            }
+            return EvalConstBits(expr, scope, null, 0, type?.Width ?? 0);
+        }
+
+        private static ExpressionSyntax StripParens(ExpressionSyntax expr)
+        {
+            while (expr is ParenthesizedExpressionSyntax paren) expr = paren.Expression;
+            return expr;
+        }
+
+        // IEEE 1800-2023 10.9.1. Items fill the outermost remaining dimension from its
+        // left bound. A vector without written dimensions is indexed [width-1:0].
+        private bool TryEvalPackedPattern(AssignmentPatternExpressionSyntax pattern, uint width, (long Left, long Right)[] dims, int dim,
+            ScopeContext scope, ConstEvalFrame? frame, int depth, out ConstBits result)
+        {
+            result = default;
+            if (depth > 256 || width is 0 or > 65536) return false;
+            var (left, right) = dim < dims.Length ? dims[dim] : (width - 1L, 0L);
+            Int128 extent = Int128.Abs((Int128)left - right) + 1;
+            if (extent > width || width % (uint)extent != 0) return false;
+            int count = (int)extent;
+            uint laneWidth = width / (uint)count;
+            var lanes = new ConstBits[count];
+
+            bool Lane(ExpressionSyntax expr, out ConstBits lane)
+            {
+                if (StripParens(expr) is AssignmentPatternExpressionSyntax { Type: null } nested)
+                    return TryEvalPackedPattern(nested, laneWidth, dims, dim + 1, scope, frame, depth + 1, out lane);
+                if (!TryEvalConstBits(expr, scope, frame, depth + 1, out lane, laneWidth)) return false;
+                lane = CoerceParamBits(expr, lane, (laneWidth, false));
+                return true;
+            }
+
+            switch (pattern.Pattern)
+            {
+                case SimpleAssignmentPatternSyntax simple:
+                    if (simple.Items.Nodes.Count() != count) return false;
+                    int position = 0;
+                    foreach (var item in simple.Items.Nodes)
+                        if (!Lane(item, out lanes[position++])) return false;
+                    break;
+                case ReplicatedAssignmentPatternSyntax replicated:
+                {
+                    int period = replicated.Items.Nodes.Count();
+                    if (period == 0 || EvalConst(replicated.CountExpr, scope) is not long repeat || repeat < 1 ||
+                        (Int128)repeat * period != count) return false;
+                    int index = 0;
+                    foreach (var item in replicated.Items.Nodes)
+                        if (!Lane(item, out lanes[index++])) return false;
+                    for (; index < count; index++) lanes[index] = lanes[index - period];
+                    break;
+                }
+                case StructuredAssignmentPatternSyntax keyed:
+                {
+                    var bound = new bool[count];
+                    ExpressionSyntax? fallback = null;
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression)
+                        {
+                            if (fallback is not null) return false;
+                            fallback = item.Expr;
+                            continue;
+                        }
+                        if (EvalConst(item.Key, scope) is not long key || key < Math.Min(left, right) || key > Math.Max(left, right)) return false;
+                        int slot = (int)Math.Abs(key - left);
+                        if (bound[slot] || !Lane(item.Expr, out lanes[slot])) return false;
+                        bound[slot] = true;
+                    }
+                    if (bound.Contains(false))
+                    {
+                        if (fallback is null || !Lane(fallback, out var fill)) return false;
+                        for (int i = 0; i < count; i++)
+                            if (!bound[i]) lanes[i] = fill;
+                    }
+                    break;
+                }
+                default:
+                    return false;
+            }
+            result = ConstBits.Concat(lanes);
+            return true;
+        }
+
+        // Some actuals have a value only in the type of the formal: assignment patterns,
+        // $, and constants with X or Z bits. Using the default instead of an actual that
+        // cannot be evaluated would silently change the design.
+        private bool BindParameterActual(ExpressionSyntax? actual, ScopeContext? caller, ScopeContext scope, UhdmNode inst, DataTypeSyntax type,
+            (uint? Width, bool IsSigned, (long Left, long Right)[] PackedDims)? typeInfo, DeclaratorSyntax decl, SourceManager sm)
+        {
+            if (actual is null || caller is null) return false;
+            string name = decl.Name.ValueText;
+            (uint? Width, bool IsSigned)? target = typeInfo is { } info ? (info.Width, info.IsSigned) : null;
+            // A type parameter can make the formal an unpacked array. Elements are matched
+            // in declaration order.
+            if (StripParens(actual) is IdentifierNameSyntax source && caller.LookupConstArray(source.Identifier.ValueText) is { } elements &&
+                type is NamedTypeSyntax named && scope.LookupTypedef(ExtractNameText(named.Name)) is { AliasRange: { } range } alias)
+            {
+                if (elements.Dims.Length == 1 && elements.Elems.Length == Int128.Abs((Int128)range.L - range.R) + 1 &&
+                    elements.ElemWidth == alias.Width && elements.IsSigned == alias.IsSigned)
+                {
+                    scope.ConstArrays[name] = new LocalConstArray(elements.ElemWidth, elements.IsSigned,
+                        [new ArrayDim(range.L, range.R, Math.Min(range.L, range.R), elements.Elems.Length, 1)],
+                        (ConstBits[])elements.Elems.Clone(), elements.ElemStructTs) { IntElements = elements.IntElements };
+                    return true;
+                }
+            }
+            if (IsUnboundedExpr(actual, caller))
+            {
+                scope.UnboundedParams.Add(name);
+                EmitParameter(scope, inst, type, decl, name, 0, false, true, sm,
+                    target is { } unbounded ? ConstBits.FromI64(0, unbounded.Width ?? 32, unbounded.IsSigned) : null);
+                return true;
+            }
+            if (ResolveStructTypespecNode(type, scope) is { } record)
+            {
+                if (EvalConstStructByTs(record, actual, caller, 0) is { } fields)
+                {
+                    EmitParameter(scope, inst, type, decl, name, fields.Full.ToI64(), false, true, sm, fields.Full);
+                    foreach (var (field, bits) in fields.Fields)
+                    {
+                        scope.Params[$"{name}.{field}"] = bits.ToI64();
+                        scope.WideParams[$"{name}.{field}"] = bits;
+                    }
+                    return true;
+                }
+            }
+            else if (EvalParamBits(actual, caller, typeInfo) is ConstBits value)
+            {
+                value = CoerceParamBits(actual, value, target);
+                EmitParameter(scope, inst, type, decl, name, value.ToI64(), false, true, sm, value);
+                return true;
+            }
+            if (TryLowerFourStateParamConst(actual, caller, inst, target, sm) is { } fourState)
+            {
+                EmitParameter(scope, inst, type, decl, name, 0, false, true, sm, null, fourState);
+                return true;
+            }
+            var location = actual.FirstToken()?.Location ?? decl.Name.Location;
+            AddError($"VFE_UNRESOLVED_PARAMETER {sm.GetFileName(location)}:{sm.GetLineNumber(location)} cannot evaluate the value given to {name}");
+            return true;
+        }
+
+        // A parameter without a value has no safe substitute. Report it and return a
+        // placeholder that only lets elaboration continue to later errors.
+        private long ReportUnresolvedParameter(DeclaratorSyntax decl, string name, SourceManager sm)
+        {
+            AddError($"VFE_UNRESOLVED_PARAMETER {sm.GetFileName(decl.Name.Location)}:{sm.GetLineNumber(decl.Name.Location)} cannot evaluate the value of {name}");
+            return 0;
+        }
+
+        private UhdmNode UnsupportedExpr(ExpressionSyntax expr, SourceManager sm)
+        {
+            var location = expr.FirstToken()?.Location ?? default;
+            AddError($"VFE_UNSUPPORTED_EXPR {sm.GetFileName(location)}:{sm.GetLineNumber(location)} unsupported expression {expr.Kind}");
+            return MakeUIntConst(0);
+        }
+
+        // Terms joined by &&& hold when all of them do, evaluated left to right,
+        // which is the logical-and operator when no term binds a pattern variable.
+        private UhdmNode LowerPredicate(ConditionalPredicateSyntax predicate, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            UhdmNode? result = null;
+            foreach (var condition in predicate.Conditions.Nodes)
+            {
+                if (condition.MatchesClause is { } matches)
+                {
+                    var location = matches.MatchesKeyword.Location;
+                    AddError($"VFE_UNSUPPORTED_PATTERN {sm.GetFileName(location)}:{sm.GetLineNumber(location)} matches clause");
+                }
+                if (result is null)
+                {
+                    result = LowerExpr(condition.Expr, scope, parent, sm);
+                    continue;
+                }
+                var both = db.Create(UhdmObjectType.Operation);
+                both.Parent = parent;
+                SetLoc(both, condition, sm);
+                both.SetInt("VpiOpType", UhdmVpi.VpiLogAndOp);
+                result.Parent = both;
+                both.AddListRef("Operands", result);
+                both.AddListRef("Operands", LowerExpr(condition.Expr, scope, both, sm));
+                result = both;
+            }
+            return result ?? MakeUIntConst(0);
+        }
 
         // An override is written in the caller but takes the type of the formal, which
         // is known only here. A defparam can replace the written actual, so use the

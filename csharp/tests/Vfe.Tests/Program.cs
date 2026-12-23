@@ -16200,6 +16200,125 @@ RunTest("string_params_fold_typename_and_pattern_format", () =>
     AssertTrue(texts.Any(v => v.Contains("'{f:10, s:20}", StringComparison.Ordinal)), "folded %p text");
 });
 
+static (Dictionary<string, string> Params, string Errors) ElabParams(string src, string file)
+{
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, file)], new ElaborationOptions { TopModule = "t" });
+    if (!res.TryGetValue(out var db, out var err)) return ([], err?.Message ?? "failed");
+    var values = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var p in UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Parameter))
+        values[p.Name] = $"{p.GetFieldString("VpiValue")}/{p.GetFieldInt("VpiSize")}";
+    return (values, string.Empty);
+}
+
+static void AssertParams(string src, string file, params (string Name, string Value)[] expected)
+{
+    var (values, errors) = ElabParams(src, file);
+    AssertEq(errors, string.Empty);
+    foreach (var (name, value) in expected) AssertEq(values.GetValueOrDefault(name), value, $"{name}: expected {value}, got {values.GetValueOrDefault(name)}");
+}
+
+// Expected values were checked with slang 12.2 and Verilator.
+RunTest("constant_expression_uses_assignment_context", () => AssertParams("""
+    module t;
+      localparam logic [7:0] S = 200;
+      localparam logic [39:0] A = 195 << 35;
+      localparam int C = S + S;
+      localparam logic signed [7:0] N = -8'sd100;
+      localparam int CC = N + N;
+      localparam logic [15:0] M1 = {1'b1 ? 4'hf : 8'h1, 1'b1} + S;
+      localparam logic [99:0] D = 100'hfffffffffffffffffffffffff / 100'd3;
+      localparam int F = 32'd4294967295 % 7;
+      localparam int IN = 3 inside {[1:4], 9};
+      localparam int CB = $countbits(8'b0001_0110, '1);
+    endmodule
+    """, "const_context.sv",
+    ("A", "HEX:1800000000/40"), ("C", "INT:400/32"), ("CC", "INT:-200/32"), ("M1", "HEX:e7/16"),
+    ("D", "HEX:5555555555555555555555555/100"), ("F", "INT:3/32"), ("IN", "INT:1/32"), ("CB", "INT:3/32")));
+
+RunTest("packed_assignment_pattern_parameters", () => AssertParams("""
+    package pk;
+      typedef enum logic [1:0] { DIS, PAR, MRG } u_t;
+      typedef u_t [0:2] f_t;
+      typedef logic [3:0][7:0] b4_t;
+    endpackage
+    module sub #(parameter pk::b4_t OVR = '{default: 0}, parameter logic [7:0] BITS = 0)(); endmodule
+    module t;
+      parameter pk::f_t IDX = '{default: pk::PAR, 1: pk::MRG};
+      parameter pk::f_t POS = '{pk::PAR, pk::DIS, pk::MRG};
+      localparam logic [3:0][7:0] KEY = '{1: 8'd20, 3: 8'd40, default: 8'd99};
+      localparam logic [1:0][1:0][3:0] NEST = '{'{1, 2}, '{default: 7}};
+      localparam logic [3:0][3:0] REP = '{2{1, 2}};
+      localparam int TYPED = int'{default: 1};
+      typedef struct packed { logic [1:0] addr; logic sel; logic [2:0] z; } rec_t;
+      localparam rec_t REC = '{addr: '{default: '1}, sel: 1'b0, z: '{1, 0, 1}};
+      sub #(.OVR('{1, 2, 3, 4}), .BITS('{default: 1})) s();
+    endmodule
+    """, "packed_pattern_param.sv",
+    ("IDX", "HEX:19/6"), ("POS", "HEX:12/6"), ("KEY", "HEX:28631463/32"), ("NEST", "HEX:1277/16"),
+    ("REP", "HEX:1212/16"), ("TYPED", "INT:-1/32"), ("REC", "HEX:35/6"), ("OVR", "HEX:1020304/32"), ("BITS", "HEX:ff/8")));
+
+RunTest("constant_operands_keep_their_syntax_and_scope", () => AssertParams("""
+    parameter int SHARED = 42;
+    module t;
+      localparam int SHARED = 19;
+      localparam int OUTER = $unit::SHARED;
+      typedef enum int { FOO = 2, BAR = 6, BAZ } e_t;
+      localparam e_t CUR = BAR;
+      localparam e_t LOW = CUR.first;
+      localparam e_t HIGH = CUR.last();
+      localparam CAT = $unsigned(({8'h12, 8'h34}));
+      localparam PAR = $unsigned((^{8'h12, 8'h34}));
+    endmodule
+    """, "const_operands.sv",
+    ("OUTER", "INT:42/32"), ("LOW", "INT:2/32"), ("HIGH", "INT:7/32"), ("CAT", "HEX:1234/16"), ("PAR", "HEX:1/1")));
+
+RunTest("real_function_call_keeps_its_type", () =>
+{
+    const string src = """
+        module t;
+          function real fr(real x); return x; endfunction
+          initial $display("%0.1f", fr(3));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "real_call.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "real_call");
+    var call = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.SysTaskCall).Single().GetFieldList("Tf_call_args")[1];
+    AssertEq(call.ObjectType, UhdmObjectType.FuncCall);
+});
+
+RunTest("unresolved_values_are_errors_not_zero", () =>
+{
+    void Rejects(string body, string code)
+    {
+        var (_, errors) = ElabParams($"module sub #(parameter int V = 5)(); endmodule\nmodule t; {body} endmodule", "unresolved.sv");
+        AssertTrue(errors.Contains(code, StringComparison.Ordinal), $"{body}: expected {code}, got '{errors}'");
+        AssertTrue(errors.Contains("unresolved.sv:2", StringComparison.Ordinal), $"{body}: expected a source line, got '{errors}'");
+    }
+    Rejects("int v; localparam int P = v;", "VFE_UNRESOLVED_PARAMETER");
+    Rejects("int v; sub #(.V(v)) s();", "VFE_UNRESOLVED_PARAMETER");
+    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial u = tagged B 3;", "VFE_UNSUPPORTED_EXPR");
+    Rejects("typedef union tagged { void A; int B; } u_t; u_t u; initial if (u matches tagged B .n) $finish;", "VFE_UNSUPPORTED_PATTERN");
+});
+
+RunTest("if_condition_accepts_implication_and_equivalence", () =>
+{
+    const string src = """
+        module t;
+          logic a, b, c; int n;
+          always_comb begin
+            if (a -> b) n = 1; else if (a <-> b) n = 2;
+            if (a &&& b &&& c) n = 3;
+          end
+        endmodule
+        """;
+    var tree = SyntaxTree.FromText(src, "if_implies.sv");
+    var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "if_implies");
+    var ops = UhdmDatabase.Load(db!.ToPackedBytes()).GetFactory(UhdmObjectType.Operation).Select(o => o.GetFieldInt("VpiOpType")).ToList();
+    AssertEq(ops.Count(o => o == UhdmVpi.VpiLogAndOp), 2);
+    AssertEq(ops.Count(o => o != UhdmVpi.VpiLogAndOp), 2);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

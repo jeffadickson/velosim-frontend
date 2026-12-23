@@ -255,6 +255,7 @@ public sealed partial class UhdmElaborator
                                     continue;
                                 }
                             }
+                            if (!isLocal && BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, effType, explicitTypeInfo, decl, sm)) continue;
                             if (EvalConstArrayParam(pd, decl, scope, sm, effType) is { } carr)
                             {
                                 scope.ConstArrays[pname] = carr;
@@ -313,7 +314,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, scope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                                if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, overridden, sm, cb);
@@ -327,6 +328,7 @@ public sealed partial class UhdmElaborator
                                 EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, overridden, sm, null, raw4);
                                 continue;
                             }
+                            if (headerVal is null && decl.Initializer?.Expr is not null) ReportUnresolvedParameter(decl, pname, sm);
                             long val = headerVal ?? 0;
                             ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2)
                                 : explicitWs is (null, bool es2b) ? ConstBits.FromI64(val, 32, es2b) : null;
@@ -707,6 +709,7 @@ public sealed partial class UhdmElaborator
                         return;
                     }
                 }
+                if (!isLocal && BindParameterActual(actuals?.Find(pname, curPos), callerScope, scope, inst, pd.Type, explicitTypeInfo, decl, sm)) return;
                 if (EvalConstArrayParam(pd, decl, scope,sm) is { } carr)
                 {
                     scope.ConstArrays[pname] = carr;
@@ -769,7 +772,7 @@ public sealed partial class UhdmElaborator
                     // manager only during parameter evaluation.
                     ConstBits? evaluated;
                     scope.ParameterSource=sm;
-                    try { evaluated=EvalConstBits(ie,scope,null,0,explicitWs?.Width ?? 0); }
+                    try { evaluated=EvalParamBits(ie, scope, explicitTypeInfo); }
                     finally { scope.ParameterSource=null; }
                     if (evaluated is ConstBits bv)
                     {
@@ -793,6 +796,7 @@ public sealed partial class UhdmElaborator
                     AddError($"VFE_CONST_FOREACH {inst.File}:{sm.GetLineNumber(decl.Name.Location)} cannot evaluate {call.Identifier.ValueText} for {pname}");
                     return;
                 }
+                if (fallback is null && decl.Initializer?.Expr is not null) ReportUnresolvedParameter(decl, pname, sm);
                 long val=fallback ?? 0;
                 ConstBits? fbOpt = explicitWs is (uint ew2, bool es2) ? ConstBits.FromI64(val, ew2, es2)
                     : explicitWs is (null, bool es2b) ? ConstBits.FromI64(val, 32, es2b) : null;
@@ -2416,7 +2420,7 @@ public sealed partial class UhdmElaborator
                                     fnScope.WideParams[ffk] = ffb;
                                 }
                             }
-                            else if (EvalConstBits(ie, fnScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                            else if (EvalParamBits(ie, fnScope, explicitTypeInfo) is ConstBits bv)
                             {
                                 var cb = CoerceParamBits(ie, bv, explicitWs);
                                 fnScope.Params[pname] = cb.ToI64();
@@ -2515,14 +2519,14 @@ public sealed partial class UhdmElaborator
                             }
                             continue;
                         }
-                        if (EvalConstBits(ie, scope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                        if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
                         {
                             var cb = CoerceParamBits(ie, bv, explicitWs);
                             EmitParameter(scope, gs, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
                             continue;
                         }
                     }
-                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? 0 : 0;
+                    long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? ReportUnresolvedParameter(d, pname, sm) : 0;
                     ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
                         : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                     EmitParameter(scope, gs, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);

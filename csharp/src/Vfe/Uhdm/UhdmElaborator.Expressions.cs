@@ -1007,7 +1007,7 @@ public sealed partial class UhdmElaborator
             if (expr is InvocationExpressionSyntax {Arguments.Parameters.Count:0,Attributes.Count:0} call) expr=call.Left;
             if (expr is not MemberAccessExpressionSyntax {Left:IdentifierNameSyntax id} member ||
                 member.Name.ValueText is not ("first" or "last" or "num") ||
-                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.EnumVar} variable ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.EnumVar or UhdmObjectType.Parameter} variable ||
                 variable.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec") is not {ObjectType:UhdmObjectType.EnumTypespec} type)
                 return null;
             var labels=type.GetFieldList("Enum_consts");
@@ -1017,9 +1017,12 @@ public sealed partial class UhdmElaborator
             var raw=selected.GetFieldString("VpiValue");
             if (!raw.StartsWith("UINT:",StringComparison.Ordinal) ||
                 !long.TryParse(raw.AsSpan(5),System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture,out var value) ||
-                scope.LookupDeclType(id.Identifier.ValueText) is not {Width:>=1 and <=64} shape) return null;
-            return (ConstBits.FromI64(value,(uint)shape.Width,shape.IsSigned),selected.Name);
+                    System.Globalization.CultureInfo.InvariantCulture,out var value)) return null;
+            long width=TypespecWidth(type);
+            if (width is <1 or >64) return null;
+            bool signed=scope.LookupDeclType(id.Identifier.ValueText)?.IsSigned ??
+                UnwrapRefTypespec(type.GetFieldRef("Base_typespec"))?.GetFieldBool("VpiSigned") ?? false;
+            return (ConstBits.FromI64(value,(uint)width,signed),selected.Name);
         }
 
         private UhdmNode? LowerEnumOrder(ExpressionSyntax expr,ScopeContext scope,UhdmNode parent,SourceManager sm)
@@ -1857,8 +1860,7 @@ public sealed partial class UhdmElaborator
                     op.Parent = parent;
                     SetLoc(op, ce, sm);
                     op.SetInt("VpiOpType", UhdmVpi.VpiConditionOp);
-                    if (ce.Predicate.Conditions.FirstNode is { } c0)
-                        op.AddListRef("Operands", LowerExpr(c0.Expr, scope, op, sm));
+                    op.AddListRef("Operands", LowerPredicate(ce.Predicate, scope, op, sm));
                     var left=LowerExpr(ce.Left,scope,op,sm);
                     var right=LowerExpr(ce.Right,scope,op,sm);
                     op.AddListRef("Operands",left);
@@ -2532,7 +2534,7 @@ public sealed partial class UhdmElaborator
                     return op;
                 }
                 default:
-                    return MakeUIntConst(0);
+                    return UnsupportedExpr(expr, sm);
             }
         }
 

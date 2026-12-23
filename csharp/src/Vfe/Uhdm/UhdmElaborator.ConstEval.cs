@@ -70,8 +70,7 @@ public sealed partial class UhdmElaborator
                     return EvalConstBits(expr, scope, null, 0) is ConstBits sb ? sb.ToI64() : null;
                 case MemberAccessExpressionSyntax:
                     return EvalConstBits(expr, scope, null, 0) is ConstBits mb ? mb.ToI64() : null;
-                case ScopedNameSyntax { Left: SystemNameSyntax uLeft, Right: IdentifierNameSyntax uSym }
-                    when uLeft.SystemIdentifier.ValueText == "$unit":
+                case ScopedNameSyntax { Right: IdentifierNameSyntax uSym } unitName when IsUnitScopeRef(unitName.Left):
                     return rootScope.LookupParam(uSym.Identifier.ValueText);
                 case ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym }:
                 {
@@ -178,7 +177,7 @@ public sealed partial class UhdmElaborator
                     };
                 case ConditionalExpressionSyntax cond:
                     var c0 = cond.Predicate.Conditions.FirstNode;
-                    if (c0 is null || EvalConst(c0.Expr, scope) is not long cv) return null;
+                    if (c0 is not { MatchesClause: null } || cond.Predicate.Conditions.Count != 1 || EvalConst(c0.Expr, scope) is not long cv) return null;
                     return cv != 0 ? EvalConst(cond.Left, scope) : EvalConst(cond.Right, scope);
                 case InvocationExpressionSyntax inv:
                 {
@@ -1133,7 +1132,7 @@ public sealed partial class UhdmElaborator
                 case ConditionalExpressionSyntax cond:
                 {
                     var c0 = cond.Predicate.Conditions.FirstNode;
-                    if (c0 is null || !TryEvalConstRealBool(c0.Expr, scope, depth + 1, realLocals, frame, out bool btake))
+                    if (c0 is not { MatchesClause: null } || cond.Predicate.Conditions.Count != 1 || !TryEvalConstRealBool(c0.Expr, scope, depth + 1, realLocals, frame, out bool btake))
                         return null;
                     double? lr = EvalConstReal(cond.Left, scope, depth + 1, realLocals, frame);
                     double? rr = EvalConstReal(cond.Right, scope, depth + 1, realLocals, frame);
@@ -1457,7 +1456,7 @@ public sealed partial class UhdmElaborator
                     case ConditionalStatementSyntax cs:
                     {
                         var c0 = cs.Predicate.Conditions.FirstNode;
-                        if (c0 is null || !TryEvalConstRealBool(c0.Expr, fnOuter, depth + 1, rlocals, fnFrame, out bool truth)) { aborted = true; return ConstFlow.Abort; }
+                        if (c0 is not { MatchesClause: null } || cs.Predicate.Conditions.Count != 1 || !TryEvalConstRealBool(c0.Expr, fnOuter, depth + 1, rlocals, fnFrame, out bool truth)) { aborted = true; return ConstFlow.Abort; }
                         return truth ? ExecReal(cs.Statement) : (cs.ElseClause?.Clause is { } ec ? ExecReal(ec) : ConstFlow.Normal);
                     }
                     case ExpressionStatementSyntax es when es.Expr is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax lhsId } assign:
@@ -2554,7 +2553,7 @@ public sealed partial class UhdmElaborator
                         }
                         else
                         {
-                            var bv = EvalConstBits(chosenExpr, scope, null, 0, cm.Width) ?? ConstBits.Zero(cm.Width, cm.Signed);
+                            if (EvalConstBits(chosenExpr, scope, null, 0, cm.Width) is not ConstBits bv) return null;
                             mbits = CoerceParamBits(chosenExpr, bv, (cm.Width, cm.Signed));
                         }
                         for (uint b = 0; b < cm.Width; b++)
@@ -2619,7 +2618,10 @@ public sealed partial class UhdmElaborator
                     }
                     else if (exprOpt is not null)
                     {
-                        var bv = EvalConstBits(exprOpt, scope, null, 0, mw);
+                        // One written packed dimension or none leaves single bits as elements.
+                        ConstBits? bv = StripParens(exprOpt) is AssignmentPatternExpressionSyntax { Type: null } bitPattern && subTs is null
+                            ? TryEvalPackedPattern(bitPattern, mw, packedFieldAxes.GetValueOrDefault(members[idx]) ?? [], 0, scope, null, 0, out var packed) ? packed : null
+                            : EvalConstBits(exprOpt, scope, null, 0, mw);
                         if (exact && bv==null) return null;
                         if (bv==null && typedKeys)
                         {
@@ -2638,6 +2640,7 @@ public sealed partial class UhdmElaborator
                             AddError($"VFE_RECORD_ARRAY {field.File}:{field.LineNo} expected a constant value for {mname}");
                             return null;
                         }
+                        if (bv==null) return null;
                         mbits = CoerceParamBits(exprOpt, bv ?? ConstBits.Zero(mw,msg), (mw, msg));
                     }
                     else if (memberDefaults.TryGetValue(members[idx],out var initial))
@@ -3244,7 +3247,7 @@ public sealed partial class UhdmElaborator
                     if (sn.Separator.Kind == TokenKind.Dot && sn.Right is IdentifierNameSyntax vifSym &&
                         TryVifTypeParam(sn.Left, vifSym.Identifier.ValueText, scope, null, out result))
                         return true;
-                    if (sn.Left is SystemNameSyntax uLeft && uLeft.SystemIdentifier.ValueText == "$unit" &&
+                    if (IsUnitScopeRef(sn.Left) &&
                         sn.Right is IdentifierNameSyntax uSym)
                     {
                         string unm = uSym.Identifier.ValueText;
@@ -3752,6 +3755,8 @@ public sealed partial class UhdmElaborator
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&
                 outerScope.LookupTypedef(arrayAlias.Identifier.ValueText) is {AliasKind:not null} or {AliasRange:not null}) return null;
+            // A real value has no bit-vector form here. Its folded result would lose the type.
+            if (IsRealDataType(fd.Prototype.ReturnType, outerScope)) return null;
             string fname = ExtractNameText(fd.Prototype.Name);
             // Lazily allocate a child scope only if the function declares local parameters
             ScopeContext fscope = outerScope;
@@ -3855,6 +3860,7 @@ public sealed partial class UhdmElaborator
                         {
                             effW = lastW = pw; effS = lastS = ps; effDt = lastDt = fp.DataType;
                         }
+                        if (IsRealDataType(effDt, fscope)) return null;
                         string pname = decl.Name.ValueText;
                         if (arrayArgs is not null && arrayArgs.ContainsKey(pname))
                         {
@@ -3886,6 +3892,7 @@ public sealed partial class UhdmElaborator
                         NetPortHeaderSyntax nph => nph.DataType,
                         _ => null
                     };
+                    if (IsRealDataType(dt, fscope)) return null;
                     var (pw, ps) = ResolveTypeWidthConst(dt, fscope);
                     foreach (var decl in pd.Declarators.Nodes)
                     {
@@ -4691,6 +4698,7 @@ public sealed partial class UhdmElaborator
                         // by evaluating its body with a fresh constant frame.
                         if (arrayCall==null && runtimeOpportunisticFold > 0 && dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword))
                             return ConstFlow.Abort;
+                        if (IsRealDataType(dd.Type, fscope)) { aborted = true; return ConstFlow.Abort; }
                         var (vw, vs) = ResolveTypeWidthConst(dd.Type, fscope);
                         foreach (var d in dd.Declarators.Nodes)
                         {
@@ -4750,8 +4758,11 @@ public sealed partial class UhdmElaborator
                                         initV=value.Resize(vw,vs);
                                     else return ConstFlow.Abort;
                                 }
-                                else if (d.Initializer?.Expr is { } ie && EvalConstBits(ie, fscope, frame, depth + 1, vw) is ConstBits iv)
-                                    initV = iv.Resize(vw, vs);
+                                else if (d.Initializer?.Expr is { } ie)
+                                {
+                                    if (EvalConstBits(ie, fscope, frame, depth + 1, vw) is not ConstBits iv) { aborted = true; return ConstFlow.Abort; }
+                                    initV = CoerceParamBits(ie, iv, (vw, vs));
+                                }
                                 frame.Vars[vname] = initV;
                             }
                         }
@@ -4979,11 +4990,8 @@ public sealed partial class UhdmElaborator
                     case SyntaxKind.ConditionalStatement:
                     {
                         var cs = Unsafe.As<ConditionalStatementSyntax>(item);
-                        var c0 = cs.Predicate.Conditions.FirstNode;
-                        if (c0 is null) { aborted = true; return ConstFlow.Abort; }
-                        int c = EvalCondBool(c0.Expr);
-                        if (c < 0) { aborted = true; return ConstFlow.Abort; }
-                        if (c != 0) return Exec(cs.Statement);
+                        if (!TryEvalConstPredicate(cs.Predicate, fscope, frame, depth + 1, out bool holds)) { aborted = true; return ConstFlow.Abort; }
+                        if (holds) return Exec(cs.Statement);
                         return cs.ElseClause?.Clause is { } ec ? Exec(ec) : ConstFlow.Normal;
                     }
                     case SyntaxKind.ForLoopStatement:

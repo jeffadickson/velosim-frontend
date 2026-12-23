@@ -1346,7 +1346,7 @@ public sealed partial class UhdmElaborator
                                         }
                                         continue;
                                     }
-                                    if (EvalConstBits(ie, rootScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                                    if (EvalParamBits(ie, rootScope, explicitTypeInfo) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         rootScope.Params[pname] = cb.ToI64();
@@ -1354,7 +1354,7 @@ public sealed partial class UhdmElaborator
                                         continue;
                                     }
                                 }
-                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? 0 : 0;
+                                long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, rootScope) ?? ReportUnresolvedParameter(decl, pname, sm) : 0;
                                 rootScope.Params[pname] = val;
                                 if (explicitWs is (uint ew, bool es))
                                     rootScope.WideParams[pname] = ConstBits.FromI64(val, ew, es);

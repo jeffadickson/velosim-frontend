@@ -932,7 +932,7 @@ public sealed partial class Parser
     private bool IsParenthesizedSequenceExpr()
     {
         if (Base.PeekKind() != TokenKind.OpenParenthesis) return false;
-        int depth = 0;
+        int depth = 0, braces = 0;
         bool hasSeqOp = false;
         int i = 0;
         while (true)
@@ -959,6 +959,14 @@ public sealed partial class Parser
                     return hasSeqOp;
                 }
             }
+            else if (k is TokenKind.OpenBrace or TokenKind.ApostropheOpenBrace)
+            {
+                braces++;
+            }
+            else if (k == TokenKind.CloseBrace)
+            {
+                braces--;
+            }
             else if (depth >= 1 && k == TokenKind.OpenBracket)
             {
                 var k1 = Base.PeekKindAt(i + 1);
@@ -970,7 +978,9 @@ public sealed partial class Parser
             }
             else if (depth == 1)
             {
-                if (k is TokenKind.DoubleHash or TokenKind.Comma or TokenKind.FirstMatchKeyword
+                // A comma inside braces separates concatenation items, not match items.
+                if (k == TokenKind.Comma && braces == 0
+                    || k is TokenKind.DoubleHash or TokenKind.FirstMatchKeyword
                     or TokenKind.AndKeyword or TokenKind.OrKeyword or TokenKind.IntersectKeyword
                     or TokenKind.WithinKeyword or TokenKind.ThroughoutKeyword or TokenKind.At)
                 {

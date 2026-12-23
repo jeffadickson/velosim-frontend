@@ -2033,7 +2033,7 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, pscope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                                if (EvalParamBits(ie, pscope, explicitTypeInfo) is ConstBits bv)
                                 {
                                     if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
                                     {
@@ -2052,7 +2052,7 @@ public sealed partial class UhdmElaborator
                                 if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
                                     pscope.DeclTypes[pname] = pti;
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? 0 : 0;
+                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? ReportUnresolvedParameter(decl, pname, def.Sm) : 0;
                             ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
                                 : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                             EmitParameter(pscope, pnode, pd.Type, decl, pname, val, isLocal, false, def.Sm, cbOpt);

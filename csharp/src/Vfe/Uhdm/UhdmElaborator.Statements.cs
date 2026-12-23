@@ -200,7 +200,7 @@ public sealed partial class UhdmElaborator
                     bool KnownString(ExpressionSyntax v) =>
                         v.Kind is (SyntaxKind.StringLiteralExpression or SyntaxKind.IdentifierName) &&
                         EvalConstString(v, scope) is not null;
-                    if (c0?.Expr is { } predicate &&
+                    if (cs.Predicate.Conditions.Count == 1 && c0 is { MatchesClause: null, Expr: { } predicate } &&
                         (predicate is IdentifierNameSyntax ||
                          (predicate is BinaryExpressionSyntax b &&
                           b.Kind is (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression) &&
@@ -402,7 +402,7 @@ public sealed partial class UhdmElaborator
                                 {
                                     if (EvalConstString(ie, blkScope) is string sv)
                                         blkScope.StringParams[pname] = sv;
-                                    else if (EvalConstBits(ie, blkScope, null, 0, explicitWs?.Width ?? 0) is ConstBits bv)
+                                    else if (EvalParamBits(ie, blkScope, explicitTypeInfo) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         blkScope.Params[pname] = cb.ToI64();
@@ -610,7 +610,7 @@ public sealed partial class UhdmElaborator
                     bool KnownString(ExpressionSyntax v) =>
                         v.Kind is (SyntaxKind.StringLiteralExpression or SyntaxKind.IdentifierName) &&
                         EvalConstString(v, scope) is not null;
-                    if (c0?.Expr is { } predicate &&
+                    if (cs.Predicate.Conditions.Count == 1 && c0 is { MatchesClause: null, Expr: { } predicate } &&
                         (predicate is IdentifierNameSyntax ||
                          (predicate is BinaryExpressionSyntax b &&
                           b.Kind is (SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression) &&
@@ -641,8 +641,7 @@ public sealed partial class UhdmElaborator
                         u0.SetString("VpiName", "vfe.unique0.1");
                         node.AddListRef("Attributes", u0);
                     }
-                    if (c0 is not null)
-                        node.SetRef("VpiCondition", LowerExpr(c0.Expr, scope, node, sm));
+                    node.SetRef("VpiCondition", LowerPredicate(cs.Predicate, scope, node, sm));
                     if (LowerStmt(cs.Statement, scope, node, sm) is { } thenS) node.SetRef("VpiStmt", thenS);
                     if (hasElse && cs.ElseClause!.Clause is StatementSyntax es && LowerStmt(es, scope, node, sm) is { } elseS)
                         node.SetRef("VpiElseStmt", elseS);
@@ -792,6 +791,10 @@ public sealed partial class UhdmElaborator
                         else if (item is DefaultCaseItemSyntax dci && dci.Clause is StatementSyntax st2 && LowerStmt(st2, scope, ci, sm) is { } lowered2)
                         {
                             ci.SetRef("Stmt", lowered2);
+                        }
+                        else if (item is PatternCaseItemSyntax)
+                        {
+                            AddError($"VFE_UNSUPPORTED_PATTERN {ci.File}:{ci.LineNo} pattern matching case item");
                         }
                         node.AddListRef("Case_items", ci);
                     }
