@@ -726,6 +726,7 @@ public sealed partial class UhdmElaborator
                 info.PackedLevelSigned = new bool[dims.Count];
                 info.PackedLevelSigned[0] = info.IsSigned;
                 packedDimsByTs[ts] = info.PackedDims;
+                packedSignsByTs[ts] = info.PackedLevelSigned;
                 ts.SetBool("VpiVector", true);
                 // Keep the declared axes available to downstream UHDM readers.
                 foreach (var (left, right) in dims)
@@ -792,6 +793,7 @@ public sealed partial class UhdmElaborator
                 pls[selectors.Count] = btd.IsSigned;
             }
             wrapped.PackedLevelSigned = pls;
+            packedSignsByTs[pts] = pls;
             if (wrapped.ElemStructTs is not null) elemStructTsByTs[pts] = wrapped.ElemStructTs;
             if (wrapped.PackedDims.Length >= 2 || (wrapped.ElemStructTs is not null && wrapped.PackedDims.Length >= 1))
                 packedDimsByTs[pts] = wrapped.PackedDims;
@@ -1996,7 +1998,7 @@ public sealed partial class UhdmElaborator
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, cbOptU);
                                     continue;
                                 }
-                                if (EvalConstString(ie, pscope) is string sv)
+                                if (EvalParamText(ie, pscope, pnode, def.Sm) is string sv)
                                 {
                                     pscope.StringParams[pname] = sv;
                                     continue;

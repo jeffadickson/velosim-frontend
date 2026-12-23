@@ -15982,6 +15982,81 @@ RunTest("void_function_returns_elaborate_in_every_scope", () =>
     }
 });
 
+RunTest("packed_level_select_keeps_sign_in_packed_graph", () =>
+{
+    const string src = """
+        module t;
+          typedef logic signed [3:0] nib_t;
+          typedef nib_t [1:0] pair_t;
+          typedef struct packed { pair_t p; } s_t;
+          s_t s; int i; int r;
+          initial begin r = s.p[1]; r = s.p[i]; end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "packed_level.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "packed_level");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    foreach (var kind in new[] { UhdmObjectType.PartSelect, UhdmObjectType.IndexedPartSelect })
+    {
+        var sel = rt.GetFactory(kind).FirstOrDefault(n => n.GetFieldBool("VpiStructMember"));
+        AssertTrue(sel is not null, $"expected a member {kind}");
+        AssertTrue(sel!.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldBool("VpiSigned") == true, $"{kind} must keep a signed typespec");
+    }
+});
+
+RunTest("virtual_interface_prototype_keeps_nested_interface", () =>
+{
+    const string src = """
+        interface inner_if; int v; endinterface
+        interface outer_if; inner_if a(); endinterface
+        class drv; virtual outer_if vif; endclass
+        module t; drv d; endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "nested_vif.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "nested_vif");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.InterfaceInst).Any(i => i.GetFieldList("Interfaces").Any(n => n.Name == "a")), "nested interface 'a'");
+});
+
+RunTest("dpi_open_array_formals_named_on_function", () =>
+{
+    const string src = """
+        module t;
+          import "DPI-C" function void f(input int d1[], input int plain, input int d2[][]);
+          if (1) begin : g
+            import "DPI-C" function void h(input int d1[]);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_open.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_open");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    string Open(string name) => string.Join(",", rt.GetFactory(UhdmObjectType.Function).Single(n => n.Name == name)
+        .GetFieldList("Attributes").Where(a => a.Name == "vfe.dpi_open_array.1").Select(a => a.GetFieldString("VpiValue")));
+    AssertEq(Open("f"), "d1:1,d2:2");
+    AssertEq(Open("h"), "d1:1");
+});
+
+RunTest("string_params_fold_typename_and_pattern_format", () =>
+{
+    const string src = """
+        module t;
+          int aa[string];
+          localparam string TN = $typename(aa);
+          typedef struct { int f, s; } s_t;
+          parameter s_t S = '{f: 10, s: 20};
+          parameter string SS = $sformatf(">%p<", S);
+          initial $display(TN, SS);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "text_param.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "text_param");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var texts = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToList();
+    AssertTrue(texts.Any(v => v.Contains("[string]", StringComparison.Ordinal)), "folded $typename text");
+    AssertTrue(texts.Any(v => v.Contains("'{f:10, s:20}", StringComparison.Ordinal)), "folded %p text");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

@@ -256,7 +256,7 @@ public sealed partial class UhdmElaborator
                             if (TryEvalConstFormatParam(pd, decl, scope, effType) is string fmtVal)
                             {
                                 scope.FormatParams[pname] = fmtVal;
-                                continue;
+                                if (!HasPackedParamValue(decl, effType, scope)) continue;
                             }
                             if (effType.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                             {
@@ -276,7 +276,7 @@ public sealed partial class UhdmElaborator
                                     EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, false, sm, cbOpt);
                                     continue;
                                 }
-                                if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,effType,decl,sv,isLocal,false,sm,explicitWs); continue; }
+                                if (EvalParamText(ie, scope, inst, sm) is string sv) { BindTextParameter(scope,inst,effType,decl,sv,isLocal,false,sm,explicitWs); continue; }
                                 if (IsStringCall(ie,scope))
                                 {
                                     var location=decl.Name.Location;
@@ -708,7 +708,7 @@ public sealed partial class UhdmElaborator
                 if (TryEvalConstFormatParam(pd, decl, scope) is string fmtVal)
                 {
                     scope.FormatParams[pname] = fmtVal;
-                    return;
+                    if (!HasPackedParamValue(decl, pd.Type, scope)) return;
                 }
                 if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                 {
@@ -728,7 +728,7 @@ public sealed partial class UhdmElaborator
                         EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, cbOpt);
                         return;
                     }
-                    if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); return; }
+                    if (EvalParamText(ie, scope, inst, sm) is string sv) { BindTextParameter(scope,inst,pd.Type,decl,sv,isLocal,false,sm,explicitWs); return; }
                     if (IsStringCall(ie,scope))
                     {
                         var location=decl.Name.Location;
@@ -2008,10 +2008,11 @@ public sealed partial class UhdmElaborator
                 array.SetRef("Elem_typespec", WrapRefTypespec(pti.Typespec, array));
                 io.SetRef("Typespec", WrapRefTypespec(array, io));
                 var oaAttr = db.Create(UhdmObjectType.Attribute);
-                oaAttr.Parent = io;
+                // IoDecl has no attribute relation, so the function names each open formal.
+                oaAttr.Parent = io.Parent;
                 oaAttr.SetString("VpiName", "vfe.dpi_open_array.1");
-                oaAttr.SetString("VpiValue", dims.Count.ToString(CultureInfo.InvariantCulture));
-                io.AddListRef("Attributes", oaAttr);
+                oaAttr.SetString("VpiValue", string.Create(CultureInfo.InvariantCulture, $"{io.Name}:{dims.Count}"));
+                io.Parent!.AddListRef("Attributes", oaAttr);
                 pti.AliasKind = UhdmVpi.VpiDynamicArray;
                 sequenceFormals.Add(io);
                 return pti;
@@ -2391,11 +2392,11 @@ public sealed partial class UhdmElaborator
                         if (TryEvalConstFormatParam(fpd, pdDecl, fnScope) is string ffmt)
                         {
                             fnScope.FormatParams[pname] = ffmt;
-                            continue;
+                            if (!HasPackedParamValue(pdDecl, fpd.Type, fnScope)) continue;
                         }
                         if (pdDecl.Initializer?.Expr is { } ie)
                         {
-                            if (EvalConstString(ie, fnScope) is string sv)
+                            if (EvalParamText(ie, fnScope, tf, sm) is string sv)
                                 fnScope.StringParams[pname] = sv;
                             else if (EvalConstStructParam(fpd.Type, ie, fnScope) is { } fst)
                             {
@@ -2463,7 +2464,7 @@ public sealed partial class UhdmElaborator
                     if (TryEvalConstFormatParam(pd, d, scope) is string gfmt)
                     {
                         scope.FormatParams[pname] = gfmt;
-                        continue;
+                        if (!HasPackedParamValue(d, pd.Type, scope)) continue;
                     }
                     if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
                     {
@@ -2483,7 +2484,7 @@ public sealed partial class UhdmElaborator
                             EmitParameter(scope, gs, pd.Type, d, pname, 0, isLocal, false, sm, cbOpt);
                             continue;
                         }
-                        if (EvalConstString(ie, scope) is string sv) { BindTextParameter(scope,gs,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
+                        if (EvalParamText(ie, scope, gs, sm) is string sv) { BindTextParameter(scope,gs,pd.Type,d,sv,isLocal,false,sm,explicitWs); continue; }
                         if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(ie, scope) is double irv)
                         {
                             EmitRealParameter(scope, gs, pd.Type, d, pname, irv, isLocal, false, sm);
@@ -2521,6 +2522,28 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            void ElaborateGenData(DataDeclarationSyntax dd)
+            {
+                var ti = ResolveDataType(dd.Type, scope, gs, sm);
+                bool isWrealNet = IsWrealTypeSyntax(dd.Type);
+                foreach (var d in dd.Declarators.Nodes)
+                {
+                    bool wrealContInit = isWrealNet && d.Dimensions.Count == 0 && d.Initializer?.Expr is not null;
+                    var v = EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm, skipScalarInit: wrealContInit);
+                    MarkConstant(v, dd);
+                    if (wrealContInit)
+                    {
+                        var ca = db.Create(UhdmObjectType.ContAssign);
+                        ca.Parent = gs;
+                        ca.SetBool("VpiNetDeclAssign", true);
+                        SetLoc(ca, d.Initializer!.Expr, sm);
+                        ca.SetRef("Lhs", MakeRefObj(d.Name.ValueText, v, ca));
+                        ca.SetRef("Rhs", LowerExpr(d.Initializer.Expr, scope, ca, sm));
+                        gs.AddListRef("Cont_assigns", ca);
+                    }
+                }
+            }
+
             if (mem is GenerateBlockSyntax gb)
             {
                 var genClasses = DeclareScopedClasses(gb.Members.Items, scope, gs, sm);
@@ -2549,6 +2572,10 @@ public sealed partial class UhdmElaborator
                     else if (m is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
                     {
                         ElaborateGenParam(pd);
+                    }
+                    else if (m is DPIImportSyntax dpiImp)
+                    {
+                        ElaborateDpiImport(dpiImp, scope, gs, scope.HierPath + ".", sm);
                     }
                     else if (m is ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd })
                     {
@@ -2584,6 +2611,8 @@ public sealed partial class UhdmElaborator
                 if (genClasses.Count != 0) PopulateClasses(scope, genClasses);
                 foreach (var fd in genFuncs)
                     PreElaborateFunctionSignature(fd, scope, sm);
+                foreach (var dpiExp in gb.Members.Items.OfType<DPIExportSyntax>())
+                    ApplyDpiExport(dpiExp, scope, sm);
                 bool prevGbTracingOff = scope.TracingOff;
                 try
                 {
@@ -2617,11 +2646,7 @@ public sealed partial class UhdmElaborator
                             }
                         }
                         else if (m is DataDeclarationSyntax dd)
-                        {
-                            var ti = ResolveDataType(dd.Type, scope, gs, sm);
-                            foreach (var d in dd.Declarators.Nodes)
-                                MarkConstant(EmitSignalDecl(scope, gs, d.Name.ValueText, ti, isNet: false, d, isPort: false, sm),dd);
-                        }
+                            ElaborateGenData(dd);
                     }
                     ElaborateScopeBehavior(gb.Members.Items, scope, gs, sm, depth);
                 }
@@ -2680,26 +2705,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             else if (mem is DataDeclarationSyntax dd)
-            {
-                var ti = ResolveDataType(dd.Type, scope, gs, sm);
-                bool isWrealNet = IsWrealTypeSyntax(dd.Type);
-                foreach (var d in dd.Declarators.Nodes)
-                {
-                    bool wrealContInit = isWrealNet && d.Dimensions.Count == 0 && d.Initializer?.Expr is not null;
-                    var v = EmitSignalDecl(scope, gs, d.Name.ValueText, ti, false, d, false, sm, skipScalarInit: wrealContInit);
-                    MarkConstant(v, dd);
-                    if (wrealContInit)
-                    {
-                        var ca = db.Create(UhdmObjectType.ContAssign);
-                        ca.Parent = gs;
-                        ca.SetBool("VpiNetDeclAssign", true);
-                        SetLoc(ca, d.Initializer!.Expr, sm);
-                        ca.SetRef("Lhs", MakeRefObj(d.Name.ValueText, v, ca));
-                        ca.SetRef("Rhs", LowerExpr(d.Initializer.Expr, scope, ca, sm));
-                        gs.AddListRef("Cont_assigns", ca);
-                    }
-                }
-            }
+                ElaborateGenData(dd);
             else if (mem is DPIImportSyntax genDpiImp)
             {
                 ElaborateDpiImport(genDpiImp, scope, gs, scope.HierPath + ".", sm);
