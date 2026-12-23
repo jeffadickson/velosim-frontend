@@ -73,13 +73,16 @@ public sealed partial class UhdmElaborator
     public static ElaborationResult Elaborate(SyntaxTree tree, ElaborationOptions? options = null) =>
         Elaborate([tree], options);
 
-    public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null)
+    public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
+        DeepStack.Run(() => ElaborateCore(trees, options ?? new ElaborationOptions()));
+
+    private static ElaborationResult ElaborateCore(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
     {
         var prevPool = t_widePool;
         t_widePool = [with(capacity: 64)];
         try
         {
-            return new Impl(trees, options ?? new ElaborationOptions()).Run();
+            return new Impl(trees, options).RunGuarded();
         }
         finally
         {
@@ -583,6 +586,18 @@ public sealed partial class UhdmElaborator
         private UhdmNode? unsignedConstTs;
 
         private void AddError(string message) => db.AddElaborationError(message);
+
+        // The parser bounds each tree, but nested instances and generate blocks multiply those
+        // bounds. Running out of stack must still be an error report and not a dead process.
+        public ElaborationResult RunGuarded()
+        {
+            try { return Run(); }
+            catch (InsufficientExecutionStackException)
+            {
+                AddError("VFE_NESTING_TOO_DEEP design is nested too deeply to elaborate");
+                return new ElaborationResult(db, db.Errors);
+            }
+        }
 
         private UhdmNode GetSignedConstTs()
         {

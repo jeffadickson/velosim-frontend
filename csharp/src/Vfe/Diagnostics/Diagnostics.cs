@@ -109,6 +109,7 @@ public static class DiagnosticCollectionExtensions
 
 public sealed class DiagnosticEngine(SourceManager sourceManager)
 {
+    private const int MaxExcerptChars = 1 << 24;
     private readonly Dictionary<DiagCode, DiagnosticSeverity> _severities = [];
 
     public void SetSeverity(DiagCode code, DiagnosticSeverity severity) => _severities[code] = severity;
@@ -139,7 +140,9 @@ public sealed class DiagnosticEngine(SourceManager sourceManager)
         }
         sb.AppendLine($"{sev.AsString()}: {diag.FormatMessage()}");
 
-        if (diag.Location.Valid && sourceManager.GetLineText(diag.Location) is string lineText)
+        // Repeating the source line for every error in a file with very long lines can take
+        // gigabytes. Past the limit, keep the messages and leave the excerpts out.
+        if (sb.Length < MaxExcerptChars && diag.Location.Valid && sourceManager.GetLineText(diag.Location) is string lineText)
         {
             int col = sourceManager.GetColumnNumber(diag.Location);
             sb.Append("  ").AppendLine(lineText);
