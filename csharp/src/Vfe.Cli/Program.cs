@@ -59,6 +59,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     bool preprocessOnly = false;
     bool roundtrip = false;
     var langVer = LanguageVersion.V1800_2017;
+    KeywordVersion? explicitKeywords = null;
 
     for (int i = 0; i < args.Length; i++)
     {
@@ -99,11 +100,15 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case var protection when protection.StartsWith('-') && protection.TrimStart('-').StartsWith("protect-",StringComparison.Ordinal):
                 return new VfeError.InvalidOption("--protect-ids","","use --protect-ids with VFE_PROTECT_KEY");
-            case "-Wall":
+            case "-Wall" or "--Wall" or "-Wpedantic" or "--Wpedantic":
                 break;
-            case var wno when wno.StartsWith("-Wno-", StringComparison.Ordinal) && wno.Length > 5:
-                if (wno is "-Wno-fatal" or "-Wno-CONSTRAINTIGN")
+            case var wno when (wno.StartsWith("-Wno-", StringComparison.Ordinal) && wno.Length > 5) ||
+                              (wno.StartsWith("--Wno-", StringComparison.Ordinal) && wno.Length > 6):
+                if (wno is "-Wno-fatal" or "--Wno-fatal" or "-Wno-CONSTRAINTIGN" or "--Wno-CONSTRAINTIGN")
                     return new VfeError.InvalidOption(wno, "", $"unsupported warning flag '{wno}'");
+                break;
+            case var wwarn when (wwarn.StartsWith("-Wwarn-", StringComparison.Ordinal) && wwarn.Length > 7) ||
+                                (wwarn.StartsWith("--Wwarn-", StringComparison.Ordinal) && wwarn.Length > 8):
                 break;
             case "--no-skip-identical":
                 skipIdentical = false;
@@ -159,7 +164,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case "-v":
                 if (++i < args.Length) libraryFiles.Add(args[i]);
                 break;
-            case "-D":
+            case "-D" or "--D":
                 if (++i < args.Length) predefines.Add(args[i]);
                 break;
             case "-U":
@@ -171,8 +176,31 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                     if (LexerFacts.ParseLanguageVersion(args[i]) is not LanguageVersion v)
                         return new VfeError.InvalidOption("--std", args[i], $"unsupported --std '{args[i]}'");
                     langVer = v;
+                    explicitKeywords = null;
                 }
                 break;
+            case "--language" or "-language":
+            {
+                if (++i >= args.Length)
+                    return new VfeError.InvalidOption(args[i - 1], "", $"{args[i - 1]} requires an argument");
+                if (LexerFacts.ParseLanguageSpec(args[i]) is not { } spec)
+                    return new VfeError.InvalidOption(args[i - 1], args[i], $"unsupported language '{args[i]}'");
+                langVer = spec.Lang;
+                explicitKeywords = spec.Keywords;
+                break;
+            }
+            case var ls when ls.StartsWith("--language=", StringComparison.Ordinal) ||
+                             ls.StartsWith("-language=", StringComparison.Ordinal):
+            {
+                int eqIdx = ls.IndexOf('=');
+                string optName = ls[..eqIdx];
+                string val = ls[(eqIdx + 1)..];
+                if (LexerFacts.ParseLanguageSpec(val) is not { } spec)
+                    return new VfeError.InvalidOption(optName, val, $"unsupported language '{val}'");
+                langVer = spec.Lang;
+                explicitKeywords = spec.Keywords;
+                break;
+            }
             case var s when TryParseLangExtOption(s, langExtMap):
                 break;
             case var s when s.StartsWith("-I", StringComparison.Ordinal):
@@ -187,6 +215,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case var s when s.StartsWith("+libext+", StringComparison.Ordinal):
                 foreach (var ext in s["+libext+".Length..].Split('+', StringSplitOptions.RemoveEmptyEntries))
                     libraryExtensions.Add(ext.StartsWith('.') ? ext : "." + ext);
+                break;
+            case var s when s.StartsWith("--D", StringComparison.Ordinal) && s.Length > 3:
+                predefines.Add(s[3..]);
                 break;
             case var s when s.StartsWith("-D", StringComparison.Ordinal):
                 predefines.Add(s[2..]);
@@ -258,6 +289,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         Preprocessor = new PreprocessorOptions
         {
             LanguageVersion = langVer,
+            InitialKeywordVersion = explicitKeywords,
             LexerOptions = baseOpts.Preprocessor.LexerOptions,
             Predefines = predefines,
             Undefines = undefines,

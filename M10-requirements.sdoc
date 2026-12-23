@@ -3272,3 +3272,11 @@ TITLE: Wave 298 $unit-in-package visibility, interface array port params, and mi
 STATEMENT: >>>
 Added ``wave298_pkg_unit_iface_array_param_and_struct_queues`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking: (1) ``$unit`` typedef/class/function visibility in ``my_pkg`` alongside shadowing in ``overwriting_pkg`` with distinct ``Actual_group`` targets (``t_package_using_dollar_unit``); (2) ``intf_array[0].FOO``/``BAR`` constant folding in both ``localparam`` and runtime ``always`` expressions (``t_interface_parameter_access``); and (3) ``bar.b.push_back(i)`` implicit-return mixed-record queue pushes and ``q[0].v++`` on queues of structs (``t_queue_struct``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-294
+STATUS: Draft
+TITLE: Wave 299 IEEE language specs, keyword scoping, and safe CLI warning/define flags (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Added ``LexerFacts.ParseLanguageSpec(string)`` covering all nine IEEE Verilog/SystemVerilog standards (``1364-1995`` through ``1800-2023``, plus ``VAMS-2.3``) while preserving ``ParseLanguageVersion``. Wired ``--language``/``-language``/``--language=``/``-language=`` into ``PreprocessorOptions.InitialKeywordVersion`` in ``csharp/src/Vfe.Cli/Program.cs``, alongside ``--Wall``, ``-Wpedantic``, ``--Wpedantic``, ``--Wno-*`` (still rejecting ``--Wno-fatal`` and ``--Wno-CONSTRAINTIGN``), ``-Wwarn-*``/``--Wwarn-*`` (never ``-Werror-*``), and ``--D``/``--D<def>``. Added ``wave299_language_versions_and_cli_options`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

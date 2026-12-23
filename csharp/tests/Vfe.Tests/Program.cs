@@ -15827,6 +15827,67 @@ RunTest("wave298_pkg_unit_iface_array_param_and_struct_queues", () =>
         "expected push_back calls on bar.b and q to elaborate as method calls");
 });
 
+RunTest("wave299_language_versions_and_cli_options", () =>
+{
+    (string Spec, LanguageVersion Lang, KeywordVersion Kw)[] specs =
+    [
+        ("1364-1995", LanguageVersion.V1364_2005, KeywordVersion.V1364_1995),
+        ("1364-2001-noconfig", LanguageVersion.V1364_2005, KeywordVersion.V1364_2001NoConfig),
+        ("1364-2001", LanguageVersion.V1364_2005, KeywordVersion.V1364_2001),
+        ("1364-2005", LanguageVersion.V1364_2005, KeywordVersion.V1364_2005),
+        ("1800-2005", LanguageVersion.V1800_2017, KeywordVersion.V1800_2005),
+        ("1800-2009", LanguageVersion.V1800_2017, KeywordVersion.V1800_2009),
+        ("1800-2012", LanguageVersion.V1800_2017, KeywordVersion.V1800_2012),
+        ("1800-2017", LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
+        ("1800-2023", LanguageVersion.V1800_2023, KeywordVersion.V1800_2023),
+    ];
+    foreach (var (spec, lang, kw) in specs)
+    {
+        var parsed = LexerFacts.ParseLanguageSpec(spec);
+        AssertTrue(parsed == (lang, kw), $"expected ParseLanguageSpec('{spec}') to return ({lang}, {kw})");
+    }
+    AssertTrue(LexerFacts.ParseLanguageSpec("invalid-std") is null, "expected invalid language spec to return null");
+
+    var v2001Opts = new ParseOptions
+    {
+        LanguageVersion = LanguageVersion.V1364_2005,
+        Preprocessor = new PreprocessorOptions
+        {
+            LanguageVersion = LanguageVersion.V1364_2005,
+            InitialKeywordVersion = KeywordVersion.V1364_2001,
+        },
+    };
+    var t2001 = SyntaxTree.FromText("module m(input logic); endmodule", "w299_01.v", v2001Opts);
+    AssertTrue(t2001.Diagnostics.Count == 0, "expected 'logic' as identifier under 1364-2001 keywords");
+
+    var v2005Opts = new ParseOptions
+    {
+        LanguageVersion = LanguageVersion.V1364_2005,
+        Preprocessor = new PreprocessorOptions
+        {
+            LanguageVersion = LanguageVersion.V1364_2005,
+            InitialKeywordVersion = KeywordVersion.V1364_2005,
+        },
+    };
+    var t2005 = SyntaxTree.FromText("module m(input logic); endmodule", "w299_05.v", v2005Opts);
+    AssertTrue(t2005.Diagnostics.Count == 0, "expected 'logic' as identifier under 1364-2005 keywords");
+
+    var sv2005Opts = new ParseOptions
+    {
+        LanguageVersion = LanguageVersion.V1800_2017,
+        Preprocessor = new PreprocessorOptions
+        {
+            LanguageVersion = LanguageVersion.V1800_2017,
+            InitialKeywordVersion = KeywordVersion.V1800_2005,
+        },
+    };
+    var tSv2005 = LexText("logic", new LexerOptions { LanguageVersion = sv2005Opts.LanguageVersion });
+    AssertTrue(tSv2005.Tokens.Any(t => t.Kind == TokenKind.LogicKeyword) &&
+               LexerFacts.LookupKeyword("logic", KeywordVersion.V1800_2005) == TokenKind.LogicKeyword &&
+               LexerFacts.LookupKeyword("logic", KeywordVersion.V1364_2005) is null,
+        "expected 'logic' to be a keyword in 1800-2005+ and an identifier in 1364-2005");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
