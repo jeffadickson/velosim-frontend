@@ -3224,3 +3224,11 @@ TITLE: Wave 292 four-state packed range mapping, indexed part-select, and cast U
 STATEMENT: >>>
 Added ``wave292_four_state_select_and_cast`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking packed UHDM emission (``Ranges``, ``Left_range``/``Right_range``, ``VpiIndexedPartSelectType``, and ``VpiCastOp``) for non-zero-based descending (``[7:4]``), ascending (``[0:7]``), and negative-bound (``[-1:-4]``) vectors with bit-select, constant part-select, and ``+:``/``-:`` indexed part-select reads/writes, 4-state ``X``/``Z`` literal casts, and multi-dim packed ``logic [7:0][30:0]`` selects, paired with native four-state range mapping fixes in ``velosim_lv.hpp`` and ``cpp_codegen_4state.inc``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-288
+STATUS: Draft
+TITLE: Wave 293 real/shortreal/string/named-typedef cast const-fold fix and wide ConstBits.ToDouble() (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Fixed two constant-evaluation bugs in ``csharp/src/Vfe/Uhdm/UhdmElaborator.ConstBits.cs`` and ``csharp/src/Vfe/Uhdm/UhdmElaborator.ConstEval.cs``: (1) added exact multi-word two's-complement ``ConstBits.ToDouble()`` and used it across ``EvalConstReal`` (including ``$itor`` and ``$floor``/``$ceil``/``$sqrt``) so ``>64``-bit signed/unsigned integers (e.g. ``96'hf000...`` and ``96'shf000...``) are not truncated to low 64 bits; (2) guarded ``TryEvalConstBits`` ``CastExpressionSyntax`` so ``real``/``realtime``/``shortreal``/``string``/``chandle``/``event`` casts return ``false``, and ``NamedTypeSyntax`` typedef casts route through ``TryResolveTypeExpr`` (preserving ``VpiCastOp``/``ArrayTypespec`` on queue/dynamic/array/class/unpacked-struct casts such as ``bit_q_t'(4'he)`` and preserving signed ``VpiCastOp`` on ``real'(4'sb1111)``). Added ``wave293_real_and_typedef_cast_const_eval`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

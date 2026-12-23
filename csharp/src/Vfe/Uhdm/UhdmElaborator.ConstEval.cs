@@ -1114,7 +1114,7 @@ public sealed partial class UhdmElaborator
                     if (lr is null && rr is null) return null;
                     if ((btake ? lr : rr) is double ar) return ar;
                     ExpressionSyntax arm = btake ? cond.Left : cond.Right;
-                    if (EvalConstBits(arm, scope, frame, depth + 1) is ConstBits ab) return ab.IsSigned ? ab.ToI64() : ab.ToU64();
+                    if (EvalConstBits(arm, scope, frame, depth + 1) is ConstBits ab) return ab.ToDouble();
                     return EvalConst(arm, scope) is long al ? al : null;
                 }
                 case CastExpressionSyntax castE:
@@ -1123,8 +1123,8 @@ public sealed partial class UhdmElaborator
                     {
                         double? val = EvalConstReal(castE.Right.Expression, scope, depth + 1, realLocals, frame)
                             ?? (EvalConstBits(castE.Right.Expression, scope, frame, depth + 1) is ConstBits cb
-                                ? (cb.IsSigned ? cb.ToI64() : cb.ToU64())
-                                : (EvalConst(castE.Right.Expression, scope) is long li ? li : null));
+                                ? cb.ToDouble()
+                                : (EvalConst(castE.Right.Expression, scope) is long li ? (double)li : null));
                         if (val is not double dv || !double.IsFinite(dv)) return null;
                         return cdt.Kind == SyntaxKind.ShortRealType ? (float)dv : dv;
                     }
@@ -1136,11 +1136,11 @@ public sealed partial class UhdmElaborator
                     double? rr = EvalConstReal(bin.Right, scope, depth + 1, realLocals, frame);
                     if (rl is null && rr is null) return null;
                     double? lv = rl ?? (EvalConstBits(bin.Left, scope, frame, depth + 1) is ConstBits lcb
-                        ? (lcb.IsSigned ? lcb.ToI64() : lcb.ToU64())
-                        : (EvalConst(bin.Left, scope) is long li ? li : null));
+                        ? lcb.ToDouble()
+                        : (EvalConst(bin.Left, scope) is long li ? (double)li : null));
                     double? rv2 = rr ?? (EvalConstBits(bin.Right, scope, frame, depth + 1) is ConstBits rcb
-                        ? (rcb.IsSigned ? rcb.ToI64() : rcb.ToU64())
-                        : (EvalConst(bin.Right, scope) is long ri ? ri : null));
+                        ? rcb.ToDouble()
+                        : (EvalConst(bin.Right, scope) is long ri ? (double)ri : null));
                     if (lv is null || rv2 is null) return null;
                     double res = bin.Kind switch
                     {
@@ -1165,7 +1165,7 @@ public sealed partial class UhdmElaborator
                             if (sfn == "$itor")
                             {
                                 if (EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits ib)
-                                    return ib.IsSigned ? ib.ToI64() : ib.ToU64();
+                                    return ib.ToDouble();
                                 return EvalConst(inner0, scope) is long il ? il : null;
                             }
                             if (sfn == "$bitstoreal" && EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits bb)
@@ -1177,7 +1177,7 @@ public sealed partial class UhdmElaborator
                             {
                                 double? av = EvalConstReal(inner0, scope, depth + 1, realLocals, frame)
                                     ?? (EvalConstBits(inner0, scope, frame, depth + 1) is ConstBits ab
-                                        ? (ab.IsSigned ? ab.ToI64() : ab.ToU64())
+                                        ? ab.ToDouble()
                                         : null);
                                 if (av is double dval)
                                 {
@@ -3511,20 +3511,29 @@ public sealed partial class UhdmElaborator
                     }
                     if (castE.Left is DataTypeSyntax dts)
                     {
-                        var (w, s) = ResolveTypeWidthConst(dts, scope);
-                        if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerD, w)) return false;
-                        result = CoerceParamBits(castE.Right.Expression, innerD, (w, s));
-                        return true;
+                        if (dts.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType
+                            or SyntaxKind.StringType or SyntaxKind.CHandleType or SyntaxKind.EventType)
+                            return false;
+                        if (dts is not NamedTypeSyntax)
+                        {
+                            var (w, s) = ResolveTypeWidthConst(dts, scope);
+                            if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerD, w)) return false;
+                            result = CoerceParamBits(castE.Right.Expression, innerD, (w, s));
+                            return true;
+                        }
                     }
                     if (TryResolveTypeExpr(castE.Left, scope, null, new SourceManager()) is TypeInfo ti)
                     {
                         if (ti.AliasKind is not null || ti.VarKind is UhdmObjectType.StringVar or UhdmObjectType.RealVar or
-                            UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar or UhdmObjectType.ChandleVar) return false;
+                            UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar or UhdmObjectType.ChandleVar or UhdmObjectType.NamedEvent ||
+                            (UnwrapToStructTypespec(ti.Typespec) is { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec } st &&
+                             !st.GetFieldBool("VpiPacked"))) return false;
                         uint tw = (uint)Math.Clamp(ti.Width, 1L, 65536L);
                         if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var innerT, tw)) return false;
                         result = CoerceParamBits(castE.Right.Expression, innerT, (tw, ti.IsSigned));
                         return true;
                     }
+                    if (castE.Left is NamedTypeSyntax) return false;
                     if (!TryEvalConstBits(castE.Right.Expression, scope, frame, depth + 1, out var inner)) return false;
                     result = inner;
                     return true;

@@ -15532,6 +15532,43 @@ RunTest("wave292_four_state_select_and_cast", () =>
         "expected multi-dim packed md[idx] to lower to IndexedPartSelect");
 });
 
+RunTest("wave293_real_and_typedef_cast_const_eval", () =>
+{
+    const string src = """
+        module t;
+          typedef bit bit_q_t[$];
+          localparam real RP_U96 = real'(96'hf0000000_00000000_00000000);
+          localparam real RP_S96 = real'(96'shf0000000_00000000_00000000);
+          real r_s4, r_u96, r_s96;
+          bit_q_t q;
+          initial begin
+            r_s4 = real'(4'sb1111);
+            r_u96 = real'(96'hf0000000_00000000_00000000);
+            r_s96 = real'(96'shf0000000_00000000_00000000);
+            q = bit_q_t'(4'he);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w293.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 293 design to elaborate");
+    var top = design!.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var pmap = top.GetFieldList("Parameters").ToDictionary(p => p.Name);
+    AssertTrue(pmap["RP_U96"].GetFieldString("VpiValue").StartsWith("REAL:", StringComparison.Ordinal) &&
+               !pmap["RP_U96"].GetFieldString("VpiValue").Contains(":0", StringComparison.Ordinal),
+        $"expected non-zero wide unsigned real localparam, got {pmap["RP_U96"].GetFieldString("VpiValue")}");
+    AssertTrue(pmap["RP_S96"].GetFieldString("VpiValue").StartsWith("REAL:-", StringComparison.Ordinal),
+        $"expected negative wide signed real localparam, got {pmap["RP_S96"].GetFieldString("VpiValue")}");
+    var stmts = top.GetFieldList("Process")[0].GetFieldRef("Stmt")!.GetFieldList("Stmts");
+    var rS4 = stmts[0].GetFieldRef("Rhs")!;
+    AssertTrue(rS4.ObjectType == UhdmObjectType.Operation && rS4.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp,
+        "expected real'(4'sb1111) to remain VpiCastOp rather than folding to unsigned int");
+    var qCast = stmts[3].GetFieldRef("Rhs")!;
+    AssertTrue(qCast.ObjectType == UhdmObjectType.Operation && qCast.GetFieldInt("VpiOpType") == UhdmVpi.VpiCastOp &&
+               qCast.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray,
+        "expected bit_q_t'(4'he) to retain VpiCastOp with VpiQueueArray ArrayTypespec");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

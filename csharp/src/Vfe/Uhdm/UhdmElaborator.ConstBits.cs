@@ -274,6 +274,42 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly long ToI64() => unchecked((long)ToExtendedU64());
 
+        public readonly double ToDouble()
+        {
+            uint w = Width;
+            if (w == 0) return 0.0;
+            if (w <= 64) return IsSigned ? (double)ToI64() : (double)ToU64();
+            bool neg = SignBit;
+            uint nw = NumWords(w);
+            double d = 0.0;
+            if (!neg)
+            {
+                for (int i = (int)nw - 1; i >= 0; i--)
+                {
+                    ulong word = GetWord((uint)i);
+                    if (i == (int)nw - 1) word &= TopMask(w);
+                    d = Math.ScaleB(d, 64) + word;
+                }
+                return d;
+            }
+            ulong carry = 1UL;
+            ulong[]? tmp = nw <= 8 ? null : new ulong[nw];
+            Span<ulong> mag = tmp is null ? stackalloc ulong[(int)nw] : tmp;
+            for (uint i = 0; i < nw; i++)
+            {
+                ulong raw = GetWord(i);
+                if (i == nw - 1) raw &= TopMask(w);
+                ulong inv = ~raw;
+                if (i == nw - 1) inv &= TopMask(w);
+                ulong sum = unchecked(inv + carry);
+                carry = (carry != 0 && sum == 0) ? 1UL : 0UL;
+                mag[(int)i] = sum;
+            }
+            for (int i = (int)nw - 1; i >= 0; i--)
+                d = Math.ScaleB(d, 64) + mag[i];
+            return -d;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits Resize(uint newW, bool newSigned = false) =>
             ResizeWithExt(newW, IsSigned, newSigned);
