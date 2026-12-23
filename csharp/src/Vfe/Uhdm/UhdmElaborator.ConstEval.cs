@@ -1026,6 +1026,18 @@ public sealed partial class UhdmElaborator
                 scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType);
         }
 
+        // A few loop iterations can double a string past any memory limit, and appending
+        // to a long one copies it every time. Bound both the length of one folded string
+        // and the characters one constant function call may copy.
+        private const int MaxConstTextChars = 1 << 20;
+        private const long MaxConstTextWork = 1L << 28;
+        private long constTextWork;
+
+        // Each constant function call has its own step limit, so calls inside a loop multiply.
+        // This bounds the steps of one call together with everything it calls.
+        private const long MaxNestedConstSteps = 50_000_000;
+        private long constStepsTotal;
+
         private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
         {
             if (expr==null || depth>32) return null;
@@ -1055,9 +1067,11 @@ public sealed partial class UhdmElaborator
                     var sb = new StringBuilder();
                     foreach (var item in concat.Expressions.Nodes)
                     {
-                        if (EvalConstString(item, scope, frame, depth + 1) is not string part) return null;
+                        if (EvalConstString(item, scope, frame, depth + 1) is not string part ||
+                            part.Length > MaxConstTextChars - sb.Length) return null;
                         sb.Append(part);
                     }
+                    constTextWork += sb.Length;
                     return sb.ToString();
                 }
                 default:
@@ -1539,7 +1553,7 @@ public sealed partial class UhdmElaborator
                 if (arg is not OrderedArgumentSyntax oa || UnwrapPropExpr(oa.Expr) is not { } operand) return null;
                 operands.Add(operand);
             }
-            const int MaxChars=1<<20;
+            const int MaxChars=MaxConstTextChars;
             if (operands.Count==0 || EvalConstString(operands[0],scope,frame,depth) is not string format ||
                 format.Length>MaxChars) return null;
             var output=new StringBuilder();
@@ -1635,6 +1649,7 @@ public sealed partial class UhdmElaborator
                 }
                 else return null;
             }
+            constTextWork+=output.Length;
             return next==operands.Count && output.Length<=MaxChars ? output.ToString() : null;
         }
 
@@ -3962,6 +3977,8 @@ public sealed partial class UhdmElaborator
 
             const int MaxSteps = 500_000;
             int steps = 0;
+            long nestedStepLimit = constStepsTotal + MaxNestedConstSteps;
+            long textWorkLimit = constTextWork + MaxConstTextWork;
             ConstBits? retVal = null;
             bool aborted = false;
 
@@ -4935,7 +4952,7 @@ public sealed partial class UhdmElaborator
             ConstFlow Exec(SyntaxNode? item)
             {
                 if (item is null) return ConstFlow.Normal;
-                if (++steps > MaxSteps) { aborted = true; return ConstFlow.Abort; }
+                if (++steps > MaxSteps || ++constStepsTotal > nestedStepLimit || constTextWork > textWorkLimit) { aborted = true; return ConstFlow.Abort; }
                 switch (item.Kind)
                 {
                     case SyntaxKind.SequentialBlockStatement:
@@ -5086,7 +5103,8 @@ public sealed partial class UhdmElaborator
                 }
                 if (fl==ConstFlow.Return) break;
             }
-            if (aborted || steps>=MaxSteps && capture!=null) return null;
+            // A loop that stops at the step limit leaves a half-computed value behind.
+            if (aborted || steps>=MaxSteps) return null;
             if (capture!=null)
             {
                 capture(frame.Strings![fname]);

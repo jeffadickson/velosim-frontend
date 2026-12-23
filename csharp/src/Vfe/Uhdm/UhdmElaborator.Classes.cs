@@ -931,6 +931,7 @@ public sealed partial class UhdmElaborator
                         if (member is ClassDeclarationSyntax cls)
                         {
                             var name=cls.Name.ValueText;
+                            if (name.Length==0) { AddUnnamedClass(cls,tree.SourceManager); continue; }
                             if (!classes.TryAdd(name,(cls,tree.SourceManager)))
                             {
                                 var first=root.Typedefs[name].Typespec!.GetFieldRef("Class_defn")!;
@@ -946,6 +947,14 @@ public sealed partial class UhdmElaborator
                         }
 
             return classes;
+        }
+
+        // Parser recovery can leave a class without a name. It has no type to
+        // register, so report it here instead of binding an empty name.
+        private void AddUnnamedClass(ClassDeclarationSyntax cls,SourceManager sm)
+        {
+            var loc=cls.ClassKeyword.Location;
+            AddError($"VFE_UNNAMED_CLASS {sm.GetFileName(loc)}:{sm.GetLineNumber(loc)} class declaration has no name");
         }
 
         private void ValidateCovergroupMembers(CovergroupDeclarationSyntax cg, SourceManager sm)
@@ -1032,6 +1041,7 @@ public sealed partial class UhdmElaborator
                 }
                 if (member is not ClassDeclarationSyntax cls) continue;
                 var local=cls.Name.ValueText;
+                if (local.Length==0) { AddUnnamedClass(cls,sm); continue; }
                 if (scope.Typedefs.ContainsKey(local) || !classes.TryAdd(local,(cls,sm)))
                 {
                     AddError($"VFE_DUPLICATE_CLASS {inst.File}:{sm.GetLineNumber(cls.Name.Location)} duplicate {local}");
@@ -1526,6 +1536,7 @@ public sealed partial class UhdmElaborator
                 if (item is ClassDeclarationSyntax nested)
                 {
                     string local=nested.Name.ValueText;
+                    if (local.Length==0) { AddUnnamedClass(nested,sm); continue; }
                     string qualified=name+"::"+local;
                     if (nested.Parameters!=null || nested.ExtendsClause!=null &&
                         nested.ExtendsClause.BaseName is not (ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} or ClassNameSyntax) ||

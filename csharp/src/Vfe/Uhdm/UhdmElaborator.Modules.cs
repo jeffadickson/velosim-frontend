@@ -55,6 +55,8 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private bool instanceDepthExceeded;
+
         private UhdmNode? ElaborateModule(ModuleDef def, string instName, string hierPath, bool isTop,
             UhdmNode parentNode, IReadOnlyDictionary<string, long> namedOverrides, List<long?> orderedOverrides, int depth,
             IReadOnlyDictionary<string, TypeInfo>? namedTypeOverrides = null, List<TypeInfo?>? orderedTypeOverrides = null,
@@ -67,8 +69,13 @@ public sealed partial class UhdmElaborator
             IReadOnlyDictionary<string, double>? namedRealOverrides = null, List<double?>? orderedRealOverrides = null,
             IReadOnlyList<string>? activeLiblist = null)
         {
+            // A module that instantiates itself twice would otherwise build 2^MaxDepth
+            // instances. The first path to reach the limit already fails the design.
+            if (instanceDepthExceeded) return null;
+            RuntimeHelpers.EnsureSufficientExecutionStack();
             if (depth > options.MaxDepth)
             {
+                instanceDepthExceeded = true;
                 AddError("module instantiation depth exceeded at " + hierPath);
                 return null;
             }

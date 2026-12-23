@@ -12,12 +12,14 @@ public sealed partial class Parser
     public ExpressionSyntax ParseSubExpression(ExprOptions opts, int minPrec)
     {
         if (!Base.EnterRecursion())
-            return new LiteralExpressionSyntax(SyntaxKind.IntegerLiteralExpression, Token.Missing(TokenKind.IntegerLiteral, Base.Peek().Location));
+            return MissingExpression();
 
+        int outerTree = Base.BeginTree();
         var left = ParsePrefixExpression(opts);
 
         while (true)
         {
+            if (!Base.GrowTree()) left = MissingExpression();
             var kind = Base.PeekKind();
 
             if (opts.AllowMinTypMax && minPrec == 0 && kind == TokenKind.Colon)
@@ -103,9 +105,13 @@ public sealed partial class Parser
             left = new BinaryExpressionSyntax(opKind, left, opTok, opAttrs, right);
         }
 
+        Base.EndTree(outerTree);
         Base.LeaveRecursion();
         return left;
     }
+
+    private LiteralExpressionSyntax MissingExpression() =>
+        new(SyntaxKind.IntegerLiteralExpression, Token.Missing(TokenKind.IntegerLiteral, Base.Peek().Location));
 
     private ExpressionSyntax ParsePrefixExpression(ExprOptions opts)
     {
@@ -210,6 +216,7 @@ public sealed partial class Parser
     {
         while (true)
         {
+            if (!Base.GrowTree()) expr = MissingExpression();
             switch (Base.PeekKind())
             {
                 case TokenKind.OpenBracket:
@@ -689,17 +696,29 @@ public sealed partial class Parser
 
     public EventExpressionSyntax ParseEventExpression()
     {
+        int outerTree = Base.BeginTree();
         var left = ParsePrimaryEventExpression();
         while (Base.PeekKind() is TokenKind.OrKeyword or TokenKind.Comma)
-            left = new BinaryEventExpressionSyntax(left, Base.Consume(), ParsePrimaryEventExpression());
+        {
+            var op = Base.Consume();
+            var right = ParsePrimaryEventExpression();
+            left = Base.GrowTree() ? new BinaryEventExpressionSyntax(left, op, right) : right;
+        }
+        Base.EndTree(outerTree);
         return left;
     }
 
     private EventExpressionSyntax ParseEventExpressionNoComma()
     {
+        int outerTree = Base.BeginTree();
         var left = ParsePrimaryEventExpression();
         while (Base.PeekKind() == TokenKind.OrKeyword)
-            left = new BinaryEventExpressionSyntax(left, Base.Consume(), ParsePrimaryEventExpression());
+        {
+            var op = Base.Consume();
+            var right = ParsePrimaryEventExpression();
+            left = Base.GrowTree() ? new BinaryEventExpressionSyntax(left, op, right) : right;
+        }
+        Base.EndTree(outerTree);
         return left;
     }
 
@@ -763,8 +782,12 @@ public sealed partial class Parser
 
     private EventExpressionSyntax ParsePrimaryEventExpression()
     {
-        if (Base.PeekKind() == TokenKind.OpenParenthesis && IsParenthesizedEventExpr(inEventControl: true))
-            return new ParenthesizedEventExpressionSyntax(Base.Consume(), ParseEventExpression(), Base.Expect(TokenKind.CloseParenthesis));
+        if (Base.PeekKind() == TokenKind.OpenParenthesis && IsParenthesizedEventExpr(inEventControl: true) && Base.EnterRecursion())
+        {
+            var nested = new ParenthesizedEventExpressionSyntax(Base.Consume(), ParseEventExpression(), Base.Expect(TokenKind.CloseParenthesis));
+            Base.LeaveRecursion();
+            return nested;
+        }
 
         var edge = Base.PeekKind() is TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword
             ? Base.Consume()
@@ -792,8 +815,9 @@ public sealed partial class Parser
     private PropertyExprSyntax ParsePropertySubExpr(int minPrec)
     {
         if (!Base.EnterRecursion())
-            return new SimplePropertyExprSyntax(ParseSequenceExpr());
+            return new SimplePropertyExprSyntax(new SimpleSequenceExprSyntax(MissingExpression(), null));
 
+        int outerTree = Base.BeginTree();
         var left = ParsePropertyPrefix();
         while (true)
         {
@@ -803,8 +827,10 @@ public sealed partial class Parser
             if (prec == 0 || prec < minPrec) break;
             var op = Base.Consume();
             int nextPrec = SyntaxFacts.IsRightAssociative(binKind) ? prec : prec + 1;
-            left = new BinaryPropertyExprSyntax(binKind, left, op, ParsePropertySubExpr(nextPrec));
+            var right = ParsePropertySubExpr(nextPrec);
+            left = Base.GrowTree() ? new BinaryPropertyExprSyntax(binKind, left, op, right) : right;
         }
+        Base.EndTree(outerTree);
         Base.LeaveRecursion();
         return left;
     }
@@ -1032,6 +1058,10 @@ public sealed partial class Parser
 
     private SequenceExprSyntax ParseSequenceSubExpr(int minPrec)
     {
+        if (!Base.EnterRecursion())
+            return new SimpleSequenceExprSyntax(MissingExpression(), null);
+
+        int outerTree = Base.BeginTree();
         var left = ParseSequenceDelayed();
         while (true)
         {
@@ -1044,8 +1074,11 @@ public sealed partial class Parser
             if (prec == 0 || prec < minPrec) break;
             var op = Base.Consume();
             int nextPrec = SyntaxFacts.IsRightAssociative(binKind) ? prec : prec + 1;
-            left = new BinarySequenceExprSyntax(binKind, left, op, ParseSequenceSubExpr(nextPrec));
+            var right = ParseSequenceSubExpr(nextPrec);
+            left = Base.GrowTree() ? new BinarySequenceExprSyntax(binKind, left, op, right) : right;
         }
+        Base.EndTree(outerTree);
+        Base.LeaveRecursion();
         return left;
     }
 
@@ -1083,6 +1116,15 @@ public sealed partial class Parser
         return new DelayedSequenceElementSyntax(dh, ParseDelayValue(), Token.Empty, Token.Empty, null, Token.Empty, ParseSequencePrimary());
     }
 
+    private SequenceExprSyntax ParseNestedSequencePrimary()
+    {
+        if (!Base.EnterRecursion())
+            return new SimpleSequenceExprSyntax(MissingExpression(), null);
+        var nested = ParseSequencePrimary();
+        Base.LeaveRecursion();
+        return nested;
+    }
+
     private SequenceExprSyntax ParseSequencePrimary()
     {
         switch (Base.PeekKind())
@@ -1113,7 +1155,7 @@ public sealed partial class Parser
                     ParseSequenceMatchList(),
                     Base.Expect(TokenKind.CloseParenthesis));
             case TokenKind.At:
-                return new ClockingSequenceExprSyntax(ParseEventControl(), ParseSequencePrimary());
+                return new ClockingSequenceExprSyntax(ParseEventControl(), ParseNestedSequencePrimary());
             case TokenKind.PosEdgeKeyword or TokenKind.NegEdgeKeyword or TokenKind.EdgeKeyword:
             {
                 var ev = ParseEventExpressionNoComma();

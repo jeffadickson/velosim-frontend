@@ -1134,6 +1134,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode LowerExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            RuntimeHelpers.EnsureSufficientExecutionStack();
             if (expr is null) return MakeUIntConst(0);
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;

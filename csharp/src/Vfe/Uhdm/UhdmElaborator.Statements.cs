@@ -258,6 +258,7 @@ public sealed partial class UhdmElaborator
 
         private UhdmNode? LowerStmt(StatementSyntax? stmt, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            RuntimeHelpers.EnsureSufficientExecutionStack();
             if (stmt is null) return null;
             if (stmt is not BlockStatementSyntax && stmt.Label is { } lbl && !lbl.Name.IsEmpty)
             {
@@ -355,7 +356,12 @@ public sealed partial class UhdmElaborator
                             });
                         if (hasName) b.SetString("VpiName", nameTok!.ValueText);
                         if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
-                            b.SetString("VpiEndLabel", ebn.Name.ValueText);
+                        {
+                            // Unnamed Begin and ForkStmt objects have no end label field, and
+                            // IEEE 1800-2023 9.3.4 only allows the label after a named block.
+                            if (hasName) b.SetString("VpiEndLabel", ebn.Name.ValueText);
+                            else AddError($"VFE_END_LABEL_WITHOUT_NAME {sm.GetFileName(ebn.Name.Location)}:{sm.GetLineNumber(ebn.Name.Location)} end label '{ebn.Name.ValueText}' on an unnamed block");
+                        }
                         blkScope = new ScopeContext
                         {
                             AutomaticLocals = scope.AutomaticLocals,

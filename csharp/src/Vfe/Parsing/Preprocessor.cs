@@ -579,7 +579,14 @@ public sealed class Preprocessor
 
     // --- Conditional directives ---
 
-    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseConditionalExpr() => ParseCondOr();
+    private const int MaxConditionalSize = 8192;
+    private int _conditionalSize;
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseConditionalExpr()
+    {
+        _conditionalSize = 0;
+        return ParseCondOr();
+    }
 
     private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondOr()
     {
@@ -632,6 +639,13 @@ public sealed class Preprocessor
     private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondPrimary()
     {
         var tok = NextRawOnSameLine();
+        // Every operand and operator passes through here, so this bounds the tree's height.
+        if (tok is not null && ++_conditionalSize > MaxConditionalSize)
+        {
+            _diagnostics.Add(DiagCode.ParseTreeTooDeep, tok.Location);
+            while (NextRawOnSameLine() is not null) { }
+            tok = null;
+        }
         if (tok is null)
             return (new NamedConditionalDirectiveExpressionSyntax(Token.Missing(TokenKind.Identifier, SourceLocation.NoLocation)), false);
 
@@ -642,7 +656,7 @@ public sealed class Preprocessor
         }
         if (tok.Kind == TokenKind.OpenParenthesis)
         {
-            var (op, v) = ParseConditionalExpr();
+            var (op, v) = ParseCondOr();
             var close = NextRawOnSameLine();
             if (close is null || close.Kind != TokenKind.CloseParenthesis)
             {

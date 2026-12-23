@@ -1246,6 +1246,15 @@ public sealed partial class Parser
 
     private ConstraintItemSyntax ParseConstraintItem()
     {
+        if (!Base.EnterRecursion())
+            return new ExpressionConstraintSyntax(Token.Empty, MissingExpression(), Token.Missing(TokenKind.Semicolon, Base.Peek().Location));
+        var item = ParseConstraintItemCore();
+        Base.LeaveRecursion();
+        return item;
+    }
+
+    private ConstraintItemSyntax ParseConstraintItemCore()
+    {
         // A concatenation closes before its statement terminator.
         if (Base.PeekKind() == TokenKind.OpenBrace)
         {
@@ -1652,13 +1661,18 @@ public sealed partial class Parser
 
     private BinsSelectExpressionSyntax ParseBinsSelectExpr()
     {
+        if (!Base.EnterRecursion())
+            return new SimpleBinsSelectExprSyntax(MissingExpression(), null);
+        int outerTree = Base.BeginTree();
         var left = ParseBinsSelectPrimary();
         while (Base.PeekKind() is TokenKind.DoubleAnd or TokenKind.DoubleOr)
         {
             var op = Base.Consume();
             var right = ParseBinsSelectPrimary();
-            left = new BinaryBinsSelectExprSyntax(left, op, right);
+            left = Base.GrowTree() ? new BinaryBinsSelectExprSyntax(left, op, right) : right;
         }
+        Base.EndTree(outerTree);
+        Base.LeaveRecursion();
         return left;
     }
 
@@ -2423,7 +2437,12 @@ public sealed partial class Parser
         var design = Base.Expect(TokenKind.DesignKeyword);
         List<ConfigCellIdentifierSyntax> topCells = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.Semicolon)
+        {
+            long before = Base.ConsumedCount;
             topCells.Add(ParseConfigCellId());
+            // Expect does not consume a token of the wrong kind, so step over it.
+            if (Base.ConsumedCount == before) Base.SkipToken();
+        }
         var semi2 = Base.Expect(TokenKind.Semicolon);
         List<ConfigRuleSyntax> rules = [];
         while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.EndConfigKeyword)
