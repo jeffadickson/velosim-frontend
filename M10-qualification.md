@@ -2854,3 +2854,7 @@ Added ``wave295_unformatted_uz_and_autoflush_locks`` in ``csharp/tests/Vfe.Tests
 ## VFE-M10-INTERVAL-291 | Wave 296 dynamic/queue ternary, NBA fixed-array slice store, and bounded queue UHDM locks (compile-verified, tests deferred)
 
 Added ``wave296_dynamic_queue_ternary_and_bounded_queue`` locking dynamic/queue ternary, nonblocking ``a[1:3] <= b[0:2]``, and ``int qi[$:5]`` ``[0:5]`` range emission (IEEE 1800-2023 §7.10.1 vs ``t_queue_slice.v:131``). Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).
+
+## VFE-M10-INTERVAL-292 | Wave 297 class/method name collision and class member event trigger UHDM locks (compile-verified, tests deferred)
+
+Confirmed ``ClassReceiver`` resolves class qualifiers via ``LookupTypedef`` (avoiding collision with sibling method names such as ``setup_coefficients()``). Added ``wave297_class_method_name_collision_and_event_trigger`` locking class-only ``t_class_reference_name_colision`` and ``always @(drv.my_event)`` / ``@(drv.my_event or sig)`` UHDM emission. Compile-only verification passed (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime tests deferred per user direction. C++ and Rust parity tracked under [issue 58](https://github.com/jeffadickson/velosim-frontend/issues/58).

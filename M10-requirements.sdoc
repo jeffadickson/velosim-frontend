@@ -3256,3 +3256,11 @@ TITLE: Wave 296 dynamic/queue ternary, nonblocking fixed-array slice store, and 
 STATEMENT: >>>
 Added ``wave296_dynamic_queue_ternary_and_bounded_queue`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking UHDM roundtrip metadata for dynamic/queue ``VpiConditionOp`` ternary assignments, nonblocking fixed-array slice assignment (``a[1:3] <= b[0:2]``), and ``int qi[$:5]`` ``[0:5]`` max-index range emission (IEEE 1800-2023 §7.10.1: max index ``5`` holds 6 elements, honestly diverging from ``t_queue_slice.v:131``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-292
+STATUS: Draft
+TITLE: Wave 297 class/method name collision and class member event trigger UHDM locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Verified ``ClassReceiver`` (``UhdmElaborator.Classes.cs:679-758``) resolves scoped class qualifiers via ``LookupTypedef`` rather than ``LookupDecl``, so ``setup_coefficients::create()`` binds even when ``biquad_vseq`` declares a method named ``setup_coefficients()`` (``t_class_reference_name_colision``). Added ``wave297_class_method_name_collision_and_event_trigger`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking both the class-only collision case and ``always @(drv.my_event)`` / ``@(drv.my_event or sig)`` lowering (``t_class_trigger_null``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

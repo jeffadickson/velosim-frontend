@@ -15680,6 +15680,56 @@ RunTest("wave296_dynamic_queue_ternary_and_bounded_queue", () =>
         "expected int qi[$:5] to emit VpiQueueArray with [0:5] max-index range (IEEE 1800-2023 §7.10.1)");
 });
 
+RunTest("wave297_class_method_name_collision_and_event_trigger", () =>
+{
+    const string clsSrc = """
+        class setup_coefficients;
+          static function int create();
+            return 1;
+          endfunction
+        endclass
+        class biquad_vseq;
+          int c_setup = setup_coefficients::create();
+          function void setup_coefficients();
+          endfunction
+        endclass
+        """;
+    var clsRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(clsSrc, "w297_cls.sv")],
+        new ElaborationOptions());
+    AssertTrue(clsRes.TryGetValue(out var clsDesign, out var clsErr) && clsDesign is not null,
+        clsErr?.Message ?? "expected Wave 297 class-only design to elaborate");
+    var clsRt = UhdmDatabase.Load(clsDesign!.ToPackedBytes());
+    var clsDefns = clsRt.GetFactory(UhdmObjectType.ClassDefn);
+    AssertTrue(clsDefns.Count == 2, $"expected 2 ClassDefn nodes, got {clsDefns.Count}");
+    var biquad = clsDefns.Single(c => c.Name == "biquad_vseq");
+    var cSetup = biquad.GetFieldList("Variables").Single(v => v.Name == "c_setup");
+    var initCall = cSetup.GetFieldRef("Expr");
+    AssertTrue(initCall is not null && initCall.ObjectType == UhdmObjectType.FuncCall &&
+               initCall.GetFieldRef("Function")?.Name == "create",
+        "expected setup_coefficients::create() to bind despite method setup_coefficients()");
+
+    const string evSrc = """
+        package my_pkg;
+          class my_driver;
+            event my_event;
+          endclass
+        endpackage
+        module t(input logic sig);
+          my_pkg::my_driver drv;
+          int cnt;
+          always @(drv.my_event) cnt++;
+          always @(drv.my_event or sig) cnt++;
+        endmodule
+        """;
+    var evRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(evSrc, "w297_ev.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(evRes.TryGetValue(out var evDesign, out var evErr) && evDesign is not null,
+        evErr?.Message ?? "expected Wave 297 class event trigger design to elaborate");
+    var evRt = UhdmDatabase.Load(evDesign!.ToPackedBytes());
+    var top = evRt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    AssertTrue(top.GetFieldList("Process").Count == 2, "expected 2 always processes waiting on drv.my_event");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
