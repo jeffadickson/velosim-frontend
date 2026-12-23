@@ -1608,6 +1608,7 @@ public sealed partial class UhdmElaborator
             foreach (var (unbound,source) in externalMembers)
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
+            CheckProceduralAssigns();
             PublishClasses(design);
             if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
                 string.IsNullOrEmpty(options.TopModule) &&

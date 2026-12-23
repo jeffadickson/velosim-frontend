@@ -9744,13 +9744,13 @@ RunTest("unsupported_procedural_statements_fail_cleanly", () =>
 {
     var cases = new (string Stmt, string ExpectedCode)[]
     {
-        ("assign a = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
-        ("deassign a;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("assign a[0] = b;", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
+        ("deassign a[0];", "VFE_UNSUPPORTED_PROCEDURAL_ASSIGN"),
         ("force a;", "VFE_MALFORMED_FORCE"),
     };
     foreach (var (stmt, expectedCode) in cases)
     {
-        string src = $"module t; event ev1, ev2; logic a, b; initial begin {stmt} end endmodule";
+        string src = $"module t; event ev1, ev2; logic [1:0] a; logic b; initial begin {stmt} end endmodule";
         var tree = SyntaxTree.FromText(src);
         AssertTrue(tree.Diagnostics.Count == 0, $"parse failed for {stmt}");
         var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
@@ -16455,6 +16455,23 @@ RunTest("struct_member_matrix_selects_whole_elements", () =>
     string Bound(string name) => element.GetFieldRef(name)!.GetFieldString("VpiValue").Split(':')[1];
     AssertEq(Bound("Left_range") + ":" + Bound("Right_range"), "23:16");
     AssertTrue(element.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldBool("VpiSigned"), "a byte element is signed");
+});
+
+RunTest("procedural_assign_overrides_like_force", () =>
+{
+    var plain = ElabOk("module t; logic [3:0] r, a, b; initial begin assign r = a; deassign r; assign {a, b} = 1; deassign {a, b}; end endmodule", "proc_assign.sv");
+    AssertEq(plain.GetFactory(UhdmObjectType.Force).Count, 2);
+    AssertEq(plain.GetFactory(UhdmObjectType.Release).Count, 2);
+
+    // With both on one variable, a release falls back to the assignment.
+    var both = ElabOk("module t; logic [3:0] r, a; initial begin assign r = a; force r = 3; release r; deassign r; end endmodule", "proc_both.sv");
+    AssertEq(string.Join(",", both.GetFactory(UhdmObjectType.Force).Select(f => $"{f.GetFieldRef("Lhs")!.Name}={f.GetFieldRef("Rhs")!.Name}").Order(StringComparer.Ordinal)),
+        "__vfe_assign_r=a,r=,r=__vfe_assign_r,r=__vfe_assign_r");
+    AssertEq(both.GetFactory(UhdmObjectType.LogicVar).Single(v => v.Name == "__vfe_assign_r").GetFieldInt("VpiSize"), 4);
+
+    // A force the shadow cannot see is an error, not a wrong value.
+    var (_, errors) = ElabParams("module s; logic r; initial assign r = 1; endmodule\nmodule t; s u(); initial force u.r = 0; endmodule", "proc_path.sv");
+    AssertTrue(errors.Contains("VFE_UNSUPPORTED_PROCEDURAL_ASSIGN", StringComparison.Ordinal), $"expected an error, got '{errors}'");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
