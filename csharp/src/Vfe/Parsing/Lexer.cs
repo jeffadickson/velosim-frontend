@@ -34,7 +34,7 @@ public sealed class Lexer
     private int _pos;
     private int _markPos;
     private readonly List<Trivia> _triviaBuf = [with(capacity: 8)];
-    private readonly Dictionary<string, string> _identIntern = [with(capacity: 256, StringComparer.Ordinal)];
+    private readonly Dictionary<string, string> _identIntern;
     private int _errorCount;
     private bool _filePathMode;
 
@@ -45,6 +45,8 @@ public sealed class Lexer
     public Lexer(BufferID bufferId, string source, DiagnosticCollection diagnostics, LexerOptions? options = null, int startPos = 0)
     {
         _bufferId = bufferId;
+        // Short sources are mostly macro arguments and pasted tokens, each with a lexer of its own.
+        _identIntern = new(source.Length < 256 ? 0 : 256, StringComparer.Ordinal);
         _source = source;
         _diagnostics = diagnostics;
         Options = options ?? new LexerOptions();
