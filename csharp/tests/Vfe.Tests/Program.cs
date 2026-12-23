@@ -15940,6 +15940,48 @@ RunTest("wave300_m10_consolidation_lock", () =>
         "expected Wave 300 consolidated UHDM graph to retain classes, ANSI tie ContAssign, and package p");
 });
 
+RunTest("void_function_returns_elaborate_in_every_scope", () =>
+{
+    // Module, package, class, extern, pure virtual and interface-class
+    // prototypes all reach the shared return-variable path.
+    const string src = """
+        package p;
+          function automatic void pkg_f(); endfunction
+        endpackage
+        interface class ic;
+          pure virtual function void ic_f();
+        endclass
+        virtual class base;
+          pure virtual function void pure_f();
+        endclass
+        class c extends base implements ic;
+          virtual function void ic_f(); endfunction
+          virtual function void pure_f(); endfunction
+          extern function void ext_f();
+          static function void st_f(); endfunction
+        endclass
+        function void c::ext_f(); endfunction
+        module t;
+          function automatic void mod_f(input int n); endfunction
+          initial begin
+            c h = new;
+            mod_f(1); p::pkg_f(); h.ic_f(); h.pure_f(); h.ext_f(); c::st_f();
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "void_fn.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "void_fn");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    var funcs = rt.GetFactory(UhdmObjectType.Function).ToList();
+    foreach (var name in new[] { "pkg_f", "ic_f", "pure_f", "ext_f", "st_f", "mod_f" })
+    {
+        var matches = funcs.Where(f => f.Name == name).ToList();
+        AssertTrue(matches.Count > 0, $"missing function {name}");
+        AssertTrue(matches.All(f => f.GetFieldRef("Return")?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.ObjectType
+            == UhdmObjectType.VoidTypespec), $"{name} must keep a void return typespec");
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

@@ -78,7 +78,9 @@ public sealed partial class UhdmElaborator
                 var vts = db.Create(UhdmObjectType.VoidTypespec);
                 vts.Parent = owner;
                 SetLoc(vts, dt, sm);
-                return new TypeInfo { Typespec = vts, Width = 0, IsTwoState = true };
+                // Functions always get a return variable. The void typespec marks it
+                // as valueless, but it still needs a real UHDM object kind.
+                return new TypeInfo { Typespec = vts, Width = 0, IsTwoState = true, VarKind = UhdmObjectType.LogicVar };
             }
             if (dt.Kind==SyntaxKind.EventType)
             {
