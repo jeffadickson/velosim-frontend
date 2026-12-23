@@ -15730,6 +15730,103 @@ RunTest("wave297_class_method_name_collision_and_event_trigger", () =>
     AssertTrue(top.GetFieldList("Process").Count == 2, "expected 2 always processes waiting on drv.my_event");
 });
 
+RunTest("wave298_pkg_unit_iface_array_param_and_struct_queues", () =>
+{
+    const string pkgSrc = """
+        typedef int my_type;
+        class my_class;
+          static int a = 1;
+        endclass
+        function int get_val;
+          return 2;
+        endfunction
+        package my_pkg;
+          int my_type_size = $bits(my_type);
+          int my_class_a = my_class::a;
+          int get_val_result = get_val();
+        endpackage
+        package overwriting_pkg;
+          typedef logic [9:0] my_type;
+          class my_class;
+            static int a = 2;
+          endclass
+          function int get_val;
+            return 3;
+          endfunction
+          int my_type_size = $bits(my_type);
+          int my_class_a = my_class::a;
+          int get_val_result = get_val();
+        endpackage
+        module t;
+          int x = my_pkg::my_class_a + overwriting_pkg::my_class_a + my_pkg::my_type_size +
+                  overwriting_pkg::my_type_size + my_pkg::get_val_result + overwriting_pkg::get_val_result;
+        endmodule
+        """;
+    var pkgRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(pkgSrc, "w298_pkg.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(pkgRes.TryGetValue(out var pkgDesign, out var pkgErr) && pkgDesign is not null,
+        pkgErr?.Message ?? "expected Wave 298 package/$unit design to elaborate");
+    var pkgRt = UhdmDatabase.Load(pkgDesign!.ToPackedBytes());
+    var allPkgs = pkgRt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllPackages");
+    var myPkg = allPkgs.Single(p => p.Name == "my_pkg");
+    var ovPkg = allPkgs.Single(p => p.Name == "overwriting_pkg");
+    var myClsA = myPkg.GetFieldList("Variables").Single(v => v.Name == "my_class_a").GetFieldRef("Expr")?.GetFieldRef("Actual_group");
+    var ovClsA = ovPkg.GetFieldList("Variables").Single(v => v.Name == "my_class_a").GetFieldRef("Expr")?.GetFieldRef("Actual_group");
+    AssertTrue(myClsA is not null && ovClsA is not null && !ReferenceEquals(myClsA, ovClsA),
+        "expected my_pkg::my_class_a and overwriting_pkg::my_class_a to bind to distinct static properties");
+
+    const string ifSrc = """
+        interface test_if #(parameter integer FOO = 1);
+          logic data;
+          localparam integer BAR = FOO + 1;
+          modport mp(output data);
+        endinterface
+        module testmod(input logic clk, test_if.mp intf_array[1:0]);
+          localparam THE_ARRAY_FOO = intf_array[0].FOO;
+          localparam THE_ARRAY_BAR = intf_array[0].BAR;
+          int obs;
+          always @(posedge clk) begin
+            obs <= THE_ARRAY_FOO + THE_ARRAY_BAR + intf_array[0].FOO + intf_array[0].BAR;
+          end
+        endmodule
+        module t(input logic clk);
+          test_if #(.FOO(7)) array_interface[1:0] ();
+          testmod u(.clk(clk), .intf_array(array_interface));
+        endmodule
+        """;
+    var ifRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(ifSrc, "w298_if.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(ifRes.TryGetValue(out var ifDesign, out var ifErr) && ifDesign is not null,
+        ifErr?.Message ?? "expected Wave 298 interface array param design to elaborate");
+    var ifRt = UhdmDatabase.Load(ifDesign!.ToPackedBytes());
+    AssertTrue(ifRt.GetFactory(UhdmObjectType.HierPath).Count(h => h.Name.Contains(".FOO", StringComparison.Ordinal) || h.Name.Contains(".BAR", StringComparison.Ordinal)) == 0,
+        "expected intf_array[0].FOO/BAR to fold cleanly instead of remaining unresolved HierPath nodes");
+
+    const string qSrc = """
+        module t;
+          typedef struct { int b[$]; } st_t;
+          typedef struct { int v; } st_in_t;
+          function automatic st_t bar();
+            for (int i = 0; i < 4; ++i) bar.b.push_back(i);
+          endfunction
+          st_t res;
+          st_in_t q[$];
+          initial begin
+            res = bar();
+            q.push_back(st_in_t'{15});
+            q[0].v++;
+          end
+        endmodule
+        """;
+    var qRes = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(qSrc, "w298_q.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(qRes.TryGetValue(out var qDesign, out var qErr) && qDesign is not null,
+        qErr?.Message ?? "expected Wave 298 queue struct design to elaborate");
+    var qRt = UhdmDatabase.Load(qDesign!.ToPackedBytes());
+    AssertTrue(qRt.GetFactory(UhdmObjectType.MethodFuncCall).Count + qRt.GetFactory(UhdmObjectType.MethodTaskCall).Count >= 2,
+        "expected push_back calls on bar.b and q to elaborate as method calls");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

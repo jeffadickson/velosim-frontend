@@ -3264,3 +3264,11 @@ TITLE: Wave 297 class/method name collision and class member event trigger UHDM 
 STATEMENT: >>>
 Verified ``ClassReceiver`` (``UhdmElaborator.Classes.cs:679-758``) resolves scoped class qualifiers via ``LookupTypedef`` rather than ``LookupDecl``, so ``setup_coefficients::create()`` binds even when ``biquad_vseq`` declares a method named ``setup_coefficients()`` (``t_class_reference_name_colision``). Added ``wave297_class_method_name_collision_and_event_trigger`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking both the class-only collision case and ``always @(drv.my_event)`` / ``@(drv.my_event or sig)`` lowering (``t_class_trigger_null``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-293
+STATUS: Draft
+TITLE: Wave 298 $unit-in-package visibility, interface array port params, and mixed-record queue locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Added ``wave298_pkg_unit_iface_array_param_and_struct_queues`` in ``csharp/tests/Vfe.Tests/Program.cs`` locking: (1) ``$unit`` typedef/class/function visibility in ``my_pkg`` alongside shadowing in ``overwriting_pkg`` with distinct ``Actual_group`` targets (``t_package_using_dollar_unit``); (2) ``intf_array[0].FOO``/``BAR`` constant folding in both ``localparam`` and runtime ``always`` expressions (``t_interface_parameter_access``); and (3) ``bar.b.push_back(i)`` implicit-return mixed-record queue pushes and ``q[0].v++`` on queues of structs (``t_queue_struct``). Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
