@@ -2105,6 +2105,8 @@ public sealed partial class UhdmElaborator
                             pscope.Functions[fname] = tf;
                             pfuncNodes[fname] = tf;
                             funcDeclList.Add(fd);
+                            // Class bodies are bound first and may call this function.
+                            pendingFuncSigs[tf] = (fd, pscope, def.Sm);
                         }
                         break;
                     }

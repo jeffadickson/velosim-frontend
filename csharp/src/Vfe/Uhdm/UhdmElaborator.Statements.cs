@@ -1867,9 +1867,11 @@ public sealed partial class UhdmElaborator
                     };
                 if (fn.Length > 0)
                 {
-                    bool isSys = fn.StartsWith('$');
+                    // `import "DPI-C" ... \$name` declares an ordinary subroutine that is called as $name.
+                    var named = unitCall || inv.Left is not SystemNameSyntax ? null : scope.LookupFunction(fn);
+                    bool isSys = fn.StartsWith('$') && named is null;
                     // A discarded static function is still a Function in packed UHDM.
-                    var target = isSys || unitCall ? null : StaticMember(inv.Left, scope, "Task_funcs", sm);
+                    var target = isSys || unitCall ? null : named ?? StaticMember(inv.Left, scope, "Task_funcs", sm);
                     bool isFunction = target?.ObjectType==UhdmObjectType.Function ||
                         (unitCall && rootScope.LookupFunction(fn)?.ObjectType == UhdmObjectType.Function);
                     var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :

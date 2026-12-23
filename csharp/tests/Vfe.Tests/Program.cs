@@ -16180,6 +16180,64 @@ RunTest("dpi_open_array_formals_named_on_function", () =>
     AssertEq(Open("h"), "d1:1");
 });
 
+RunTest("dpi_formals_resolve_named_types", () =>
+{
+    // Subroutines are collected before typedefs and parameters are elaborated.
+    const string src = """
+        package p;
+          typedef struct packed { byte hi; byte lo; } pair_t;
+          typedef logic [69:0] wide_t;
+          import "DPI-C" function chandle p_imp(input pair_t s, output wide_t w);
+          class user;
+            int got;
+            function new(int v); got = twice(v); endfunction
+          endclass
+          function automatic int twice(int v); return v * 2; endfunction
+        endpackage
+        module leaf #(parameter int N = 3);
+          typedef bit [15:0] half_t;
+          import "DPI-C" function void m_imp(input half_t v[N]);
+        endmodule
+        module t;
+          import p::*;
+          leaf #(.N(5)) x();
+          user u;
+          initial u = new(4);
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_named.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_named");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    UhdmNode[] Formals(string name) => rt.GetFactory(UhdmObjectType.Function).First(n => n.Name == name).GetFieldList("Io_decls").ToArray();
+    static UhdmNode Resolve(UhdmNode? n)
+    {
+        while (n!.GetFieldRef("Typespec_alias") is { } alias) n = alias;
+        return n;
+    }
+    var imp = Formals("p_imp");
+    AssertEq(string.Join(",", imp.Select(f => f.GetFieldInt("VpiSize"))), "16,70");
+    AssertEq(Formals("m_imp").Length, 1);
+    var array = Resolve(Formals("m_imp")[0].GetFieldRef("Typespec"));
+    AssertEq(array.ObjectType, UhdmObjectType.ArrayTypespec);
+});
+
+RunTest("dpi_system_style_names_call_the_import", () =>
+{
+    const string src = """
+        import "DPI-C" c_task = function void \$c_task (int i);
+        import "DPI-C" c_func = function int \$c_func (int i);
+        module t;
+          int r;
+          initial begin $c_task(1); r = $c_func(2); end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "dpi_dollar.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "dpi_dollar");
+    var rt = UhdmDatabase.Load(db!.ToPackedBytes());
+    AssertEq(rt.GetFactory(UhdmObjectType.FuncCall).Count(n => n.Name is "$c_task" or "$c_func"), 2);
+    AssertEq(rt.GetFactory(UhdmObjectType.SysFuncCall).Count(n => n.Name.StartsWith("$c_")), 0);
+});
+
 RunTest("string_params_fold_typename_and_pattern_format", () =>
 {
     const string src = """

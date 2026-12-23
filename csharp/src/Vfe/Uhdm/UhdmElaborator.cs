@@ -563,6 +563,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, SourceManager Sm)> portDefaults = [];
         private readonly Dictionary<UhdmNode, ScopeContext> preBuiltFnScopes = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (FunctionDeclarationSyntax Fd, ScopeContext Scope, SourceManager Sm)> pendingFuncSigs = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<UhdmNode, (DPIImportSyntax Dpi, ScopeContext Scope, SourceManager Sm)> pendingDpiSigs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, ScopeContext DefScope, SourceManager Sm)> formalDefaultAst = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> sequenceFormals = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
@@ -1823,7 +1824,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (m is DPIImportSyntax dpiImp)
                 {
-                    ElaborateDpiImport(dpiImp, scope, proto, ifcName + ".", sm);
+                    ElaborateDpiImport(dpiImp, scope, proto, ifcName + ".", sm, deferSignature: true);
                 }
                 else if (m is DPIExportSyntax dpiExp)
                 {
@@ -1979,6 +1980,8 @@ public sealed partial class UhdmElaborator
 
             foreach (var fd in protoFuncs)
                 PreElaborateFunctionSignature(fd, scope, sm);
+            foreach (var dpi in flatMembers.OfType<DPIImportSyntax>())
+                EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
             foreach (var fd in protoFuncs)
                 ElaborateFunctionBody(fd, scope, sm);
 
