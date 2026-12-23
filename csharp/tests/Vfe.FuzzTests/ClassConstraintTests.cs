@@ -425,7 +425,7 @@ public sealed class ClassConstraintTests
         },iter:FuzzConfig.IterCount,seed:new PCG(1,412001).ToString(),threads:1);
     }
 
-    /// <summary>Map declaration positions back from every physical cell, independently on each axis.</summary>
+    /// <summary>Every value keeps its declaration position, whichever way each axis runs.</summary>
     [Fact]
     public void FixedInitializer_PreservesMixedDirections()
     {
@@ -450,12 +450,10 @@ public sealed class ClassConstraintTests
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var values=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
             Assert.Equal(rows*cols,values.Count);
-            for (int i=0;i<rows;i++)
-            for (int j=0;j<cols;j++)
-            {
-                int position=(down ? rows-1-i : i)*cols+(right ? cols-1-j : j);
-                Assert.Equal("INT:"+(position+1),values[i*cols+j].GetFieldString("VpiValue"));
-            }
+            // Declaration order whatever the bounds: the reader maps each value to
+            // its slot from vfe.fixed_axis.1, so a reversed axis stays listed as written.
+            for (int i=0;i<rows*cols;i++)
+                Assert.Equal("INT:"+(i+1),values[i].GetFieldString("VpiValue"));
         },iter:FuzzConfig.IterCount,seed:new PCG(1,411001).ToString(),threads:1);
     }
 

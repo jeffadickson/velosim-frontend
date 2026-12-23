@@ -229,13 +229,18 @@ public sealed class PartialStreamTests
         var tree = SyntaxTree.FromText("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
         var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
         Assert.True(result.Ok);
-        var parts = result.Database.GetFactory(UhdmObjectType.PartSelect);
-        Assert.Equal(6, parts.Count);
-        int[] bounds = [2, 0, 3, 3, 1, 3, 0, 0, 6, 4, 7, 7];
-        for (int i = 0; i < bounds.Length; ++i)
+        // A reversal stays one stream operator, so a wider target can be left-aligned
+        // (IEEE 1800-2023 11.4.14). The operand's declaration keeps its direction.
+        var ops = result.Database.GetFactory(UhdmObjectType.Operation);
+        Assert.Equal(3, ops.Count);
+        string[] names = ["x", "a", "b"];
+        for (int i = 0; i < names.Length; ++i)
         {
-            var key = i % 2 == 0 ? "Left_range" : "Right_range";
-            Assert.Equal($"UINT:{bounds[i]}", parts[i / 2].GetFieldRef(key)!.GetFieldString("VpiValue"));
+            Assert.Equal(UhdmVpi.VpiStreamRLOp, ops[i].GetFieldInt("VpiOpType"));
+            Assert.Equal(3L, ops[i].GetFieldInt("VpiSize"));
+            var operand = Assert.Single(ops[i].GetFieldList("Operands"));
+            Assert.Equal(names[i], operand.Name);
+            Assert.NotNull(operand.GetFieldRef("Actual_group"));
         }
     }
 }
