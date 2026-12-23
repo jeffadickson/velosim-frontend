@@ -1026,18 +1026,6 @@ public sealed partial class UhdmElaborator
                 scope.LookupFuncDecl(fn.Identifier.ValueText)?.Prototype.ReturnType?.Kind==SyntaxKind.StringType);
         }
 
-        // $typename needs declaration types, so parameter binding supplies the
-        // owner and source that ordinary constant evaluation does not have.
-        private string? EvalParamText(ExpressionSyntax expr, ScopeContext scope, UhdmNode owner, SourceManager sm)
-        {
-            var call = expr;
-            while (call is ParenthesizedExpressionSyntax p) call = p.Expression;
-            if (call is InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$typename" } } query)
-                return query.Arguments?.Parameters is { Count: 1 } args && args.FirstNode is OrderedArgumentSyntax arg
-                    ? ResolveTypenameString(UnwrapPropExpr(arg.Expr), scope, owner, sm) : null;
-            return EvalConstString(expr, scope);
-        }
-
         // A few loop iterations can double a string past any memory limit, and appending
         // to a long one copies it every time. Bound both the length of one folded string
         // and the characters one constant function call may copy.
@@ -1049,6 +1037,18 @@ public sealed partial class UhdmElaborator
         // This bounds the steps of one call together with everything it calls.
         private const long MaxNestedConstSteps = 50_000_000;
         private long constStepsTotal;
+
+        // $typename needs declaration types, so parameter binding supplies the
+        // owner and source that ordinary constant evaluation does not have.
+        private string? EvalParamText(ExpressionSyntax expr, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            var call = expr;
+            while (call is ParenthesizedExpressionSyntax p) call = p.Expression;
+            if (call is InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$typename" } } query)
+                return query.Arguments?.Parameters is { Count: 1 } args && args.FirstNode is OrderedArgumentSyntax arg
+                    ? ResolveTypenameString(UnwrapPropExpr(arg.Expr), scope, owner, sm) : null;
+            return EvalConstString(expr, scope);
+        }
 
         private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
         {
