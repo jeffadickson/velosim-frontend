@@ -15482,6 +15482,56 @@ RunTest("wave291_covergroup_new_and_vif_sched", () =>
     AssertTrue(c1Var.ObjectType == UhdmObjectType.ClassVar, "expected c1 to elaborate as ClassVar");
 });
 
+RunTest("wave292_four_state_select_and_cast", () =>
+{
+    const string src = """
+        module t (
+            input logic [2:0] idx,
+            input logic [7:4] a_in,
+            input logic [0:7] b_in,
+            input logic [-1:-4] c_in,
+            output logic o_bit,
+            output logic [1:0] o_part,
+            output logic [1:0] o_ips_a,
+            output logic [1:0] o_ips_b,
+            output logic [1:0] o_ips_c,
+            output logic [7:4] a_out,
+            output logic [0:7] b_out,
+            output logic [-1:-4] c_out,
+            output logic [7:0] x_cast
+        );
+          logic [7:0][30:0] md;
+          always_comb begin
+            o_bit = a_in[5];
+            o_part = b_in[2:3];
+            o_ips_a = a_in[idx+:2];
+            o_ips_b = b_in[idx+:2];
+            o_ips_c = c_in[-2-:2];
+            a_out = a_in;
+            a_out[idx+:2] = 2'b1x;
+            b_out = b_in;
+            b_out[2:3] = 2'b0z;
+            c_out = c_in;
+            c_out[-2-:2] = 2'bx1;
+            x_cast = 8'(4'b10xz);
+          end
+          logic [30:0] md_sel;
+          assign md_sel = md[idx];
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w292.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 292 design to elaborate");
+    var rt = UhdmDatabase.Load(design!.ToPackedBytes());
+    var top = rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("TopModules")[0];
+    var ports = top.GetFieldList("Variables").ToDictionary(v => v.Name);
+    AssertTrue(ports.ContainsKey("a_out") && ports.ContainsKey("b_out") && ports.ContainsKey("c_out"),
+        "expected non-zero/ascending/negative-bound vector ports");
+    var mdSel = top.GetFieldList("Cont_assigns").Single(c => c.GetFieldRef("Lhs")?.Name == "md_sel").GetFieldRef("Rhs");
+    AssertTrue(mdSel?.ObjectType == UhdmObjectType.IndexedPartSelect,
+        "expected multi-dim packed md[idx] to lower to IndexedPartSelect");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
