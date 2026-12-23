@@ -3280,3 +3280,11 @@ TITLE: Wave 299 IEEE language specs, keyword scoping, and safe CLI warning/defin
 STATEMENT: >>>
 Added ``LexerFacts.ParseLanguageSpec(string)`` covering all nine IEEE Verilog/SystemVerilog standards (``1364-1995`` through ``1800-2023``, plus ``VAMS-2.3``) while preserving ``ParseLanguageVersion``. Wired ``--language``/``-language``/``--language=``/``-language=`` into ``PreprocessorOptions.InitialKeywordVersion`` in ``csharp/src/Vfe.Cli/Program.cs``, alongside ``--Wall``, ``-Wpedantic``, ``--Wpedantic``, ``--Wno-*`` (still rejecting ``--Wno-fatal`` and ``--Wno-CONSTRAINTIGN``), ``-Wwarn-*``/``--Wwarn-*`` (never ``-Werror-*``), and ``--D``/``--D<def>``. Added ``wave299_language_versions_and_cli_options`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-295
+STATUS: Draft
+TITLE: Wave 300 Milestone 10 consolidation lock across Waves 278-300 (INTERVAL-273..295, compile-verified, tests deferred)
+STATEMENT: >>>
+Consolidated Waves 278-300 (``VFE-M10-INTERVAL-273`` through ``VFE-M10-INTERVAL-295``) on ``codex/m10-completion`` with ``wave300_m10_consolidation_lock`` in ``csharp/tests/Vfe.Tests/Program.cs`` exercising ANSI ``output wire`` initializers, ``real``/``int`` casts, class/method name collision, interface array port parameter folding, ``$unit`` visibility inside packages, bounded queue ``[0:5]`` range metadata, and ``LexerFacts.ParseLanguageSpec``. All 23 waves are compile-verified only per user direction (``dotnet build -c Release --no-restore``, exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites and Inventory Y remain deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<

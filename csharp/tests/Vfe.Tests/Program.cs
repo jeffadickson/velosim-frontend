@@ -15888,6 +15888,58 @@ RunTest("wave299_language_versions_and_cli_options", () =>
         "expected 'logic' to be a keyword in 1800-2005+ and an identifier in 1364-2005");
 });
 
+RunTest("wave300_m10_consolidation_lock", () =>
+{
+    AssertTrue(LexerFacts.ParseLanguageSpec("1364-1995") is not null &&
+               LexerFacts.ParseLanguageSpec("1800-2023") is not null,
+        "expected Wave 299 language specs available in consolidation");
+
+    const string src = """
+        typedef int u_int_t;
+        class u_cls;
+          static int k = 5;
+        endclass
+        package p;
+          int pk = u_cls::k;
+          int pw = $bits(u_int_t);
+        endpackage
+        interface bus_if #(parameter int W = 8);
+          logic d;
+          localparam int W2 = W * 2;
+          modport mp(output d);
+        endinterface
+        class c_ref;
+          static function int get(); return 42; endfunction
+        endclass
+        class c_holder;
+          int val = c_ref::get();
+          function void c_ref(); endfunction
+        endclass
+        module leaf(input logic clk, bus_if.mp b[1:0], output wire tie = 1'b1);
+          localparam int BW = b[0].W2;
+          int q[$:5];
+          real r = real'(3.5);
+          c_holder h;
+          int sum;
+          always_ff @(posedge clk) sum <= p::pk + p::pw + BW + int'(r);
+        endmodule
+        module top(input logic clk);
+          bus_if #(.W(4)) ba[1:0] ();
+          wire t;
+          leaf u(.clk(clk), .b(ba), .tie(t));
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w300.sv")],
+        new ElaborationOptions { TopModule = "top" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null,
+        err?.Message ?? "expected Wave 300 consolidated design to elaborate cleanly");
+    var rt = UhdmDatabase.Load(design!.ToPackedBytes());
+    AssertTrue(rt.GetFactory(UhdmObjectType.ClassDefn).Count >= 3 &&
+               rt.GetFactory(UhdmObjectType.ContAssign).Count >= 1 &&
+               rt.GetFactory(UhdmObjectType.Design).Single().GetFieldList("AllPackages").Any(x => x.Name == "p"),
+        "expected Wave 300 consolidated UHDM graph to retain classes, ANSI tie ContAssign, and package p");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
