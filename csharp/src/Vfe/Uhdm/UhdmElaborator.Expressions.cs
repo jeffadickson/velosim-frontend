@@ -1226,7 +1226,12 @@ public sealed partial class UhdmElaborator
                         else
                             ctor.SetRef("Prefix",MakeRefObj(selected.Name,selected,ctor));
                     }
-                    if (create.ArgList!=null)
+                    static UhdmNode? HandleClass(UhdmNode? handle)=>
+                        handle?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+                    var assigned=parent.ObjectType==UhdmObjectType.Assignment ? parent.GetFieldRef("Lhs") : null;
+                    if (create.ArgList!=null && !BindConstructor(ctor,selected ?? HandleClass(parent.ObjectType==UhdmObjectType.ClassVar ? parent :
+                        assigned?.ObjectType==UhdmObjectType.HierPath ? assigned.GetFieldList("Path_elems").LastOrDefault()?.GetFieldRef("Actual_group") :
+                        assigned?.GetFieldRef("Actual_group")),create.ArgList,scope,sm))
                         foreach (var a in create.ArgList.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             {
@@ -3743,7 +3748,7 @@ public sealed partial class UhdmElaborator
                 if (baseActual!=null && associativeKeys.ContainsKey(baseActual) &&
                     (sparseRows.Contains(baseActual) ? SparseKey(sels,scope,parent,sm) :
                         stringAxes.ContainsKey(baseActual) ? StringPath(baseActual,sels,scope,parent,sm) :
-                        LiteralKey(baseActual,sels,scope,parent,sm)) is { } key)
+                        LiteralKey(baseActual,sels,scope,parent,sm) ?? RuntimePairKey(baseActual,sels,scope,parent,sm)) is { } key)
                 {
                     var access=db.Create(UhdmObjectType.BitSelect);
                     access.Parent=parent;

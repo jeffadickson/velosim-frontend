@@ -1986,8 +1986,38 @@ public sealed partial class UhdmElaborator
                     }
                     return ok;
                 }
+                if (ap.Pattern is StructuredAssignmentPatternSyntax keyed)
+                {
+                    var slots = new ExpressionSyntax?[dimLen];
+                    ExpressionSyntax? fallback = null;
+                    var axis = dims[dimIdx];
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression) fallback = item.Expr;
+                        else if (EvalConst(item.Key, scope) is long key && key >= axis.Low && key <= Math.Max(axis.Left, axis.Right))
+                            slots[Math.Abs(key - axis.Left)] = item.Expr;
+                        else return false;
+                    }
+                    for (int i = 0; i < dimLen; i++)
+                    {
+                        // A default reaches every element below it, whatever the rank.
+                        if (slots[i] is { } value
+                            ? !FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact)
+                            : fallback is null || !Broadcast(fallback, dimIdx + 1, baseOff + i * stride)) return false;
+                    }
+                    return true;
+                }
             }
             return false;
+
+            bool Broadcast(ExpressionSyntax value, int level, int offset)
+            {
+                if (level >= dims.Length || value is AssignmentPatternExpressionSyntax)
+                    return FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, level, offset, elems, scope, exact);
+                for (int i = 0; i < dims[level].Length; i++)
+                    if (!Broadcast(value, level + 1, offset + i * (int)dims[level].Stride)) return false;
+                return true;
+            }
         }
 
         private (UhdmNode StructTs, uint ElemW, bool ElemS, List<(long L, long R)> Dims)? ResolvePackedStructArrayInfo(
@@ -2324,6 +2354,24 @@ public sealed partial class UhdmElaborator
                     else
                     {
                         td = scope.LookupTypedef(ExtractNameText(nt.Name));
+                    }
+                    if (nt.Name is IdentifierSelectNameSyntax { Selectors.Count: > 0 } array &&
+                        scope.LookupTypedef(array.Identifier.ValueText) is { AliasKind: null } element)
+                    {
+                        // Packed dimensions on a type name parse as selectors of that name.
+                        var outer = new List<(long Left, long Right)>();
+                        long total = element.Width;
+                        foreach (var select in array.Selectors.Items)
+                        {
+                            if (select.Selector is not RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } range ||
+                                EvalConst(range.Left, scope) is not long left || EvalConst(range.Right, scope) is not long right) return null;
+                            outer.Add((left, right));
+                            total *= Math.Abs(left - right) + 1;
+                        }
+                        if (total is < 1 or > 65536) return null;
+                        if (element.PackedDims is { Length: > 0 } inner) outer.AddRange(inner);
+                        else if (element.Width > 1) outer.Add((element.Width - 1, 0));
+                        return ((uint)total, false, [.. outer]);
                     }
                     if (td is not TypeInfo t) return null;
                     uint w = (uint)Math.Clamp(t.Width, 1L, 65536L);

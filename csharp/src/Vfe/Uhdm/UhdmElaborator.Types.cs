@@ -2166,6 +2166,9 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            // A class body can call a function of the package before its signature is built.
+            foreach (var fd in funcDeclList)
+                if (pscope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)) is { } early) pendingFuncSigs[early] = (fd, pscope, def.Sm);
             if (classes.Count!=0) PopulateClasses(pscope,classes);
             foreach (var fd in funcDeclList)
                 PreElaborateFunctionSignature(fd, pscope, def.Sm);
@@ -2588,6 +2591,7 @@ public sealed partial class UhdmElaborator
             // An explicit member has a name in the view and a separate path
             // in the interface. Never reinterpret an expression as a wire.
             var aliases=new Dictionary<string,string[]>(StringComparer.Ordinal);
+            var slices=new Dictionary<string,(long Left,long Right)>(StringComparer.Ordinal);
             if (modportName!=null)
                 foreach (var port in ifaceDef.Syntax.Members.Items.OfType<ModportDeclarationSyntax>()
                     .SelectMany(x=>x.Items.Nodes).Where(x=>x.Name.ValueText==modportName)
@@ -2595,7 +2599,17 @@ public sealed partial class UhdmElaborator
                     .SelectMany(x=>x.Ports.Nodes).OfType<ModportExplicitPortSyntax>())
                 {
                     var path=new List<string>();
-                    if (!CollectDottedParts(port.Expr,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
+                    var signal=StripParens(port.Expr!);
+                    ElementSelectSyntax? select=null;
+                    if (signal is ElementSelectExpressionSyntax element) (signal,select)=(element.Left,element.Select);
+                    else if (signal is IdentifierSelectNameSyntax {Selectors.Count:1} selected)
+                        (signal,select)=(new IdentifierNameSyntax(selected.Identifier),selected.Selectors[0]);
+                    if (select!=null)
+                    {
+                        if (ConstantRange(select,ifaceScope) is { } range) slices[port.Name.ValueText]=range;
+                        else signal=null;
+                    }
+                    if (!CollectDottedParts(signal,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
                         AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
                 }
             bool filterByMp = modportName is not null && (mpDirs.Count > 0 || mpClockings.Count > 0);
@@ -2663,12 +2677,24 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} unresolved scalar storage for {visible}");
                         continue;
                     }
+                    if (slices.TryGetValue(visible,out var slice))
+                    {
+                        long left=ti.HasExplicitRange ? ti.Left : ti.Width-1,right=ti.HasExplicitRange ? ti.Right : 0;
+                        if (ti.PackedDims is {Length:>1} || slice.Left!=slice.Right && slice.Left<slice.Right!=left<right ||
+                            Math.Min(slice.Left,slice.Right)<Math.Min(left,right) || Math.Max(slice.Left,slice.Right)>Math.Max(left,right))
+                        {
+                            AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} unsupported or out-of-range select for {visible}");
+                            continue;
+                        }
+                        ti=SliceType(Math.Abs(slice.Left-slice.Right)+1,ti.IsTwoState,modNode);
+                    }
                     var dir=mpDirs[visible];
                     string flatName=pfx+"."+visible;
                     var sig=EmitSignalDecl(scope,modNode,flatName,ti,false,null,true,ifaceDef.Sm);
                     var port=CreatePort(modNode,flatName,TokenToVpiDir(dir),sig,ti,portIdx++,locSyn,sm);
                     if (dir==TokenKind.InputKeyword) modportInputs.Add(sig);
                     aliasViewNames[port]=visible;
+                    if (slices.ContainsKey(visible)) aliasSlices[port]=slice;
                     expanded.Add((optIdx,path,port));
                 }
                 if (specialization!=null && ifaceDef.Syntax.Header.Ports is AnsiPortListSyntax header)
@@ -2742,6 +2768,27 @@ public sealed partial class UhdmElaborator
 
         // Check declaration identity after lowering so a local with the same
         // spelling as an interface member remains writable.
+        private readonly Dictionary<UhdmNode,(long Left,long Right)> aliasSlices=new(ReferenceEqualityComparer.Instance);
+
+        private (long Left,long Right)? ConstantRange(ElementSelectSyntax select,ScopeContext scope)
+        {
+            if (select.Selector is BitSelectSyntax bit && EvalConst(bit.Expr,scope) is long index) return (index,index);
+            if (select.Selector is not RangeSelectSyntax range || EvalConst(range.Left,scope) is not long left ||
+                EvalConst(range.Right,scope) is not long right) return null;
+            if (range.Kind==SyntaxKind.SimpleRangeSelect) return (left,right);
+            if (right<=0) return null;
+            return range.Kind==SyntaxKind.AscendingRangeSelect ? (left+right-1,left) : (left,left-right+1);
+        }
+
+        private TypeInfo SliceType(long width,bool twoState,UhdmNode owner)
+        {
+            var type=db.Create(twoState ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
+            type.Parent=owner;
+            type.AddListRef("Ranges",MakeRange(width-1,0,type));
+            return new TypeInfo {Typespec=type,Width=width,Left=width-1,Right=0,HasExplicitRange=true,IsTwoState=twoState,
+                VarKind=twoState ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar};
+        }
+
         private readonly Dictionary<UhdmNode,string> aliasViewNames=new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> modportInputs=new(ReferenceEqualityComparer.Instance);
         private void CheckModportWrite(UhdmNode lhs)
@@ -2820,17 +2867,64 @@ public sealed partial class UhdmElaborator
             return new(actual.Axes[axisIndex..],actual.Suffixes[offset..(offset+extent)]);
         }
 
+        private static bool HasArrayPort(ModuleDef def,string port) =>
+            def.Syntax.Header.Ports is AnsiPortListSyntax header && header.Ports.Nodes.OfType<ImplicitAnsiPortSyntax>()
+                .Any(x=>x.Declarator.Name.ValueText==port && x.Declarator.Dimensions.Count!=0);
+
+        // IEEE 1800-2023 23.3.3.5. An array of instances takes one element each from an
+        // interface array of the same size. A single interface connects to all of them.
+        private string? InterfaceLane(ExpressionSyntax? actual,string port,IdentifierSelectNameSyntax? view,
+            ScopeContext scope,int position,int count)
+        {
+            string? name=actual==null ? port : view!=null ? view.Identifier.ValueText : (StripParens(actual) as IdentifierNameSyntax)?.Identifier.ValueText;
+            if (name==null || scope.LookupIfaceArray(name) is not { } array) return null;
+            var shape=view==null ? array.Shape : SelectInterfaceView(view,array.Shape,scope);
+            if (shape?.Suffixes.Length==count) return name+shape.Suffixes[position];
+            if (position==0)
+                AddError($"VFE_INTERFACE_SHAPE {scope.ScopeNode?.File}:{scope.ScopeNode?.LineNo} {port} needs {count} elements of {name}");
+            return null;
+        }
+
+        // Rebuild the source form of an elaborated path such as "bus[1]", "data".
+        private static ExpressionSyntax PathExpression(IReadOnlyList<string> path,SourceLocation location)
+        {
+            ExpressionSyntax? result=null;
+            foreach (string part in path)
+            {
+                int bracket=part.EndsWith(']') ? part.IndexOf('[') : -1;
+                string name=bracket<0 ? part : part[..bracket];
+                result=result==null ? new IdentifierNameSyntax(MakeToken(TokenKind.Identifier,name,location)) : SelectMember(result,name,location);
+                if (bracket<0) continue;
+                var selectors=part[(bracket+1)..^1].Split("][").Select(x=>new ElementSelectSyntax(
+                    MakeToken(TokenKind.OpenBracket,"[",location),
+                    new BitSelectSyntax(MakeInteger(long.Parse(x,System.Globalization.CultureInfo.InvariantCulture),location)),
+                    MakeToken(TokenKind.CloseBracket,"]",location))).ToArray();
+                if (result is IdentifierNameSyntax root)
+                    result=new IdentifierSelectNameSyntax(root.Identifier,new SyntaxList<ElementSelectSyntax>(selectors));
+                else foreach (var selector in selectors) result=new ElementSelectExpressionSyntax(result,selector);
+            }
+            return result!;
+        }
+
         private void WireInterfacePortConn(
             IfacePortInfo ifinfo,
             PropertyExprSyntax? actualPropExpr,
             string fallbackName,
             ScopeContext scope,
-            SourceManager sm)
+            SourceManager sm,
+            int instance,
+            int instances)
         {
             var baseParts = new List<string>();
             ExpressionSyntax? innerExpr = actualPropExpr is not null ? UnwrapPropExpr(actualPropExpr) : null;
             var view=InterfaceView(innerExpr,scope);
-            if (view!=null) baseParts.Add(view.Identifier.ValueText);
+            if (instances>0 && ifinfo.Shape==null &&
+                InterfaceLane(innerExpr,fallbackName,view,scope,instance,instances) is { } lane)
+            {
+                baseParts.Add(lane);
+                view=null;
+            }
+            else if (view!=null) baseParts.Add(view.Identifier.ValueText);
             else if (innerExpr is not null)
             {
                 if (!CollectDottedPartsEval(innerExpr, scope, baseParts) || baseParts.Count == 0)
@@ -2917,6 +3011,13 @@ public sealed partial class UhdmElaborator
                     fullParts[^1]+=actualShape.Suffixes[position];
                 // Escaped identifiers can contain dots. Keep the original components.
                 fullParts.AddRange(target);
+                if (aliasSlices.TryGetValue(pid,out var slice) && ReferenceEquals(target,memberPath))
+                {
+                    var location=innerExpr?.FirstToken()?.Location ?? default;
+                    var storage=PathExpression(fullParts.GetRange(0,fullParts.Count-1),location);
+                    pid.SetRef("High_conn",LowerExpr(SelectMember(storage,fullParts[^1],location,slice),scope,pid,sm));
+                    continue;
+                }
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;
                 if (innerExpr is not null) SetLoc(hp, innerExpr, sm);

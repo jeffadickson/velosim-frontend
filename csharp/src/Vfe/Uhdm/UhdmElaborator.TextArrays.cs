@@ -34,18 +34,42 @@ public sealed partial class UhdmElaborator
                 if (array.Values.Length!=count) return Invalid("string extent mismatch");
                 values=(string[])array.Values.Clone();
             }
-            else if (expr is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax seq})
+            else if (expr is AssignmentPatternExpressionSyntax {Type:null} pattern)
             {
-                var items=seq.Items.Nodes.ToArray();
-                if (items.Length!=count) return Invalid("string pattern count mismatch");
+                var slots=new ExpressionSyntax?[count];
+                if (pattern.Pattern is SimpleAssignmentPatternSyntax seq)
+                {
+                    var items=seq.Items.Nodes.ToArray();
+                    if (items.Length!=count) return Invalid("string pattern count mismatch");
+                    items.CopyTo(slots,0);
+                }
+                else if (pattern.Pattern is ReplicatedAssignmentPatternSyntax repeated)
+                {
+                    var items=repeated.Items.Nodes.ToArray();
+                    if (EvalConst(repeated.CountExpr,source) is not long times || times<1 || times>count || times*items.Length!=count)
+                        return Invalid("string pattern count mismatch");
+                    for (int i=0;i<count;i++) slots[i]=items[i%items.Length];
+                }
+                else if (pattern.Pattern is StructuredAssignmentPatternSyntax keyed)
+                {
+                    ExpressionSyntax? fallback=null;
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression) fallback=item.Expr;
+                        else if (EvalConst(item.Key,source) is long key && key>=axis.Low && key<=Math.Max(axis.Left,axis.Right))
+                            slots[Math.Abs(key-axis.Left)]=item.Expr;
+                        else return Invalid("nonconstant or out-of-range string index");
+                    }
+                    for (int i=0;i<count;i++) slots[i]??=fallback;
+                }
                 values=new string[count];
                 for (int i=0;i<count;i++)
                 {
-                    if (EvalConstString(items[i],source) is not string text) return Invalid("expected constant string element");
+                    if (slots[i] is not { } item || EvalConstString(item,source) is not string text) return Invalid("expected constant string element");
                     values[i]=text;
                 }
             }
-            else return Invalid("expected a string parameter array or positional pattern");
+            else return Invalid("expected a string parameter array or assignment pattern");
             target.TextArrays[name]=new TextArray(axis,values);
             return true;
         }

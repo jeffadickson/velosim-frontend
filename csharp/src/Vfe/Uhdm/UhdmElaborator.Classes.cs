@@ -1074,79 +1074,82 @@ public sealed partial class UhdmElaborator
             return path is IdentifierNameSyntax root ? root.Identifier.ValueText : null;
         }
 
-        // Match integral types and references to the declaring class's
-        // own type formals before binding the body.
-        // Compare each formal separately, including its name and direction.
-        // Ignore comments and whitespace. Omitted and empty argument lists
-        // both represent an empty signature.
-        private static bool MatchingExternalSignature(FunctionPrototypeSyntax prototype,FunctionDeclarationSyntax body,
-            string owner,ScopeContext scope)
+        // IEEE 1800-2023 8.24: the definition repeats the prototype's formals and types. It
+        // may name the class's own types as Owner::T, add a lifetime, and leave out or repeat
+        // the defaults. The signature itself is always built from the prototype.
+        private bool MatchingExternalSignature(FunctionPrototypeSyntax prototype,FunctionDeclarationSyntax body,
+            string owner,ScopeContext scope,SourceManager sm)
         {
             var definition=body.Prototype;
-            static string Text(SyntaxNode syntax)=>new SyntaxPrinter {IncludeTrivia=false}.Print(syntax).ToString();
-            // Box::T denotes this specialization's T, even when the
-            // default specialization has a different width or object type.
-            bool OwnType(DataTypeSyntax? declared,DataTypeSyntax? actual)
+            string Text(SyntaxNode? syntax)
             {
-                if (declared is not NamedTypeSyntax left || actual is not NamedTypeSyntax right) return false;
-                // A factory may spell its own result as Box#(T) in the
-                // declaration and Box#(Box::T) outside the class. Compare
-                // the symbolic argument before resolving the prototype.
-                var expected=left.Name;
-                var supplied=right.Name;
-                if (expected is ClassNameSyntax application && supplied is ClassNameSyntax definitionType)
+                List<string> words=[];
+                if (syntax is not null) SyntaxPrinter.VisitTokens(syntax,token=>
                 {
-                    if (application.Identifier.ValueText!=owner || definitionType.Identifier.ValueText!=owner ||
-                        application.Parameters.Parameters.Count!=1 || definitionType.Parameters.Parameters.Count!=1 ||
-                        application.Parameters.Parameters.FirstNode is not OrderedParamAssignmentSyntax {Expr:IdentifierNameSyntax formal} ||
-                        definitionType.Parameters.Parameters.FirstNode is not OrderedParamAssignmentSyntax {Expr:NameSyntax argument})
-                        return false;
-                    expected=formal;
-                    supplied=argument;
+                    if (token.Kind==TokenKind.DoubleColon && words.Count>0 && words[^1]==owner &&
+                        (words.Count<2 || words[^2]!="::")) words.RemoveAt(words.Count-1);
+                    else words.Add(token.RawText);
+                });
+                return string.Join(' ',words);
+            }
+            bool SameType(DataTypeSyntax? declared,DataTypeSyntax? actual)
+            {
+                if (Text(declared)==Text(actual)) return true;
+                if (declared is not (IntegerTypeSyntax or NamedTypeSyntax) || actual is not (IntegerTypeSyntax or NamedTypeSyntax) ||
+                    Text(declared).Contains('#') || Text(actual).Contains('#')) return false;
+                // The same type can be written with a package name or through an alias.
+                var a=ResolveDataType(declared,scope,null,sm);
+                var b=ResolveDataType(actual,scope,null,sm);
+                if (a.Typespec is null || b.Typespec is null || a.AliasKind!=b.AliasKind) return false;
+                return ReferenceEquals(a.Typespec,b.Typespec) || a.AliasKind is null && a.VarKind==b.VarKind && a.Width==b.Width &&
+                    a.IsSigned==b.IsSigned && a.Typespec.ObjectType==b.Typespec.ObjectType && IsIntegralTypespec(a.Typespec) &&
+                    a.Typespec.ObjectType!=UhdmObjectType.EnumTypespec && a.Left==b.Left && a.Right==b.Right &&
+                    (a.PackedDims ?? []).SequenceEqual(b.PackedDims ?? []);
+            }
+            static bool Omitted(DataTypeSyntax? type)=>type is null or ImplicitTypeSyntax {Signing.IsEmpty:true,Dimensions.Count:0};
+            // A formal without a direction or type takes them from the one before it.
+            static List<(TokenKind Direction,bool Const,DataTypeSyntax? Type,DeclaratorSyntax Name)>? Formals(FunctionPrototypeSyntax signature)
+            {
+                List<(TokenKind,bool,DataTypeSyntax?,DeclaratorSyntax)> formals=[];
+                var direction=TokenKind.InputKeyword;
+                bool isConst=false;
+                DataTypeSyntax? type=null;
+                foreach (var port in signature.PortList?.Ports.Nodes ?? [])
+                {
+                    if (port is not FunctionPortSyntax {StaticKeyword.IsEmpty:true} formal) return null;
+                    if (!formal.Direction.IsEmpty) (direction,isConst)=(formal.Direction.Kind,!formal.ConstKeyword.IsEmpty);
+                    if (!Omitted(formal.DataType) || !formal.Direction.IsEmpty) type=Omitted(formal.DataType) ? null : formal.DataType;
+                    formals.Add((direction,isConst,type,formal.Declarator));
                 }
-                if (expected is not IdentifierNameSyntax local || !scope.Typedefs.ContainsKey(local.Identifier.ValueText))
-                    return false;
-                string name=local.Identifier.ValueText;
-                return supplied is IdentifierNameSyntax id && id.Identifier.ValueText==name ||
-                    supplied is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon,
-                        Left:IdentifierNameSyntax cls,Right:IdentifierNameSyntax member} &&
-                    cls.Identifier.ValueText==owner && member.Identifier.ValueText==name;
+                return formals;
             }
-            // A default belongs to the prototype. The external constructor
-            // can omit it or repeat exactly the same literal.
-            bool MatchesDefault(DeclaratorSyntax declaration,DeclaratorSyntax implementation)
-            {
-                if (declaration.Initializer?.Expr is not { } initial) return implementation.Initializer==null;
-                if (prototype.Name.Kind!=SyntaxKind.ConstructorName ||
-                    initial.Kind is not (SyntaxKind.StringLiteralExpression or SyntaxKind.IntegerLiteralExpression)) return false;
-                return implementation.Initializer==null ||
-                    implementation.Initializer.Expr.Kind==initial.Kind && Text(implementation.Initializer.Expr)==Text(initial);
-            }
-            static bool Integral(DataTypeSyntax? type)=>type is null or IntegerTypeSyntax or ImplicitTypeSyntax;
             if (prototype.Keyword.Kind!=definition.Keyword.Kind ||
-                !prototype.Lifetime.IsEmpty || !definition.Lifetime.IsEmpty ||
+                prototype.Lifetime.Kind==TokenKind.StaticKeyword || definition.Lifetime.Kind==TokenKind.StaticKeyword ||
                 prototype.Specifiers.Count!=0 || definition.Specifiers.Count!=0 ||
-                prototype.ReturnType?.Kind!=definition.ReturnType?.Kind ||
-                prototype.ReturnType is { } result && !OwnType(result,definition.ReturnType) &&
-                    (result.Kind!=SyntaxKind.VoidType && !Integral(result) ||
-                    Text(result)!=Text(definition.ReturnType!))) return false;
-            var ports=prototype.PortList?.Ports.Nodes.ToArray() ?? [];
-            var actual=definition.PortList?.Ports.Nodes.ToArray() ?? [];
-            if (ports.Length!=actual.Length) return false;
-            for (int i=0;i<ports.Length;i++)
+                !SameType(prototype.ReturnType,definition.ReturnType) ||
+                Formals(prototype) is not { } expected || Formals(definition) is not { } supplied || expected.Count!=supplied.Count) return false;
+            for (int i=0;i<expected.Count;i++)
             {
-                if (ports[i] is not FunctionPortSyntax a || actual[i] is not FunctionPortSyntax b ||
-                    !a.StaticKeyword.IsEmpty || !a.ConstKeyword.IsEmpty ||
-                    (!a.Direction.IsEmpty && a.Direction.Kind!=TokenKind.InputKeyword) ||
-                    !b.StaticKeyword.IsEmpty || !b.ConstKeyword.IsEmpty ||
-                    a.Declarator.Dimensions.Count!=0 || b.Declarator.Dimensions.Count!=0 ||
-                    !MatchesDefault(a.Declarator,b.Declarator) ||
-                    a.Declarator.Name.ValueText!=b.Declarator.Name.ValueText ||
-                    a.Direction.Kind!=b.Direction.Kind || a.DataType?.Kind!=b.DataType?.Kind ||
-                    !OwnType(a.DataType,b.DataType) &&
-                    ((!Integral(a.DataType) && a.DataType?.Kind!=SyntaxKind.StringType) ||
-                     a.DataType!=null && Text(a.DataType)!=Text(b.DataType!))) return false;
+                var (a,b)=(expected[i],supplied[i]);
+                if (a.Name.Name.ValueText!=b.Name.Name.ValueText || a.Direction!=b.Direction || a.Const!=b.Const || !SameType(a.Type,b.Type) ||
+                    !a.Name.Dimensions.Items.Select(Text).SequenceEqual(b.Name.Dimensions.Items.Select(Text)) ||
+                    b.Name.Initializer is { } repeated && (a.Name.Initializer is null || Text(repeated.Expr)!=Text(a.Name.Initializer.Expr))) return false;
             }
+            return true;
+        }
+
+        // Named arguments, and patterns whose fields need a type, are matched to the formals
+        // of the constructor. Returns false when the arguments can be lowered in order.
+        private bool BindConstructor(UhdmNode call,UhdmNode? owner,ArgumentListSyntax arguments,ScopeContext scope,SourceManager sm)
+        {
+            if (owner?.GetFieldList("Task_funcs").FirstOrDefault(f=>f.Name=="new") is not { } constructor) return false;
+            var actuals=arguments.Parameters.Nodes.ToList();
+            bool named=actuals.Any(a=>a is NamedArgumentSyntax);
+            if (!named && !actuals.Any(a=>a is OrderedArgumentSyntax {Expr: { } value} &&
+                UnwrapPropExpr(value) is AssignmentPatternExpressionSyntax {Type:null})) return false;
+            EnsureFunctionSignature(constructor);
+            if (!named && constructor.GetFieldList("Io_decls").Any(associativeKeys.ContainsKey)) return false;
+            BindCallArguments(call,constructor,arguments,scope,sm);
             return true;
         }
 
@@ -1722,9 +1725,9 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is ClassMethodPrototypeSyntax proto &&
-                    (proto.Qualifiers.Tokens.Length==1 ||
-                     proto.Qualifiers.Tokens.Length==2 && proto.Qualifiers.Tokens[1].Kind==TokenKind.StaticKeyword) &&
-                    proto.Qualifiers.Tokens[0].Kind==TokenKind.ExternKeyword &&
+                    proto.Qualifiers.Tokens.Any(q=>q.Kind==TokenKind.ExternKeyword) &&
+                    proto.Qualifiers.Tokens.All(q=>q.Kind is TokenKind.ExternKeyword or TokenKind.StaticKeyword or TokenKind.VirtualKeyword or
+                        TokenKind.LocalKeyword or TokenKind.ProtectedKeyword) &&
                     (parent==rootScope || parent.ScopeNode?.ObjectType==UhdmObjectType.Package) &&
                     proto.Prototype.Name is IdentifierNameSyntax or KeywordNameSyntax {Kind:SyntaxKind.ConstructorName})
                 {
@@ -1733,10 +1736,10 @@ public sealed partial class UhdmElaborator
                     string owner=packaged || syntax.Parameters!=null ? syntax.Name.ValueText : name;
                     string fullName=(packaged ? parent.HierPath+"::" : "")+owner+"::"+key;
                     if (!externalMembers.TryGetValue(fullName,out var source) ||
-                        key=="new" && (proto.Qualifiers.Tokens.Length!=1 || proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword ||
+                        key=="new" && (proto.Qualifiers.Tokens.Any(q=>q.Kind is TokenKind.StaticKeyword or TokenKind.VirtualKeyword) || proto.Prototype.Keyword.Kind!=TokenKind.FunctionKeyword ||
                             proto.Prototype.ReturnType is not ImplicitTypeSyntax) ||
                         source.Member is not FunctionDeclarationSyntax impl ||
-                        !MatchingExternalSignature(proto.Prototype,impl,owner,scope) || scope.Functions.ContainsKey(key) ||
+                        !MatchingExternalSignature(proto.Prototype,impl,owner,scope,sm) || scope.Functions.ContainsKey(key) ||
                         syntax.Items.Items.OfType<ClassMethodDeclarationSyntax>().Any(m=>ExtractNameText(m.Declaration.Prototype.Name)==key))
                     {
                         AddError($"VFE_INVALID_EXTERNAL_METHOD {cls.File}:{sm.GetLineNumber(proto.Prototype.Name.FirstToken()!.Location)} {name}.{key}");
@@ -1747,7 +1750,8 @@ public sealed partial class UhdmElaborator
                     function.Parent=cls;
                     function.SetString("VpiName",key);
                     function.SetString("VpiFullName",name+"::"+key);
-                    function.SetBool("VpiAutomatic",proto.Qualifiers.Tokens.Length==1);
+                    function.SetBool("VpiAutomatic",proto.Qualifiers.Tokens.All(q=>q.Kind!=TokenKind.StaticKeyword));
+                    if (proto.Qualifiers.Tokens.Any(q=>q.Kind==TokenKind.VirtualKeyword)) function.SetBool("VpiVirtual",true);
                     SetLoc(function,impl,source.Sm);
                     cls.AddListRef("Task_funcs",function);
                     scope.Functions[key]=function;

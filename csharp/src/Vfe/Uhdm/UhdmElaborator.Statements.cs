@@ -386,39 +386,8 @@ public sealed partial class UhdmElaborator
                         else if (item is not BlockStatementSyntax)
                             ScanTimingPragmas(item, ref itemTimingOff);
                         blkScope.TimingOff = itemTimingOff;
-                        if (item is TypedefDeclarationSyntax alias)
-                        {
-                            // Keep a class alias attached to its canonical typespec.
-                            var resolved=ResolveAlias(alias,blkScope,b,sm);
-                            if (resolved.Typespec==null || !blkScope.Typedefs.TryAdd(alias.Name.ValueText,resolved))
-                                AddError($"VFE_UNSUPPORTED_BLOCK_TYPEDEF {b.File}:{b.LineNo} {alias.Name.ValueText}");
-                        }
-                        else if (item is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd })
-                        {
-                            var explicitTypeInfo = ResolveExplicitParamType(pd.Type, blkScope);
-                            (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
-                            foreach (var pdDecl in pd.Declarators.Nodes)
-                            {
-                                string pname = pdDecl.Name.ValueText;
-                                if (pdDecl.Initializer?.Expr is { } ie)
-                                {
-                                    if (EvalConstString(ie, blkScope) is string sv)
-                                        blkScope.StringParams[pname] = sv;
-                                    else if (EvalParamBits(ie, blkScope, explicitTypeInfo) is ConstBits bv)
-                                    {
-                                        var cb = CoerceParamBits(ie, bv, explicitWs);
-                                        blkScope.Params[pname] = cb.ToI64();
-                                        blkScope.WideParams[pname] = cb;
-                                    }
-                                    else if (EvalConst(ie, blkScope) is long pv)
-                                    {
-                                        blkScope.Params[pname] = pv;
-                                        if (explicitWs is (uint ew, bool es))
-                                            blkScope.WideParams[pname] = ConstBits.FromI64(pv, ew, es);
-                                    }
-                                }
-                            }
-                        }
+                        if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
+                            ElaborateLocalDeclaration(item, blkScope, b, sm);
                         else if (item is DataDeclarationSyntax dd)
                         {
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
@@ -1627,7 +1596,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(ctor,init,sm);
                 ctor.SetString("VpiName","new");
                 ctor.SetRef("Prefix",LowerExpr(receiver.Left,scope,ctor,sm));
-                if (init.ArgList!=null)
+                var derived=scope;
+                while (derived is not null && derived.ScopeNode?.ObjectType!=UhdmObjectType.ClassDefn) derived=derived.Parent;
+                var baseClass=derived?.ScopeNode?.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
+                if (init.ArgList!=null && !BindConstructor(ctor,baseClass,init.ArgList,scope,sm))
                     foreach (var a in init.ArgList.Parameters.Nodes)
                         if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             ctor.AddListRef("Tf_call_args",LowerExpr(val,scope,ctor,sm));
