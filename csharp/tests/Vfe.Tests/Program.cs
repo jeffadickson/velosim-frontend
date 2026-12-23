@@ -15163,6 +15163,86 @@ RunTest("wave286_real_param_and_shortreal", () =>
         "untyped localparam P4 = 123.45 must preserve real value");
 });
 
+RunTest("wave287_vif_proto_bind_and_iface_array_params", () =>
+{
+    const string src = """
+        interface PBus;
+          logic [7:0] addr;
+        endinterface
+        interface QBus (input logic k);
+          logic data;
+          logic [7:0] arr[0:1];
+        endinterface
+        class Clsgen #(type T = logic);
+          T x[0:3];
+        endclass
+        interface test_if #(parameter integer FOO = 1);
+          logic data;
+          localparam integer BAR = FOO + 1;
+          modport mp(output data);
+        endinterface
+        interface b_if;
+          int x = 1;
+        endinterface
+        module bound_m;
+        endmodule
+        module child_d;
+          bound_m i_bound ();
+        endmodule
+        module child_c;
+          genvar gi;
+          generate
+            for (gi = 0; gi < 1; gi++) begin : second_gen
+              child_d i_d ();
+            end
+          endgenerate
+        endmodule
+        module param_m #(parameter p = 1) ();
+        endmodule
+        module testmod (
+            input logic clk,
+            test_if.mp intf_array[1:0],
+            output int out_foo,
+            output int out_bar
+        );
+          localparam THE_ARRAY_FOO = intf_array[0].FOO;
+          localparam THE_ARRAY_BAR = intf_array[0].BAR;
+          always @(posedge clk) begin
+            out_foo <= intf_array[0].FOO + THE_ARRAY_FOO;
+            out_bar <= intf_array[0].BAR + THE_ARRAY_BAR;
+          end
+        endmodule
+        module t (input logic clk, output int out_foo, output int out_bar);
+          PBus p0 ();
+          virtual PBus vp;
+          Clsgen #(virtual PBus) gen;
+          test_if #(.FOO(7)) array_interface[1:0] ();
+          testmod tm (.clk(clk), .intf_array(array_interface), .out_foo(out_foo), .out_bar(out_bar));
+          bind param_m b_if if_bind ();
+          bind bound_m b_if if_bind_g ();
+          param_m #(.p(2)) pm ();
+          child_c ic ();
+          initial begin
+            gen = new;
+            vp = p0;
+            gen.x[0] = vp;
+            gen.x[0].addr = 8'ha5;
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "w287.sv")],
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var design, out var err) && design is not null, err?.Message ?? "expected Wave 287 design to elaborate");
+    var dnode = design!.GetFactory(UhdmObjectType.Design).Single();
+    var qbus = dnode.GetFieldList("AllInterfaces").FirstOrDefault(i => i.DefName.EndsWith("QBus", StringComparison.Ordinal));
+    AssertTrue(qbus is not null, "expected uninstantiated QBus prototype in AllInterfaces");
+    AssertTrue(qbus!.GetFieldList("Array_vars").Any(a => a.Name == "arr"), "expected QBus prototype to retain Array_vars member 'arr'");
+    var top = dnode.GetFieldList("TopModules")[0];
+    var pm = top.GetFieldList("Modules").Single(m => m.Name == "pm");
+    AssertTrue(pm.GetFieldList("Modules").Any(m => m.Name == "if_bind"), "expected bind target on parameterized module pm");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
+
 

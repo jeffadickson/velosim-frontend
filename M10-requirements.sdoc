@@ -3176,3 +3176,11 @@ TITLE: Wave 286 packed-vs-untyped real parameter lock and shortreal conversion t
 STATEMENT: >>>
 Audited ``ResolveExplicitParamType`` and ``ElaborateBodyValueParam`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.Modules.cs`` and ``UhdmElaborator.ConstEval.cs`` confirming ``localparam [7:0] P1 = 123.45`` rounds to integral ``8'd123`` while untyped ``localparam P4 = 123.45`` emits ``REAL:123.45`` (``t_math_yosys``), paired with native ``$realtobits`` double-conversion fix (``t_math_shortreal``). Added ``wave286_real_param_and_shortreal`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
 <<<
+
+[REQUIREMENT]
+UID: VFE-M10-INTERVAL-282
+STATUS: Draft
+TITLE: Wave 287 virtual interface array member, proto array var, bind, and iface array param locks (compile-verified, runtime tests deferred)
+STATEMENT: >>>
+Audited ``CollectBindsInMembers`` in ``csharp/src/Vfe/Uhdm/UhdmElaborator.cs`` (invoked across all ``moduleOrder`` definitions before top/child elaboration), ``EmitInterfacePrototype`` (emitting uninstantiated ``AllInterfaces`` including ``Array_vars``), and ``TryInterfaceConstant`` / ``CollectDottedPartsEval`` for constant-indexed interface-array port parameters (``t_interface_virtual``, ``t_interface_virtual_inl``, ``t_interface_virtual_unused2``, ``t_interface_parameter_access``, ``t_virtual_interface_param_bind``, ``t_virtual_interface_gen_for_ref``). Added ``wave287_vif_proto_bind_and_iface_array_params`` in ``csharp/tests/Vfe.Tests/Program.cs``. Verification is compile-only per user direction: ``dotnet build -c Release --no-restore`` (exit ``0``, ``0 Warning(s), 0 Error(s)``); runtime test suites deferred; C++ and Rust parity tracked in issue ``#58``.
+<<<
