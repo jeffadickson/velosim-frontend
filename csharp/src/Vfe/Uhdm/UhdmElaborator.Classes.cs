@@ -1584,6 +1584,7 @@ public sealed partial class UhdmElaborator
                                 foreach (var (key,value) in env.DeclTypes) members.DeclTypes.TryAdd(key,value);
                                 foreach (var (key,value) in env.Functions) members.Functions.TryAdd(key,value);
                                 foreach (var (key,value) in env.Typedefs) members.Typedefs.TryAdd(key,value);
+                                foreach (var (key,value) in env.Enums) members.Enums.TryAdd(key,value);
                             }
                             scope.Parent=members;
                         }
