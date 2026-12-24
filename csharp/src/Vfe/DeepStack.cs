@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
 namespace Vfe;
@@ -73,10 +74,18 @@ public static class DeepStack
                 if (_work is null) return;
                 CultureInfo.CurrentCulture = _culture;
                 CultureInfo.CurrentUICulture = _uiCulture;
-                try { _work(); }
-                catch (Exception ex) { _failure = ExceptionDispatchInfo.Capture(ex); }
+                RunOne();
                 _done.Release();
             }
+        }
+
+        // The delegate must live only in this frame. Called from Loop itself, it
+        // stays in Loop's frame while the thread waits, and keeps the last design alive.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RunOne()
+        {
+            try { _work!(); }
+            catch (Exception ex) { _failure = ExceptionDispatchInfo.Capture(ex); }
         }
     }
 }
