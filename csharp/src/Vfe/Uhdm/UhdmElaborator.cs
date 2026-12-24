@@ -128,6 +128,8 @@ public sealed partial class UhdmElaborator
         public (long Left,long Right)? FixedRow;
         public int? AliasKind;
         public AssociativeAlias? MapAlias;
+        // Dimensions inside the one the alias fields describe, outermost first.
+        public NestedAxis[]? InnerAxes;
 
         public static TypeInfo Default => new() { Width = 1, VarKind = UhdmObjectType.LogicVar };
     }
@@ -456,8 +458,9 @@ public sealed partial class UhdmElaborator
         public UhdmNode? LookupFunction(string name) =>
             _functions.Find(name, out var f) ? f : Parent?.LookupFunction(name);
 
+        // A method or DPI import has no declaration here. It still hides an outer function of the same name.
         public FunctionDeclarationSyntax? LookupFuncDecl(string name) =>
-            _funcDecls.Find(name, out var f) ? f : Parent?.LookupFuncDecl(name);
+            _funcDecls.Find(name, out var f) ? f : _functions.Has(name) ? null : Parent?.LookupFuncDecl(name);
 
         public PropertyDeclarationSyntax? LookupPropDecl(string name) =>
             _propDecls.Find(name, out var p) ? p : Parent?.LookupPropDecl(name);
@@ -615,7 +618,8 @@ public sealed partial class UhdmElaborator
         private readonly ScopeContext rootScope = new();
         // Class identities are needed for compilation-unit typedefs, but
         // method bodies also need the enclosing constants and functions.
-        private List<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=[];
+        private readonly Queue<Action> classInitializers=new();
+        private Queue<(FunctionDeclarationSyntax Method, ScopeContext Scope, SourceManager Source)> classBodies=new();
         // Out-of-block definitions belong to the declaring class, not
         // to the compilation unit's free function table.
         private readonly Dictionary<string,(MemberSyntax Member,SourceManager Sm,string Where)> externalMembers=[];

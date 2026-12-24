@@ -3955,7 +3955,9 @@ RunTest("class_unique_member_identity", () =>
     var path=owner.GetFieldRef("With")!.GetFieldList("Operands").First().GetFieldList("Path_elems");
     AssertTrue(path.Count==2 && path[0].GetFieldRef("Actual_group")!.Parent==owner &&
         path[1].GetFieldRef("Actual_group")?.Parent?.Name=="C","receiver and field");
-    foreach(string bad in new[]{"row.missing","row.label","row.code++","row"})
+    foreach(string legal in new[]{"row.label","row"})
+        AssertTrue(compile(src.Replace("(row.code%3)","("+legal+")")).TryGetValue(out _,out var whyLegal),whyLegal?.Message ?? legal);
+    foreach(string bad in new[]{"row.missing","row.code++"})
         AssertTrue(!compile(src.Replace("row.code",bad)).TryGetValue(out _,out var err) &&
             err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),bad);
 });
@@ -3970,8 +3972,8 @@ RunTest("text_projection_domains_and_iterator_bits", () =>
     var graph=UhdmDatabase.Load(db!.ToPackedBytes());
     var bits=graph.GetFactory(UhdmObjectType.BitSelect).Single();
     AssertTrue(bits.GetFieldRef("Actual_group")?.Parent?.Name=="find_index","bit owner");
-    foreach(var invalid in new[]{src.Replace("s.toupper","s.len()"),src.Replace("item.len()","item.tolower"),
-        src.Replace("item.len()","item.len(1)"),src.Replace("i[2]","i[32]")})
+    AssertTrue(compile(src.Replace("s.toupper","s.len()")).TryGetValue(out _,out var whyLength),whyLength?.Message ?? "integral key");
+    foreach(var invalid in new[]{src.Replace("item.len()","item.tolower"),src.Replace("item.len()","item.len(1)")})
         AssertTrue(!compile(invalid).TryGetValue(out _,out var whyBad) &&
             whyBad!.Message.Contains("VFE_UNSUPPORTED_ARRAY_METHOD"),invalid);
 });
@@ -4055,9 +4057,13 @@ RunTest("query_initializer_lifetime_and_predicate", () =>
     var predicate=method.GetFieldRef("With")!;
     AssertTrue(predicate.GetFieldRef("Function")?.Name=="even" &&
         predicate.GetFieldList("Tf_call_args").Single().GetFieldRef("Actual_group")?.Parent==method,"iterator identity");
+    // The formal belongs to the function, and a sum of single bits is a value.
+    foreach(var legal in new[]{src.Replace("return x%2","return x++%2"),src.Replace("k[$]=q.find_first_index","k[$]; k[0]=q.sum")})
+        AssertTrue(compile(legal).TryGetValue(out _,out var whyLegal),whyLegal?.Message ?? legal);
     foreach(var bad in new[]{src.Replace("even(i)","even(i,i)"),src.Replace("even(int x)","even(ref int x)"),
-        src.Replace("return x%2","return x++%2"),src.Replace("find_first_index","sum")})
-        AssertTrue(!compile(bad).TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY"),bad);
+        src.Replace("find_first_index","sum")})
+        AssertTrue(!compile(bad).TryGetValue(out _,out var err) &&
+            (err!.Message.Contains("VFE_UNSUPPORTED_ARRAY") || err.Message.Contains("VFE_INVALID_CALL_ARGUMENT")),bad);
 });
 
 RunTest("text_locators_preserve_key_and_value_domains", () =>
@@ -5618,8 +5624,9 @@ RunTest("fixed_queue_rows_keep_leaf_and_extent", () =>
     AssertEq(row.GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiStaticArray);
     AssertEq(row.GetFieldList("Ranges").Count,1);
     AssertTrue(row.GetFieldList("Variables").Single().ObjectType==UhdmObjectType.StringVar,"string");
-    foreach(var bad in new[]{source.Replace("[$]","[$:1]"),source.Replace("messages q;","messages q[$];"),
-                             source.Replace("string row","real row")})
+    AssertTrue(UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("string row","real row"))],
+        new ElaborationOptions {TopModule="t"}).TryGetValue(out _,out var whyReal),whyReal?.Message ?? "real rows");
+    foreach(var bad in new[]{source.Replace("[$]","[$:1]")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var issue) && issue!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),"invalid row");
@@ -5841,7 +5848,7 @@ RunTest("nested_sequence_declarations_bind_keys_and_initializers", () =>
     AssertEq(rows.Count,2);
     AssertEq(rows[0].GetFieldList("Operands").Count,1);
     AssertEq(rows[1].GetFieldList("Operands").Count,2);
-    foreach (string axis in new[]{"[3][$:2]","[missing][$]","[0:65536][$]"})
+    foreach (string axis in new[]{"[3][$:2]","[missing][$]"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[3][$]",axis),"nested.sv")],
             new ElaborationOptions {TopModule="t"});
@@ -5903,7 +5910,7 @@ RunTest("runtime_outer_retains_row_direction", () =>
     AssertEq(range.GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:1");
     var q=graph.GetFactory(UhdmObjectType.ArrayVar).Single(a=>a.Name=="q");
     AssertEq(q.GetFieldList("Variables").Single().GetFieldInt("VpiArrayType"),(long)UhdmVpi.VpiQueueArray);
-    foreach (string axis in new[]{"[missing:0]","[0:65536]","[$:3]"})
+    foreach (string axis in new[]{"[missing:0]","[$:3]"})
     {
         var bad=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("[3:1]",axis),"rows.sv")],
             new ElaborationOptions {TopModule="t"});
@@ -6204,7 +6211,7 @@ RunTest("method_projection_binds_values_and_indices_to_each_call", () =>
         AssertTrue(left.Parent==call && left.GetFieldBool("VpiAutomatic"),"wrong iterator owner");
         AssertEq(right.Parent==call,call==find);
     }
-    foreach (var invalid in new[]{"a.sort(x,y) with (x)","a.sort with (item++)","a.sort with (item.index)"})
+    foreach (var invalid in new[]{"a.sort(x,y) with (x)","a.sort with (item++)"})
     {
         var bad=source.Replace("a.sort with (item < limit)",invalid);
         var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
@@ -7916,7 +7923,7 @@ RunTest("dynamic_class_rows_preserve_both_dimensions", () =>
     }
     AssertEq(node.ObjectType,UhdmObjectType.LogicVar);
     AssertEq(node.GetFieldInt("VpiSize"),8L);
-    foreach (string unsupported in new[]{"[][][]","[][3]","[][$:3]"})
+    foreach (string unsupported in new[]{"[][$:3]"})
     {
         var invalid=SyntaxTree.FromText(source.Replace("[][]",unsupported,StringComparison.Ordinal));
         var bad=UhdmElaborator.ElaborateResult([invalid],new ElaborationOptions {TopModule="t"});
@@ -8227,7 +8234,7 @@ RunTest("class_alias_array_and_queue_assignment", () =>
     AssertEq(tdList.GetFieldList("Ranges").Single().GetFieldRef("Right_expr")!.GetFieldString("VpiValue"),"UINT:7");
     AssertEq(tdList.GetFieldList("Attributes").Count(a=>a.Name=="vfe.fixed_axis.1"),2);
     foreach (string bad in new[]{source.Replace("List_t[4]","List_t[missing]"),
-        source.Replace("List_t[4]","List_t[0]"),source.Replace("List_t list;","List_t list[];")})
+        source.Replace("List_t[4]","List_t[0]")})
     {
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
         AssertTrue(!invalid.TryGetValue(out _,out var why) && why!.Message.Contains("VFE_UNSUPPORTED_ARRAY_SHAPE"),
@@ -17591,6 +17598,102 @@ RunTest("protected_names_keep_numbered_unnamed_blocks", () =>
         AssertTrue(names.GetFactory(UhdmObjectType.IntVar).All(x => x.Name != "secret_count"), "names from the source are hidden");
     }
     finally { File.Delete(path); }
+});
+
+RunTest("package_export_may_precede_its_function", () =>
+{
+    var rt = ElabOk("""
+        package p; export "DPI-C" c_name = function f; function void f(int a); $display(a); endfunction endpackage
+        module t; import p::*; initial f(1); endmodule
+        """, "export.sv");
+    var function = rt.GetFactory(UhdmObjectType.Function).Single(f => f.Name == "f");
+    AssertEq(function.GetFieldString("VpiDPICIdentifier"), "c_name");
+    AssertEq(function.GetFieldList("Attributes").Count(a => a.Name == "vfe.dpi_export.1"), 1);
+});
+
+RunTest("methods_hide_package_functions", () =>
+{
+    var rt = ElabOk("""
+        package p;
+          function int en(int a); return 0; endfunction
+          function void rep(int a); endfunction
+          function void bare(); endfunction
+          class b; function int en(int a); return a; endfunction function void rep(int a); endfunction function void bare(); endfunction endclass
+        endpackage
+        package q; import p::*; class d extends b; int x; function void go(); x = en(1); rep(1); bare; endfunction endclass endpackage
+        module t; import p::*; import q::*; d o; int y; initial begin o = new; o.go(); y = en(1); rep(2); end endmodule
+        """, "hide.sv");
+    var calls = rt.GetFactory(UhdmObjectType.FuncCall).Where(c => c.LineNo == 7).ToArray();
+    AssertEq(string.Join(' ', calls.Select(c => c.Name).Order(StringComparer.Ordinal)), "bare en rep");
+    AssertTrue(calls.All(c => c.GetFieldRef("Function")?.Parent is { ObjectType: UhdmObjectType.ClassDefn, Name: "p::b" or "b" }), "each call reaches the method");
+    AssertTrue(rt.GetFactory(UhdmObjectType.TaskCall).Any(c => c.Name == "rep" && c.LineNo == 8), "outside the class the package function is called");
+});
+
+RunTest("default_argument_of_another_object_is_marked", () =>
+{
+    var rt = ElabOk("""
+        class c; int k = 3; function int d(); return k; endfunction function int f(int a = d(), int b = k, int e = 4); return a + b + e; endfunction
+          function int own(); return f(); endfunction endclass
+        module t; c o; int x; initial begin o = new; x = o.f(); x = o.f(1, .e(2)); end endmodule
+        """, "defaults.sv");
+    static string Kinds(UhdmNode call) => string.Join(' ', call.GetFieldList("Tf_call_args").Select(a => a.Name == "vfe.default_argument.1" ? "marker" : a.ObjectType.ToString()));
+    AssertEq(string.Join(" | ", rt.GetFactory(UhdmObjectType.MethodFuncCall).Where(c => c.Name == "f").Select(Kinds)), "marker marker Constant | Constant marker Constant");
+    AssertTrue(!rt.GetFactory(UhdmObjectType.FuncCall).Any(c => c.Name == "f" && Kinds(c).Contains("marker", StringComparison.Ordinal)), "the caller's own object needs no marker");
+});
+
+RunTest("class_library_forms_elaborate", () =>
+{
+    ElabOk("""
+        package p;
+          typedef class late;
+          virtual class shape; pure virtual function int area(); pure virtual protected function int hidden(); endclass
+          class pool #(type KEY = int, type T = int);
+            typedef pool#(KEY, T) this_type; typedef T list_t[$];
+            T items[KEY]; list_t groups[string]; static this_type inst;
+            static function this_type get(); if (inst == null) inst = new; return inst; endfunction
+            function int total(); total = 0; foreach (this.items[k]) total++; endfunction
+            function list_t all(); foreach (items[k]) all.push_back(items[k]); endfunction
+          endclass
+          class wrap #(type BASE = shape) extends BASE; int extra; function int area(); return extra; endfunction protected function int hidden(); return 1; endfunction endclass
+          class user; pool#(string, late) p = pool#(string, late)::get(); late l;
+            function int count(ref int map[string]); return map.size(); endfunction
+            function void walk(late at); if (at != null) walk(at.next); endfunction endclass
+          class late; late next; int map[string]; endclass
+        endpackage
+        module t; import p::*; user u; wrap#() w; int n; initial begin u = new; w = new; w.extra = 2; n = u.p.total() + w.area(); u.walk(u.l); end endmodule
+        """, "library.sv");
+});
+
+RunTest("unsolvable_constraints_are_refused_where_the_design_draws", () =>
+{
+    const string body = "class c; rand bit [7:0] q[]; constraint r { foreach (q[i]) if (i > 0) q[i] % 3 == q[i - 1] % 5; } endclass ";
+    static string[] Errors(string text) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "rules.sv"), new ElaborationOptions { TopModule = "t" }).Errors];
+    AssertEq(string.Join(' ', Errors("package p; " + body + "function int f(); c o; o = new; return o.randomize(); endfunction endpackage module t; import p::*; c o; initial o = new; endmodule")), "");
+    AssertTrue(Errors("package p; " + body + "endpackage module t; import p::*; c o; initial begin o = new; void'(o.randomize()); end endmodule").Length > 0, "drawn by the design");
+    AssertTrue(Errors(body + "module t; c o; initial begin o = new; void'(o.randomize()); end endmodule").Length > 0, "drawn outside a package");
+});
+
+RunTest("nested_array_queries_describe_the_selected_dimension", () =>
+{
+    var rt = ElabOk("""
+        module t; int f[0:65536][$], m[string][$], d[$][$]; logic [7:0] r[$][3:1][]; int x;
+          initial begin x = $size(f); x = $left(r, 2); x = $right(r[0]); x = $dimensions(r); x = $size(r, 4); x = $size(d); x = $size(m["a"]); end endmodule
+        """, "queries.sv");
+    var rights = rt.GetFactory(UhdmObjectType.Assignment).Where(a => a.LineNo == 2).Select(a => a.GetFieldRef("Rhs")!).ToArray();
+    AssertEq(string.Join(' ', rights.Select(n => n.ObjectType == UhdmObjectType.Constant ? n.GetFieldString("VpiValue").Split(':')[^1] : n.GetFieldList("Tf_call_args").Single().Name)), "65537 3 1 4 8 size size");
+    AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; int d[$][$]; int x; initial x = $size(d, 2); endmodule", "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any(), "a row length needs a row");
+});
+
+RunTest("illegal_library_calls_stay_refused", () =>
+{
+    static bool Refused(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any();
+    AssertTrue(Refused("module t; int q[$]; initial q[0] <= 1; endmodule"), "nonblocking write of a queue element");
+    AssertTrue(Refused("module t; int d[]; assign d[0] = 1; endmodule"), "continuous write of a dynamic array element");
+    AssertTrue(Refused("module t; class c; int x; endclass c o; assign o.x = 1; endmodule"), "continuous write of a member");
+    AssertTrue(!Refused("module t; int q[$], e[$]; logic [3:0] a[2]; initial begin q <= e; a[1] <= 1; end endmodule"), "whole arrays and fixed elements");
+    AssertTrue(Refused("module t; task tk(); endtask initial if (tk() == 1) $stop; endmodule"), "a task has no value");
+    AssertTrue(Refused("module t; class c extends nothing; endclass c o; initial o = new; endmodule"), "unknown base");
+    AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

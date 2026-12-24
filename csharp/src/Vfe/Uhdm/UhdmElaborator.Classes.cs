@@ -1165,19 +1165,48 @@ public sealed partial class UhdmElaborator
             if (ownsBatch) BindClassBodies();
         }
 
+        private bool bindingBodies;
         private void BindClassBodies()
         {
-            // Importing a package while binding a method can start a new
-            // batch. Detach the current set so callbacks cannot re-enter it.
-            var pending=classBodies;
-            classBodies=[];
-            foreach (var (method,environment,source) in pending)
-                ElaborateFunctionBody(method,environment,source);
+            // Binding a method can import a package or specialize a class, which
+            // adds more methods. The outer loop reaches those too.
+            if (bindingBodies || populateDepth!=0) return;
+            bindingBodies=true;
+            try
+            {
+                while (true)
+                {
+                    if (classInitializers.TryDequeue(out var initial)) initial();
+                    else if (classBodies.TryDequeue(out var body)) ElaborateFunctionBody(body.Item1,body.Item2,body.Item3);
+                    else break;
+                }
+            }
+            finally { bindingBodies=false; }
+        }
+
+        // Scopes of the classes whose members are complete or being added. A class can need a
+        // specialization that derives from the class itself, such as a field of type box#(T).
+        private readonly Dictionary<UhdmNode,ScopeContext> openEnvironments=new(ReferenceEqualityComparer.Instance);
+
+        // Classes of the current group that nothing has needed yet.
+        private readonly Dictionary<UhdmNode,(ClassDeclarationSyntax Syntax,ScopeContext Root,SourceManager Sm)> waitingClasses=new(ReferenceEqualityComparer.Instance);
+
+        // Scopes of derived classes whose base has no members yet, by base. An alias in a package
+        // can specialize a class before the package's own classes are read.
+        private readonly Dictionary<UhdmNode,List<ScopeContext>> orphanScopes=new(ReferenceEqualityComparer.Instance);
+
+        private ScopeContext? BaseEnvironment(UhdmNode cls)
+        {
+            if (openEnvironments.TryGetValue(cls,out var scope)) return scope;
+            return waitingClasses.Remove(cls,out var info) ? PopulateClass(info.Syntax,info.Root,info.Root,info.Sm) : null;
         }
 
         private void DeclareClassMembers(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
         {
             Dictionary<string,ScopeContext> scopes=[];
+            foreach (var (name,(syntax,sm)) in classes)
+                if (ValueClass(root,name) is not {Default:null} && root.Typedefs[name].Typespec!.GetFieldRef("Class_defn") is { } declared &&
+                    !requiredTemplates.Contains(declared)) waitingClasses[declared]=(syntax,root,sm);
             foreach (var name in classes.Keys)
             {
                 if (scopes.ContainsKey(name)) continue;
@@ -1208,6 +1237,7 @@ public sealed partial class UhdmElaborator
                     var (syntax,sm)=classes[next];
                     var declaration=root.Typedefs[next].Typespec!.GetFieldRef("Class_defn")!;
                     localTypeBodies.Remove(declaration);
+                    waitingClasses.Remove(declaration);
                     inherited=classEnvironments.TryGetValue(declaration,out var readyScope)
                         ? readyScope : PopulateClass(syntax,root,inherited,sm);
                     scopes.Add(next,inherited);
@@ -1261,6 +1291,8 @@ public sealed partial class UhdmElaborator
                             foreach (var child in list) pending.Push(child);
                 }
             }
+            ReportRandomizedRules();
+            MarkStaticStorage();
             foreach (var cls in classDeclarations)
             {
                 if (defaultTemplates.Contains(cls)) continue;
@@ -1328,8 +1360,22 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        // The methods of a class can use members of any class that is being populated, such as
+        // its own base. Bind them once the outermost class and everything it needs is complete.
+        private int populateDepth;
         private ScopeContext PopulateClass(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
             string? specialization=null,long? argument=null,TypeInfo? typeArgument=null,ConstBits? configuration=null,bool nestedDeclaration=false)
+        {
+            ScopeContext scope;
+            ++populateDepth;
+            try { scope=PopulateClassMembers(syntax,parent,inherited,sm,specialization,argument,typeArgument,configuration,nestedDeclaration); }
+            finally { --populateDepth; }
+            if (unitBound && populateDepth==0) BindClassBodies();
+            return scope;
+        }
+
+        private ScopeContext PopulateClassMembers(ClassDeclarationSyntax syntax, ScopeContext parent, ScopeContext inherited, SourceManager sm,
+            string? specialization,long? argument,TypeInfo? typeArgument,ConstBits? configuration,bool nestedDeclaration)
         {
             var keyName=specialization ?? syntax.Name.ValueText;
             var cls=parent.Typedefs[keyName].Typespec!.GetFieldRef("Class_defn")!;
@@ -1338,6 +1384,9 @@ public sealed partial class UhdmElaborator
             HashSet<string> obligations=new(StringComparer.Ordinal);
             var name=cls.Name;
             var scope=new ScopeContext { ScopeNode=cls, Parent=inherited, HierPath=name };
+            openEnvironments[cls]=scope;
+            if (orphanScopes.Remove(cls,out var orphans))
+                foreach (var orphan in orphans) orphan.Parent=scope;
             var template=syntax.Parameters==null ? null : ValueClass(parent,syntax.Name.ValueText);
             if (template!=null &&
                 template.Record is { } recordFormal && configuration is ConstBits packed)
@@ -1500,7 +1549,7 @@ public sealed partial class UhdmElaborator
                         foreach (var entry in source.GetFieldList("Attributes"))
                             if (entry.Name=="vfe.pure_constraint.1") obligations.Add(entry.GetFieldString("VpiValue"));
                     if (baseType.GetFieldRef("Class_defn") is { } baseClass &&
-                        classEnvironments.TryGetValue(baseClass,out var body) && (qualifiedBase!=null || formalBase!=null || valueBase!=null || typeTemplates.ContainsKey(baseClass)))
+                        BaseEnvironment(baseClass) is { } body && (inherited==parent || qualifiedBase!=null || formalBase!=null || valueBase!=null || typeTemplates.ContainsKey(baseClass)))
                     {
                         // A specialization supplies its own member types. For
                         // imported bases, keep the derived lexical namespace.
@@ -1524,6 +1573,12 @@ public sealed partial class UhdmElaborator
                             }
                             scope.Parent=members;
                         }
+                    }
+                    else if (inherited==parent && !nestedDeclaration && qualifiedBase==null &&
+                        baseType.GetFieldRef("Class_defn") is { } later && !openEnvironments.ContainsKey(later))
+                    {
+                        if (!orphanScopes.TryGetValue(later,out var waiting)) orphanScopes[later]=waiting=[];
+                        waiting.Add(scope);
                     }
                     var ext=db.Create(UhdmObjectType.Extends);
                     ext.Parent=cls;
@@ -1694,9 +1749,12 @@ public sealed partial class UhdmElaborator
                     candidate.Qualifiers.Tokens.Any(q=>q.Kind==TokenKind.PureKeyword))
                 {
                     if (member is not ClassMethodPrototypeSyntax signature ||
-                        signature.Qualifiers.Tokens.Length!=2 ||
+                        signature.Qualifiers.Tokens.Length<2 ||
                         signature.Qualifiers.Tokens[0].Kind!=TokenKind.PureKeyword ||
                         signature.Qualifiers.Tokens[1].Kind!=TokenKind.VirtualKeyword ||
+                        // A derived class can implement a protected prototype, so it is legal here.
+                        !contract && signature.Qualifiers.Tokens.Skip(2).Any(q=>q.Kind!=TokenKind.ProtectedKeyword) ||
+                        contract && signature.Qualifiers.Tokens.Length!=2 ||
                         signature.Prototype.Name is not IdentifierNameSyntax id ||
                         (!signature.Prototype.Lifetime.IsEmpty && signature.Prototype.Lifetime.Kind!=TokenKind.AutomaticKeyword) || signature.Prototype.Specifiers.Count!=0 ||
                         scope.Functions.ContainsKey(id.Identifier.ValueText) ||
@@ -1910,7 +1968,8 @@ public sealed partial class UhdmElaborator
                         // scalar forms are excluded so they never inherit orphan rules.
                         QueueBounds(rule.Block,scope,cls,ruleSource) ??
                         GuardTree(rule.Block,scope,cls,ruleSource) ??
-                        PackedPredicates(rule.Block,scope,cls,ruleSource) : null;
+                        PackedPredicates(rule.Block,scope,cls,ruleSource) ??
+                        UnsolvedRule(rule,scope,cls,ruleSource) : null;
                     if (block==null)
                     {
                         AddError($"VFE_UNSUPPORTED_CLASS_CONSTRAINT {ruleSource.GetFileName(rule.Keyword.Location)}:{ruleSource.GetLineNumber(rule.Keyword.Location)} {name}.{externalKey ?? ExtractNameText(rule.Name)}");
@@ -1954,7 +2013,8 @@ public sealed partial class UhdmElaborator
                             !EmitColumns(matrices,decl,type,scope,cls,sm)) complete=false;
                         continue;
                     }
-                    if (type.Typespec!=null && columnTypes.TryGetValue(type.Typespec,out var columnsSyntax))
+                    // Only random fields need the columns. Any other field holds the structure itself.
+                    if (kind!=1 && type.Typespec!=null && columnTypes.TryGetValue(type.Typespec,out var columnsSyntax))
                     {
                         if (kind!=2 || shared || immutable || !EmitColumns(columnsSyntax,decl,type,scope,cls,sm)) complete=false;
                         continue;
@@ -1981,7 +2041,12 @@ public sealed partial class UhdmElaborator
                         scope.DeclTypes[decl.Name.ValueText]=type;
                         continue;
                     }
-                    var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,decl,false,sm);
+                    // A method called by its bare name can be declared further down, and until then the
+                    // name would find an inherited method.
+                    bool later=decl.Initializer?.Expr is InvocationExpressionSyntax {Left:IdentifierNameSyntax};
+                    var field=EmitSignalDecl(scope,cls,decl.Name.ValueText,type,false,later ? WithoutInitializer(decl) : decl,false,sm);
+                    if (later && field.ObjectType!=UhdmObjectType.ArrayVar)
+                        classInitializers.Enqueue(()=>field.SetRef("Expr",LowerExpr(decl.Initializer!.Expr,scope,field,sm)));
                     if (field.ObjectType==UhdmObjectType.ArrayVar && decl.Initializer?.Expr is { } initializer)
                     {
                         var arrayKind=field.GetFieldInt("VpiArrayType");
@@ -2000,6 +2065,10 @@ public sealed partial class UhdmElaborator
                             initializer is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries} &&
                             entries.Items.Nodes.All(item=>item.Expr.Kind==SyntaxKind.StringLiteralExpression))
                             field.SetRef("Expr",MapPattern(field,null,entries,scope,field,sm));
+                        else if (!shared && kind==1 && arrayKind==UhdmVpi.VpiAssocArray && associativeKeys.ContainsKey(field) &&
+                            !nestedAxes.ContainsKey(field) &&
+                            initializer is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax pairs})
+                            field.SetRef("Expr",MapPattern(field,null,pairs,scope,field,sm));
                         else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
@@ -2095,8 +2164,7 @@ public sealed partial class UhdmElaborator
             foreach (var (fd,source) in bodyMethods)
                 PreElaborateFunctionSignature(fd,scope,source);
             foreach (var (fd,source) in bodyMethods)
-                if (unitBound) ElaborateFunctionBody(fd,scope,source);
-                else classBodies.Add((fd,scope,source));
+                classBodies.Enqueue((fd,scope,source));
             if (!complete)
                 AddClassError(cls,$"VFE_UNSUPPORTED_CLASS_MEMBER {cls.File}:{cls.LineNo} incomplete class {name}");
             // Never certify a partial class as unconstrained.
@@ -2850,6 +2918,24 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        private static UhdmNode? BaseClass(UhdmNode cls)
+        {
+            var type=cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec");
+            if (type?.ObjectType==UhdmObjectType.RefTypespec) type=type.GetFieldRef("Actual_typespec");
+            return type?.GetFieldRef("Class_defn");
+        }
+
+        // A call statement normally leaves its target to a lookup by name. This returns the method when a function
+        // outside the class has the same name, because the method hides it (IEEE 1800 23.9).
+        private static UhdmNode? HidingMethod(string name, ScopeContext scope)
+        {
+            static bool Method(UhdmNode? target) => target?.Parent?.ObjectType == UhdmObjectType.ClassDefn;
+            if (scope.LookupFunction(name) is not { } method || !Method(method)) return null;
+            ScopeContext? outer = scope;
+            while (outer != null && Method(outer.LookupFunction(name))) outer = outer.Parent;
+            return outer?.LookupFunction(name) != null ? method : null;
+        }
+
         private static UhdmNode? FindClassMethod(UhdmNode? cls, string name)
         {
             for (int hop = 0; hop < 32 && cls != null; hop++)
@@ -2857,7 +2943,7 @@ public sealed partial class UhdmElaborator
                 foreach (var tf in cls.GetFieldList("Task_funcs"))
                     if (tf.ObjectType is UhdmObjectType.Function or UhdmObjectType.Task && tf.Name == name)
                         return tf;
-                cls = cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Class_defn");
+                cls = BaseClass(cls);
             }
             return null;
         }
@@ -2893,7 +2979,7 @@ public sealed partial class UhdmElaborator
                     {
                         for (var s = scope; s != null; s = s.Parent)
                             if (s.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn)
-                                return s.ScopeNode.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Class_defn");
+                                return BaseClass(s.ScopeNode);
                         return null;
                     }
                     return UnwrapClassTypespec(expr.GetFieldRef("Actual_group")?.GetFieldRef("Typespec"), false);
@@ -3013,6 +3099,7 @@ public sealed partial class UhdmElaborator
                 call.SetRef("Typespec",WrapRefTypespec(result,call));
             }
             if (options.NoTiming && !scope.TimingOff) CheckBuiltinTiming(call, scope);
+            if (method!=null && call.Name=="randomize" && !InPackage(call)) NoteRandomized(ReceiverClass(method.Left,scope));
             UhdmNode? targetMethod = null;
             if (method != null && call.Name is not ("randomize" or "srandom" or "get_randstate" or "set_randstate" or
                 "rand_mode" or "constraint_mode" or "pre_randomize" or "post_randomize"))

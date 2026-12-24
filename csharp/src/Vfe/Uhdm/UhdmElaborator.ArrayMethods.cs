@@ -87,6 +87,7 @@ public sealed partial class UhdmElaborator
             SetLoc(call,aw,sm);
             UhdmNode Reject(string reason)
             {
+                if (GeneralProjection(aw,scope,owner,sm,task) is { } general) return general;
                 AddError($"VFE_UNSUPPORTED_ARRAY_METHOD {call.File}:{call.LineNo} {reason}");
                 return call;
             }

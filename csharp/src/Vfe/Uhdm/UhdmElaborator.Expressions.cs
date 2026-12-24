@@ -672,6 +672,9 @@ public sealed partial class UhdmElaborator
                 }
                 if (inv.Attributes.Count==0 &&
                     FilteredOrder(aw,method.Left,body,scope,owner,sm,task) is { } filtered) return filtered;
+                // An empty block adds nothing to the constraints of the object's own class.
+                if (body.Items.Count==0 && aw.Args==null && inv.Attributes.Count==0)
+                    return MethodCall(method,inv.Arguments,scope,owner,sm,task)!;
                 if (aw.Args==null && inv.Attributes.Count==0 &&
                     (InputEqualities(aw,body,scope,owner,sm,task,method.Left) ??
                      UnsignedRelations(method.Left,body,scope,owner,sm,task) ??
@@ -907,7 +910,7 @@ public sealed partial class UhdmElaborator
             bool nested=sequenceAxes.TryGetValue(container,out var axes);
             var name=system.SystemIdentifier.ValueText;
             if (selected && (!nested || axes.Inner!=null)) return null;
-            if (!selected && container.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray) &&
+            if (!selected && container.GetFieldInt("VpiArrayType") is not (UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray) &&
                 !(nested && name is "$dimensions" or "$unpacked_dimensions")) return null;
             var args=inv.Arguments.Parameters.Nodes.ToArray();
             bool count=name is "$dimensions" or "$unpacked_dimensions";
@@ -944,35 +947,14 @@ public sealed partial class UhdmElaborator
                         return constant;
                     }
                 }
-                if (name is "$size" or "$high" or "$right" &&
+                // The first and last index of an associative array are its keys, not positions.
+                if ((name=="$size" || name is "$high" or "$right" && (selected || container.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiAssocArray)) &&
                     (args.Length==1 || args[1] is OrderedArgumentSyntax dim && EvalConst(UnwrapPropExpr(dim.Expr),scope)==1))
                 {
-                    var cast=db.Create(UhdmObjectType.SysFuncCall);
-                    cast.Parent=parent;
-                    SetLoc(cast,inv,sm);
-                    cast.SetString("VpiName","$signed");
-                    var size=db.Create(UhdmObjectType.MethodFuncCall);
-                    SetLoc(size,inv,sm);
-                    size.SetString("VpiName","size");
                     // Lower the selected receiver exactly once, including
                     // side effects of the actual subscript expression.
-                    size.SetRef("Prefix",selected ? LowerExpr(receiver,scope,size,sm) :
-                        MakeRefObj(container.Name,container,size));
-                    var result=size;
-                    if (name!="$size")
-                    {
-                        result=db.Create(UhdmObjectType.Operation);
-                        SetLoc(result,inv,sm);
-                        result.SetInt("VpiOpType",UhdmVpi.VpiSubOp);
-                        size.Parent=result;
-                        result.AddListRef("Operands",size);
-                        var one=MakeUIntConst(1,32,true);
-                        one.Parent=result;
-                        result.AddListRef("Operands",one);
-                    }
-                    result.Parent=cast;
-                    cast.AddListRef("Tf_call_args",result);
-                    return cast;
+                    return LiveSize(name,owner=>selected ? LowerExpr(receiver,scope,owner,sm) :
+                        MakeRefObj(container.Name,container,owner),inv,parent,sm);
                 }
             }
             var invalid=db.Create(UhdmObjectType.UnsupportedExpr);
@@ -980,6 +962,34 @@ public sealed partial class UhdmElaborator
             SetLoc(invalid,inv,sm);
             AddError($"VFE_SEQUENCE_QUERY {invalid.File}:{invalid.LineNo} expected a supported constant dimension for {name}");
             return invalid;
+        }
+
+        // $size, or $high and $right, of an array that changes size while the design runs.
+        private UhdmNode LiveSize(string name,Func<UhdmNode,UhdmNode> receiver,SyntaxNode source,UhdmNode parent,SourceManager sm)
+        {
+            var cast=db.Create(UhdmObjectType.SysFuncCall);
+            cast.Parent=parent;
+            SetLoc(cast,source,sm);
+            cast.SetString("VpiName","$signed");
+            var size=db.Create(UhdmObjectType.MethodFuncCall);
+            SetLoc(size,source,sm);
+            size.SetString("VpiName","size");
+            size.SetRef("Prefix",receiver(size));
+            var result=size;
+            if (name!="$size")
+            {
+                result=db.Create(UhdmObjectType.Operation);
+                SetLoc(result,source,sm);
+                result.SetInt("VpiOpType",UhdmVpi.VpiSubOp);
+                size.Parent=result;
+                result.AddListRef("Operands",size);
+                var one=MakeUIntConst(1,32,true);
+                one.Parent=result;
+                result.AddListRef("Operands",one);
+            }
+            result.Parent=cast;
+            cast.AddListRef("Tf_call_args",result);
+            return cast;
         }
 
         private UhdmNode? StaticArrayQuery(InvocationExpressionSyntax inv, ScopeContext scope, UhdmNode parent, SourceManager sm)
@@ -1186,6 +1196,7 @@ public sealed partial class UhdmElaborator
                 LowerEnumOrder(expr,scope,parent,sm) is { } ordinal) return ordinal;
             if (expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
                 LowerEnumPath(expr,scope,parent,sm) is { } pathQuery) return pathQuery;
+            if (IteratorPosition(expr,scope,parent,sm) is { } position) return position;
             if (SparseQuery(expr,scope,parent,sm) is { } sparseRead) return sparseRead;
             if (BankAccess(expr,scope,parent,sm,false) is { } bankRead) return bankRead;
             if (ColumnPath(expr,scope) is { } column)
@@ -1655,6 +1666,21 @@ public sealed partial class UhdmElaborator
                             LowerConstArrayPattern(pCarr, sc, parent, sm) is { } pCarrPat)
                             return pCarrPat;
                     }
+                    // A selected or keyword receiver has no dotted name. It is a value whose member is read.
+                    if (sc.Separator.Kind == TokenKind.Dot && ReceiverClass(sc.Left, scope) != null)
+                    {
+                        if (sc.Right is IdentifierNameSyntax property)
+                            return LowerExpr(new MemberAccessExpressionSyntax(sc.Left, sc.Separator, property.Identifier), scope, parent, sm);
+                        if (sc.Right is IdentifierSelectNameSyntax { Selectors.Count: > 0 } propertyPart)
+                        {
+                            ExpressionSyntax part = new MemberAccessExpressionSyntax(sc.Left, sc.Separator, propertyPart.Identifier);
+                            foreach (var select in propertyPart.Selectors.Items) part = new ElementSelectExpressionSyntax(part, select);
+                            return LowerExpr(part, scope, parent, sm);
+                        }
+                    }
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && sc.Right is IdentifierSelectNameSyntax staticPart &&
+                        StaticMember(new ScopedNameSyntax(sc.Left, sc.Separator, new IdentifierNameSyntax(staticPart.Identifier)), scope, "Variables", sm) is { } staticArray)
+                        return LowerSelectorsOnDecl(staticArray.Parent!.Name + "::" + staticArray.Name, staticArray, staticPart.Selectors.Items, sc, scope, parent, sm);
                     var r = MakeRefObj(ExtractNameText(sc), null, parent);
                     SetLoc(r, sc, sm);
                     if (StaticMember(sc,scope,"Variables",sm) is { } field)
@@ -2021,6 +2047,7 @@ public sealed partial class UhdmElaborator
                             return outN;
                         }
                     }
+                    if (NestedQuery(inv,scope,parent,sm) is { } nestedQuery) return nestedQuery;
                     if (SequenceQuery(inv,scope,parent,sm) is { } query) return query;
                     if (StaticArrayQuery(inv,scope,parent,sm) is { } staticQuery) return staticQuery;
                     if (FixedArrayCall(inv,scope,parent,sm) is { } arrayResult) return arrayResult;
@@ -2098,18 +2125,19 @@ public sealed partial class UhdmElaborator
                     call.Parent = parent;
                     SetLoc(call, inv, sm);
                     call.SetString("VpiName", fn);
+                    void Bind(UhdmNode target)
+                    {
+                        if (target.ObjectType==UhdmObjectType.Task)
+                            AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
+                        else call.SetRef("Function",target);
+                    }
                     if (!isSys)
                     {
                         if (!unitCall && (named ?? StaticMember(inv.Left,scope,"Task_funcs",sm)) is { } methodDecl)
                         {
-                            if (methodDecl.ObjectType==UhdmObjectType.Task)
-                                AddError($"VFE_TASK_AS_FUNCTION {call.File}:{call.LineNo} {fn} has no value");
-                            else
-                            {
-                                call.SetRef("Function",methodDecl);
-                                if (inv.Left is ScopedNameSyntax { Left: ClassNameSyntax })
-                                    call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
-                            }
+                            Bind(methodDecl);
+                            if (methodDecl.ObjectType==UhdmObjectType.Function && inv.Left is ScopedNameSyntax { Left: ClassNameSyntax })
+                                call.SetString("VpiName",methodDecl.Parent!.Name+"::"+methodDecl.Name);
                         }
                         else if (inv.Left is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitFn } &&
                                  IsUnitScopeRef(unitLeft))
@@ -2117,18 +2145,18 @@ public sealed partial class UhdmElaborator
                             string ufn = unitFn.Identifier.ValueText;
                             call.SetString("VpiName", ufn);
                             if (rootScope.LookupFunction(ufn) is { } uTarget)
-                                call.SetRef("Function", uTarget);
+                                Bind(uTarget);
                         }
                         else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax fp, Right: IdentifierNameSyntax fs })
                         {
                             string pn = fp.Identifier.ValueText, snm = fs.Identifier.ValueText;
                             EnsurePackageElaborated(pn);
                             if (pkgFunctions.TryGetValue(pn, out var fm) && fm.TryGetValue(snm, out var ptf))
-                                call.SetRef("Function", ptf);
+                                Bind(ptf);
                         }
                         else if (scope.LookupFunction(fn) is { } targetFn)
                         {
-                            call.SetRef("Function", targetFn);
+                            Bind(targetFn);
                         }
                     }
                     if (!isSys)
@@ -2929,6 +2957,11 @@ public sealed partial class UhdmElaborator
             var leftRawTs = left is IdentifierNameSyntax lId
                 ? UnwrapRefTypespec(scope.LookupDecl(lId.Identifier.ValueText)?.GetFieldRef("Typespec"))
                 : UnwrapRefTypespec(TryInferExprType(left, scope, null, sm)?.Typespec);
+            // A formal argument has no variable that a dotted path could name.
+            if (memberName is "name" or "num" or "first" or "last" or "next" or "prev" &&
+                leftRawTs is { ObjectType: UhdmObjectType.EnumTypespec } && left is IdentifierNameSyntax formal &&
+                scope.LookupDecl(formal.Identifier.ValueText) is { ObjectType: UhdmObjectType.IoDecl })
+                return MakeNoArgMethodCall();
             if (leftRawTs is { ObjectType: UhdmObjectType.InterfaceTypespec } vifTs)
             {
                 string ifcDefName = vifTs.GetFieldString("VpiDefName");
@@ -2999,6 +3032,7 @@ public sealed partial class UhdmElaborator
             {
                 var d = scope.LookupDecl(id.Identifier.ValueText);
                 if (d?.ObjectType == UhdmObjectType.ArrayVar) return true;
+                if (d?.ObjectType == UhdmObjectType.IoDecl && UnwrapRefTypespec(d.GetFieldRef("Typespec"))?.ObjectType == UhdmObjectType.ArrayTypespec) return true;
                 if (d?.ObjectType == UhdmObjectType.StructVar &&
                     UnwrapRefTypespec(d.GetFieldRef("Typespec")) is { ObjectType: UhdmObjectType.StructTypespec } sts &&
                     !sts.GetFieldBool("VpiPacked"))
@@ -4199,7 +4233,9 @@ public sealed partial class UhdmElaborator
                 // key only in the reader. Keep its self-determined width. A
                 // fixed slot still uses the normalized decimal storage index
                 // expected by the joint randomization path matcher.
+                // A string key of an inner dimension is text, not its character codes.
                 bool mapOrPath=baseActual?.ObjectType==UhdmObjectType.HierPath ||
+                    baseActual?.ObjectType==UhdmObjectType.BitSelect && bs.Expr.Kind==SyntaxKind.StringLiteralExpression ||
                     baseActual?.ObjectType==UhdmObjectType.ArrayVar &&
                     baseActual.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray;
                 var index=mapOrPath || EvalConst(bs.Expr,scope) is not long iv

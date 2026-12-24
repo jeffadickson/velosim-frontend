@@ -1684,6 +1684,7 @@ public sealed partial class UhdmElaborator
                                     ? LowerStreamLhs(lhsSt, scope, ca, sm)
                                     : LowerExpr(bin.Left, scope, ca, sm);
                                 CheckModportWrite(target);
+                                CheckLifetime(target,true);
                                 CheckStreamWidths(bin.Left, bin.Right, scope, sm);
                                 ca.SetRef("Lhs",target);
                                 bool isFixed1dUnpackedTarget =
@@ -1966,7 +1967,7 @@ public sealed partial class UhdmElaborator
                 else if (rti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray or UhdmVpi.VpiStaticArray &&
                     rti.FixedRow==null && rti.Typespec!=null &&
                     tf.Parent?.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.ClassDefn or UhdmObjectType.Package or UhdmObjectType.InterfaceInst or UhdmObjectType.GenScope &&
-                    rti.VarKind is UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or
+                    rti.VarKind is UhdmObjectType.ClassVar or UhdmObjectType.StringVar or UhdmObjectType.IntVar or UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or
                         UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar)
                 {
                     // The unpacked dimension belongs to the result. Keep it
@@ -2091,6 +2092,12 @@ public sealed partial class UhdmElaborator
                     pti.AliasKind=kind;
                 }
             }
+            if (!sequence && dims.Count==1 && pti.AliasKind==null && AssociativeDomain(dims[0],fnScope,io,sm) is { } domain)
+            {
+                pti.AliasKind=UhdmVpi.VpiAssocArray;
+                pti.MapAlias=new AssociativeAlias(domain);
+                dims=default;
+            }
             bool fixedArrayFormal = !sequence &&
                 ((dims.Count > 0 && dims.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax)) ||
                  (dims.Count == 0 && pti.AliasKind == UhdmVpi.VpiStaticArray));
@@ -2142,9 +2149,10 @@ public sealed partial class UhdmElaborator
                     io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
                 }
             }
-            else if (pti.MapAlias is { } mapAlias && mapAlias.Key.VarKind==UhdmObjectType.StringVar &&
-                pti.VarKind==UhdmObjectType.IntVar && dir==UhdmVpi.VpiInput)
+            else if (pti.MapAlias is { } mapAlias && pti.InnerAxes==null && dims.Count==0)
                 SetAssociativeType(io,pti,mapAlias.Key,mapAlias.Key.Typespec!);
+            else if (!sequence && (dims.Count>0 || pti.InnerAxes!=null))
+                AddError($"VFE_UNSUPPORTED_FORMAL {io.File}:{io.LineNo} array dimensions of {io.Name}");
             else if (!sequence) io.SetRef("Typespec", WrapRefTypespec(pti.Typespec, io));
             // A missing formal default must remain distinguishable from explicit zero.
             if (sequence) sequenceFormals.Add(io);
@@ -4416,6 +4424,19 @@ public sealed partial class UhdmElaborator
                 SetLoc(arr, decl, sm);
                 arr.SetString("VpiName", name);
                 arr.SetString("VpiFullName", scope.HierPath + "." + name);
+                var declared=ti;
+                UhdmNode? Nested() => !isPort && !isNet && !recordColumn && NestedShape(decl,declared,evalScope,owner,sm) is { } axes
+                    ? EmitNested(NewArray(),axes,declared,name,scope,owner,decl,sm) : null;
+                // A partly typed node can't be reused for another shape.
+                UhdmNode NewArray()
+                {
+                    var fresh=db.Create(UhdmObjectType.ArrayVar);
+                    fresh.Parent=owner;
+                    SetLoc(fresh,decl,sm);
+                    fresh.SetString("VpiName",name);
+                    fresh.SetString("VpiFullName",scope.HierPath+"."+name);
+                    return fresh;
+                }
                 // A runtime-sized dimension has no fixed [0:0] range.
                 int shape=ti.AliasKind ?? UhdmVpi.VpiStaticArray;
                 // Declarator dimensions precede typedef dimensions. Do not
@@ -4437,6 +4458,7 @@ public sealed partial class UhdmElaborator
                     !rowElement && ti.VarKind!=UhdmObjectType.StringVar &&
                         !(ti.VarKind is UhdmObjectType.BitVar or UhdmObjectType.LogicVar && ti.Width is >64 and <=65536)))
                 {
+                    if (Nested() is { } rowQueue) return rowQueue;
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unsupported fixed row queue {name}");
                     fixedAlias=null;
                 }
@@ -4452,7 +4474,10 @@ public sealed partial class UhdmElaborator
                 bool staticAliasMulti = ti.AliasKind == UhdmVpi.VpiStaticArray && decl.Dimensions.Count > 0 &&
                     decl.Dimensions.Items.All(d => d.Specifier is RangeDimensionSpecifierSyntax);
                 if (ti.AliasKind!=null && decl.Dimensions.Count!=0 && aliasRow==null && !staticAliasMulti && !fixedOuterAlias)
+                {
+                    if (Nested() is { } aliased) return aliased;
                     AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} multidimensional alias {name}");
+                }
                 if (ti.MapAlias is { } alias)
                 {
                     ti.MapAlias=null;
@@ -4516,7 +4541,10 @@ public sealed partial class UhdmElaborator
                     }
                     if (axis.Specifier is not (null or QueueDimensionSpecifierSyntax)) continue;
                     if (decl.Dimensions.Items.Length!=1)
+                    {
+                        if (Nested() is { } resizable) return resizable;
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} nested dynamic dimension {name}");
+                    }
                     else if (axis.Specifier is QueueDimensionSpecifierSyntax {MaxSizeClause:{ } maximum})
                     {
                         // Keep the inclusive maximum, including zero, distinct
@@ -4567,6 +4595,7 @@ public sealed partial class UhdmElaborator
                     // and never publish a partial stride table.
                     if (EvalDimRange(dim,evalScope,allowZeroCount:owner.ObjectType!=UhdmObjectType.ClassDefn) is not { } range)
                     {
+                        if (Nested() is { } mapped) return mapped;
                         AddError($"VFE_UNSUPPORTED_ARRAY_SHAPE {arr.File}:{arr.LineNo} unresolved dimension or associative key on {name}");
                         evalRanges.Clear();
                         break;
@@ -5244,6 +5273,15 @@ public sealed partial class UhdmElaborator
                     var loweredDefault = sequenceFormals.Contains(ioDecls[i])
                         ? SequenceValue(def.Expr, RecordOf(ioDecls[i].GetFieldRef("Typespec")), def.DefScope, call, def.Sm)
                         : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
+                    // "this" is the receiver there, not the caller. The simulator evaluates such a
+                    // default from the formal, on the object the method is called on.
+                    if (call.GetFieldRef("Prefix") is { } receiver && receiver is not {ObjectType:UhdmObjectType.RefObj,Name:"this" or "super"} &&
+                        targetTf.Parent?.ObjectType == UhdmObjectType.ClassDefn && ReadsObject(loweredDefault))
+                    {
+                        loweredDefault = db.Create(UhdmObjectType.SysFuncCall);
+                        loweredDefault.Parent = call;
+                        loweredDefault.SetString("VpiName", "vfe.default_argument.1");
+                    }
                     call.AddListRef("Tf_call_args", loweredDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))
@@ -5262,6 +5300,21 @@ public sealed partial class UhdmElaborator
                     break;
                 }
             }
+        }
+
+        // Whether an expression names a member of the object whose method evaluates it.
+        private static bool ReadsObject(UhdmNode? node, int depth = 0)
+        {
+            if (node == null || depth > 64) return false;
+            static bool Member(UhdmNode? declaration) =>
+                declaration is { Parent.ObjectType: UhdmObjectType.ClassDefn } && declaration.GetFieldBool("VpiAutomatic");
+            if (node is { ObjectType: UhdmObjectType.RefObj, Name: "this" or "super" } ||
+                node.ObjectType == UhdmObjectType.RefObj && Member(node.GetFieldRef("Actual_group")) ||
+                node.ObjectType == UhdmObjectType.FuncCall && Member(node.GetFieldRef("Function"))) return true;
+            return ReadsObject(node.GetFieldRef("Prefix"), depth + 1) || ReadsObject(node.GetFieldRef("VpiIndex"), depth + 1) ||
+                node.ObjectType is UhdmObjectType.BitSelect or UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
+                    ReadsObject(node.GetFieldRef("Actual_group"), depth + 1) ||
+                new[] { "Operands", "Tf_call_args", "Path_elems" }.Any(list => node.GetFieldList(list).Any(child => ReadsObject(child, depth + 1)));
         }
 
         private UhdmNode MakeRefObj(string name, UhdmNode? actual, UhdmNode parent)

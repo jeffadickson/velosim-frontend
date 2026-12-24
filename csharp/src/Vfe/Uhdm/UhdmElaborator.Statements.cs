@@ -842,6 +842,7 @@ public sealed partial class UhdmElaborator
                         AddError($"VFE_UNSUPPORTED_FOREACH {invalid.File}:{invalid.LineNo} missing iterator");
                         return invalid;
                     }
+                    if (NestedLoop(fe,scope,parent,sm) is { } nestedLoop) return nestedLoop;
                     bool isThisField = false;
                     string arrName = string.Empty;
                     if (fe.LoopList.ArrayName is IdentifierNameSyntax aid)
@@ -1414,9 +1415,20 @@ public sealed partial class UhdmElaborator
         // and foreach. The receiver is evaluated once in the emitted access.
         private UhdmNode? LookupContainer(ExpressionSyntax expression,ScopeContext outer)
         {
-            if (RecordPath(expression,outer) is { } member) return member;
+            if (RecordPath(expression,outer) is { } record) return record;
             List<string> parts=[];
-            if (!CollectDottedParts(expression,parts) || parts.Count==0) return null;
+            if (!CollectDottedParts(expression,parts) || parts.Count==0)
+            {
+                // "this", an indexed handle or a call in front of the member.
+                var (owner,member)=expression switch
+                {
+                    ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax right } path => (path.Left,right.Identifier.ValueText),
+                    MemberAccessExpressionSyntax access => (access.Left,access.Name.ValueText),
+                    _ => ((ExpressionSyntax?)null,string.Empty)
+                };
+                return owner!=null && ReceiverClass(owner,outer) is { } receiver && classEnvironments.TryGetValue(receiver,out var members)
+                    ? members.LookupDecl(member) : null;
+            }
             var map=outer.LookupDecl(parts[0]);
             foreach (var part in parts.Skip(1))
             {
@@ -1660,6 +1672,7 @@ public sealed partial class UhdmElaborator
                     ? LowerStreamLhs(lhsSt, scope, asgn, sm)
                     : LowerExpr(bin.Left, scope, asgn, sm);
                 CheckModportWrite(lhs);
+                if (bin.Kind==SyntaxKind.NonblockingAssignmentExpression) CheckLifetime(lhs,false);
                 if (CompoundAssignOp(bin.Kind) == 0) CheckStreamWidths(bin.Left, rhsSyn, scope, sm);
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
@@ -1817,11 +1830,14 @@ public sealed partial class UhdmElaborator
             if (expr is IdentifierNameSyntax bare)
             {
                 string name=bare.Identifier.ValueText;
-                var call=db.Create(UhdmObjectType.TaskCall);
+                var hiding=HidingMethod(name,scope);
+                var call=db.Create(hiding?.ObjectType==UhdmObjectType.Function ? UhdmObjectType.FuncCall : UhdmObjectType.TaskCall);
                 call.Parent=parent;
                 SetLoc(call,bare,sm);
                 call.SetString("VpiName",name);
-                var target=scope.LookupDecl(name) ?? scope.LookupFunction(name);
+                if (hiding?.ObjectType==UhdmObjectType.Function) call.SetRef("Function",hiding);
+                var target=scope.LookupDecl(name) is { ObjectType: UhdmObjectType.Task or UhdmObjectType.Function } procedure
+                    ? procedure : scope.LookupFunction(name);
                 if (target?.ObjectType==UhdmObjectType.Task) call.SetRef("Task",target);
                 else if (target?.ObjectType!=UhdmObjectType.Function)
                     AddError($"VFE_UNRESOLVED_PROCEDURE {call.File}:{call.LineNo} {name}");
@@ -1850,7 +1866,8 @@ public sealed partial class UhdmElaborator
                     var named = unitCall || inv.Left is not SystemNameSyntax ? null : scope.LookupFunction(fn);
                     bool isSys = fn.StartsWith('$') && named is null;
                     // A discarded static function is still a Function in packed UHDM.
-                    var target = isSys || unitCall ? null : named ?? StaticMember(inv.Left, scope, "Task_funcs", sm);
+                    var target = isSys || unitCall ? null : named ??
+                        (inv.Left is IdentifierNameSyntax ? HidingMethod(fn, scope) : StaticMember(inv.Left, scope, "Task_funcs", sm));
                     bool isFunction = target?.ObjectType==UhdmObjectType.Function ||
                         (unitCall && rootScope.LookupFunction(fn)?.ObjectType == UhdmObjectType.Function);
                     var call = db.Create(isSys ? UhdmObjectType.SysTaskCall :
@@ -1869,7 +1886,8 @@ public sealed partial class UhdmElaborator
                         if (inv.Left is ScopedNameSyntax { Left: ClassNameSyntax })
                             call.SetString("VpiName",target.Parent!.Name+"::"+target.Name);
                     }
-                    else if (!isSys && scope.LookupDecl(fn) is { } td)
+                    // Inside a function its name is also the result variable, and a recursive call finds that first.
+                    else if (!isSys && scope.LookupDecl(fn) is { ObjectType: UhdmObjectType.Task } td)
                         call.SetRef("Task", td);
                     if (!isSys)
                     {
