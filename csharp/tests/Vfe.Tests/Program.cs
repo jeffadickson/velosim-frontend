@@ -17760,6 +17760,22 @@ RunTest("illegal_library_calls_stay_refused", () =>
     AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");
 });
 
+RunTest("reductions_choose_generate_branches", () =>
+{
+    var rt = ElabOk("""
+        module t; parameter P = 1; parameter [3:0] N = 4'b0111;
+          if (|P) begin : or_yes end else begin : or_no end
+          if (~|P) begin : nor_yes end else begin : nor_no end
+          if (&N) begin : and_yes end else begin : and_no end
+          if (~&N) begin : nand_yes end else begin : nand_no end
+          case (^N) 1'b1: begin : odd end default: begin : even end endcase
+          if (~^N) begin : xnor_yes end else begin : xnor_no end
+        endmodule
+        """, "reductions.sv");
+    var names = rt.GetFactory(UhdmObjectType.GenScopeArray).Select(g => g.Name).Order(StringComparer.Ordinal);
+    AssertEq(string.Join(' ', names), "and_no nand_yes nor_no odd or_yes xnor_no");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
