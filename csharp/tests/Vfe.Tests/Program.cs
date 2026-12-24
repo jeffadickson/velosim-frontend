@@ -16797,6 +16797,44 @@ RunTest("stream_of_an_interface_structure_member_has_a_width", () =>
     ElabOk("interface b; struct packed { logic [31:0] x; logic [7:0] y; } s; endinterface module t; b u(); byte q[$]; initial q = {>>{u.s.x}}; endmodule", "stream_member.sv");
 });
 
+RunTest("array_patterns_of_strings_have_one_operand_for_each_element", () =>
+{
+    var rt = ElabOk("""module t; typedef struct { string n[3][2]; } r_t; r_t r; initial r.n = '{1: '{"a", "b"}, default: "z"}; endmodule""", "string_rows.sv");
+    var rows = rt.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Rhs")!).Single(r => r.GetFieldList("Operands").Count == 3);
+    var text = rows.GetFieldList("Operands").Select(row => string.Join(',', row.GetFieldList("Operands").Select(v => v.GetFieldString("VpiValue"))));
+    AssertEq(string.Join('|', text), "STRING:z,STRING:z|STRING:a,STRING:b|STRING:z,STRING:z");
+});
+
+RunTest("class_array_elements_with_several_dimensions_have_one_select", () =>
+{
+    var rt = ElabOk("module t; class c; string s[2][3]; endclass c h; int i; initial begin h = new; h.s[i][2] = \"x\"; h.s[1][0] = \"y\"; end endmodule", "class_rows.sv");
+    var selects = rt.GetFactory(UhdmObjectType.BitSelect).Where(s => s.Name == "s").ToList();
+    AssertEq(selects.Count, 2);
+    foreach (var select in selects) AssertEq(select.GetFieldRef("VpiIndex")!.GetFieldList("Operands").Count, 2);
+});
+
+RunTest("constant_function_without_statements_returns_x", () =>
+{
+    var rt = ElabOk("module t; function integer f(); endfunction function logic [3:0] g(); endfunction localparam W = f(); localparam logic [7:0] N = g(); endmodule", "empty_function.sv");
+    var values = rt.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).ToHashSet();
+    AssertEq(values.Contains("BIN:" + new string('x', 32)), true);
+    AssertEq(values.Contains("BIN:0000xxxx"), true);
+});
+
+RunTest("structure_members_keep_nested_resizable_dimensions", () =>
+{
+    var rt = ElabOk("module t; typedef struct { string s[2][$]; int d[][]; } r_t; r_t r; initial begin r.s[1].push_back(\"a\"); r.d = '{'{1, 2}, '{3}}; end endmodule", "nested_members.sv");
+    string Kinds(string name)
+    {
+        var type = rt.GetFactory(UhdmObjectType.TypespecMember).First(m => m.Name == name).GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec");
+        var kinds = new List<long>();
+        for (; type is { ObjectType: UhdmObjectType.ArrayTypespec }; type = type.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")) kinds.Add(type.GetFieldInt("VpiArrayType"));
+        return string.Join(',', kinds);
+    }
+    AssertEq(Kinds("s"), $"{UhdmVpi.VpiStaticArray},{UhdmVpi.VpiQueueArray}");
+    AssertEq(Kinds("d"), $"{UhdmVpi.VpiDynamicArray},{UhdmVpi.VpiDynamicArray}");
+});
+
 RunTest("illegal_code_is_refused", () =>
 {
     static string Errors(string src, bool noTiming = false, string top = "t") =>

@@ -1710,10 +1710,10 @@ public sealed partial class UhdmElaborator
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
                     (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
                         FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
-                    LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
+                    LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?
-                    LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
+                    LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
                 if (compOp != 0)
