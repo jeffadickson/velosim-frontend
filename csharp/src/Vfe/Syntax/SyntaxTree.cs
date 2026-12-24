@@ -47,12 +47,14 @@ public sealed class ParseOptions
                 Undefines = Preprocessor.Undefines,
                 LanguageVersion = mapped.Lang,
                 InitialKeywordVersion = mapped.Keywords,
+                Metacomments = Preprocessor.Metacomments,
                 LexerOptions = new LexerOptions
                 {
                     MaxErrors = Preprocessor.LexerOptions.MaxErrors,
                     LanguageVersion = mapped.Lang,
                     EnableLegacyProtect = Preprocessor.LexerOptions.EnableLegacyProtect,
                     AllowMacroTrailingSpace = Preprocessor.LexerOptions.AllowMacroTrailingSpace,
+                    ShortrealAsReal = Preprocessor.LexerOptions.ShortrealAsReal,
                 },
             },
             Parser = new ParserOptions

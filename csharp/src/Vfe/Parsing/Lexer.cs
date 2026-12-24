@@ -14,6 +14,8 @@ public sealed class LexerOptions
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
     public bool EnableLegacyProtect { get; init; } = false;
     public bool AllowMacroTrailingSpace { get; init; } = false;
+    /// <summary>Read <c>shortreal</c> as <c>real</c>, as Verilator does. IEEE 1800-2023 6.12 gives it 32 bits, which is the default.</summary>
+    public bool ShortrealAsReal { get; init; } = false;
 }
 
 /// <summary>SystemVerilog lexer using ReadOnlySpan&lt;char&gt;, zero-alloc span interning, cached trivia, and C# 15 labeled loops.</summary>
@@ -164,6 +166,49 @@ public sealed class Lexer
             return true;
         }
         return false;
+    }
+
+    /// <summary>Returns the comments left on the current line without consuming them.</summary>
+    internal List<string> PeekCommentsOnLine()
+    {
+        List<string> found = [];
+        string src = _source;
+        int p = _pos;
+        while (p < src.Length)
+        {
+            if (CharInfo.IsHorizontalWhitespace(src[p])) { p++; continue; }
+            if (src[p] != '/' || p + 1 >= src.Length || src[p + 1] is not ('/' or '*')) break;
+            int start = p;
+            if (src[p + 1] == '*')
+            {
+                int end = src.IndexOf("*/", p + 2, StringComparison.Ordinal);
+                p = end < 0 ? src.Length : end + 2;
+            }
+            else
+            {
+                while (p < src.Length && !CharInfo.IsNewline(src[p])) p++;
+            }
+            found.Add(src[start..p]);
+        }
+        return found;
+    }
+
+    /// <summary>Consumes and returns everything before the next line that starts with <c>`name</c>, or the rest of the file.</summary>
+    internal string LexRawUntilDirective(string name)
+    {
+        int start = _pos;
+        while (_pos < _source.Length)
+        {
+            int p = _pos;
+            while (p < _source.Length && CharInfo.IsHorizontalWhitespace(_source[p])) p++;
+            if (p < _source.Length && _source[p] == '`'
+                && string.CompareOrdinal(_source, p + 1, name, 0, name.Length) == 0
+                && (p + 1 + name.Length >= _source.Length || !CharInfo.IsIdentifierChar(_source[p + 1 + name.Length])))
+                break;
+            int eol = _source.IndexOf('\n', p);
+            _pos = eol < 0 ? _source.Length : eol + 1;
+        }
+        return _source[start.._pos];
     }
 
     /// <summary>Skips an inactive conditional branch using C# 15 labeled break/continue.</summary>
@@ -550,6 +595,8 @@ public sealed class Lexer
                 _pos = pos;
                 var span = src.AsSpan(_markPos, pos - _markPos);
                 var kw = LexerFacts.LookupKeyword(span, keywordVersion);
+                if (kw is TokenKind.ShortRealKeyword && Options.ShortrealAsReal)
+                    return CreateFixed(TokenKind.RealKeyword, "shortreal");
                 if (kw is TokenKind k)
                     return CreateFixed(k, LexerFacts.GetFixedText(k) ?? span.ToString());
                 return CreateFixed(TokenKind.Identifier, InternSpan(span));
@@ -718,6 +765,8 @@ public sealed class Lexer
         var span = LexemeSpan;
         var sysKw = LexerFacts.GetSystemKeywordKind(span);
         if (sysKw != TokenKind.Unknown) return Create(sysKw);
+        if (Options.ShortrealAsReal && span is "$shortrealtobits" or "$bitstoshortreal")
+            return CreateWithValue(TokenKind.SystemIdentifier, new TextTokenValue(span is "$bitstoshortreal" ? "$bitstoreal" : "$realtobits"));
         return CreateWithValue(TokenKind.SystemIdentifier, new SystemNameTokenValue(KnownSystemName.Parse(span)));
     }
 

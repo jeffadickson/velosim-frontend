@@ -60,6 +60,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> langExtMap = new(StringComparer.Ordinal);
     string? cstJsonOut = null;
     string? uhdmOut = null;
+    string? metacommentsOut = null;
+    bool unroundedTimes = false;
+    var formatArguments = new HashSet<(string, string)>();
     string topModule = string.Empty;
     bool uhdmDump = false;
     bool protectIds = false;
@@ -68,6 +71,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     int? arrayLimit = null;
     int? replicationLimit = null;
     bool noTiming = false;
+    List<CaseDirective> caseDirectives = [];
+    bool shortrealAsReal = false;
     bool lint = false;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
@@ -95,6 +100,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--no-timing":
                 noTiming = true;
+                break;
+            case "--shortreal-as-real":
+                shortrealAsReal = true;
                 break;
             case "--lint":
                 lint = true;
@@ -271,6 +279,20 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
             case var s when s.StartsWith("-libmap=", StringComparison.Ordinal):
                 libMapFiles.Add(s["-libmap=".Length..]);
                 break;
+            case "--unrounded-time-literals":
+                unroundedTimes = true;
+                break;
+            case "--format-argument":
+                if (++i >= args.Length || args[i].Split('.') is not [{ Length: > 0 } subroutine, { Length: > 0 } formal])
+                    return new VfeError.InvalidOption("--format-argument", i < args.Length ? args[i] : "",
+                        "--format-argument requires <subroutine>.<formal>");
+                formatArguments.Add((subroutine, formal));
+                break;
+            case "--metacomments":
+                if (++i >= args.Length)
+                    return new VfeError.InvalidOption("--metacomments", "", "--metacomments requires an argument");
+                metacommentsOut = args[i];
+                break;
             case var s when s.StartsWith("--uhdm=", StringComparison.Ordinal):
                 uhdmOut = s["--uhdm=".Length..];
                 break;
@@ -289,6 +311,18 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 if (CstJsonMode.Parse(mv) is not CstJsonMode pm)
                     return new VfeError.InvalidOption("--cst-json-mode", mv, $"unknown --cst-json-mode '{mv}'");
                 cstJsonMode = pm;
+                break;
+            }
+            case var config when config.EndsWith(".vlt", StringComparison.Ordinal) && !config.StartsWith('-'):
+            {
+                string configText;
+                try { configText = File.ReadAllText(config); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return new VfeError.SourceRead(config, ex.Message, ex.GetType().Name);
+                }
+                if (VerilatorConfig.Parse(configText, caseDirectives) is { } problem)
+                    return new VfeError.InvalidOption(config, "", $"{config}: {problem}");
                 break;
             }
             default:
@@ -313,9 +347,10 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         {
             LanguageVersion = langVer,
             InitialKeywordVersion = explicitKeywords,
-            LexerOptions = baseOpts.Preprocessor.LexerOptions,
+            LexerOptions = new LexerOptions { LanguageVersion = langVer, ShortrealAsReal = shortrealAsReal },
             Predefines = predefines,
             Undefines = undefines,
+            Metacomments = metacommentsOut is null ? null : new VerilatorMetacomments(),
         },
         Parser = baseOpts.Parser,
     };
@@ -326,7 +361,8 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         arrayLimit, protectIds, libraryFiles,
         fileLibraries.Count > 0 ? fileLibraries : null,
         libMapFiles.Count > 0 ? libMapFiles : null,
-        replicationLimit, noTiming, lint);
+        replicationLimit, noTiming, lint, caseDirectives.Count > 0 ? caseDirectives : null,
+        metacommentsOut, unroundedTimes, formatArguments);
 }
 
 static bool TryParseLangExtOption(string arg, Dictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)> map)
@@ -456,8 +492,8 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
-        && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.Lint && cli.CaseDirectives is null && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+        && cli.CstJsonOut is null && cli.MetacommentsOut is null && !cli.UnroundedTimes && cli.FormatArguments is not { Count: > 0 } && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
             cli.ParseOptions.ExtensionLanguages)
@@ -488,8 +524,12 @@ static Result<VfeError> RunCompile(CliOptions cli)
         var elabRes = UhdmElaborator.ElaborateResult(trees, new ElaborationOptions
         {
             TopModule = cli.TopModule,
+            DeclareAllParameters = cli.MetacommentsOut is not null,
+            UnroundedTimeLiterals = cli.UnroundedTimes,
+            FormatArguments = cli.FormatArguments ?? new HashSet<(string, string)>(),
             ConstraintArrayLimit = cli.ConstraintArrayLimit,
             NoTiming = cli.NoTiming,
+            CaseDirectives = cli.CaseDirectives,
             Lint = cli.Lint,
             ReplicationLimit = cli.ReplicationLimit ?? ElaborationOptions.DefaultReplicationLimit,
             FormatReductionLimit = FormatReductionLimit,
@@ -523,6 +563,15 @@ static Result<VfeError> RunCompile(CliOptions cli)
 
         if (depHashTask is not null && !hadParseErrors)
             UhdmBuildCache.SaveManifest(cli.UhdmOut!, cacheKey!, depHashTask);
+    }
+
+    // Library files are parsed during elaboration, so their marks are only complete here.
+    if (cli.MetacommentsOut is not null)
+    {
+        var markRes = Result.Try(
+            () => File.WriteAllText(cli.MetacommentsOut, cli.ParseOptions.Preprocessor.Metacomments!.Serialize()),
+            ex => (VfeError)new VfeError.IoWrite(cli.MetacommentsOut, ex.Message, ex.GetType().Name));
+        if (markRes.IsError) return markRes;
     }
 
     return hadParseErrors
@@ -714,12 +763,16 @@ static void PrintUsage()
           --cst-json <path>        Write CST JSON to <path> ('-' for stdout)
           --cst-json-mode <mode>   full | no-whitespace | simple-trivia | no-trivia | simple-tokens
           --uhdm <path>            Elaborate and write Cap'n Proto .uhdm binary to <path>
+          --metacomments <path>    Write Verilator public/forceable comments and `systemc_* blocks to <path>
           --top, --top-module <m>  Top module name for UHDM elaboration
           -G, --param <NAME>=<VAL> Override top-module integer parameter
           --single-unit            Compile all input files as a single compilation unit
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --no-timing              Refuse waits, forks and other constructs that suspend a process
+          --format-argument <subroutine>.<formal>  Take a format and its values in the last argument, like /*verilator sformat*/
+          --unrounded-time-literals  Keep all digits of 1.2345ns, as Verilator does, instead of rounding to the time precision
+          --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
           --lint                   Fail on suspicious code, with Verilator's codes: IMPLICITSTATIC, UNOPTFLAT, and
                                    STMTDLY and ASSIGNDLY with --no-timing
           --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
@@ -762,4 +815,8 @@ internal sealed record CliOptions(
     List<string>? LibMapFiles = null,
     int? ReplicationLimit = null,
     bool NoTiming = false,
-    bool Lint = false);
+    bool Lint = false,
+    List<CaseDirective>? CaseDirectives = null,
+    string? MetacommentsOut = null,
+    bool UnroundedTimes = false,
+    IReadOnlySet<(string Subroutine, string Formal)>? FormatArguments = null);
