@@ -160,9 +160,11 @@ void AssertCstParity(string name, string src)
     }
 }
 
-// ============================================================================
+// =====================================================================});
+
 // 1. Lexer Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Lexer tests...");
 
 RunTest("lexer_punctuation_and_operators", () =>
@@ -292,9 +294,11 @@ RunTest("lexer_trivia_and_unterminated_comment", () =>
     AssertTrue(errDiags.Items.Any(static d => d.Code == DiagCode.UnterminatedBlockComment));
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 2. Preprocessor Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Preprocessor tests...");
 
 RunTest("pp_object_and_function_macros", () =>
@@ -513,9 +517,11 @@ RunTest("pp_ieee1800_22_5_1_macros_and_directives", () =>
     AssertTrue(string.Join(' ', frobToks).Contains("int e = 55 ;"), $"FROB(define) mismatch: {string.Join(' ', frobToks)}");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 3. Parser Unit Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running Parser tests...");
 
 RunTest("parser_expression_precedence_and_literals", () =>
@@ -731,9 +737,11 @@ RunTest("malformed_function_macro_inside_actual_arg_lossless", () =>
     AssertEq(SyntaxTree.FromText(ok).ToSourceString(), ok);
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 4. .NET 11 / C# 15 Feature Showcase & Verification Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running .NET 11 / C# 15 feature tests...");
 
 RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
@@ -791,9 +799,11 @@ RunTest("csharp15_closed_hierarchies_unions_and_extension_indexers", () =>
     AssertEq(valDesc, "int:32'sd42");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // 5. Live Differential CST JSON Parity Tests vs Upstream C++ Slang (20/20)
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine($"Running Differential CST JSON parity tests (upstream oracle: {(File.Exists(UpstreamSlang) ? "FOUND" : "NOT FOUND")})...");
 
 RunTest("diff_01_simple_module_ansi_ports", () => AssertCstParity(
@@ -2211,9 +2221,11 @@ RunTest("uhdm_formal_silicon_parser_and_elaborator_regressions", () =>
     }
 });
 
-// ============================================================================
+// =====================================================================});
+
 // IEEE 1800 Compliance & Veloformal Audit Parity Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running IEEE 1800 Compliance & Veloformal Audit tests...");
 
 RunTest("lexer_specify_polarity_path_operators", () =>
@@ -2528,9 +2540,11 @@ RunTest("uhdm_concurrent_sva_assertions_and_properties", () =>
     AssertTrue(reloaded.GetFactory(UhdmObjectType.SysFuncCall).Any(n => n.GetFieldString("VpiName") == "$initstate"), "expected $initstate SysFuncCall");
 });
 
-// ============================================================================
+// =====================================================================});
+
 // RailwayForge Errors-as-Values Adoption Tests
-// ============================================================================
+// =====================================================================});
+
 Console.WriteLine("Running RailwayForge errors-as-values tests...");
 
 RunTest("railwayforge_source_and_syntax_tree_results", () =>
@@ -6914,7 +6928,7 @@ RunTest("tail_exit_binds_enclosing_sequence", () =>
     {
         var bad=source.Replace("} again;","} "+suffix);
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!invalid.TryGetValue(out _,out var diag) && diag!.Message.Contains("VFE_UNSUPPORTED_RANDSEQUENCE"),suffix);
+        AssertTrue(!invalid.TryGetValue(out _,out var diag) && diag!.Message.Contains(suffix.StartsWith("again;") ? "production again is defined twice" : "VFE_UNSUPPORTED_RANDSEQUENCE"),suffix);
     }
 });
 
@@ -17774,6 +17788,48 @@ RunTest("reductions_choose_generate_branches", () =>
         """, "reductions.sv");
     var names = rt.GetFactory(UhdmObjectType.GenScopeArray).Select(g => g.Name).Order(StringComparer.Ordinal);
     AssertEq(string.Join(' ', names), "and_no nand_yes nor_no odd or_yes xnor_no");
+});
+
+RunTest("covergroups_become_classes_that_count", () =>
+{
+    const string group = "covergroup g(int top) with function sample(int v); c: coverpoint v { bins low = {[0:top]}; bins each[] = {[4:5]}; } endgroup g o = new(3); initial o.sample(1);";
+    foreach (var text in new[] { $"module t; {group} endmodule", $"interface i; {group} endinterface module t; i u(); endmodule",
+                                 $"package p; {group.Split(" g o ")[0]} endpackage module t; p::g o = new(3); initial o.sample(1); endmodule" })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "group.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!result.Errors.Any(), string.Join(' ', result.Errors));
+        AssertTrue(!result.Database.ElaborationMessages.Any(m => m.Contains("NOT_COUNTED")), "counted: " + text);
+        AssertTrue(result.Database.GetFactory(UhdmObjectType.Function).Any(f => f.Name == "get_inst_coverage"), "has a result: " + text);
+    }
+});
+
+RunTest("randsequence_names_the_production", () =>
+{
+    foreach (var (body, why) in new[] { ("first: again;", "production again is not defined"), ("first: { ; }; first: { ; };", "production first is defined twice") })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; initial randsequence(first) {body} endsequence endmodule", "seq.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(result.Errors.Any(e => e.Contains("VFE_RANDSEQUENCE_PRODUCTION") && e.Contains(why)), why);
+    }
+});
+
+RunTest("elaboration_messages_keep_array_rows", () =>
+{
+    var db = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; parameter logic [4:0] A[1:0][2:0] = '{'{1, 2, 3}, '{4, 5, 6}}; parameter int B[2] = '{7, 8}; $info(\"%p %p\", A, B); endmodule", "rows.sv"),
+        new ElaborationOptions { TopModule = "t" }).Database;
+    string message = db.ElaborationMessages.Single();
+    AssertTrue(message.Contains("'{'{'h1, 'h2, 'h3}, '{'h4, 'h5, 'h6}} '{'h7, 'h8}"), message);
+});
+
+RunTest("dpi_functions_of_unused_packages_are_kept", () =>
+{
+    var rt = ElabOk("""
+        package used_by_c; import "DPI-C" function int from_c(input int a); export "DPI-C" function to_c; function int to_c(int a); return a; endfunction endpackage
+        package unused; function int plain(int a); return a; endfunction endpackage
+        module t; endmodule
+        """, "packages.sv");
+    var names = rt.GetFactory(UhdmObjectType.Function).Select(f => f.Name).ToArray();
+    AssertTrue(names.Contains("from_c") && names.Contains("to_c"), "C code sees them");
+    AssertTrue(!names.Contains("plain"), "nothing sees this one");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
