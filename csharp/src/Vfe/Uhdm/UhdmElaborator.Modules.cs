@@ -315,6 +315,11 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
+                                if (UnassignedFunctionResult(ie, scope, inst, explicitWs, sm) is { } unassigned)
+                                {
+                                    EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, overridden, sm, null, unassigned);
+                                    continue;
+                                }
                                 if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
@@ -773,6 +778,11 @@ public sealed partial class UhdmElaborator
                             scope.Params[fk] = fb.ToI64();
                             scope.WideParams[fk] = fb;
                         }
+                        return;
+                    }
+                    if (UnassignedFunctionResult(ie, scope, inst, explicitWs, sm) is { } unassigned)
+                    {
+                        EmitParameter(scope, inst, pd.Type, decl, pname, 0, isLocal, false, sm, null, unassigned);
                         return;
                     }
                     // Class-qualified actuals need the caller's source
@@ -4152,6 +4162,29 @@ public sealed partial class UhdmElaborator
         private void NoteEscapedName(DeclaratorSyntax? decl, UhdmNode node)
         {
             if (decl?.Name is { } name && name.RawText.StartsWith('\\') && name.ValueText.Contains('.')) escapedDotNames.Add(node);
+        }
+
+        // A constant function without statements returns the initial value of its result, which is
+        // X in every bit of a four-state type (IEEE 1800-2023 13.4.1).
+        private UhdmNode? UnassignedFunctionResult(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
+            (uint? Width, bool IsSigned)? explicitWs, SourceManager sm)
+        {
+            if (StripParens(expr) is not InvocationExpressionSyntax { Left: IdentifierNameSyntax name } ||
+                scope.LookupFuncDecl(name.Identifier.ValueText) is not { Prototype.ReturnType: { } type } function ||
+                !function.Items.Items.All(i => i is DataDeclarationSyntax or PortDeclarationSyntax or EmptyStatementSyntax) ||
+                ResolveDataType(type, scope, parent, sm) is not { IsTwoState: false, VarKind: UhdmObjectType.LogicVar or UhdmObjectType.IntegerVar } result) return null;
+            long width = explicitWs?.Width ?? result.Width;
+            if (width is < 1 or > 65536) return null;
+            var value = db.Create(UhdmObjectType.Constant);
+            value.Parent = parent;
+            SetLoc(value, expr, sm);
+            string bits = new string('x', (int)Math.Min(width, result.Width)).PadLeft((int)width, result.IsSigned ? 'x' : '0');
+            value.SetInt("VpiSize", width);
+            value.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
+            value.SetString("VpiValue", "BIN:" + bits);
+            value.SetString("VpiDecompile", FormattableString.Invariant($"{width}'b{bits}"));
+            if (explicitWs is { Width: not null } typed ? typed.IsSigned : result.IsSigned) value.SetRef("Typespec", WrapRefTypespec(GetSignedConstTs(), value));
+            return value;
         }
 
         private UhdmNode? TryLowerFourStateParamConst(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
