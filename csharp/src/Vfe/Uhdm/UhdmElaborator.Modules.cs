@@ -381,7 +381,13 @@ public sealed partial class UhdmElaborator
                     moduleDpiExports.Add(dpiExp);
                     continue;
                 }
-                if (m is not FunctionDeclarationSyntax fd) continue;
+                if (m is ExternInterfaceMethodSyntax external)
+                {
+                    DeclareExternMethod(external.Prototype, !external.ForkJoin.IsEmpty, scope, inst, sm);
+                    continue;
+                }
+                // The body of an interface method is bound once the ports are known.
+                if (m is not FunctionDeclarationSyntax fd || IsExportedMethod(fd)) continue;
                 string fname = ExtractNameText(fd.Prototype.Name);
                 bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
                 var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
@@ -1278,6 +1284,8 @@ public sealed partial class UhdmElaborator
                     foreach (var routine in inst.GetFieldList("Task_funcs"))
                         if (routine.ObjectType is UhdmObjectType.Task or UhdmObjectType.Function)
                             methods[routine.Name]=routine;
+                    foreach (var (name,routine) in scope.ExternMethods ?? []) methods[name]=routine;
+                    DeclareModportExports(mod, methods, scope, inst, sm);
                     callerScope.IfaceBindings[instName]=new InterfaceBinding(defName,methods,scope);
                 }
                 ifaceInstParamsByHier[hierPath] = iparams;
@@ -1309,6 +1317,7 @@ public sealed partial class UhdmElaborator
                                        ScopeContext scope, SourceManager sm, bool net)
         {
             if (delay is null) return;
+            LintIgnoredDelay(net ? "STMTDLY" : "ASSIGNDLY", delay.FirstToken()!, sm);
             string delayText = new SyntaxPrinter().Print(delay).ToString().TrimStart();
             if (net && owner.ObjectType == UhdmObjectType.ArrayVar)
             {
@@ -2287,6 +2296,7 @@ public sealed partial class UhdmElaborator
                 fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
             if (!member) tf.SetBool("VpiAutomatic", fnScope.AutomaticLocals);
             CheckReferenceLifetime(fd, member, parentScope, sm);
+            LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
             var implicitFormals = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in fd.Items.Items)
             {
@@ -2301,7 +2311,7 @@ public sealed partial class UhdmElaborator
         {
             string fname = parentScope.ScopeNode?.ObjectType==UhdmObjectType.ClassDefn &&
                 fd.Prototype.Name is ScopedNameSyntax scoped ? ExtractNameText(scoped.Right) : ExtractNameText(fd.Prototype.Name);
-            var tf = parentScope.LookupFunction(fname);
+            var tf = IsExportedMethod(fd) ? BindExportedMethod(fd, parentScope, sm, out fname) : parentScope.LookupFunction(fname);
             if (tf is null) return;
 
             pendingFuncSigs.Remove(tf);
@@ -2328,6 +2338,7 @@ public sealed partial class UhdmElaborator
                     fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
                 if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
                 CheckReferenceLifetime(fd,member,parentScope,sm);
+                LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
                 foreach (var item in fd.Items.Items)
                     if (item is PortDeclarationSyntax pdPre)
                         AddFunctionNonAnsiPorts(pdPre, fnScope, tf, sm, implicitFormals);

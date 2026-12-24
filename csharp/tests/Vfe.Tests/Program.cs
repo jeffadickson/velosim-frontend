@@ -10906,7 +10906,8 @@ RunTest("modport_export_task_binds_and_restricts_by_entry_name", () =>
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "mp_exp");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
     var call = rt.GetFactory(UhdmObjectType.TaskCall).Single(c => c.Name == "send");
-    AssertEq(call.GetFieldRef("Task")?.Name, "port.send");
+    AssertEq(call.GetFieldRef("Task")?.Name, "send");
+    AssertEq(call.GetFieldRef("Task")?.Parent?.DefName, "work@driver", "the call reaches the body in the exporting module");
 });
 
 RunTest("const_power_ieee_width_signedness_and_runtime_op_preserved", () =>
@@ -14158,8 +14159,10 @@ RunTest("wave266_dpi_scopes_and_open_arrays", () =>
     AssertTrue(genOpen is not null, "generate DPI import");
     var ios = genOpen!.GetFieldList("Io_decls").ToList();
     AssertTrue(ios.Count == 3, $"expected 3 formals, got {ios.Count}");
-    AssertTrue(ios[0].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "1"), "1D open array attr");
-    AssertTrue(ios[1].GetFieldList("Attributes").Any(a => a.Name == "vfe.dpi_open_array.1" && a.GetFieldString("VpiValue") == "2"), "2D open array attr");
+    // Formals cannot carry attributes in a saved graph, so the function names each open one with its rank.
+    var open = genOpen!.GetFieldList("Attributes").Where(a => a.Name == "vfe.dpi_open_array.1")
+        .Select(a => a.GetFieldString("VpiValue")).ToList();
+    AssertTrue(open.SequenceEqual(["d1:1", "d2:2"]), $"open array formals: {string.Join(' ', open)}");
 });
 
 RunTest("wave267_replication_limit", () =>
@@ -16768,6 +16771,34 @@ RunTest("null_display_argument_is_a_space", () =>
     AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.SysTaskCall).Select(c => c.GetFieldList("Tf_call_args").Count).Order()), "0,3");
 });
 
+RunTest("deep_constant_recursion_is_folded", () =>
+{
+    const string sum = "function automatic int sum(input int i); if (i == 0) sum = 0; else sum = i + sum(i - 1); endfunction";
+    AssertParams($"module t; {sum} localparam int P = sum(1500); endmodule", "deep_recursion.sv", ("P", "INT:1125750/32"));
+    var (_, errors) = ElabParams("module t; function automatic int f(int i); return f(i + 1) + f(i + 2); endfunction localparam int P = f(1); endmodule", "endless_recursion.sv");
+    AssertTrue(errors.Contains("VFE_UNRESOLVED_PARAMETER", StringComparison.Ordinal), $"endless recursion was folded: '{errors}'");
+});
+
+RunTest("packed_array_of_a_two_state_typedef_is_two_state", () =>
+{
+    var rt = ElabOk("typedef bit node; module t; node [2:0] x; typedef struct { node a, b; } s_t; s_t s; string n, m; assign n = $typename(x); assign m = $typename(s); endmodule", "bit_typedef.sv");
+    var text = rt.GetFactory(UhdmObjectType.BitTypespec).Where(t => t.GetFieldList("Ranges").Count > 0).ToList();
+    AssertTrue(text.Count > 0, "the outer dimension made the type four-state");
+});
+
+RunTest("indices_inside_a_mixed_structure_path_are_kept", () =>
+{
+    var rt = ElabOk("module t; typedef struct { string n; int v; } e_t; typedef struct { e_t e[2]; } r_t; r_t r; int i; initial begin r.e[1].v = 1; r.e[i].v = 2; end endmodule", "record_path.sv");
+    var paths = rt.GetFactory(UhdmObjectType.HierPath).Where(p => p.GetFieldList("Path_elems").Count == 3).ToList();
+    AssertEq(paths.Count, 2);
+    foreach (var path in paths) AssertEq(path.GetFieldList("Path_elems")[1].ObjectType, UhdmObjectType.BitSelect);
+});
+
+RunTest("stream_of_an_interface_structure_member_has_a_width", () =>
+{
+    ElabOk("interface b; struct packed { logic [31:0] x; logic [7:0] y; } s; endinterface module t; b u(); byte q[$]; initial q = {>>{u.s.x}}; endmodule", "stream_member.sv");
+});
+
 RunTest("illegal_code_is_refused", () =>
 {
     static string Errors(string src, bool noTiming = false, string top = "t") =>
@@ -17032,6 +17063,102 @@ RunTest("packed_structure_arrays_name_their_element_type", () =>
     var pairs = rt.GetFactory(UhdmObjectType.ModuleInst).Single(m => m.Name.EndsWith('t')).GetFieldList("Variables").Single(v => v.Name == "pairs");
     var element = pairs.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")!.GetFieldRef("Elem_typespec")!.GetFieldRef("Actual_typespec")!;
     AssertEq(string.Join(",", element.GetFieldList("Members").Select(m => m.Name)), "hi,lo");
+
+RunTest("shortreal_as_real_is_opt_in", () =>
+{
+    static UhdmObjectType VariableType(bool asReal)
+    {
+        var options = new ParseOptions
+        {
+            Preprocessor = new PreprocessorOptions { LexerOptions = new LexerOptions { ShortrealAsReal = asReal } }
+        };
+        var tree = SyntaxTree.FromText("module t; shortreal x; real y; initial x = $bitstoshortreal($shortrealtobits(1.414)); endmodule", "shortreal.sv", options);
+        AssertTrue(tree.Root.ToSourceString().Contains("shortreal x"), "source text is kept");
+        var res = UhdmElaborator.ElaborateResult([tree], new ElaborationOptions { TopModule = "t" });
+        AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "shortreal");
+        var calls = db!.GetFactory(UhdmObjectType.SysFuncCall).Select(c => c.Name).ToList();
+        AssertTrue(calls.Contains(asReal ? "$bitstoreal" : "$bitstoshortreal") && calls.Contains(asReal ? "$realtobits" : "$shortrealtobits"),
+            string.Join(' ', calls));
+        return db.GetFactory(UhdmObjectType.ShortRealVar).Any(v => v.Name == "x") ? UhdmObjectType.ShortRealVar : UhdmObjectType.RealVar;
+    }
+    AssertTrue(VariableType(false) == UhdmObjectType.ShortRealVar, "32 bits by default");
+    AssertTrue(VariableType(true) == UhdmObjectType.RealVar, "64 bits on request");
+});
+
+RunTest("sequence_row_queries_read_the_row", () =>
+{
+    const string src = """
+        module t;
+          int rows[2][];
+          int s, l, i, d;
+          initial begin
+            s = $size(rows[1]);
+            l = $left(rows[0]);
+            i = $increment(rows[0]);
+            d = $dimensions(rows[0]);
+          end
+        endmodule
+        """;
+    var res = UhdmElaborator.ElaborateResult([SyntaxTree.FromText(src, "rowq.sv")], new ElaborationOptions { TopModule = "t" });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "rowq");
+    AssertTrue(db!.GetFactory(UhdmObjectType.MethodFuncCall).Count(c => c.Name == "size") == 1, "$size reads the row at run time");
+    var values = db.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Rhs")?.GetFieldString("VpiValue")).Where(v => v is { Length: > 0 }).ToList();
+    AssertTrue(values.SequenceEqual(["INT:0", "INT:-1", "INT:2"]), string.Join(' ', values));
+});
+
+RunTest("anonymous_program_and_modport_instance_array", () =>
+{
+    var rt = ElabOk("program; function int f(int i); return i + 1; endfunction class c; static int n = 10; endclass endprogram\nmodule t; int a; initial begin a = f(2); a = c::n; end endmodule", "anonymous.sv");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Function).Any(x => x.Name == "f"), "f is declared in the unit");
+    ElabOk("""
+        interface b; logic [7:0] w; endinterface
+        interface c; b ch[2](); modport m(input .w0(ch[0].w), input .w1(ch[1].w)); endinterface
+        module u(c.m p, output logic [7:0] q); assign q = p.w0 + p.w1; endmodule
+        module t; c i(); logic [7:0] q; u x(i, q); endmodule
+        """, "modport_array.sv");
+});
+
+RunTest("lint_reports_verilator_warning_codes", () =>
+{
+    static string Lint(string src, bool noTiming = false) => string.Join("\n",
+        UhdmElaborator.Elaborate([SyntaxTree.FromText(src, "l.sv")], new ElaborationOptions { TopModule = "t", Lint = true, NoTiming = noTiming })
+            .Errors.Select(x => x[..x.IndexOf(": ", x.IndexOf("l.sv", StringComparison.Ordinal), StringComparison.Ordinal)]));
+    AssertEq(Lint("function int f; int n = 0; return n; endfunction\nmodule t;\nfunction int g(); \nint n = 0; return n; endfunction\nendmodule"),
+        "%Warning-IMPLICITSTATIC: l.sv:1\n%Warning-IMPLICITSTATIC: l.sv:3");
+    AssertEq(Lint("module automatic t; function int f(); int n = 0; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t; function automatic int f(); int n = 0; return n; endfunction\nfunction int g(); static int n = 0; int m; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t(input a);\nwire [1:0] x = {x[0], a};\nendmodule"), "%Warning-UNOPTFLAT: l.sv:2");
+    AssertEq(Lint("module u(input i, output o); assign o = !i; endmodule\nmodule t;\nwire a, b;\nu x(a, b); u y(b, a); endmodule"), "%Warning-UNOPTFLAT: l.sv:3");
+    AssertEq(Lint("module t(input a); wire x = a, y = x; assign #1 z = !z; wire z; endmodule"), "");
+    AssertEq(Lint("module t(input a);\n// verilator lint_off UNOPTFLAT\nwire x = !x;\n// verilator lint_on UNOPTFLAT\nwire y = !y; endmodule"), "%Warning-UNOPTFLAT: l.sv:5");
+    const string delays = "module t; logic a;\ninitial #1 a = 1;\nwire b;\nassign #2 b = a;\ninitial a = #1 0;\nendmodule";
+    AssertEq(Lint(delays), "");
+    AssertEq(Lint(delays, noTiming: true), "%Warning-STMTDLY: l.sv:2\n%Warning-ASSIGNDLY: l.sv:4\n%Warning-ASSIGNDLY: l.sv:5");
+});
+
+RunTest("extern_interface_method_body_in_a_module", () =>
+{
+    const string head = "interface i; extern function int f(input int a); modport e(export f); modport u(import f); endinterface\n";
+    const string user = "module c(i.u p); int v; initial v = p.f(3); endmodule module t; i x(); c y(x); m z(x); endmodule\n";
+    var rt = ElabOk(head + "module m(i.e p); int base = 1; function int p.f(input int a); f = a + base; endfunction endmodule\n" + user, "exported.sv");
+    var body = rt.GetFactory(UhdmObjectType.Function).Single(x => x.Name == "f" && x.GetFieldRef("Stmt") != null);
+    AssertEq(body.Parent!.DefName, "work@m", "the body belongs to the exporting module");
+    AssertTrue(rt.GetFactory(UhdmObjectType.FuncCall).Any(x => ReferenceEquals(x.GetFieldRef("Function"), body)), "the importing module calls that body");
+    foreach (string bad in (string[])["function int p.g(input int a); return a; endfunction", "function int p.f(input int b); return b; endfunction",
+        "function int p.f(input int a); return a; endfunction function int p.f(input int a); return a; endfunction"])
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText(head + $"module m(i.e p); {bad} endmodule\n" + user, "exported.sv"),
+            new ElaborationOptions { TopModule = "t" }).Errors.Any(x => x.StartsWith("VFE_EXTERN_METHOD exported.sv:2", StringComparison.Ordinal)), bad);
+});
+
+RunTest("tristate_net_array_is_a_vector_when_only_elements_are_used", () =>
+{
+    static bool Packed(string declaration, string use) =>
+        ElabOk($"module p(inout a); endmodule module t; {declaration}; {use} endmodule", "nets.sv").GetFactory(UhdmObjectType.LogicNet).Any(x => x.Name == "n");
+    AssertTrue(Packed("tri n[3:0]", "p x(n[1]);"), "elements only");
+    AssertTrue(Packed("wand logic [1:0] n[2]", "assign n[1][0] = 0;"), "elements of vectors");
+    AssertTrue(!Packed("tri n[3:0]", "int s = $size(n); p x(n[1]);"), "whole array used");
+    AssertTrue(!Packed("tri n[3:0]", "wire m[1:0]; assign m = n[1:0];"), "slice used");
+    AssertTrue(!Packed("wire n[3:0]", "p x(n[1]);"), "plain wire");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
