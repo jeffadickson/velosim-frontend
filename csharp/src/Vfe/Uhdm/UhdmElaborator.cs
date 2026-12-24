@@ -30,6 +30,8 @@ public sealed record ElaborationOptions
     public string TopModule { get; init; } = string.Empty;
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
+    /// <summary>Case statements to check as if they carried a synthesis pragma (.vlt full_case and parallel_case).</summary>
+    public IReadOnlyList<CaseDirective>? CaseDirectives { get; init; }
     /// <summary>Report code that is legal but easily misread, in Verilator's warning codes. A warning fails elaboration.</summary>
     public bool Lint { get; init; }
     public int MaxDepth { get; init; } = 64;
@@ -1674,6 +1676,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             PublishCoveragePragmas(design);
+            ResolvePendingDisables();
             ValidatePairedUses();
             ReportLint();
             return new ElaborationResult(db, db.Errors);

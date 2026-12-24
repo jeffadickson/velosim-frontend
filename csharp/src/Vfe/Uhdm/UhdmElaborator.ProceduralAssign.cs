@@ -72,6 +72,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerOverride(ExpressionSyntax target, ExpressionSyntax? value, bool isForce, Token keyword, SyntaxNode syntax,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
+            if (keyword.Kind is TokenKind.ForceKeyword or TokenKind.ReleaseKeyword) CheckOverrideSelects(target, keyword, scope, sm);
             if (ShadowOf(target, scope) is not { } shadow)
             {
                 var node = MakeOverride(target, value, syntax, scope, parent, sm);
