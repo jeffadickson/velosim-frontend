@@ -16727,6 +16727,48 @@ RunTest("package_qualified_names_resolve_without_an_import", () =>
         """, "qualified.sv", ("B", "INT:7/32"), ("C", "INT:7/32"), ("E", "INT:9/32"), ("F", "INT:14/32"));
 });
 
+RunTest("shared_package_imports_keep_scopes_separate", () =>
+{
+    // Both packages are large enough to be shared rather than copied.
+    string Items(string prefix, int from) => string.Join(" ", Enumerable.Range(0, 20).Select(i => $"localparam int {prefix}{i} = {from + i};"));
+    var (values, errors) = ElabParams($$"""
+        package p; {{Items("A", 100)}} endpackage
+        package q; import p::*; {{Items("B", 200)}} localparam int LAST = A19 + B19; endpackage
+        module sub #(parameter int K = 0); import p::*; localparam int A3 = K; localparam int S = A3 + A4; endmodule
+        module t;
+          import p::*; import q::*;
+          localparam int A5 = 7;
+          localparam int T = A3 + A5 + B1 + LAST;
+          sub #(1) one(); sub #(2) two();
+        endmodule
+        """, "shared_imports.sv");
+    AssertEq(errors, string.Empty);
+    AssertEq(values["T"], $"INT:{103 + 7 + 201 + 338}/32");
+    var rt = ElabOk($$"""
+        package p; {{Items("A", 100)}} endpackage
+        module sub #(parameter int K = 0); import p::*; localparam int A3 = K; localparam int S = A3 + A4; endmodule
+        module t; sub #(1) one(); sub #(2) two(); endmodule
+        """, "shared_imports_instances.sv");
+    AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.Parameter).Where(x => x.Name == "S").Select(x => x.GetFieldString("VpiValue")).Order().Distinct()), "INT:105,INT:106");
+});
+
+RunTest("wildcard_import_does_not_copy_the_package_per_instance", () =>
+{
+    static long Allocated(int instances)
+    {
+        string items = string.Join(" ", Enumerable.Range(0, 1000).Select(i => $"localparam int C{i} = {i};"));
+        var tree = SyntaxTree.FromText($"package p; {items} endpackage module sub; import p::*; localparam int L = C7; endmodule " +
+            $"module t; {string.Join(" ", Enumerable.Range(0, instances).Select(i => $"sub s{i}();"))} endmodule", "import_cost.sv");
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+        return GC.GetTotalAllocatedBytes(precise: true) - before;
+    }
+    Allocated(1);
+    long each = (Allocated(60) - Allocated(10)) / 50;
+    // Copying the 1,000 parameters costs more than 100 KB for each instance.
+    AssertTrue(each < 40_000, $"{each} bytes for each instance");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
