@@ -16663,6 +16663,70 @@ RunTest("associative_array_with_two_int_keys", () =>
     AssertEq(CastWidths(keys.Single(k => k.ObjectType == UhdmObjectType.Operation)), "32,8");
 });
 
+RunTest("wide_constant_loop_frees_intermediate_values", () =>
+{
+    // Each iteration makes two 8,192-byte values. An evaluator that keeps them all holds 80 MB.
+    const string src = """
+        module t;
+          function automatic logic [65535:0] f(int n);
+            logic [65535:0] s = 1;
+            for (int i = 0; i < n; i++) s = (s << 1) ^ s;
+            return s;
+          endfunction
+          localparam logic [65535:0] P = f(5000);
+          localparam int LOW = P[0];
+        endmodule
+        """;
+    long peak = 0;
+    using var stop = new ManualResetEventSlim();
+    long start = GC.GetTotalMemory(forceFullCollection: true);
+    var sampler = new Thread(() =>
+    {
+        while (!stop.Wait(20)) peak = Math.Max(peak, GC.GetTotalMemory(forceFullCollection: true) - start);
+    });
+    sampler.Start();
+    try { AssertParams(src, "wide_loop.sv", ("LOW", "INT:1/32")); }
+    finally { stop.Set(); sampler.Join(); }
+    AssertTrue(peak < 40_000_000, $"{peak / 1_000_000} MB stayed live during elaboration");
+});
+
+RunTest("finished_design_is_not_kept_alive", () =>
+{
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static (WeakReference Tree, WeakReference Graph) Build()
+    {
+        var tree = SyntaxTree.FromText("module t; logic [7:0] a; endmodule", "released.sv");
+        return (new(tree), new(UhdmElaborator.Elaborate(tree).Database));
+    }
+    var (tree, graph) = Build();
+    GC.Collect();
+    GC.WaitForPendingFinalizers();
+    GC.Collect();
+    AssertTrue(!tree.IsAlive, "the syntax tree is still reachable");
+    AssertTrue(!graph.IsAlive, "the UHDM database is still reachable");
+});
+
+RunTest("package_qualified_names_resolve_without_an_import", () =>
+{
+    AssertParams("""
+        package base; typedef logic [2:0] b_t; endpackage
+        package p;
+          import base::*;
+          typedef logic [6:0] w_t;
+          localparam int K = 5;
+          function automatic int add(int a); return a + K; endfunction
+          function automatic real half(int a); return a / 2.0; endfunction
+        endpackage
+        module t;
+          localparam p::w_t A = 100;
+          localparam int B = p::add(2), C = $bits(p::w_t), D = $bits(p::b_t);
+          localparam int E = int'(p::half(9) * 2.0);
+          p::w_t [1:0] pair;
+          localparam int F = $bits(pair);
+        endmodule
+        """, "qualified.sv", ("B", "INT:7/32"), ("C", "INT:7/32"), ("E", "INT:9/32"), ("F", "INT:14/32"));
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

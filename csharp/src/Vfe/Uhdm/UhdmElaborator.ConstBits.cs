@@ -14,17 +14,15 @@ namespace Vfe.Uhdm;
 public sealed partial class UhdmElaborator
 {
     /// <summary>
-    /// 16-byte, zero-GC-reference arbitrary-width bit vector.
-    /// Values up to 64 bits live completely inline in <see cref="Lo"/> (fits in 2 CPU registers,
-    /// zero GC write barriers, zero stack zero-init overhead). Values &gt; 64 bits store an
-    /// immutable/copy-on-write <c>ulong[]</c> in the thread-local pool indexed by <see cref="_wideIdx"/>.
+    /// Arbitrary-width bit vector. Values up to 64 bits live inline in <see cref="Lo"/>.
+    /// Wider values own an immutable/copy-on-write <c>ulong[]</c>, so an intermediate result
+    /// can be collected as soon as the evaluator drops it.
     /// </summary>
-    [StructLayout(LayoutKind.Sequential)]
     private partial struct ConstBits
     {
         public ulong Lo;
         private uint _widthSign;
-        private int _wideIdx; // 0 = inline (<= 64 bits), > 0 = 1-based index into t_widePool
+        private ulong[]? _wide; // null = inline (<= 64 bits)
 
         private const uint SignMask = 0x8000_0000u;
         private const uint WidthMask = 0x7FFF_FFFFu;
@@ -63,32 +61,21 @@ public sealed partial class UhdmElaborator
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int AllocWide(ulong[] words)
-        {
-            var pool = t_widePool ??= [with(capacity: 64)];
-            pool.Add(words);
-            return pool.Count;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private readonly ulong[] GetWide() => t_widePool![_wideIdx - 1];
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
         private static ConstBits FromWords(ulong[] words, uint w, bool s)
         {
             uint rem = w & 63u;
             if (rem != 0 && words.Length > 0) words[^1] &= (1UL << (int)rem) - 1UL;
             if (words.Length <= 1)
-                return new ConstBits { Lo = words.Length == 1 ? words[0] : 0UL, _widthSign = PackWS(w, s), _wideIdx = 0 };
-            return new ConstBits { Lo = words[0], _widthSign = PackWS(w, s), _wideIdx = AllocWide(words) };
+                return new ConstBits { Lo = words.Length == 1 ? words[0] : 0UL, _widthSign = PackWS(w, s), _wide = null };
+            return new ConstBits { Lo = words[0], _widthSign = PackWS(w, s), _wide = words };
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private readonly ulong GetWord(uint i)
         {
             if (i == 0) return Lo;
-            if (_wideIdx == 0) return 0UL;
-            var w = GetWide();
+            if (_wide is null) return 0UL;
+            var w = _wide!;
             return i < (uint)w.Length ? w[i] : 0UL;
         }
 
@@ -96,8 +83,8 @@ public sealed partial class UhdmElaborator
         public void MaskTop()
         {
             uint w = Width;
-            if (w == 0) { Lo = 0UL; _wideIdx = 0; return; }
-            if (_wideIdx == 0)
+            if (w == 0) { Lo = 0UL; _wide = null; return; }
+            if (_wide is null)
             {
                 Lo &= TopMask(w);
                 return;
@@ -109,20 +96,20 @@ public sealed partial class UhdmElaborator
         private void MaskTopWide(uint w)
         {
             uint need = NumWords(w);
-            var src = GetWide();
+            var src = _wide!;
             var dst = new ulong[need];
             int cp = Math.Min(src.Length, (int)need);
             Array.Copy(src, dst, cp);
             uint rem = w & 63u;
             if (rem != 0 && need > 0) dst[need - 1] &= (1UL << (int)rem) - 1UL;
-            if (need <= 1) { Lo = need == 1 ? dst[0] : 0UL; _wideIdx = 0; }
-            else { Lo = dst[0]; _wideIdx = AllocWide(dst); }
+            if (need <= 1) { Lo = need == 1 ? dst[0] : 0UL; _wide = null; }
+            else { Lo = dst[0]; _wide = dst; }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ConstBits Zero(uint w, bool s = false)
         {
-            if (w <= 64) return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64) return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wide = null };
             return ZeroSlow(w, s);
         }
 
@@ -130,13 +117,13 @@ public sealed partial class UhdmElaborator
         private static ConstBits ZeroSlow(uint w, bool s)
         {
             var arr = new ulong[NumWords(w)];
-            return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wideIdx = AllocWide(arr) };
+            return new ConstBits { Lo = 0UL, _widthSign = PackWS(w, s), _wide = arr };
         }
 
         public static ConstBits Ones(uint w, bool s = false)
         {
             if (w <= 64)
-                return new ConstBits { Lo = w == 0 ? 0UL : TopMask(w), _widthSign = PackWS(w, s), _wideIdx = 0 };
+                return new ConstBits { Lo = w == 0 ? 0UL : TopMask(w), _widthSign = PackWS(w, s), _wide = null };
             var arr = new ulong[NumWords(w)];
             Array.Fill(arr, ulong.MaxValue);
             return FromWords(arr, w, s);
@@ -146,7 +133,7 @@ public sealed partial class UhdmElaborator
         public static ConstBits FromU64(ulong v, uint w = 32, bool s = false)
         {
             if (w <= 64)
-                return new ConstBits { Lo = w == 0 ? 0UL : (v & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+                return new ConstBits { Lo = w == 0 ? 0UL : (v & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return FromU64Slow(v, w, s);
         }
 
@@ -155,14 +142,14 @@ public sealed partial class UhdmElaborator
         {
             var arr = new ulong[NumWords(w)];
             arr[0] = v;
-            return new ConstBits { Lo = v, _widthSign = PackWS(w, s), _wideIdx = AllocWide(arr) };
+            return new ConstBits { Lo = v, _widthSign = PackWS(w, s), _wide = arr };
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ConstBits FromI64(long v, uint w = 32, bool s = true)
         {
             if (w <= 64)
-                return new ConstBits { Lo = w == 0 ? 0UL : (unchecked((ulong)v) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+                return new ConstBits { Lo = w == 0 ? 0UL : (unchecked((ulong)v) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return FromI64Slow(v, w, s);
         }
 
@@ -179,7 +166,7 @@ public sealed partial class UhdmElaborator
         public readonly bool GetBit(uint idx)
         {
             if (idx >= Width) return false;
-            if (_wideIdx == 0) return ((Lo >> (int)idx) & 1UL) != 0;
+            if (_wide is null) return ((Lo >> (int)idx) & 1UL) != 0;
             uint wi = idx >> 6;
             return ((GetWord(wi) >> (int)(idx & 63u)) & 1UL) != 0;
         }
@@ -188,7 +175,7 @@ public sealed partial class UhdmElaborator
         public void SetBit(uint idx, bool val)
         {
             if (idx >= Width) return;
-            if (_wideIdx == 0)
+            if (_wide is null)
             {
                 if (val) Lo |= 1UL << (int)idx;
                 else Lo &= ~(1UL << (int)idx);
@@ -200,7 +187,7 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void SetBitWide(uint idx, bool val)
         {
-            var src = GetWide();
+            var src = _wide!;
             var dst = (ulong[])src.Clone();
             uint wi = idx >> 6;
             if (wi < (uint)dst.Length)
@@ -209,7 +196,7 @@ public sealed partial class UhdmElaborator
                 else dst[wi] &= ~(1UL << (int)(idx & 63u));
             }
             Lo = dst[0];
-            _wideIdx = AllocWide(dst);
+            _wide = dst;
         }
 
         public readonly bool SignBit => IsSigned && Width > 0 && GetBit(Width - 1);
@@ -219,7 +206,7 @@ public sealed partial class UhdmElaborator
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get
             {
-                if (_wideIdx == 0) return Lo != 0;
+                if (_wide is null) return Lo != 0;
                 return IsNonZeroWide();
             }
         }
@@ -227,7 +214,7 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly bool IsNonZeroWide()
         {
-            var w = GetWide();
+            var w = _wide!;
             for (int i = 0; i < w.Length; i++) if (w[i] != 0) return true;
             return false;
         }
@@ -236,7 +223,7 @@ public sealed partial class UhdmElaborator
         public void OrLowBits(ulong v)
         {
             if (Width == 0) return;
-            if (_wideIdx == 0)
+            if (_wide is null)
             {
                 Lo = (Lo | v) & TopMask(Width);
                 return;
@@ -247,12 +234,12 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void OrLowBitsWide(ulong v)
         {
-            var dst = (ulong[])GetWide().Clone();
+            var dst = (ulong[])_wide!.Clone();
             dst[0] |= v;
             uint rem = Width & 63u;
             if (rem != 0 && dst.Length > 0) dst[^1] &= (1UL << (int)rem) - 1UL;
             Lo = dst[0];
-            _wideIdx = AllocWide(dst);
+            _wide = dst;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -319,10 +306,10 @@ public sealed partial class UhdmElaborator
         {
             uint targetWS = PackWS(newW, newSigned);
             if (targetWS == _widthSign) return this;
-            if (newW <= 64 && _wideIdx == 0)
+            if (newW <= 64 && _wide is null)
             {
                 ulong v = Width == 0 ? 0UL : ExtendU64(signExtend);
-                return new ConstBits { Lo = newW == 0 ? 0UL : (v & TopMask(newW)), _widthSign = targetWS, _wideIdx = 0 };
+                return new ConstBits { Lo = newW == 0 ? 0UL : (v & TopMask(newW)), _widthSign = targetWS, _wide = null };
             }
             return ResizeSlow(newW, signExtend, newSigned);
         }
@@ -331,13 +318,13 @@ public sealed partial class UhdmElaborator
         private readonly ConstBits ResizeSlow(uint newW, bool signExtend, bool newSigned)
         {
             uint need = NumWords(newW);
-            if (need == 0) return new ConstBits { Lo = 0UL, _widthSign = PackWS(0, newSigned), _wideIdx = 0 };
+            if (need == 0) return new ConstBits { Lo = 0UL, _widthSign = PackWS(0, newSigned), _wide = null };
             bool neg = signExtend && Width > 0 && GetBit(Width - 1);
             if (need == 1)
             {
                 ulong v = Lo;
                 if (neg && Width > 0 && Width < 64) v |= ulong.MaxValue << (int)Width;
-                return new ConstBits { Lo = v & TopMask(newW), _widthSign = PackWS(newW, newSigned), _wideIdx = 0 };
+                return new ConstBits { Lo = v & TopMask(newW), _widthSign = PackWS(newW, newSigned), _wide = null };
             }
             var dst = new ulong[need];
             if (neg) Array.Fill(dst, ulong.MaxValue);
@@ -357,7 +344,7 @@ public sealed partial class UhdmElaborator
         {
             if (hi < lo) return Zero(0, false);
             uint sw = hi - lo + 1;
-            if (sw <= 64 && _wideIdx == 0)
+            if (sw <= 64 && _wide is null)
             {
                 ulong v = lo < 64 ? (Lo >> (int)lo) : 0UL;
                 return FromU64(v, sw, false);
@@ -378,7 +365,7 @@ public sealed partial class UhdmElaborator
         {
             if (hi < lo) return;
             uint sw = hi - lo + 1;
-            if (_wideIdx == 0)
+            if (_wide is null)
             {
                 uint w = Width;
                 for (uint i = 0; i < sw; i++)
@@ -398,7 +385,7 @@ public sealed partial class UhdmElaborator
         private void SetSliceWide(uint hi, uint lo, uint sw, in ConstBits val)
         {
             uint w = Width;
-            var dst = (ulong[])GetWide().Clone();
+            var dst = (ulong[])_wide!.Clone();
             for (uint i = 0; i < sw; i++)
             {
                 uint idx = lo + i;
@@ -410,7 +397,7 @@ public sealed partial class UhdmElaborator
             uint rem = w & 63u;
             if (rem != 0 && dst.Length > 0) dst[^1] &= (1UL << (int)rem) - 1UL;
             Lo = dst[0];
-            _wideIdx = AllocWide(dst);
+            _wide = dst;
         }
 
         public static ConstBits Concat(ReadOnlySpan<ConstBits> parts)
@@ -443,7 +430,7 @@ public sealed partial class UhdmElaborator
             {
                 ref readonly var p = ref parts[i];
                 uint pw = p.Width;
-                if (p._wideIdx == 0 && pw > 0)
+                if (p._wide is null && pw > 0)
                 {
                     ulong pv = p.Lo & TopMask(pw);
                     uint wi = bitPos >> 6;
@@ -488,15 +475,15 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits BitNot()
         {
-            if (_wideIdx == 0)
-                return new ConstBits { Lo = Width == 0 ? 0UL : ((~Lo) & TopMask(Width)), _widthSign = _widthSign, _wideIdx = 0 };
+            if (_wide is null)
+                return new ConstBits { Lo = Width == 0 ? 0UL : ((~Lo) & TopMask(Width)), _widthSign = _widthSign, _wide = null };
             return BitNotSlow();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private readonly ConstBits BitNotSlow()
         {
-            var src = GetWide();
+            var src = _wide!;
             var dst = new ulong[src.Length];
             for (int i = 0; i < src.Length; i++) dst[i] = ~src[i];
             return FromWords(dst, Width, IsSigned);
@@ -507,8 +494,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) & b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) & b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return BitAndSlow(a, b, w, s);
         }
 
@@ -527,8 +514,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) | b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) | b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return BitOrSlow(a, b, w, s);
         }
 
@@ -547,8 +534,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) ^ b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) ^ b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return BitXorSlow(a, b, w, s);
         }
 
@@ -566,10 +553,10 @@ public sealed partial class UhdmElaborator
         public readonly ConstBits Shl(ulong sh)
         {
             if (sh == 0) return this;
-            if (_wideIdx == 0)
+            if (_wide is null)
             {
                 uint w = Width;
-                return new ConstBits { Lo = sh < w ? ((Lo << (int)sh) & TopMask(w)) : 0UL, _widthSign = _widthSign, _wideIdx = 0 };
+                return new ConstBits { Lo = sh < w ? ((Lo << (int)sh) & TopMask(w)) : 0UL, _widthSign = _widthSign, _wide = null };
             }
             return ShlSlow(sh);
         }
@@ -597,10 +584,10 @@ public sealed partial class UhdmElaborator
         {
             if (sh == 0) return this;
             bool fill = arith && SignBit;
-            if (_wideIdx == 0 && !fill)
+            if (_wide is null && !fill)
             {
                 uint w = Width;
-                return new ConstBits { Lo = sh < w ? (Lo >> (int)sh) : 0UL, _widthSign = _widthSign, _wideIdx = 0 };
+                return new ConstBits { Lo = sh < w ? (Lo >> (int)sh) : 0UL, _widthSign = _widthSign, _wide = null };
             }
             return ShrSlow(sh, fill);
         }
@@ -638,8 +625,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) + b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) + b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return AddSlow(a, b, w, s);
         }
 
@@ -668,8 +655,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) - b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) - b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return SubSlow(a, b, w, s);
         }
 
@@ -694,8 +681,8 @@ public sealed partial class UhdmElaborator
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly ConstBits Neg() => _wideIdx == 0
-            ? new ConstBits { Lo = Width == 0 ? 0UL : ((0UL - Lo) & TopMask(Width)), _widthSign = _widthSign, _wideIdx = 0 }
+        public readonly ConstBits Neg() => _wide is null
+            ? new ConstBits { Lo = Width == 0 ? 0UL : ((0UL - Lo) & TopMask(Width)), _widthSign = _widthSign, _wide = null }
             : NegSlow();
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -706,8 +693,8 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
-                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) * b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wideIdx = 0 };
+            if (w <= 64 && a._wide is null && b._wide is null)
+                return new ConstBits { Lo = w == 0 ? 0UL : ((a.ExtendU64(s) * b.ExtendU64(s)) & TopMask(w)), _widthSign = PackWS(w, s), _wide = null };
             return MulSlow(a, b, w, s);
         }
 
@@ -754,7 +741,7 @@ public sealed partial class UhdmElaborator
             if (b.IsSigned && b.SignBit)
             {
                 bool isOne = a.Lo == 1UL;
-                if (isOne && a._wideIdx != 0)
+                if (isOne && a._wide is not null)
                 {
                     uint anw = a.Nw;
                     for (uint i = 1; i < anw; i++) if (a.GetWord(i) != 0) { isOne = false; break; }
@@ -801,7 +788,7 @@ public sealed partial class UhdmElaborator
         {
             uint w = Math.Max(a.Width, b.Width);
             bool s = a.IsSigned && b.IsSigned;
-            if (w <= 64 && a._wideIdx == 0 && b._wideIdx == 0)
+            if (w <= 64 && a._wide is null && b._wide is null)
             {
                 ulong mask = TopMask(w);
                 ulong ua = a.ExtendU64(s) & mask;
@@ -838,9 +825,9 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly uint PopCount()
         {
-            if (_wideIdx == 0) return (uint)BitOperations.PopCount(Lo);
+            if (_wide is null) return (uint)BitOperations.PopCount(Lo);
             uint cnt = 0;
-            var w = GetWide();
+            var w = _wide!;
             for (int i = 0; i < w.Length; i++) cnt += (uint)BitOperations.PopCount(w[i]);
             return cnt;
         }

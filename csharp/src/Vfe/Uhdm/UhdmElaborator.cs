@@ -67,28 +67,11 @@ public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<stri
 /// </summary>
 public sealed partial class UhdmElaborator
 {
-    [ThreadStatic]
-    private static List<ulong[]>? t_widePool;
-
     public static ElaborationResult Elaborate(SyntaxTree tree, ElaborationOptions? options = null) =>
         Elaborate([tree], options);
 
     public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
-        DeepStack.Run(() => ElaborateCore(trees, options ?? new ElaborationOptions()));
-
-    private static ElaborationResult ElaborateCore(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
-    {
-        var prevPool = t_widePool;
-        t_widePool = [with(capacity: 64)];
-        try
-        {
-            return new Impl(trees, options).RunGuarded();
-        }
-        finally
-        {
-            t_widePool = prevPool;
-        }
-    }
+        DeepStack.Run(() => new Impl(trees, options ?? new ElaborationOptions()).RunGuarded());
 
     /// <summary>Elaborates a single syntax tree directly into a RailwayForge <see cref="Result{T, TError}"/>.</summary>
     public static Result<UhdmDatabase, VfeError> ElaborateResult(SyntaxTree tree, ElaborationOptions? options = null) =>
@@ -533,6 +516,8 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, ConfigDeclarationSyntax> configs = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
+        // Type names each package declares itself, filled on the first qualified lookup.
+        private readonly Dictionary<string, HashSet<string>> packageTypeNames = [];
         private readonly Dictionary<string, Dictionary<string, long>> pkgParams = [];
         private readonly Dictionary<string, Dictionary<string, ConstBits>> pkgWideParams = [];
         private readonly Dictionary<string, Dictionary<string, string>> pkgStringParams = [];

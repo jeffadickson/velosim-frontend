@@ -576,9 +576,7 @@ public sealed partial class UhdmElaborator
                     else if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierSelectNameSyntax scIsn })
                     {
                         selName = scIsn;
-                        var pkgTmp = new ScopeContext();
-                        ImportPackageInto(pkgId.Identifier.ValueText, "*", pkgTmp);
-                        btdSel = pkgTmp.LookupTypedef(scIsn.Identifier.ValueText);
+                        btdSel = PackageTypedef(pkgId.Identifier.ValueText, scIsn.Identifier.ValueText);
                     }
                     if (selName is not null && btdSel is TypeInfo btd &&
                         WrapPackedTypeSelectors(btd, selName.Selectors.Items, scope, owner) is TypeInfo wrappedSel)
@@ -599,9 +597,7 @@ public sealed partial class UhdmElaborator
                             AddError($"VFE_PACKAGE_TYPE {owner.File}:{owner.LineNo} unknown package type {owner.Name}::{sym.Identifier.ValueText}");
                             return info;
                         }
-                        var tmp = new ScopeContext();
-                        ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
-                        if (tmp.LookupTypedef(sym.Identifier.ValueText) is TypeInfo td2) return td2;
+                        if (PackageTypedef(pkg.Identifier.ValueText, sym.Identifier.ValueText) is TypeInfo td2) return td2;
                     }
                     if (tname == "wreal")
                     {
@@ -856,18 +852,10 @@ public sealed partial class UhdmElaborator
                 IsUnitScopeRef(unitLeft2) && rootScope.LookupTypedef(unitIsn.Identifier.ValueText) is TypeInfo unitSelTd)
                 return WrapPackedTypeSelectors(unitSelTd, unitIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
-            {
-                var tmp = new ScopeContext();
-                ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
-                return tmp.LookupTypedef(sym.Identifier.ValueText);
-            }
-            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn })
-            {
-                var tmp = new ScopeContext();
-                ImportPackageInto(pkg2.Identifier.ValueText, "*", tmp);
-                if (tmp.LookupTypedef(scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
-                    return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
-            }
+                return PackageTypedef(pkg.Identifier.ValueText, sym.Identifier.ValueText);
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn } &&
+                PackageTypedef(pkg2.Identifier.ValueText, scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
+                return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is DataTypeSyntax dt)
                 return ResolveDataType(dt, scope, owner, sm);
             return null;
@@ -1839,10 +1827,37 @@ public sealed partial class UhdmElaborator
             if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:IdentifierNameSyntax type})
                 return null;
             string source=pkg.Identifier.ValueText, name=type.Identifier.ValueText;
-            if (!packages.TryGetValue(source,out var def) ||
-                !def.Syntax.Members.Items.Any(m=>DeclaredTypeNames(m).Contains(name,StringComparer.Ordinal))) return null;
-            EnsurePackageElaborated(source);
-            return pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var result) ? result : null;
+            if (!packages.TryGetValue(source,out var def)) return null;
+            if (!packageTypeNames.TryGetValue(source,out var declared))
+            {
+                declared=new HashSet<string>(StringComparer.Ordinal);
+                foreach (var member in def.Syntax.Members.Items)
+                    foreach (var declaredName in DeclaredTypeNames(member)) declared.Add(declaredName);
+                packageTypeNames[source]=declared;
+            }
+            return declared.Contains(name) ? PackageTypedef(source,name) : null;
+        }
+
+        /// <summary>The type named <c>package::name</c>, including types the package imports.</summary>
+        private TypeInfo? PackageTypedef(string package,string name)
+        {
+            EnsurePackageElaborated(package);
+            return pkgTypedefs.TryGetValue(package,out var types) && types.TryGetValue(name,out var result) ? result : null;
+        }
+
+        /// <summary>
+        /// The function named <c>package::name</c> with a scope for its body. The package is
+        /// imported into that scope only when there is a function to run in it.
+        /// </summary>
+        private FunctionDeclarationSyntax? PackageFunction(string package,string name,ref ScopeContext body)
+        {
+            EnsurePackageElaborated(package);
+            if (!(pkgFuncDecls.TryGetValue(package,out var functions) && functions.TryGetValue(name,out var result)))
+                result=rootScope.LookupFuncDecl(name);
+            if (result is null) return null;
+            body=new ScopeContext { Parent=rootScope };
+            ImportPackageInto(package,"*",body);
+            return result;
         }
 
         private ScopeContext ModuleTypeParent(ModuleDef def)

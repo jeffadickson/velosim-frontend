@@ -1291,12 +1291,7 @@ public sealed partial class UhdmElaborator
             if (inv.Left is IdentifierNameSyntax id)
                 fdecl = scope.LookupFuncDecl(id.Identifier.ValueText);
             else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
-            {
-                var tmp = new ScopeContext { Parent = rootScope };
-                ImportPackageInto(pkgId.Identifier.ValueText, "*", tmp);
-                fdecl = tmp.LookupFuncDecl(fnId.Identifier.ValueText);
-                fnOuter = tmp;
-            }
+                fdecl = PackageFunction(pkgId.Identifier.ValueText, fnId.Identifier.ValueText, ref fnOuter);
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
             if (fdecl.Prototype.ReturnType?.Kind is not (SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType))
                 return null;
@@ -3631,12 +3626,7 @@ public sealed partial class UhdmElaborator
                 fdecl = scope.LookupFuncDecl(id.Identifier.ValueText);
             }
             else if (inv.Left is ScopedNameSyntax { Left: IdentifierNameSyntax pkgId, Right: IdentifierNameSyntax fnId })
-            {
-                var tmp = new ScopeContext { Parent = rootScope };
-                ImportPackageInto(pkgId.Identifier.ValueText, "*", tmp);
-                fdecl = tmp.LookupFuncDecl(fnId.Identifier.ValueText);
-                fnOuter = tmp;
-            }
+                fdecl = PackageFunction(pkgId.Identifier.ValueText, fnId.Identifier.ValueText, ref fnOuter);
             if (fdecl is null || fdecl.Kind != SyntaxKind.FunctionDeclaration) return null;
             if (capture!=null && fdecl.Prototype.ReturnType?.Kind!=SyntaxKind.StringType) return null;
             var formals = new List<(string Name, ExpressionSyntax? Default)>();
