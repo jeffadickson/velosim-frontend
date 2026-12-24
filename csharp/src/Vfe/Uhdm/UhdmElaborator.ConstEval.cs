@@ -89,6 +89,7 @@ public sealed partial class UhdmElaborator
                     return rootScope.LookupParam(uSym.Identifier.ValueText);
                 case ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym }:
                 {
+                    if (NamesClass(pkg, scope)) return EvalConstBits(expr, scope, null, 0) is ConstBits member ? member.ToI64() : null;
                     string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
                     EnsurePackageElaborated(pn);
                     if (pkgParams.TryGetValue(pn, out var pm) && pm.TryGetValue(sn, out long pv)) return pv;
@@ -96,6 +97,8 @@ public sealed partial class UhdmElaborator
                 }
                 case ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierSelectNameSyntax }:
                     return EvalConstBits(expr, scope, null, 0) is ConstBits ssb ? ssb.ToI64() : null;
+                case ScopedNameSyntax { Left: ClassNameSyntax or ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon } }:
+                    return EvalConstBits(expr, scope, null, 0) is ConstBits specialized ? specialized.ToI64() : null;
                 case ScopedNameSyntax:
                     return null;
                 case SystemNameSyntax sn when sn.SystemIdentifier.ValueText == "$inferred_disable":
@@ -353,6 +356,63 @@ public sealed partial class UhdmElaborator
                 default:
                     return null;
             }
+        }
+
+        // $bits or a dimension query (20.6.2, 20.7) of a variable or formal of the constant function that runs.
+        private long? LocalQuery(string fn, string name, InvocationExpressionSyntax query, ScopeContext scope, ConstEvalFrame frame, int depth)
+        {
+            if (fn is not ("$bits" or "$left" or "$right" or "$high" or "$low" or "$size" or "$increment" or "$dimensions" or "$unpacked_dimensions")) return null;
+            var array = frame.Arrays.GetValueOrDefault(name);
+            uint width;
+            if (array is not null) width = array.ElemWidth;
+            else if (frame.Vars.TryGetValue(name, out var value)) width = value.Width;
+            else return null;
+            if (fn == "$bits") return width * (array?.Elems.LongLength ?? 1);
+            List<(long Left, long Right)> axes = [.. (array?.Dims ?? []).Select(d => (d.Left, d.Right))];
+            if (fn == "$unpacked_dimensions") return axes.Count;
+            if (array?.ElemDims is { } known) axes.AddRange(known);
+            else if (frame.DeclaredTypes?.GetValueOrDefault(name) is not { } type)
+            {
+                // The element type of an array from outside isn't known here.
+                if (width > 1 && array is null) axes.Add((width - 1L, 0));
+            }
+            else
+            {
+                if (PackedAxes(type, scope) is not { } packed) return null;
+                axes.AddRange(packed);
+                if (packed.Count == 0 && width > 1) axes.Add((width - 1L, 0));
+            }
+            if (fn == "$dimensions") return axes.Count;
+            long axis = 1;
+            if (query.Arguments!.Parameters.Nodes.Skip(1).FirstOrDefault() is { } second)
+            {
+                if (second is not OrderedArgumentSyntax { Expr: { } chosen } || EvalConstBits(UnwrapPropExpr(chosen), scope, frame, depth + 1) is not ConstBits number) return null;
+                axis = number.ToI64();
+            }
+            return axis >= 1 && axis <= axes.Count ? EvalAxisQuery(fn, axes[(int)axis - 1].Left, axes[(int)axis - 1].Right) : null;
+        }
+
+        // The packed dimensions that a type declares, outermost first. Null when they can't be told.
+        private List<(long Left, long Right)>? PackedAxes(DataTypeSyntax type, ScopeContext scope)
+        {
+            if (type is NamedTypeSyntax named)
+            {
+                if (NamedType(named, scope) is not { AliasKind: null, AliasRange: null, AliasDims: null } known) return null;
+                if (known.PackedDims is { Length: > 0 } dims) return [.. dims];
+                return known.HasExplicitRange ? [(known.Left, known.Right)] : [];
+            }
+            var dimensions = type switch
+            {
+                IntegerTypeSyntax vector => vector.Dimensions,
+                ImplicitTypeSyntax vector => vector.Dimensions,
+                _ => default(SyntaxList<VariableDimensionSyntax>?)
+            };
+            List<(long Left, long Right)> axes = [];
+            if (dimensions is { } listed)
+                foreach (var dimension in listed.Items)
+                    if (EvalDimRange(dimension, scope) is (long left, long right)) axes.Add((left, right));
+                    else return null;
+            return axes;
         }
 
         private static long? EvalAxisQuery(string fn, long left, long right) => fn switch
@@ -862,6 +922,11 @@ public sealed partial class UhdmElaborator
                     field.GetFieldInt("VpiSize") is long width && width>0)
                     return width;
             }
+            // A type of a class. Its size comes from the specialization that the name selects.
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon } ofClass &&
+                NamesClass(ofClass.Left, scope) &&
+                ClassMemberType(ofClass, scope, scope.ParameterSource ?? new SourceManager(), emitError: false) is { AliasKind: null, Width: > 0 } classType &&
+                classType.VarKind != UhdmObjectType.StringVar) return classType.Width;
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
             {
                 string pn = pkg.Identifier.ValueText, sn = sym.Identifier.ValueText;
@@ -1815,6 +1880,8 @@ public sealed partial class UhdmElaborator
         {
             public readonly Dictionary<string, ConstBits> Vars = [];
             public Dictionary<string,TypeInfo>? EnumTypes;
+            // How the function's own variables and formals are declared, for $bits and the dimension queries.
+            public Dictionary<string,DataTypeSyntax>? DeclaredTypes;
             public Dictionary<string,string>? Strings;
             public readonly Dictionary<string, LocalConstArray> Arrays = [];
             // Array results are committed only after the complete function
@@ -3108,6 +3175,36 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        private static bool NamesClass(ExpressionSyntax owner, ScopeContext scope) => owner is ClassNameSyntax ||
+            owner is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierNameSyntax or ClassNameSyntax } ||
+            owner is IdentifierNameSyntax id && scope.LookupTypedef(id.Identifier.ValueText) is { VarKind: UhdmObjectType.ClassVar };
+
+        // A parameter or enumeration label of a class or one of its bases, as in `logic [settings::WIDTH-1:0] data`.
+        // Says nothing when there is none: the caller may be trying whether an expression is constant.
+        private bool TryMemberConstant(ScopedNameSyntax path, string name, ScopeContext scope, out ConstBits result)
+        {
+            result = default;
+            for (var cls = ClassReceiver(path, scope, scope.ParameterSource ?? new SourceManager()); cls is not null;
+                 cls = cls.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+            {
+                PopulateLocalClass(cls);
+                if (!classEnvironments.TryGetValue(cls, out var members)) return false;
+                if (members.WideParams.TryGetValue(name, out result)) return true;
+                if (members.Params.TryGetValue(name, out long number))
+                {
+                    result = ConstBits.FromI64(number, 32, true);
+                    return true;
+                }
+                if (members.Enums.TryGetValue(name, out var label))
+                {
+                    result = label.Bits;
+                    return true;
+                }
+                if (members.Decls.ContainsKey(name) || members.Functions.ContainsKey(name) || members.Typedefs.ContainsKey(name)) return false;
+            }
+            return false;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private ConstBits? EvalConstBits(ExpressionSyntax? expr, ScopeContext scope, ConstEvalFrame? frame, int depth = 0, uint contextWidth = 0) =>
             TryEvalConstBits(expr, scope, frame, depth, out var r, contextWidth) ? r : null;
@@ -3481,6 +3578,8 @@ public sealed partial class UhdmElaborator
                     if (sn.Separator.Kind == TokenKind.Dot && sn.Right is IdentifierNameSyntax vifSym &&
                         TryVifTypeParam(sn.Left, vifSym.Identifier.ValueText, scope, null, out result))
                         return true;
+                    if (sn is { Separator.Kind: TokenKind.DoubleColon, Right: IdentifierNameSyntax constant } && NamesClass(sn.Left, scope))
+                        return TryMemberConstant(sn, constant.Identifier.ValueText, scope, out result);
                     if (IsUnitScopeRef(sn.Left) &&
                         sn.Right is IdentifierNameSyntax uSym)
                     {
@@ -3737,6 +3836,11 @@ public sealed partial class UhdmElaborator
                         var inner0 = arg0 is OrderedArgumentSyntax oa ? UnwrapPropExpr(oa.Expr) : null;
                         if (inner0 is not null)
                         {
+                            if (frame is not null && inner0 is IdentifierNameSyntax local && LocalQuery(sfn, local.Identifier.ValueText, inv, scope, frame, depth) is long answer)
+                            {
+                                result = ConstBits.FromI64(answer, 32, true);
+                                return true;
+                            }
                             if (sfn is "$signed" or "$unsigned" && TryEvalConstBits(inner0, scope, frame, depth + 1, out var sv))
                             {
                                 sv.IsSigned = sfn == "$signed";
@@ -4147,6 +4251,7 @@ public sealed partial class UhdmElaborator
             void BindLocalType(string nm, DataTypeSyntax? dt)
             {
                 if (dt is null) return;
+                (frame.DeclaredTypes??=new(StringComparer.Ordinal))[nm]=dt;
                 if (dt is NamedTypeSyntax named && fscope.LookupTypedef(ExtractNameText(named.Name)) is
                     { VarKind:UhdmObjectType.EnumVar,AliasKind:null,PackedDims:null,Typespec.ObjectType:UhdmObjectType.EnumTypespec } domain)
                 {
@@ -4206,27 +4311,8 @@ public sealed partial class UhdmElaborator
             // doesn't start at 0. The local also hides an outer declaration of the same name.
             void BindLocalRange(string nm, DataTypeSyntax dt)
             {
-                List<(long Left, long Right)> axes = [];
-                bool signed = false;
-                if (dt is NamedTypeSyntax named)
-                {
-                    if (NamedType(named, fscope) is not { AliasKind: null, AliasRange: null, AliasDims: null } type) return;
-                    if (type.HasExplicitRange) axes.Add((type.Left, type.Right));
-                    signed = type.IsSigned;
-                }
-                else
-                {
-                    var dimensions = dt switch
-                    {
-                        IntegerTypeSyntax vector => vector.Dimensions,
-                        ImplicitTypeSyntax vector => vector.Dimensions,
-                        _ => default(SyntaxList<VariableDimensionSyntax>?)
-                    };
-                    if (dimensions is not { } listed) return;
-                    foreach (var dimension in listed.Items)
-                        if (EvalDimRange(dimension, fscope) is (long left, long right)) axes.Add((left, right));
-                        else return;
-                }
+                if (dt is not (NamedTypeSyntax or IntegerTypeSyntax or ImplicitTypeSyntax) || PackedAxes(dt, fscope) is not { } axes) return;
+                bool signed = dt is NamedTypeSyntax named && NamedType(named, fscope)?.IsSigned == true;
                 var (width, isSigned) = ResolveTypeWidthConst(dt, fscope);
                 bool fromZero = axes.Count == 0 || axes.Count == 1 && axes[0].Right == 0 && axes[0].Left >= 0;
                 if (fromZero && fscope.LookupDeclType(nm) is null) return;
@@ -5212,6 +5298,7 @@ public sealed partial class UhdmElaborator
                                     return ConstFlow.Abort;
                                 }
                                 frame.Arrays[vname] = cells;
+                                (frame.DeclaredTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                                 (localTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                             }
                             else

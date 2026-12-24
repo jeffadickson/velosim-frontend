@@ -897,6 +897,8 @@ public sealed partial class UhdmElaborator
                     }
                     if (unpacked.Length+packed.Length==0 && arrName.Length==0 && MemberAxes(fe.LoopList.ArrayName,scope) is { } memberAxes)
                         (unpacked,packed)=memberAxes;
+                    if (unpacked.Length+packed.Length==0 && ClassPackedType(fe.LoopList.ArrayName,scope) is var (property,rank) && rank==0)
+                        packed=property.PackedDims!;
                     if (unpacked.Length+packed.Length>0)
                     {
                         invalidSlots=axes.Length>unpacked.Length+packed.Length;

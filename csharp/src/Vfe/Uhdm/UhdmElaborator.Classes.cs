@@ -526,6 +526,7 @@ public sealed partial class UhdmElaborator
                 path.Left is not (IdentifierNameSyntax or ClassNameSyntax) ||
                 ClassReceiver(path,caller,sm) is not { } cls) return null;
             var name=field.Identifier.ValueText;
+            PopulateLocalClass(cls);
             if (classEnvironments.TryGetValue(cls,out var body))
             {
                 if (call==null)
@@ -543,6 +544,7 @@ public sealed partial class UhdmElaborator
                     body.Params.ContainsKey(id.Identifier.ValueText) &&
                     EvalConstFuncBits(getter,[],body,1) is ConstBits result) return result;
             }
+            if (call==null && TryMemberConstant(path,name,caller,out var inherited)) return inherited;
             AddError($"VFE_CLASS_CONSTANT {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot evaluate {cls.Name}::{name}");
             return null;
         }
@@ -854,19 +856,26 @@ public sealed partial class UhdmElaborator
                 try { PopulateClass(typed.Syntax,typed.Parent,typed.Parent,typed.Sm); }
                 finally { pendingTypeBodies.Remove(cls); }
             }
-            if (!classEnvironments.ContainsKey(cls) && localTypeBodies.Remove(cls,out var local))
-                PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm);
+            PopulateLocalClass(cls);
             if (MemberAlias(cls,field.Identifier.ValueText) is { } type) return type;
             if (emitError)
                 AddError($"VFE_CLASS_TYPE {sm.GetFileName(field.Identifier.Location)}:{sm.GetLineNumber(field.Identifier.Location)} cannot resolve {cls.Name}::{field.Identifier.ValueText}");
             return emitError ? TypeInfo.Default : null;
         }
 
-        // Module storage can depend on a local class typedef before the
-        // ordinary class pass. Only register bodies with no executable
-        // members or inheritance dependencies. Consume each at most once.
+        // A parameter or a variable of a module can use a type or constant of a class that the module
+        // declares, before the ordinary class pass. Each class is filled in at most once. Its methods
+        // are bound later, with those of the other classes.
         private readonly Dictionary<UhdmNode,(ClassDeclarationSyntax Syntax,ScopeContext Parent,SourceManager Sm)>
-            localTypeBodies=new(ReferenceEqualityComparer.Instance);
+            localClasses=new(ReferenceEqualityComparer.Instance);
+        private ScopeContext? PopulateLocalClass(UhdmNode cls)
+        {
+            if (classEnvironments.ContainsKey(cls) || !localClasses.Remove(cls,out var local)) return null;
+            bool ownsBatch=unitBound;
+            unitBound=false;
+            try { return PopulateClass(local.Syntax,local.Parent,local.Parent,local.Sm); }
+            finally { unitBound=ownsBatch; }
+        }
         private readonly HashSet<UhdmNode> pendingTypeBodies=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo SpecializeClass(ClassNameSyntax use,ValueTemplate template,SourceManager sm,ScopeContext caller)
@@ -1076,11 +1085,10 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 DeclareClass(cls,scope,rootScope.ScopeNode!,sm);
-                if (cls.Parameters==null && cls.ExtendsClause==null && cls.ImplementsClause==null &&
-                    cls.Items.Items.All(m=>m is TypedefDeclarationSyntax or ClassPropertyDeclarationSyntax) &&
-                    scope.Typedefs[local].Typespec?.GetFieldRef("Class_defn") is { } declaration)
-                    localTypeBodies[declaration]=(cls,scope,sm);
                 if (cls.Parameters!=null && !RegisterTypeTemplate(cls,scope,sm)) RegisterValueTemplate(cls,scope,sm);
+                if (scope.Typedefs[local].Typespec?.GetFieldRef("Class_defn") is { } declaration &&
+                    ValueClass(scope,local) is not {Default:null} && !requiredTemplates.Contains(declaration))
+                    localClasses[declaration]=(cls,scope,sm);
             }
             return classes;
         }
@@ -1250,7 +1258,7 @@ public sealed partial class UhdmElaborator
         private ScopeContext? BaseEnvironment(UhdmNode cls)
         {
             if (openEnvironments.TryGetValue(cls,out var scope)) return scope;
-            return waitingClasses.Remove(cls,out var info) ? PopulateClass(info.Syntax,info.Root,info.Root,info.Sm) : null;
+            return waitingClasses.Remove(cls,out var info) ? PopulateClass(info.Syntax,info.Root,info.Root,info.Sm) : PopulateLocalClass(cls);
         }
 
         private void DeclareClassMembers(ScopeContext root,Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes)
@@ -1288,7 +1296,7 @@ public sealed partial class UhdmElaborator
                 {
                     var (syntax,sm)=classes[next];
                     var declaration=root.Typedefs[next].Typespec!.GetFieldRef("Class_defn")!;
-                    localTypeBodies.Remove(declaration);
+                    localClasses.Remove(declaration);
                     waitingClasses.Remove(declaration);
                     inherited=classEnvironments.TryGetValue(declaration,out var readyScope)
                         ? readyScope : PopulateClass(syntax,root,inherited,sm);
@@ -1700,7 +1708,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&
-                    p.Keyword.Kind==TokenKind.LocalParamKeyword && ValueLayout(p.Type) is {Width:32,Signed:true} localLayout)
+                    p.Keyword.Kind==TokenKind.LocalParamKeyword && p.Type is not ImplicitTypeSyntax && ValueLayout(p.Type) is {Width:32,Signed:true} localLayout)
                 {
                     foreach (var decl in p.Declarators.Nodes)
                     {
