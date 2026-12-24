@@ -16933,6 +16933,63 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
 });
 
+RunTest("verilator_public_comments_and_systemc_blocks_are_collected", () =>
+{
+    var found = new VerilatorMetacomments();
+    var tree = SyntaxTree.FromText("""
+        `define RW /*verilator public_flat_rw*/
+        `systemc_header
+        extern "C" int check(); // `RW stays text
+        `verilog
+        module t(input a /*verilator public_flat_rd*/);
+          logic [3:0] b `RW, c;
+          wire \d.e  /*verilator public_flat_rw*/ /*verilator forceable*/;
+        endmodule
+        module u; /*verilator public_module*/
+        endmodule
+        """, "marks.sv", new ParseOptions { Preprocessor = new PreprocessorOptions { Metacomments = found } });
+    AssertTrue(tree.Diagnostics.Count == 0, "the block is not parsed as SystemVerilog");
+    AssertEq(string.Join(" ", found.Marks.Select(m => $"{m.Kind}:{m.Line}:{m.Name}")),
+        "flat_rd:5:a flat_rw:6:b flat_rw:7:d.e forceable:7:d.e module:9:u");
+    AssertEq(string.Join("|", found.Blocks.Select(b => $"{b.Section}={b.Text.Trim()}")), "header=extern \"C\" int check(); // `RW stays text");
+});
+
+RunTest("macros_expand_inside_a_timescale_directive", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `define UNIT 1us
+        `define PRECISION 10 ns
+        `timescale `UNIT / `PRECISION
+        module t; localparam real R = 1.23456us; endmodule
+        """, "scale.sv");
+    static string Value(SyntaxTree tree, bool unrounded)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", UnroundedTimeLiterals = unrounded });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return elaborated.Database.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).First(v => v.StartsWith("REAL:"));
+    }
+    // IEEE 1800-2023 5.8 rounds to the time precision. Verilator keeps every digit.
+    AssertEq(Value(tree, false), "REAL:1.23");
+    AssertEq(Value(tree, true), "REAL:1.23456");
+});
+
+RunTest("all_parameters_and_packages_are_declared_on_request", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        package unused; parameter int DEPTH = 5; endpackage
+        module t(input wire [1:0] nets [1:0]); parameter string NAME = "vpi"; endmodule
+        """, "all.sv");
+    static string Names(SyntaxTree tree, bool all)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", DeclareAllParameters = all });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return string.Join(" ", elaborated.Database.GetFactory(UhdmObjectType.Parameter).Select(p => p.Name).Distinct().Order(StringComparer.Ordinal))
+            + (elaborated.Database.GetFactory(UhdmObjectType.Attribute).Any(a => a.Name == "vfe.net.1") ? " net" : "");
+    }
+    AssertEq(Names(tree, true), "DEPTH NAME net");
+    AssertTrue(!Names(tree, false).Contains("DEPTH") && !Names(tree, false).Contains("net"), "nothing is added unless asked for");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
