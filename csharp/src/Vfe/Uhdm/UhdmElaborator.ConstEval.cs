@@ -504,6 +504,8 @@ public sealed partial class UhdmElaborator
             }
             if (expr is IdentifierSelectNameSyntax isel)
             {
+                // A row of a fixed array may be a queue or dynamic array, whose size is not constant.
+                if (scope.LookupDecl(isel.Identifier.ValueText) is { } rows && sequenceAxes.ContainsKey(rows)) return false;
                 var idBase = new IdentifierNameSyntax(isel.Identifier);
                 if (!TryResolveStaticQueryAxes(idBase, scope, out unpackedAxes, out packedAxes, out leafBits))
                     return false;

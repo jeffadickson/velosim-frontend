@@ -68,6 +68,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
     int? arrayLimit = null;
     int? replicationLimit = null;
     bool noTiming = false;
+    bool shortrealAsReal = false;
     var cstJsonMode = CstJsonMode.Full;
     bool preprocessOnly = false;
     bool roundtrip = false;
@@ -94,6 +95,9 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
                 break;
             case "--no-timing":
                 noTiming = true;
+                break;
+            case "--shortreal-as-real":
+                shortrealAsReal = true;
                 break;
             case "--constraint-array-limit":
                 if (arrayLimit!=null || ++i>=args.Length || !int.TryParse(args[i],
@@ -309,7 +313,7 @@ static Result<CliOptions, VfeError> ParseCliOptions(string[] args)
         {
             LanguageVersion = langVer,
             InitialKeywordVersion = explicitKeywords,
-            LexerOptions = baseOpts.Preprocessor.LexerOptions,
+            LexerOptions = new LexerOptions { LanguageVersion = langVer, ShortrealAsReal = shortrealAsReal },
             Predefines = predefines,
             Undefines = undefines,
         },
@@ -452,7 +456,7 @@ static Result<VfeError> RunCompile(CliOptions cli)
 {
     // A cached unrestricted graph cannot stand in for fresh diagnostics.
     bool hasLibConfig = (cli.FileLibraries?.Count ?? 0) > 0 || (cli.LibMapFiles?.Count ?? 0) > 0;
-    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
+    UhdmCacheKey? cacheKey = !hasLibConfig && cli.ConstraintArrayLimit is null && cli.ReplicationLimit is null && !cli.NoTiming && !cli.ParseOptions.Preprocessor.LexerOptions.ShortrealAsReal && cli.SkipIdentical && cli.UhdmOut is not null && !cli.UhdmDump
         && cli.CstJsonOut is null && !cli.Roundtrip && !cli.Files.Any(static f => f == "-")
         ? new UhdmCacheKey(cli.TopModule, cli.ParseOptions.LanguageVersion, cli.SingleUnit, cli.Files, cli.IncludeDirs,
             cli.ParseOptions.Preprocessor.Predefines, cli.ParseOptions.Preprocessor.Undefines, cli.ParamOverrides,
@@ -714,6 +718,7 @@ static void PrintUsage()
           --uhdm-dump              Elaborate and print UHDM hierarchy summary
           --constraint-array-limit N  Reject larger fixed-array constraint projections (fatal CONSTRAINTIGN)
           --no-timing              Refuse waits, forks and other constructs that suspend a process
+          --shortreal-as-real      Give shortreal the 64 bits of real, as Verilator does, instead of the standard's 32
           --protect-ids            Keyed scalar class export via VFE_PROTECT_KEY to a fresh --uhdm path
           --skip-identical         (default) Reuse an existing --uhdm output when all inputs hash identically
           --no-skip-identical      Always re-elaborate and rewrite the --uhdm output
