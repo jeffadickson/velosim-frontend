@@ -27,7 +27,7 @@ public sealed partial class UhdmElaborator
             return rt;
         }
 
-        private (long Left, long Right)? EvalDimRange(VariableDimensionSyntax dim, ScopeContext scope)
+        private (long Left, long Right)? EvalDimRange(VariableDimensionSyntax dim, ScopeContext scope, bool allowZeroCount=true)
         {
             if (dim.Specifier is not RangeDimensionSpecifierSyntax rds) return null;
             if (rds.Selector is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)
@@ -37,10 +37,21 @@ public sealed partial class UhdmElaborator
             }
             else if (rds.Selector is BitSelectSyntax bs)
             {
-                if (EvalConst(bs.Expr, scope) is long sz && sz >= 0) return (0, Math.Max(0, sz - 1));
+                // Preserve the existing zero-count module graph compatibility
+                // convention. Class storage requires a positive fixed count.
+                if (EvalConst(bs.Expr,scope) is long sz && (sz>0 || allowZeroCount && sz==0))
+                    return (0,Math.Max(0,sz-1));
             }
             return null;
         }
+
+        // A wholly unqualified struct has no per-member mode map.
+        // Remember complete integral layouts separately so enum leaves
+        // never enter the raw packed-bits sampler.
+        private readonly HashSet<UhdmNode> plainStructures=new(ReferenceEqualityComparer.Instance);
+        // Qualify only declarations whose members are all scalar strings.
+        // The graph's nominal string width is never a storage layout.
+        private readonly HashSet<UhdmNode> stringRecords=new(ReferenceEqualityComparer.Instance);
 
         private TypeInfo ResolveDataType(DataTypeSyntax? dt, ScopeContext scope, UhdmNode? owner, SourceManager sm)
         {
@@ -51,6 +62,69 @@ public sealed partial class UhdmElaborator
                 ts.Parent = owner;
                 info.Typespec = ts;
                 return info;
+            }
+
+            // A chandle is opaque. Keep its identity distinct from packed
+            // integers even though the native runtime uses a 64-bit slot.
+            if (dt.Kind==SyntaxKind.CHandleType)
+            {
+                var handle=db.Create(UhdmObjectType.ChandleTypespec);
+                handle.Parent=owner;
+                SetLoc(handle,dt,sm);
+                return new TypeInfo {Typespec=handle,Width=64,IsTwoState=true,VarKind=UhdmObjectType.ChandleVar};
+            }
+            if (dt.Kind == SyntaxKind.VoidType)
+            {
+                var vts = db.Create(UhdmObjectType.VoidTypespec);
+                vts.Parent = owner;
+                SetLoc(vts, dt, sm);
+                // Functions always get a return variable. The void typespec marks it
+                // as valueless, but it still needs a real UHDM object kind.
+                return new TypeInfo { Typespec = vts, Width = 0, IsTwoState = true, VarKind = UhdmObjectType.LogicVar };
+            }
+            if (dt.Kind==SyntaxKind.EventType)
+            {
+                var evTs=db.Create(UhdmObjectType.EventTypespec);
+                evTs.Parent=owner;
+                SetLoc(evTs,dt,sm);
+                return new TypeInfo {Typespec=evTs,Width=64,IsTwoState=true,VarKind=UhdmObjectType.NamedEvent};
+            }
+            if (dt is TypeReferenceSyntax reference)
+            {
+                if (reference.Expr is DataTypeSyntax type)
+                    return ResolveDataType(type, scope, owner, sm);
+                if (TryInferExprType(reference.Expr, scope, owner, sm) is { Typespec: not null } resolved)
+                    return resolved;
+                var at = reference.TypeKeyword.Location;
+                AddError($"VFE_UNSUPPORTED_TYPE_REFERENCE {sm.GetFileName(at)}:{sm.GetLineNumber(at)} expected a declared scalar or data type");
+                return info;
+            }
+
+            if (dt.Kind == SyntaxKind.ShortRealType)
+            {
+                var ts = db.Create(UhdmObjectType.ShortRealTypespec);
+                ts.Parent = owner;
+                SetLoc(ts, dt, sm);
+                return new TypeInfo { Typespec = ts, Width = 32, IsTwoState = true, IsSigned = true, VarKind = UhdmObjectType.ShortRealVar };
+            }
+
+            if (dt.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType)
+            {
+                var ts=db.Create(UhdmObjectType.RealTypespec);
+                ts.Parent=owner;
+                SetLoc(ts,dt,sm);
+                return new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,IsSigned=true,VarKind=UhdmObjectType.RealVar};
+            }
+
+            // A SystemVerilog string owns a variable-length byte sequence.
+            // The nominal width is the graph's handle convention. Consumers
+            // must select string operations from the type, never that width.
+            if (dt.Kind==SyntaxKind.StringType)
+            {
+                var ts=db.Create(UhdmObjectType.StringTypespec);
+                ts.Parent=owner;
+                SetLoc(ts,dt,sm);
+                return new TypeInfo {Typespec=ts,Width=64,IsTwoState=true,VarKind=UhdmObjectType.StringVar};
             }
 
             switch (dt)
@@ -103,15 +177,22 @@ public sealed partial class UhdmElaborator
                 case StructUnionTypeSyntax su:
                 {
                     bool isUnion = su.Kind == SyntaxKind.UnionType;
+                    bool isTagged = isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword;
+                    if (isTagged && su.Packed.IsEmpty) return ResolveUnpackedTagged(su, scope, owner, sm);
                     var ts = db.Create(isUnion ? UhdmObjectType.UnionTypespec : UhdmObjectType.StructTypespec);
                     ts.Parent = owner;
                     SetLoc(ts, dt, sm);
                     ts.SetBool("VpiPacked", !su.Packed.IsEmpty);
-                    if (isUnion && su.TaggedOrSoft.Kind == TokenKind.TaggedKeyword) ts.SetBool("VpiTagged", true);
+                    if (isTagged) ts.SetBool("VpiTagged", true);
+                    bool plain=!isUnion && su.TaggedOrSoft.IsEmpty;
+                    bool strings=plain && su.Packed.IsEmpty;
+                    HashSet<string>? names=null;
+                    bool fixedLayout=su.TaggedOrSoft.IsEmpty && (!isUnion || !su.Packed.IsEmpty);
                     long totalWidth = 0;
                     bool anyFour = false;
                     foreach (var mem in su.Members.Items)
                     {
+                        if (isTagged && mem.Type.Kind == SyntaxKind.VoidType) continue;
                         var mti = ResolveDataType(mem.Type, scope, ts, sm);
                         if (!mti.IsTwoState) anyFour = true;
                         foreach (var decl in mem.Declarators.Nodes)
@@ -120,12 +201,165 @@ public sealed partial class UhdmElaborator
                             tm.Parent = ts;
                             SetLoc(tm, decl, sm);
                             tm.SetString("VpiName", decl.Name.ValueText);
-                            tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                            memberTypes[tm] = new MemberType(mti, decl);
+                            // A field's packed dimensions are independent of
+                            // the flattened bit offsets in its enclosing record.
+                            if (!su.Packed.IsEmpty && decl.Dimensions.Count==0 && mti.HasExplicitRange)
+                                packedFieldAxes[tm]=mti.PackedDims ?? [(mti.Left,mti.Right)];
+                            // Preserve qualifiers even if a future consumer
+                            // must reject the full layout.
+                            plain &= mem.RandomQualifier.IsEmpty && decl.Dimensions.Count==0 &&
+                                decl.Initializer==null && mti.Typespec is { } fieldType &&
+                                (fieldType.ObjectType is UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec or
+                                 UhdmObjectType.IntTypespec or UhdmObjectType.LongIntTypespec or
+                                 UhdmObjectType.EnumTypespec || plainStructures.Contains(fieldType));
+                            strings = strings && mti.VarKind==UhdmObjectType.StringVar && mti.AliasKind==null &&
+                                mem.RandomQualifier.IsEmpty && decl.Initializer==null && decl.Dimensions.Count==0 &&
+                                (names??=new(StringComparer.Ordinal)).Add(decl.Name.ValueText);
+                            tm.SetBool("VpiRandType",mem.RandomQualifier.Kind==TokenKind.RandKeyword);
+                            fixedLayout &= (mem.RandomQualifier.IsEmpty || mem.RandomQualifier.Kind==TokenKind.RandKeyword) &&
+                                decl.Dimensions.Count==0 && decl.Initializer==null &&
+                                (mem.Type is IntegerTypeSyntax {Kind:SyntaxKind.BitType or SyntaxKind.IntType or SyntaxKind.LogicType} ||
+                                 (mti.Typespec!=null && scalarLayouts.Contains(mti.Typespec) && mti.Typespec.GetFieldBool("VpiPacked"))) &&
+                                (!isUnion || totalWidth==0 || totalWidth==mti.Width);
+                            if (decl.Dimensions.Count==1 && SingleArrayRecord(su,scope) &&
+                                EvalDimRange(decl.Dimensions[0],scope,false) is { } extent)
+                            {
+                                var array=db.Create(UhdmObjectType.ArrayTypespec);
+                                array.Parent=tm;
+                                array.SetInt("VpiArrayType",UhdmVpi.VpiStaticArray);
+                                array.AddListRef("Ranges",MakeRange(extent.Left,extent.Right,array));
+                                array.SetRef("Elem_typespec",WrapRefTypespec(mti.Typespec,array));
+                                tm.SetRef("Typespec",WrapRefTypespec(array,tm));
+                                totalWidth+=mti.Width*extent.Right;
+                                arrayRecords[ts]=(mti,decl);
+                            }
+                            else if (isUnion || !su.Packed.IsEmpty || !mem.RandomQualifier.IsEmpty ||
+                                mem.Type is not IntegerTypeSyntax ||
+                                !AddRecordArray(ts,tm,mti,decl,scope,ref totalWidth))
+                            {
+                                if (!isUnion && su.Packed.IsEmpty && mti.Typespec is not null &&
+                                    decl.Dimensions.Count == 1 && decl.Dimensions[0].Specifier is null or QueueDimensionSpecifierSyntax &&
+                                    mti.AliasKind is null)
+                                {
+                                    var arrTs = db.Create(UhdmObjectType.ArrayTypespec);
+                                    arrTs.Parent = tm;
+                                    SetLoc(arrTs, decl, sm);
+                                    arrTs.SetInt("VpiArrayType", decl.Dimensions[0].Specifier is null ? UhdmVpi.VpiDynamicArray : UhdmVpi.VpiQueueArray);
+                                    arrTs.SetRef("Elem_typespec", WrapRefTypespec(mti.Typespec, arrTs));
+                                    tm.SetRef("Typespec", WrapRefTypespec(arrTs, tm));
+                                }
+                                else if (!isUnion && su.Packed.IsEmpty && mti.Typespec is not null &&
+                                    (decl.Dimensions.Count > 0 || mti.AliasKind == UhdmVpi.VpiStaticArray))
+                                {
+                                    List<(long Left, long Right)>? dimRanges = new();
+                                    foreach (var dim in decl.Dimensions.Items)
+                                    {
+                                        if (EvalDimRange(dim, scope, false) is { } dr) dimRanges.Add(dr);
+                                        else { dimRanges = null; break; }
+                                    }
+                                    if (dimRanges is not null && mti.AliasKind == UhdmVpi.VpiStaticArray)
+                                    {
+                                        if (mti.AliasDims is { Length: > 0 } aDims) dimRanges.AddRange(aDims);
+                                        else if (mti.AliasRange is { } aRange) dimRanges.Add(aRange);
+                                    }
+                                    if (dimRanges is { Count: > 0 })
+                                    {
+                                        UhdmNode curTs = mti.Typespec;
+                                        long elemCount = 1;
+                                        for (int di = dimRanges.Count - 1; di >= 0; di--)
+                                        {
+                                            var (dl, dr) = dimRanges[di];
+                                            var arrTs = db.Create(UhdmObjectType.ArrayTypespec);
+                                            arrTs.Parent = tm;
+                                            arrTs.SetInt("VpiArrayType", UhdmVpi.VpiStaticArray);
+                                            arrTs.AddListRef("Ranges", MakeRange(dl, dr, arrTs));
+                                            if (!ReferenceEquals(curTs, mti.Typespec)) curTs.Parent = arrTs;
+                                            arrTs.SetRef("Elem_typespec", WrapRefTypespec(curTs, arrTs));
+                                            curTs = arrTs;
+                                            long axisLen = Math.Max(1L, Math.Abs(dl - dr) + 1);
+                                            elemCount = elemCount > 65536L / axisLen ? 65536L : elemCount * axisLen;
+                                        }
+                                        tm.SetRef("Typespec", WrapRefTypespec(curTs, tm));
+                                        if (dimRanges.Count > 1 && mti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar or UhdmObjectType.IntVar or
+                                                UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar)
+                                        {
+                                            if (elemCount * mti.Width > 65536)
+                                                AddError($"VFE_RECORD_ARRAY {tm.File}:{tm.LineNo} field {tm.Name} exceeds 65536 bits");
+                                            else
+                                            {
+                                                var axes = new ArrayDim[dimRanges.Count];
+                                                long stride = 1;
+                                                for (int di = axes.Length - 1; di >= 0; di--)
+                                                {
+                                                    var (dl, dr) = dimRanges[di];
+                                                    axes[di] = new ArrayDim(dl, dr, Math.Min(dl, dr), Math.Abs(dl - dr) + 1, stride);
+                                                    stride *= axes[di].Length;
+                                                }
+                                                recordMatrices[curTs] = (axes, mti);
+                                            }
+                                        }
+                                        long extra = Math.Max(0L, elemCount - 1) * Math.Max(1L, mti.Width);
+                                        totalWidth += Math.Min(extra, 65536L);
+                                    }
+                                    else
+                                    {
+                                        tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                                    }
+                                }
+                                else
+                                {
+                                    tm.SetRef("Typespec", WrapRefTypespec(mti.Typespec, tm));
+                                }
+                            }
                             ts.AddListRef("Members", tm);
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }
                     }
+                    if (isTagged) totalWidth = AddPackedTag(su, ts, totalWidth, !anyFour, sm);
                     info.Typespec = ts;
+                    if (strings && names is {Count:>0}) stringRecords.Add(ts);
+                    if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count==1 &&
+                        su.Members[0] is {RandomQualifier.IsEmpty:true,Type.Kind:SyntaxKind.IntType,Declarators.Count:1} group &&
+                        group.Declarators.FirstNode is {Dimensions.Count:1,Initializer:null} sub && UnsignedRowAxis(sub.Dimensions[0]))
+                        sparseLayouts[ts]=su;
+                    if (!isUnion && su.Packed.IsEmpty && su.TaggedOrSoft.IsEmpty && su.Members.Count>0 &&
+                        su.Members.Items.All(m=>m.RandomQualifier.IsEmpty && m.Type.Kind==SyntaxKind.IntType &&
+                            m.Declarators.Nodes.All(d=>d.Initializer==null && d.Dimensions.Count==2 &&
+                                d.Dimensions.Items.All(axis=>EvalDimRange(axis,scope,false)!=null))))
+                        matrixLayouts[ts]=su;
+                    BindRecordDefaults(su,ts,scope,totalWidth);
+                    if (plain && totalWidth>0) plainStructures.Add(ts);
+                    if (fixedLayout && totalWidth>0) scalarLayouts.Add(ts);
+                    if (!su.Packed.IsEmpty && su.Dimensions.Count > 0)
+                    {
+                        var allDims = new List<(long Left, long Right)>(su.Dimensions.Count + 1);
+                        foreach (var dim in su.Dimensions.Items)
+                            if (EvalDimRange(dim, scope) is (long dl, long dr)) allDims.Add((dl, dr));
+                        if (allDims.Count > 0)
+                        {
+                            long innerW = Math.Max(1L, totalWidth);
+                            allDims.Add((innerW - 1, 0L));
+                            long tw = 1;
+                            foreach (var (dl, dr) in allDims) tw *= Math.Abs(dl - dr) + 1;
+                            var pts = db.Create(UhdmObjectType.LogicTypespec);
+                            pts.Parent = owner;
+                            pts.SetBool("VpiVector", true);
+                            foreach (var (dl, dr) in allDims)
+                                pts.AddListRef("Ranges", MakeRange(dl, dr, pts));
+                            info.Typespec = pts;
+                            info.Width = Math.Max(1L, tw);
+                            // IEEE 1800-2023 7.4.1: outer packed dimensions are unsigned.
+                            info.IsSigned = false;
+                            info.IsTwoState = !anyFour;
+                            info.VarKind = UhdmObjectType.LogicVar;
+                            info.ElemStructTs = ts;
+                            info.PackedDims = [.. allDims];
+                            elemStructTsByTs[pts] = ts;
+                            packedDimsByTs[pts] = info.PackedDims;
+                            return info;
+                        }
+                    }
                     info.Width = Math.Max(1, totalWidth);
                     info.IsSigned = su.Signing.Kind == TokenKind.SignedKeyword;
                     info.IsTwoState = !anyFour;
@@ -152,23 +386,69 @@ public sealed partial class UhdmElaborator
                     }
                     ts.SetRef("Base_typespec", WrapRefTypespec(baseTi.Typespec, ts));
                     long nextVal = 0;
-                    void AddEnumConst(string ename, DeclaratorSyntax decl)
+                    // Only legacy scalar consumers use nextVal for a wide label.
+                    // Keep the declared bits through increments and serialization.
+                    bool wide=baseTi.Width>64;
+                    var wideNext=wide ? ConstBits.FromI64(0,(uint)baseTi.Width,baseTi.IsSigned) : default;
+                    void AddEnumConst(string ename, DeclaratorSyntax decl, string? fourStateBin = null)
                     {
                         var ec = db.Create(UhdmObjectType.EnumConst);
                         ec.Parent = ts;
                         SetLoc(ec, decl, sm);
                         ec.SetString("VpiName", ename);
                         ec.SetInt("VpiSize", baseTi.Width);
-                        ec.SetString("VpiValue", "UINT:" + nextVal);
-                        ec.SetString("VpiDecompile", nextVal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        var value = fourStateBin is not null
+                            ? ParseTwoStateBitsFromBinStr(fourStateBin, baseTi.IsSigned)
+                            : (wide ? wideNext : ConstBits.FromI64(nextVal, (uint)Math.Max(1L, baseTi.Width), baseTi.IsSigned));
+                        if (fourStateBin is not null)
+                        {
+                            ec.SetString("VpiValue", "BIN:" + fourStateBin);
+                            ec.SetString("VpiDecompile", FormattableString.Invariant($"{baseTi.Width}'b{fourStateBin}"));
+                        }
+                        else
+                        {
+                            string digits=wide ? value.ToHexString() : nextVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            ec.SetString("VpiValue", (wide ? "HEX:" : "UINT:")+digits);
+                            ec.SetString("VpiDecompile", wide ? FormattableString.Invariant($"{baseTi.Width}'h{digits}") : digits);
+                        }
                         ts.AddListRef("Enum_consts", ec);
-                        scope.Enums[ename] = new EnumConstInfo(ename, nextVal, baseTi.Width, baseTi.IsSigned, ec);
-                        scope.WideParams[ename] = ConstBits.FromI64(nextVal, (uint)Math.Max(1L, baseTi.Width), baseTi.IsSigned);
-                        nextVal++;
+                        scope.Enums[ename] = new EnumConstInfo(ename, wide || fourStateBin is not null ? value.ToI64() : nextVal, value, ec,
+                            baseTi.PackedDims==null && (!baseTi.HasExplicitRange || baseTi.Right==0 && baseTi.Left==baseTi.Width-1));
+                        scope.WideParams[ename] = value;
+                        if (wide) wideNext=ConstBits.Add(value,ConstBits.FromI64(1,value.Width,value.IsSigned));
+                        else nextVal = fourStateBin is not null ? value.ToI64() + 1 : nextVal + 1;
                     }
                     foreach (var decl in en.Members.Nodes)
                     {
-                        if (decl.Initializer?.Expr is { } ie && EvalConst(ie, scope) is long ev) nextVal = ev;
+                        // An explicit but unresolved label must never become the
+                        // next implicit ordinal. It would also change every later key.
+                        string? rawFourStateBin = null;
+                        if (decl.Initializer?.Expr is { } ie)
+                        {
+                            // Preserve self-determined concatenation widths and
+                            // expand unbased fills to the enum base width.
+                            if (wide)
+                            {
+                                if (EvalConstBits(ie,scope,null,0,(uint)baseTi.Width) is ConstBits raw)
+                                    wideNext=CoerceParamBits(ie,raw,((uint)baseTi.Width,baseTi.IsSigned));
+                                else if (TryEvalFourStateEnumInit(ie, scope, (int)Math.Clamp(baseTi.Width, 1L, 65536L)) is { } fsBin)
+                                {
+                                    rawFourStateBin = fsBin;
+                                    wideNext = ParseTwoStateBitsFromBinStr(fsBin, baseTi.IsSigned);
+                                }
+                                else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
+                            }
+                            else if (baseTi.Width is >0 and <=64 &&
+                                EvalConstBits(ie,scope,null,0,(uint)baseTi.Width) is ConstBits bits && bits.Width is >0 and <=64)
+                                nextVal=CoerceParamBits(ie,bits,((uint)baseTi.Width,baseTi.IsSigned)).ToI64();
+                            else if (EvalConst(ie,scope) is long ev) nextVal=ev;
+                            else if (TryEvalFourStateEnumInit(ie, scope, (int)Math.Clamp(baseTi.Width, 1L, 64L)) is { } fsBin)
+                            {
+                                rawFourStateBin = fsBin;
+                                nextVal = ParseTwoStateBitsFromBinStr(fsBin, baseTi.IsSigned).ToI64();
+                            }
+                            else AddError($"VFE_UNRESOLVED_ENUM_VALUE {ts.File}:{sm.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}");
+                        }
                         string baseName = decl.Name.ValueText;
                         if (decl.Dimensions.Items.Length > 0 && EvalDimRange(decl.Dimensions.Items[0], scope) is (long sIdx, long eIdx))
                         {
@@ -176,25 +456,119 @@ public sealed partial class UhdmElaborator
                             int count = 0;
                             for (long idx = sIdx; count < 1024; idx += step, count++)
                             {
-                                AddEnumConst(baseName + idx.ToString(System.Globalization.CultureInfo.InvariantCulture), decl);
+                                AddEnumConst(baseName + idx.ToString(System.Globalization.CultureInfo.InvariantCulture), decl, rawFourStateBin);
                                 if (idx == eIdx) break;
                             }
                             continue;
                         }
-                        AddEnumConst(baseName, decl);
+                        AddEnumConst(baseName, decl, rawFourStateBin);
                     }
                     info.Typespec = ts;
                     info.Width = baseTi.Width;
                     info.IsSigned = baseTi.IsSigned;
                     info.IsTwoState = baseTi.IsTwoState;
                     info.VarKind = UhdmObjectType.EnumVar;
+                    if (en.Dimensions.Count != 0)
+                    {
+                        // After the closing brace each axis indexes whole
+                        // enum elements. Keep their type and label width on
+                        // the element, and flatten only for storage offsets.
+                        var packed = db.Create(UhdmObjectType.PackedArrayTypespec);
+                        packed.Parent = owner;
+                        SetLoc(packed, dt, sm);
+                        ts.Parent = packed;
+                        packed.SetRef("Elem_typespec", WrapRefTypespec(ts, packed));
+                        packed.SetBool("VpiVector", true);
+                        var axes = new List<(long Left, long Right)>();
+                        long width = baseTi.Width;
+                        foreach (var dimension in en.Dimensions.Items)
+                        {
+                            if (EvalDimRange(dimension, scope, false) is not (long left, long right) ||
+                                left is < int.MinValue or > int.MaxValue || right is < int.MinValue or > int.MaxValue ||
+                                width <= 0 || width > 65536 / (Math.Abs(left - right) + 1))
+                            {
+                                AddError($"VFE_UNSUPPORTED_PACKED_ENUM {ts.File}:{ts.LineNo} expected constant axes and total width in 1..65536");
+                                return TypeInfo.Default;
+                            }
+                            width *= Math.Abs(left - right) + 1;
+                            axes.Add((left, right));
+                            packed.AddListRef("Ranges", MakeRange(left, right, packed));
+                        }
+                        if (baseTi.PackedDims is { Length: > 0 }) axes.AddRange(baseTi.PackedDims);
+                        else axes.Add(baseTi.HasExplicitRange ? (baseTi.Left, baseTi.Right) : (baseTi.Width - 1, 0L));
+                        info.Typespec = packed;
+                        info.Width = width;
+                        info.HasExplicitRange = true;
+                        info.Left = width - 1;
+                        info.Right = 0;
+                        info.VarKind = info.IsTwoState ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar;
+                        info.PackedDims = [.. axes];
+                        packedDimsByTs[packed] = info.PackedDims;
+                    }
                     return info;
                 }
                 case NamedTypeSyntax nt:
                 {
+                    if (nt.Name is IdentifierNameSyntax builtin)
+                    {
+                        string bn = builtin.Identifier.ValueText;
+                        if (scope.LookupTypedef(bn) == null)
+                        {
+                            if (bn == "process") return ProcessType();
+                            if (bn == "semaphore") return SemaphoreType();
+                            if (bn == "mailbox") return MailboxType(null);
+                        }
+                    }
+                    if (nt.Name is ClassNameSyntax { Identifier.ValueText: "mailbox" } mbUse &&
+                        scope.LookupTypedef("mailbox") == null &&
+                        ResolveBuiltinMailbox(mbUse, scope, sm) is { } mbTi)
+                        return mbTi;
+                    if (nt.Name is ClassNameSyntax applied && scope.LookupTypedef(applied.Identifier.ValueText)?.Typespec?.GetFieldRef("Class_defn") is { } decl &&
+                        typeTemplates.ContainsKey(decl))
+                    {
+                        if (ResolveClassUse(applied,scope,sm) is { } result) return result;
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(applied.Identifier.Location)}:{sm.GetLineNumber(applied.Identifier.Location)} invalid or unsupported class type argument");
+                        return TypeInfo.Default;
+                    }
+                    if (nt.Name is IdentifierNameSyntax bare && ValueClass(scope,bare.Identifier.ValueText) is {Default:null})
+                    {
+                        AddError($"VFE_UNSUPPORTED_CLASS_ARGUMENT {sm.GetFileName(bare.Identifier.Location)}:{sm.GetLineNumber(bare.Identifier.Location)} missing required argument");
+                        return TypeInfo.Default;
+                    }
+                    if (nt.Name is ClassNameSyntax use && ValueClass(scope,use.Identifier.ValueText) is { } template)
+                        return SpecializeClass(use,template,sm,scope);
+                    if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax { Identifier.ValueText: "std" } } stdScoped &&
+                        scope.LookupTypedef("std") == null && !packages.ContainsKey("std"))
+                    {
+                        TypeInfo? stdResolved = stdScoped.Right switch
+                        {
+                            IdentifierNameSyntax { Identifier.ValueText: "process" } => ProcessType(),
+                            IdentifierNameSyntax { Identifier.ValueText: "semaphore" } => SemaphoreType(),
+                            IdentifierNameSyntax { Identifier.ValueText: "mailbox" } => MailboxType(null),
+                            ClassNameSyntax { Identifier.ValueText: "mailbox" } mbCls => ResolveBuiltinMailbox(mbCls, scope, sm),
+                            _ => null
+                        };
+                        if (stdResolved is { } sr) return sr;
+                    }
+                    if (nt.Name is ScopedNameSyntax packaged && PackageClassUse(packaged,scope,sm) is { } appliedPackage)
+                        return appliedPackage;
+                    if (nt.Name is ScopedNameSyntax qualified && ClassMemberType(qualified,scope,sm) is { } nested)
+                        return nested;
                     IdentifierSelectNameSyntax? selName = null;
                     TypeInfo? btdSel = null;
-                    if (nt.Name is IdentifierSelectNameSyntax isn)
+                    if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.Dot } path)
+                    {
+                        if (InterfaceMemberType(path,scope,out selName) is not TypeInfo actual)
+                        {
+                            var missing=db.Create(UhdmObjectType.UnsupportedExpr);
+                            SetLoc(missing,nt,sm);
+                            AddError($"VFE_INTERFACE_TYPE {missing.File}:{missing.LineNo} cannot bind {new SyntaxPrinter().Print(nt.Name).ToString().Trim()} to an interface typedef");
+                            return TypeInfo.Default;
+                        }
+                        if (selName==null) return actual;
+                        btdSel=actual;
+                    }
+                    else if (nt.Name is IdentifierSelectNameSyntax isn)
                     {
                         selName = isn;
                         btdSel = scope.LookupTypedef(isn.Identifier.ValueText);
@@ -206,50 +580,39 @@ public sealed partial class UhdmElaborator
                         ImportPackageInto(pkgId.Identifier.ValueText, "*", pkgTmp);
                         btdSel = pkgTmp.LookupTypedef(scIsn.Identifier.ValueText);
                     }
-                    if (selName is not null && btdSel is TypeInfo btd)
-                    {
-                        long baseW = Math.Max(1, btd.Width);
-                        var allDims = new List<(long Left, long Right)>();
-                        foreach (var sel in selName.Selectors.Items)
-                        {
-                            if (sel.Selector is RangeSelectSyntax rs)
-                            {
-                                long l = EvalConst(rs.Left, scope) ?? 0;
-                                long r = EvalConst(rs.Right, scope) ?? 0;
-                                allDims.Add((l, r));
-                            }
-                            else if (sel.Selector is BitSelectSyntax bs)
-                            {
-                                long sz = EvalConst(bs.Expr, scope) ?? 1;
-                                allDims.Add((0, Math.Max(0, sz - 1)));
-                            }
-                        }
-                        if (btd.PackedDims is { Length: > 0 })
-                            allDims.AddRange(btd.PackedDims);
-                        else if (baseW > 1)
-                            allDims.Add((baseW - 1, 0));
-                        long tw = 1;
-                        foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
-                        var pts = db.Create(UhdmObjectType.LogicTypespec);
-                        pts.Parent = owner;
-                        pts.AddListRef("Ranges", MakeRange(tw - 1, 0, pts));
-                        info.Typespec = pts;
-                        info.Width = tw;
-                        info.IsSigned = btd.IsSigned;
-                        info.IsTwoState = btd.IsTwoState;
-                        info.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
-                        info.PackedDims = [.. allDims];
-                        if (info.ElemStructTs is not null) elemStructTsByTs[pts] = info.ElemStructTs;
-                        if (info.PackedDims.Length >= 2) packedDimsByTs[pts] = info.PackedDims;
-                        return info;
-                    }
+                    if (selName is not null && btdSel is TypeInfo btd &&
+                        WrapPackedTypeSelectors(btd, selName.Selectors.Items, scope, owner) is TypeInfo wrappedSel)
+                        return wrappedSel;
                     string tname = ExtractNameText(nt.Name);
                     if (scope.LookupTypedef(tname) is TypeInfo td) return td;
+                    if (nt.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitSym } &&
+                        IsUnitScopeRef(unitLeft) && rootScope.LookupTypedef(unitSym.Identifier.ValueText) is TypeInfo utd)
+                        return utd;
                     if (nt.Name is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
                     {
+                        // During package construction consult earlier local declarations
+                        // directly. A parent scope cannot supply a qualified name.
+                        if (owner is { ObjectType: UhdmObjectType.Package } && owner == scope.ScopeNode &&
+                            owner.Name == pkg.Identifier.ValueText)
+                        {
+                            if (scope.Typedefs.TryGetValue(sym.Identifier.ValueText, out var earlier)) return earlier;
+                            AddError($"VFE_PACKAGE_TYPE {owner.File}:{owner.LineNo} unknown package type {owner.Name}::{sym.Identifier.ValueText}");
+                            return info;
+                        }
                         var tmp = new ScopeContext();
                         ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
                         if (tmp.LookupTypedef(sym.Identifier.ValueText) is TypeInfo td2) return td2;
+                    }
+                    if (tname == "wreal")
+                    {
+                        var rts = db.Create(UhdmObjectType.RealTypespec);
+                        rts.Parent = owner;
+                        rts.SetString("VpiName", "real");
+                        info.Typespec = rts;
+                        info.Width = 64;
+                        info.IsTwoState = true;
+                        info.VarKind = UhdmObjectType.RealVar;
+                        return info;
                     }
                     var ts = db.Create(UhdmObjectType.LogicTypespec);
                     ts.Parent = owner;
@@ -262,9 +625,86 @@ public sealed partial class UhdmElaborator
                     var ts = db.Create(UhdmObjectType.InterfaceTypespec);
                     ts.Parent = owner;
                     SetLoc(ts, dt, sm);
-                    ts.SetString("VpiName", vit.Name.ValueText);
+                    string ifcName = vit.Name.ValueText;
+                    string specName = ifcName;
+                    if (ifcName.Length > 0 && interfaces.TryGetValue(ifcName, out var idef) && InterfaceHasDeclaredParams(idef))
+                    {
+                        var namedOv = new Dictionary<string, long>(StringComparer.Ordinal);
+                        var orderedOv = new List<long?>();
+                        var namedBitsOv = new Dictionary<string, ConstBits>(StringComparer.Ordinal);
+                        var orderedBitsOv = new List<ConstBits?>();
+                        var namedTypeOv = new Dictionary<string, TypeInfo>(StringComparer.Ordinal);
+                        var orderedTypeOv = new List<TypeInfo?>();
+                        var namedStrOv = new Dictionary<string, string>(StringComparer.Ordinal);
+                        var orderedStrOv = new List<string?>();
+                        var namedRealOv = new Dictionary<string, double>(StringComparer.Ordinal);
+                        var orderedRealOv = new List<double?>();
+                        var namedPortOv = new Dictionary<string, (long Val, ConstBits? Bits)>(StringComparer.Ordinal);
+                        if (vit.Parameters is not null)
+                        {
+                            foreach (var pa in vit.Parameters.Parameters.Nodes)
+                            {
+                                if (pa is NamedParamAssignmentSyntax npa)
+                                {
+                                    string pn = npa.Name.ValueText;
+                                    if (EvalConstString(npa.Expr, scope) is string sv)
+                                        namedStrOv[pn] = sv;
+                                    else if (EvalConstReal(npa.Expr, scope) is double rv)
+                                        namedRealOv[pn] = rv;
+                                    else if (EvalConstBits(npa.Expr, scope, null, 0) is ConstBits bv)
+                                    {
+                                        namedBitsOv[pn] = bv;
+                                        namedOv[pn] = bv.ToI64();
+                                        namedPortOv[pn] = (bv.ToI64(), bv);
+                                    }
+                                    else if (EvalConst(npa.Expr, scope) is long nv)
+                                    {
+                                        namedOv[pn] = nv;
+                                        namedPortOv[pn] = (nv, null);
+                                    }
+                                    else if (TryResolveTypeExpr(npa.Expr, scope, owner ?? ts, sm) is TypeInfo pti)
+                                        namedTypeOv[pn] = pti;
+                                }
+                                else if (pa is OrderedParamAssignmentSyntax opa)
+                                {
+                                    if (EvalConstString(opa.Expr, scope) is string sv)
+                                    { orderedOv.Add(null); orderedBitsOv.Add(null); orderedTypeOv.Add(null); orderedStrOv.Add(sv); orderedRealOv.Add(null); }
+                                    else if (EvalConstReal(opa.Expr, scope) is double rv)
+                                    { orderedOv.Add(null); orderedBitsOv.Add(null); orderedTypeOv.Add(null); orderedStrOv.Add(null); orderedRealOv.Add(rv); }
+                                    else if (EvalConstBits(opa.Expr, scope, null, 0) is ConstBits bv)
+                                    { orderedOv.Add(bv.ToI64()); orderedBitsOv.Add(bv); orderedTypeOv.Add(null); orderedStrOv.Add(null); orderedRealOv.Add(null); }
+                                    else if (EvalConst(opa.Expr, scope) is long nv)
+                                    { orderedOv.Add(nv); orderedBitsOv.Add(null); orderedTypeOv.Add(null); orderedStrOv.Add(null); orderedRealOv.Add(null); }
+                                    else if (TryResolveTypeExpr(opa.Expr, scope, owner ?? ts, sm) is TypeInfo pti)
+                                    { orderedOv.Add(null); orderedBitsOv.Add(null); orderedTypeOv.Add(pti); orderedStrOv.Add(null); orderedRealOv.Add(null); }
+                                    else
+                                    { orderedOv.Add(null); orderedBitsOv.Add(null); orderedTypeOv.Add(null); orderedStrOv.Add(null); orderedRealOv.Add(null); }
+                                }
+                            }
+                        }
+                        var iscope = EvalIfaceScopeParams(idef, namedPortOv.Count > 0 ? namedPortOv : null,
+                            namedTypeOv, orderedOv, orderedBitsOv, orderedTypeOv,
+                            namedStrOv, orderedStrOv, namedRealOv, orderedRealOv,
+                            sm, owner ?? ts);
+                        specName = FormatIfaceSpecName(ifcName, idef, iscope);
+                        ifaceSpecOverrides.TryAdd(specName, new IfaceSpecOverride(
+                            ifcName, namedOv, orderedOv, namedBitsOv, orderedBitsOv,
+                            namedTypeOv, orderedTypeOv, namedStrOv, orderedStrOv, namedRealOv, orderedRealOv));
+                    }
+                    if (specName.Length > 0) referencedVifDefs.Add(specName);
+                    ts.SetString("VpiDefName", specName);
+                    if (vit.Modport is not null)
+                    {
+                        ts.SetBool("VpiIsModPort", true);
+                        ts.SetString("VpiName", specName + "." + vit.Modport.Member.ValueText);
+                    }
+                    else
+                    {
+                        ts.SetString("VpiName", specName);
+                    }
                     info.Typespec = ts;
-                    info.Width = 1;
+                    info.Width = 64;
+                    info.IsTwoState = true;
                     info.VarKind = UhdmObjectType.LogicVar;
                     return info;
                 }
@@ -306,10 +746,81 @@ public sealed partial class UhdmElaborator
                 info.Right = 0;
                 info.Width = totalWidth;
                 info.PackedDims = [.. dims];
+                info.PackedLevelSigned = new bool[dims.Count];
+                info.PackedLevelSigned[0] = info.IsSigned;
                 packedDimsByTs[ts] = info.PackedDims;
+                packedSignsByTs[ts] = info.PackedLevelSigned;
                 ts.SetBool("VpiVector", true);
-                ts.AddListRef("Ranges", MakeRange(totalWidth - 1, 0, ts));
+                // Keep the declared axes available to downstream UHDM readers.
+                foreach (var (left, right) in dims)
+                    ts.AddListRef("Ranges", MakeRange(left, right, ts));
             }
+        }
+
+        private TypeInfo? WrapPackedTypeSelectors(TypeInfo btd, IReadOnlyList<ElementSelectSyntax> selectors,
+            ScopeContext scope, UhdmNode? owner, bool requireConstSelectors = false)
+        {
+            if (selectors.Count == 0) return btd;
+            long baseW = Math.Max(1, btd.Width);
+            var allDims = new List<(long Left, long Right)>();
+            foreach (var sel in selectors)
+            {
+                if (sel.Selector is RangeSelectSyntax rs)
+                {
+                    var lv = EvalConst(rs.Left, scope);
+                    var rv = EvalConst(rs.Right, scope);
+                    if (requireConstSelectors && (lv is null || rv is null)) return null;
+                    allDims.Add((lv ?? 0, rv ?? 0));
+                }
+                else if (sel.Selector is BitSelectSyntax bs)
+                {
+                    var szv = EvalConst(bs.Expr, scope);
+                    if (requireConstSelectors && szv is null) return null;
+                    long sz = szv ?? 1;
+                    allDims.Add((0, Math.Max(0, sz - 1)));
+                }
+                else if (requireConstSelectors)
+                {
+                    return null;
+                }
+            }
+            if (btd.PackedDims is { Length: > 0 })
+                allDims.AddRange(btd.PackedDims);
+            else if (btd.HasExplicitRange)
+                allDims.Add((btd.Left, btd.Right));
+            else if (baseW > 1)
+                allDims.Add((baseW - 1, 0));
+            long tw = 1;
+            foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
+            var pts = db.Create(UhdmObjectType.LogicTypespec);
+            pts.Parent = owner;
+            foreach (var (left, right) in allDims)
+                pts.AddListRef("Ranges", MakeRange(left, right, pts));
+            var wrapped = TypeInfo.Default;
+            wrapped.Typespec = pts;
+            wrapped.Width = tw;
+            // IEEE 1800-2023 7.4.1: adding outer packed dimensions to a
+            // typedef does not inherit signedness onto the outer vector.
+            wrapped.IsSigned = false;
+            wrapped.IsTwoState = btd.IsTwoState;
+            wrapped.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
+            wrapped.PackedDims = [.. allDims];
+            var pls = new bool[allDims.Count];
+            if (btd.PackedLevelSigned is { Length: > 0 } bpls)
+            {
+                for (int k = 0; k < bpls.Length && selectors.Count + k < pls.Length; k++)
+                    pls[selectors.Count + k] = bpls[k];
+            }
+            else if (selectors.Count < pls.Length)
+            {
+                pls[selectors.Count] = btd.IsSigned;
+            }
+            wrapped.PackedLevelSigned = pls;
+            packedSignsByTs[pts] = pls;
+            if (wrapped.ElemStructTs is not null) elemStructTsByTs[pts] = wrapped.ElemStructTs;
+            if (wrapped.PackedDims.Length >= 2 || (wrapped.ElemStructTs is not null && wrapped.PackedDims.Length >= 1))
+                packedDimsByTs[pts] = wrapped.PackedDims;
+            return wrapped;
         }
 
         private TypeInfo? TryResolveTypeExpr(ExpressionSyntax? expr, ScopeContext scope, UhdmNode? owner, SourceManager sm)
@@ -317,23 +828,1105 @@ public sealed partial class UhdmElaborator
             if (expr is null) return null;
             if (expr is IdentifierNameSyntax id)
                 return scope.LookupTypedef(id.Identifier.ValueText);
+            if (expr is IdentifierSelectNameSyntax isn &&
+                scope.LookupTypedef(isn.Identifier.ValueText) is TypeInfo selTd)
+                return WrapPackedTypeSelectors(selTd, isn.Selectors.Items, scope, owner, requireConstSelectors: true);
+            if (expr is ElementSelectExpressionSyntax esel)
+            {
+                var selectors = new List<ElementSelectSyntax>();
+                ExpressionSyntax cur = esel;
+                while (cur is ElementSelectExpressionSyntax nested)
+                {
+                    selectors.Add(nested.Select);
+                    cur = nested.Left;
+                }
+                selectors.Reverse();
+                if (TryResolveTypeExpr(cur, scope, owner, sm) is TypeInfo baseTi)
+                    return WrapPackedTypeSelectors(baseTi, selectors, scope, owner, requireConstSelectors: true);
+                return null;
+            }
+            if (expr is ClassNameSyntax clsUse)
+                return ResolveClassUse(clsUse, scope, sm);
+            if (expr is ScopedNameSyntax path && ClassMemberType(path,scope,sm) is { } memberType)
+                return memberType;
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft, Right: IdentifierNameSyntax unitSym } &&
+                IsUnitScopeRef(unitLeft))
+                return rootScope.LookupTypedef(unitSym.Identifier.ValueText);
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: var unitLeft2, Right: IdentifierSelectNameSyntax unitIsn } &&
+                IsUnitScopeRef(unitLeft2) && rootScope.LookupTypedef(unitIsn.Identifier.ValueText) is TypeInfo unitSelTd)
+                return WrapPackedTypeSelectors(unitSelTd, unitIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
             if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg, Right: IdentifierNameSyntax sym })
             {
                 var tmp = new ScopeContext();
                 ImportPackageInto(pkg.Identifier.ValueText, "*", tmp);
                 return tmp.LookupTypedef(sym.Identifier.ValueText);
             }
+            if (expr is ScopedNameSyntax { Left: IdentifierNameSyntax pkg2, Right: IdentifierSelectNameSyntax scIsn })
+            {
+                var tmp = new ScopeContext();
+                ImportPackageInto(pkg2.Identifier.ValueText, "*", tmp);
+                if (tmp.LookupTypedef(scIsn.Identifier.ValueText) is TypeInfo pkgSelTd)
+                    return WrapPackedTypeSelectors(pkgSelTd, scIsn.Selectors.Items, scope, owner, requireConstSelectors: true);
+            }
             if (expr is DataTypeSyntax dt)
                 return ResolveDataType(dt, scope, owner, sm);
             return null;
         }
 
+        private static uint UnsizedVectorLiteralWidth(IntegerVectorExpressionSyntax vec)
+        {
+            if (!vec.Size.IsEmpty && ParseIntText(vec.Size.RawText) is long sv && sv > 0)
+                return (uint)sv;
+            char fmt = 'd';
+            foreach (char ch in vec.Base.RawText)
+            {
+                char lc = char.ToLowerInvariant(ch);
+                if (lc is 'b' or 'o' or 'd' or 'h') fmt = lc;
+            }
+            string clean = vec.Value.RawText.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+            if (clean.Length == 0 || clean.IndexOfAny(['x', 'z', '?']) >= 0) return 32u;
+            string trimmed = clean.TrimStart('0');
+            if (trimmed.Length == 0) return 32u;
+            long bits = fmt switch
+            {
+                'b' => trimmed.Length,
+                'o' => (long)trimmed.Length * 3L,
+                'h' => (long)trimmed.Length * 4L,
+                _ => System.Numerics.BigInteger.TryParse(
+                        trimmed, System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out var big)
+                    ? (long)big.GetBitLength()
+                    : 32L,
+            };
+            return (uint)Math.Clamp(bits, 32L, 65536L);
+        }
+
+        private string? ResolveTypenameString(ExpressionSyntax? arg, ScopeContext scope, UhdmNode owner, SourceManager sm)
+        {
+            while (arg is ParenthesizedExpressionSyntax pe) arg = pe.Expression;
+            if (arg is TypeReferenceSyntax tr) arg = tr.Expr;
+            while (arg is ParenthesizedExpressionSyntax pe2) arg = pe2.Expression;
+            if (arg is null) return null;
+
+            string FormatTypeNode(TypeInfo ti, UhdmNode? declNode = null, ArrayDimInfo? dimsInfo = null, string? hierPrefix = null)
+            {
+                var ts = ti.Typespec;
+                string core = ts?.ObjectType switch
+                {
+                    UhdmObjectType.RealTypespec => "real",
+                    UhdmObjectType.ShortRealTypespec => "shortreal",
+                    UhdmObjectType.StringTypespec => "string",
+                    UhdmObjectType.ByteTypespec => "byte" + (ti.IsSigned ? "" : " unsigned"),
+                    UhdmObjectType.ShortIntTypespec => "shortint" + (ti.IsSigned ? "" : " unsigned"),
+                    UhdmObjectType.IntTypespec => "int" + (ti.IsSigned ? "" : " unsigned"),
+                    UhdmObjectType.LongIntTypespec => "longint" + (ti.IsSigned ? "" : " unsigned"),
+                    UhdmObjectType.IntegerTypespec => "integer" + (ti.IsSigned ? "" : " unsigned"),
+                    UhdmObjectType.BitTypespec or UhdmObjectType.LogicTypespec => FormatVecCore(
+                        ts.ObjectType == UhdmObjectType.BitTypespec ? "bit" : "logic", ti, ts),
+                    UhdmObjectType.ClassTypespec => "class " + (ts.GetFieldRef("Class_defn")?.Name ?? (ts.Name.Length > 0 ? ts.Name : "object")),
+                    UhdmObjectType.InterfaceTypespec => "virtual interface " + ts.Name,
+                    UhdmObjectType.StructTypespec => FormatAggregate("struct", ts, hierPrefix),
+                    UhdmObjectType.UnionTypespec => FormatAggregate("union", ts, hierPrefix),
+                    UhdmObjectType.EnumTypespec => FormatEnum(ts, hierPrefix ?? scope.HierPath),
+                    _ => ti.VarKind switch
+                    {
+                        UhdmObjectType.RealVar => "real",
+                        UhdmObjectType.ShortRealVar => "shortreal",
+                        UhdmObjectType.StringVar => "string",
+                        UhdmObjectType.IntVar => "int",
+                        UhdmObjectType.BitVar => FormatVecCore("bit", ti, ts),
+                        _ => FormatVecCore("logic", ti, ts),
+                    },
+                };
+                if (ti.MapAlias is { } mapAlias)
+                {
+                    string keyStr = FormatTypeNode(mapAlias.Key);
+                    return $"{core}$[{keyStr}]";
+                }
+                if (ti.AliasKind == UhdmVpi.VpiAssocArray ||
+                    (declNode?.ObjectType == UhdmObjectType.ArrayVar && declNode.GetFieldInt("VpiArrayType") == UhdmVpi.VpiAssocArray))
+                {
+                    if (declNode != null && associativeKeys.TryGetValue(declNode, out var kt))
+                        return $"{core}$[{FormatTypeNode(kt)}]";
+                    return $"{core}$[*]";
+                }
+                if (ti.AliasKind == UhdmVpi.VpiDynamicArray ||
+                    (declNode?.ObjectType == UhdmObjectType.ArrayVar && declNode.GetFieldInt("VpiArrayType") == UhdmVpi.VpiDynamicArray))
+                    return $"{core}$[]";
+                if (ti.AliasKind == UhdmVpi.VpiQueueArray ||
+                    (declNode?.ObjectType == UhdmObjectType.ArrayVar && declNode.GetFieldInt("VpiArrayType") == UhdmVpi.VpiQueueArray))
+                {
+                    if (ti.AliasRange is (_, long maxIdx) && maxIdx >= 0 && maxIdx < int.MaxValue)
+                        return $"{core}$[$:{maxIdx}]";
+                    if (declNode?.ObjectType == UhdmObjectType.ArrayVar &&
+                        declNode.GetFieldList("Ranges") is { Count: > 0 } qRngs &&
+                        qRngs[0].GetFieldRef("Right_expr")?.GetFieldString("VpiDecompile") is { Length: > 0 } qMax &&
+                        qMax != "2147483647")
+                        return $"{core}$[$:{qMax}]";
+                    return $"{core}$[$]";
+                }
+                if (ti.AliasKind == UhdmVpi.VpiStaticArray)
+                {
+                    if (ti.AliasDims is { Length: > 0 } adims)
+                        return core + "$" + string.Concat(adims.Select(d => System.FormattableString.Invariant($"[{d.Left}:{d.Right}]")));
+                    if (ti.AliasRange is (long l, long r))
+                        return core + System.FormattableString.Invariant($"$[{l}:{r}]");
+                }
+                if (dimsInfo is { Dims.Length: > 0 } di)
+                {
+                    return core + "$" + string.Concat(di.Dims.Select(d => System.FormattableString.Invariant($"[{d.Left}:{d.Right}]")));
+                }
+                if (declNode?.ObjectType == UhdmObjectType.ArrayVar)
+                {
+                    var rngs = declNode.GetFieldList("Ranges");
+                    if (rngs.Count > 0)
+                    {
+                        var sb = new System.Text.StringBuilder(core).Append('$');
+                        foreach (var r in rngs)
+                        {
+                            if (r.GetFieldRef("Left_expr")?.GetFieldString("VpiDecompile") is { Length: > 0 } ls &&
+                                r.GetFieldRef("Right_expr")?.GetFieldString("VpiDecompile") is { Length: > 0 } rs)
+                                sb.Append('[').Append(ls).Append(':').Append(rs).Append(']');
+                        }
+                        if (sb.Length > core.Length + 1) return sb.ToString();
+                    }
+                }
+                return core;
+            }
+
+            string FormatVecCore(string baseKw, TypeInfo ti, UhdmNode? ts)
+            {
+                string s = ti.IsSigned ? baseKw + " signed" : baseKw;
+                if (ti.PackedDims is { Length: > 0 } pd)
+                    return s + string.Concat(pd.Select(d => System.FormattableString.Invariant($"[{d.Left}:{d.Right}]")));
+                if (ti.HasExplicitRange || ti.Width > 1)
+                    return s + System.FormattableString.Invariant($"[{ti.Left}:{ti.Right}]");
+                return s;
+            }
+
+            string FormatAggregate(string kw, UhdmNode ts, string? hierPrefix)
+            {
+                var sb = new System.Text.StringBuilder(kw).Append('{');
+                bool first = true;
+                foreach (var m in ts.GetFieldList("Members"))
+                {
+                    if (!first) sb.Append(';');
+                    first = false;
+                    var mts = m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+                    var mti = mts is not null ? TypeInfoFromTypespec(mts, owner) : TypeInfo.Default;
+                    sb.Append(FormatTypeNode(mti)).Append(' ').Append(m.Name);
+                }
+                sb.Append('}');
+                if (!string.IsNullOrEmpty(ts.Name)) sb.Append(ts.Name);
+                return sb.ToString();
+            }
+
+            string FormatEnum(UhdmNode ts, string? scopeHier)
+            {
+                var sb = new System.Text.StringBuilder("enum{");
+                bool first = true;
+                foreach (var item in ts.GetFieldList("Enum_consts"))
+                {
+                    if (!first) sb.Append(',');
+                    first = false;
+                    sb.Append(item.Name).Append('=').Append(item.GetFieldString("VpiDecompile") is { Length: > 0 } d ? d : "0");
+                }
+                sb.Append('}');
+                if (!string.IsNullOrEmpty(ts.Name)) sb.Append(ts.Name);
+                else if (!string.IsNullOrEmpty(scopeHier))
+                    sb.Append(scopeHier.EndsWith("::", StringComparison.Ordinal) ? scopeHier : scopeHier + ".").Append("<unspecified>");
+                return sb.ToString();
+            }
+
+            if (TryResolveTypeExpr(arg, scope, owner, sm) is TypeInfo directType)
+                return FormatTypeNode(directType);
+
+            if (arg is ScopedNameSyntax { Right: IdentifierNameSyntax symU } scUnit &&
+                scUnit.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(scUnit.Left))
+            {
+                string sn = symU.Identifier.ValueText;
+                if (rootScope.LookupTypedef(sn) is { } uti) return FormatTypeNode(uti, hierPrefix: "$unit::");
+                if (rootScope.LookupDeclType(sn) is { } uvi) return FormatTypeNode(uvi, rootScope.LookupDecl(sn), rootScope.LookupArrayDims(sn), "$unit::");
+                if (rootScope.LookupStringParam(sn) is not null) return "string";
+                if (rootScope.LookupParam(sn) is not null) return "int";
+            }
+
+            if (arg is ScopedNameSyntax { Left: IdentifierNameSyntax pkgS, Right: IdentifierNameSyntax symS } scArg &&
+                scArg.Separator.Kind == TokenKind.DoubleColon)
+            {
+                string pn = pkgS.Identifier.ValueText, sn = symS.Identifier.ValueText;
+                EnsurePackageElaborated(pn);
+                if (pkgTypedefs.TryGetValue(pn, out var ptd) && ptd.TryGetValue(sn, out var pti))
+                    return FormatTypeNode(pti, hierPrefix: pn + "::");
+                if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sn, out var pdv))
+                {
+                    UhdmNode? pdecl = pkgDecls.TryGetValue(pn, out var pdm) ? pdm.GetValueOrDefault(sn) : null;
+                    ArrayDimInfo? pdims = pkgArrayDims.TryGetValue(pn, out var padm) ? padm.GetValueOrDefault(sn) : null;
+                    return FormatTypeNode(pdv, pdecl, pdims, pn + "::");
+                }
+                if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
+                    return "string";
+                if (pkgParams.TryGetValue(pn, out var pp) && pp.ContainsKey(sn))
+                    return "int";
+            }
+
+            if (arg is IdentifierNameSyntax id)
+            {
+                string nm = id.Identifier.ValueText;
+                if (scope.LookupDeclType(nm) is TypeInfo vti)
+                    return FormatTypeNode(vti, scope.LookupDecl(nm), scope.LookupArrayDims(nm));
+                if (scope.LookupStringParam(nm) is not null)
+                    return "string";
+                if (scope.LookupParam(nm) is not null)
+                    return "int";
+            }
+
+            if (arg is MemberAccessExpressionSyntax mae &&
+                mae.Left is IdentifierNameSyntax recId &&
+                scope.LookupDeclType(recId.Identifier.ValueText) is { Typespec: { } recTs } &&
+                recTs.ObjectType == UhdmObjectType.ClassTypespec &&
+                recTs.GetFieldRef("Class_defn") is { } clsDef)
+            {
+                string mn = mae.Name.ValueText;
+                if (clsDef.GetFieldList("Variables").FirstOrDefault(v => v.Name == mn) is { } fld)
+                {
+                    var fldTs = fld.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+                    return FormatTypeNode(fldTs is not null ? TypeInfoFromTypespec(fldTs, owner) : TypeInfo.Default, fld);
+                }
+                if (clsDef.GetFieldList("Parameters").FirstOrDefault(p => p.Name == mn) is { } cp)
+                {
+                    if (cp.GetFieldString("VpiValue").StartsWith("STRING:", StringComparison.Ordinal))
+                        return "string";
+                    var cpTs = cp.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
+                    return FormatTypeNode(cpTs is not null ? TypeInfoFromTypespec(cpTs, owner) : new TypeInfo { VarKind = UhdmObjectType.IntVar, Width = 32, IsSigned = true });
+                }
+            }
+
+            if (TryInferExprType(arg, scope, owner, sm) is TypeInfo exprTi)
+                return FormatTypeNode(exprTi);
+            return null;
+        }
+
+        private string? TryEvalFourStateEnumInit(ExpressionSyntax expr, ScopeContext scope, int targetWidth)
+        {
+            var part = TryEvalFourStatePart(expr, scope, targetWidth);
+            if (part is not (string rawBin, bool hasXZ, bool isSigned, bool isUnsized) || !hasXZ || rawBin.Length == 0)
+                return null;
+            int w = Math.Max(1, targetWidth);
+            if (rawBin.Length == w) return rawBin;
+            if (rawBin.Length > w) return rawBin[^w..];
+            char msb = rawBin[0];
+            char pad = msb is 'x' or 'z' ? (isUnsized || isSigned ? msb : '0') : (isSigned && msb == '1' ? '1' : '0');
+            return new string(pad, w - rawBin.Length) + rawBin;
+        }
+
+        private (string Bin, bool HasXZ, bool IsSigned, bool IsUnsized)? TryEvalFourStatePart(
+            ExpressionSyntax? expr, ScopeContext scope, int? unsizedWidth)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            while (expr is MinTypMaxExpressionSyntax mtm) expr = mtm.Typ;
+            if (expr is null) return null;
+
+            if (expr is LiteralExpressionSyntax { Kind: SyntaxKind.UnbasedUnsizedLiteralExpression } lit)
+            {
+                char raw = lit.Literal.RawText.Length >= 2 ? char.ToLowerInvariant(lit.Literal.RawText[1]) : '0';
+                char b = raw == '?' ? 'z' : raw;
+                if (b is not ('0' or '1' or 'x' or 'z')) return null;
+                int w = Math.Max(1, unsizedWidth ?? 1);
+                return (new string(b, w), b is 'x' or 'z', false, true);
+            }
+
+            if (expr is IntegerVectorExpressionSyntax vec)
+            {
+                char fmt = 'd';
+                bool isSigned = false;
+                foreach (char ch in vec.Base.RawText)
+                {
+                    char lc = char.ToLowerInvariant(ch);
+                    if (lc == 's') isSigned = true;
+                    else if (lc is 'b' or 'o' or 'd' or 'h') fmt = lc;
+                }
+                string clean = vec.Value.RawText.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+                if (clean.Length == 0 || clean.IndexOfAny(['x', 'z', '?']) < 0)
+                    return null;
+                bool isUnsized = vec.Size.IsEmpty;
+                int litW = !isUnsized && ParseIntText(vec.Size.RawText) is long sv && sv > 0
+                    ? (int)Math.Min(sv, 65536)
+                    : Math.Max(1, unsizedWidth ?? 32);
+
+                string? expanded = null;
+                if (fmt == 'd')
+                {
+                    if (clean.Length != 1) return null;
+                    char dch = clean[0] == '?' ? 'z' : clean[0];
+                    if (dch is not ('x' or 'z')) return null;
+                    expanded = new string(dch, litW);
+                }
+                else
+                {
+                    var sb = new System.Text.StringBuilder(clean.Length * 4);
+                    foreach (char rawCh in clean)
+                    {
+                        char ch = rawCh == '?' ? 'z' : rawCh;
+                        if (fmt == 'b')
+                        {
+                            if (ch is not ('0' or '1' or 'x' or 'z')) return null;
+                            sb.Append(ch);
+                        }
+                        else if (fmt == 'o')
+                        {
+                            if (ch is 'x' or 'z') sb.Append(ch, 3);
+                            else if (ch is >= '0' and <= '7')
+                            {
+                                int v = ch - '0';
+                                sb.Append((char)('0' + ((v >> 2) & 1)));
+                                sb.Append((char)('0' + ((v >> 1) & 1)));
+                                sb.Append((char)('0' + (v & 1)));
+                            }
+                            else return null;
+                        }
+                        else
+                        {
+                            if (ch is 'x' or 'z') sb.Append(ch, 4);
+                            else if (ch is >= '0' and <= '9' or >= 'a' and <= 'f')
+                            {
+                                int v = ch <= '9' ? ch - '0' : ch - 'a' + 10;
+                                for (int bit = 3; bit >= 0; bit--)
+                                    sb.Append((char)('0' + ((v >> bit) & 1)));
+                            }
+                            else return null;
+                        }
+                    }
+                    expanded = sb.ToString();
+                }
+
+                if (expanded.Length < litW)
+                {
+                    char pad = expanded[0] switch { 'x' => 'x', 'z' => 'z', _ => '0' };
+                    expanded = new string(pad, litW - expanded.Length) + expanded;
+                }
+                else if (expanded.Length > litW)
+                    expanded = expanded[^litW..];
+                return (expanded, true, isSigned, isUnsized);
+            }
+
+            if (expr is ConcatenationExpressionSyntax cat)
+            {
+                var sb = new System.Text.StringBuilder();
+                bool anyXZ = false;
+                foreach (var item in cat.Expressions.Nodes)
+                {
+                    if (TryEvalFourStatePart(item, scope, null) is { } fsPart)
+                    {
+                        anyXZ |= fsPart.HasXZ;
+                        sb.Append(fsPart.Bin);
+                    }
+                    else if (EvalConstBits(item, scope, null, 0) is ConstBits cb && cb.Width is > 0 and <= 65536)
+                    {
+                        for (int bit = (int)cb.Width - 1; bit >= 0; bit--)
+                            sb.Append(cb.GetBit((uint)bit) ? '1' : '0');
+                    }
+                    else return null;
+                }
+                return anyXZ && sb.Length > 0 ? (sb.ToString(), true, false, false) : null;
+            }
+
+            return null;
+        }
+
+        private static ConstBits ParseTwoStateBitsFromBinStr(string bin, bool isSigned)
+        {
+            uint w = (uint)Math.Max(1, bin.Length);
+            var cb = ConstBits.Zero(w, isSigned);
+            for (int i = 0; i < bin.Length; i++)
+                if (bin[i] == '1') cb.SetBit(w - 1 - (uint)i, true);
+            cb.MaskTop();
+            return cb;
+        }
+
+        private TypeInfo MakeVecType(long width, bool isSigned, bool isTwoState, UhdmNode? owner)
+        {
+            long w = Math.Max(1L, width);
+            if (isTwoState && isSigned && w == 32)
+            {
+                var ts32 = db.Create(UhdmObjectType.IntTypespec);
+                ts32.Parent = owner;
+                ts32.SetBool("VpiSigned", true);
+                return new TypeInfo { Typespec = ts32, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+            }
+            var ts = db.Create(isTwoState ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
+            ts.Parent = owner;
+            ts.SetBool("VpiSigned", isSigned);
+            if (w > 1) ts.AddListRef("Ranges", MakeRange(w - 1, 0, ts));
+            return new TypeInfo
+            {
+                Typespec = ts,
+                Width = w,
+                IsSigned = isSigned,
+                IsTwoState = isTwoState,
+                HasExplicitRange = w > 1,
+                Left = w > 1 ? w - 1 : 0,
+                Right = 0,
+                VarKind = isTwoState ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar
+            };
+        }
+
+        private static long? ParseConstNodeInt(UhdmNode? c)
+        {
+            if (c is null) return null;
+            string v = c.GetFieldString("VpiValue");
+            if (v.StartsWith("INT:", StringComparison.Ordinal) &&
+                long.TryParse(v.AsSpan(4), NumberStyles.Integer, CultureInfo.InvariantCulture, out long iv))
+                return iv;
+            if (v.StartsWith("UINT:", StringComparison.Ordinal) &&
+                long.TryParse(v.AsSpan(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out long uv))
+                return uv;
+            return null;
+        }
+
+        private TypeInfo TypeInfoFromTypespec(UhdmNode? ts, UhdmNode? owner)
+        {
+            ts = UnwrapRefTypespec(ts);
+            if (ts is null) return TypeInfo.Default;
+            switch (ts.ObjectType)
+            {
+                case UhdmObjectType.ByteTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 8, IsSigned = ts.GetFieldBool("VpiSigned"), IsTwoState = true, VarKind = UhdmObjectType.ByteVar };
+                case UhdmObjectType.ShortIntTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 16, IsSigned = ts.GetFieldBool("VpiSigned"), IsTwoState = true, VarKind = UhdmObjectType.ShortIntVar };
+                case UhdmObjectType.IntTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 32, IsSigned = ts.GetFieldBool("VpiSigned"), IsTwoState = true, VarKind = UhdmObjectType.IntVar };
+                case UhdmObjectType.IntegerTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 32, IsSigned = ts.GetFieldBool("VpiSigned"), IsTwoState = false, VarKind = UhdmObjectType.IntegerVar };
+                case UhdmObjectType.LongIntTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsSigned = ts.GetFieldBool("VpiSigned"), IsTwoState = true, VarKind = UhdmObjectType.LongIntVar };
+                case UhdmObjectType.TimeTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsSigned = false, IsTwoState = false, VarKind = UhdmObjectType.TimeVar };
+                case UhdmObjectType.ShortRealTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ShortRealVar };
+                case UhdmObjectType.RealTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+                case UhdmObjectType.StringTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+                case UhdmObjectType.ChandleTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.ChandleVar };
+                case UhdmObjectType.EventTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.NamedEvent };
+                case UhdmObjectType.ClassTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.ClassVar };
+                case UhdmObjectType.InterfaceTypespec:
+                    return new TypeInfo { Typespec = ts, Width = 1, VarKind = UhdmObjectType.LogicVar };
+                case UhdmObjectType.EnumTypespec:
+                {
+                    var baseTi = TypeInfoFromTypespec(ts.GetFieldRef("Base_typespec"), owner);
+                    baseTi.Typespec = ts;
+                    baseTi.VarKind = UhdmObjectType.EnumVar;
+                    return baseTi;
+                }
+                case UhdmObjectType.StructTypespec:
+                case UhdmObjectType.UnionTypespec:
+                {
+                    bool twoState = ts.GetFieldList("Members").All(m => TypeInfoFromTypespec(m.GetFieldRef("Typespec"), owner).IsTwoState);
+                    return new TypeInfo
+                    {
+                        Typespec = ts,
+                        Width = TypespecWidth(ts),
+                        IsSigned = ts.GetFieldBool("VpiSigned"),
+                        IsTwoState = twoState,
+                        VarKind = ts.ObjectType == UhdmObjectType.UnionTypespec ? UhdmObjectType.UnionVar : UhdmObjectType.StructVar
+                    };
+                }
+                case UhdmObjectType.ArrayTypespec:
+                {
+                    var elem = TypeInfoFromTypespec(ts.GetFieldRef("Elem_typespec"), owner);
+                    int arrKind = (int)ts.GetFieldInt("VpiArrayType");
+                    elem.AliasKind = arrKind == 0 ? UhdmVpi.VpiStaticArray : arrKind;
+                    var ranges = ts.GetFieldList("Ranges");
+                    if (elem.AliasKind == UhdmVpi.VpiStaticArray && ranges.Count > 0)
+                    {
+                        var dims = new (long Left, long Right)[ranges.Count];
+                        for (int ri = 0; ri < ranges.Count; ri++)
+                        {
+                            long l = ParseConstNodeInt(ranges[ri].GetFieldRef("Left_expr")) ?? (ranges[ri].GetFieldInt("VpiSize") - 1);
+                            long r = ParseConstNodeInt(ranges[ri].GetFieldRef("Right_expr")) ?? 0;
+                            dims[ri] = (l, r);
+                        }
+                        elem.AliasDims = dims;
+                        if (dims.Length == 1) elem.AliasRange = dims[0];
+                    }
+                    else if (elem.AliasKind == UhdmVpi.VpiAssocArray && ts.GetFieldRef("Index_typespec") is { } idxTs)
+                        elem.MapAlias = new AssociativeAlias(TypeInfoFromTypespec(idxTs, owner));
+                    return elem;
+                }
+                case UhdmObjectType.BitTypespec:
+                case UhdmObjectType.LogicTypespec:
+                {
+                    bool two = ts.ObjectType == UhdmObjectType.BitTypespec;
+                    var ranges = ts.GetFieldList("Ranges");
+                    long w = TypespecWidth(ts);
+                    long left = w > 1 ? w - 1 : 0, right = 0;
+                    bool hasExplicit = ranges.Count > 0;
+                    if (ranges.Count == 1)
+                    {
+                        left = ParseConstNodeInt(ranges[0].GetFieldRef("Left_expr")) ?? left;
+                        right = ParseConstNodeInt(ranges[0].GetFieldRef("Right_expr")) ?? 0;
+                    }
+                    return new TypeInfo
+                    {
+                        Typespec = ts,
+                        Width = w,
+                        IsSigned = ts.GetFieldBool("VpiSigned"),
+                        IsTwoState = two,
+                        HasExplicitRange = hasExplicit,
+                        Left = left,
+                        Right = right,
+                        VarKind = two ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar
+                    };
+                }
+                case UhdmObjectType.PackedArrayTypespec:
+                {
+                    var elem = TypeInfoFromTypespec(ts.GetFieldRef("Elem_typespec"), owner);
+                    long total = TypespecWidth(ts);
+                    elem.Typespec = ts;
+                    elem.Width = total;
+                    elem.HasExplicitRange = total > 1 || elem.HasExplicitRange;
+                    return elem;
+                }
+                default:
+                    return new TypeInfo { Typespec = ts, Width = TypespecWidth(ts), VarKind = UhdmObjectType.LogicVar };
+            }
+        }
+
+        private TypeInfo? TryInferNamedType(string name, ScopeContext scope, UhdmNode? owner, SourceManager sm)
+        {
+            if (scope.LookupDecl(name) is { } decl)
+            {
+                if (decl.ObjectType == UhdmObjectType.ArrayVar)
+                {
+                    var elemTi = scope.LookupDeclType(name) ??
+                        TypeInfoFromTypespec(decl.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Elem_typespec"), owner);
+                    int arrType = (int)decl.GetFieldInt("VpiArrayType");
+                    if (arrType == UhdmVpi.VpiStaticArray && scope.LookupArrayDims(name) is { } ad)
+                    {
+                        var dims = new (long Left, long Right)[ad.Dims.Length];
+                        for (int i = 0; i < ad.Dims.Length; i++)
+                            dims[i] = (ad.Dims[i].Left, ad.Dims[i].Right);
+                        return elemTi with
+                        {
+                            AliasKind = UhdmVpi.VpiStaticArray,
+                            AliasDims = dims,
+                            AliasRange = dims.Length == 1 ? dims[0] : null
+                        };
+                    }
+                    if (arrType is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray)
+                        return elemTi with { AliasKind = arrType, AliasRange = null, AliasDims = null };
+                    if (arrType == UhdmVpi.VpiAssocArray)
+                        return elemTi with
+                        {
+                            AliasKind = UhdmVpi.VpiAssocArray,
+                            AliasRange = null,
+                            AliasDims = null,
+                            MapAlias = associativeKeys.TryGetValue(decl, out var kt) ? new AssociativeAlias(kt) : null
+                        };
+                }
+                if (scope.LookupDeclType(name) is { Typespec: not null } dtDecl)
+                    return dtDecl;
+                return TypeInfoFromTypespec(decl.GetFieldRef("Typespec"), owner);
+            }
+            if (scope.LookupTypedef(name) is { Typespec: not null } td) return td;
+            if (scope.LookupEnum(name) is EnumConstInfo ec && ec.Node.Parent is not null)
+                return TypeInfoFromTypespec(ec.Node.Parent, owner);
+            if (scope.TryLookupWideParam(name, out var wb))
+                return MakeVecType(wb.Width, wb.IsSigned, true, owner);
+            if (scope.LookupParam(name) is not null)
+                return MakeVecType(32, true, true, owner);
+            if (scope.LookupStringParam(name) is not null)
+            {
+                var sts = db.Create(UhdmObjectType.StringTypespec);
+                sts.Parent = owner;
+                return new TypeInfo { Typespec = sts, Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+            }
+            if (scope.LookupRealParam(name) is not null)
+            {
+                var rts = db.Create(UhdmObjectType.RealTypespec);
+                rts.Parent = owner;
+                return new TypeInfo { Typespec = rts, Width = 64, IsTwoState = true, IsSigned = true, VarKind = UhdmObjectType.RealVar };
+            }
+            return null;
+        }
+
+        private TypeInfo? ApplyElementSelectType(TypeInfo baseTi, ElementSelectSyntax sel, ScopeContext scope, UhdmNode? owner)
+        {
+            if (sel.Selector is RangeSelectSyntax rs)
+            {
+                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv)
+                    return null;
+                long len = rs.Kind == SyntaxKind.SimpleRangeSelect ? Math.Abs(lv - rv) + 1 : rv;
+                if (len <= 0) return null;
+                if (baseTi.AliasKind is not null)
+                {
+                    var range = rs.Kind == SyntaxKind.SimpleRangeSelect ? (lv, rv) : (0L, len - 1);
+                    return baseTi with { AliasRange = range, AliasDims = [range] };
+                }
+                return MakeVecType(len, false, baseTi.IsTwoState, owner);
+            }
+            if (sel.Selector is BitSelectSyntax)
+            {
+                if (baseTi.AliasDims is { Length: > 0 } adims)
+                {
+                    if (adims.Length == 1)
+                        return baseTi with { AliasKind = null, AliasRange = null, AliasDims = null };
+                    var rest = adims[1..];
+                    return baseTi with { AliasKind = UhdmVpi.VpiStaticArray, AliasDims = rest, AliasRange = rest.Length == 1 ? rest[0] : null };
+                }
+                if (baseTi.AliasKind is not null)
+                {
+                    if (baseTi.FixedRow is { } row)
+                        return baseTi with { AliasKind = UhdmVpi.VpiStaticArray, FixedRow = null, AliasRange = row, AliasDims = [row] };
+                    return baseTi with { AliasKind = null, AliasRange = null, AliasDims = null, MapAlias = null };
+                }
+                if (baseTi.VarKind == UhdmObjectType.StringVar)
+                {
+                    var bts = db.Create(UhdmObjectType.ByteTypespec);
+                    bts.Parent = owner;
+                    return new TypeInfo { Typespec = bts, Width = 8, IsSigned = false, IsTwoState = true, VarKind = UhdmObjectType.ByteVar };
+                }
+                return MakeVecType(1, false, baseTi.IsTwoState, owner);
+            }
+            return null;
+        }
+
+        private TypeInfo? TryInferExprType(ExpressionSyntax? expr, ScopeContext scope, UhdmNode? owner, SourceManager sm, int depth = 0)
+        {
+            while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            while (expr is MinTypMaxExpressionSyntax mtm) expr = mtm.Typ;
+            if (expr is null || depth > 64) return null;
+
+            switch (expr)
+            {
+                case DataTypeSyntax dt:
+                    return ResolveDataType(dt, scope, owner, sm);
+
+                case IdentifierNameSyntax id:
+                    return TryInferNamedType(id.Identifier.ValueText, scope, owner, sm);
+
+                case ScopedNameSyntax sc:
+                {
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && sc.Right is IdentifierNameSyntax cmField &&
+                        ClassReceiver(sc, scope, sm) is { } cmCls)
+                    {
+                        for (var cowner = cmCls; cowner != null; cowner = cowner.GetFieldRef("Extends")?
+                            .GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+                        {
+                            if (classEnvironments.TryGetValue(cowner, out var cenv) &&
+                                cenv.DeclTypes.TryGetValue(cmField.Identifier.ValueText, out var cmVarTi))
+                                return cmVarTi;
+                        }
+                    }
+                    if ((ClassMemberType(sc, scope, sm, emitError: false) ?? QualifiedType(sc) ?? InterfaceMemberType(sc, scope, out _)) is { Typespec: not null } scoped)
+                        return scoped;
+                    if (sc.Separator.Kind == TokenKind.DoubleColon && IsUnitScopeRef(sc.Left) &&
+                        sc.Right is IdentifierNameSyntax unitSym &&
+                        TryInferNamedType(unitSym.Identifier.ValueText, rootScope, owner, sm) is { } unitVarTi)
+                        return unitVarTi;
+                    if (sc.Separator.Kind == TokenKind.DoubleColon &&
+                        sc.Left is IdentifierNameSyntax pId && sc.Right is IdentifierNameSyntax mId)
+                    {
+                        string pn = pId.Identifier.ValueText, sn = mId.Identifier.ValueText;
+                        EnsurePackageElaborated(pn);
+                        if (pkgDeclTypes.TryGetValue(pn, out var pdt) && pdt.TryGetValue(sn, out var pvarTi))
+                            return pvarTi;
+                        if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
+                            return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+                    }
+                    if (TryEvalConstBits(sc, scope, null, 0, out var scb) && scb.Width > 0)
+                        return MakeVecType(scb.Width, scb.IsSigned, true, owner);
+                    return null;
+                }
+
+                case MemberAccessExpressionSyntax ma:
+                {
+                    var parts = new List<string>();
+                    if (CollectDottedPartsEval(expr, scope, parts) && parts.Count >= 2)
+                    {
+                        string dotted = string.Join('.', parts);
+                        if (scope.LookupDeclType(dotted) is { Typespec: not null } dottedTi)
+                            return dottedTi;
+                        if (InterfaceReceiver(scope, parts, parts.Count - 1) is { } receiver)
+                        {
+                            string memberName = parts[^1];
+                            if (receiver.Typedefs.TryGetValue(memberName, out var itype)) return itype;
+                            if (receiver.DeclTypes.TryGetValue(memberName, out var idecl))
+                            {
+                                if (receiver.ArrayDims.TryGetValue(memberName, out var rdims))
+                                {
+                                    var adims = rdims.Dims.Select(d => (d.Left, d.Right)).ToArray();
+                                    return idecl with { AliasKind = UhdmVpi.VpiStaticArray, AliasDims = adims, AliasRange = adims.Length == 1 ? adims[0] : null };
+                                }
+                                return idecl;
+                            }
+                        }
+                    }
+                    if (ResolveExprStructTypespec(ma.Left, scope) is { } sts)
+                    {
+                        var mem = sts.GetFieldList("Members").FirstOrDefault(m => m.Name == ma.Name.ValueText);
+                        if (mem?.GetFieldRef("Typespec") is { } mts)
+                            return TypeInfoFromTypespec(mts, owner);
+                    }
+                    if (TryInferExprType(ma.Left, scope, owner, sm, depth + 1) is { } leftTi)
+                    {
+                        var unwrapped = UnwrapRefTypespec(leftTi.Typespec);
+                        if (unwrapped?.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec)
+                        {
+                            var mem = unwrapped.GetFieldList("Members").FirstOrDefault(m => m.Name == ma.Name.ValueText);
+                            if (mem?.GetFieldRef("Typespec") is { } mts)
+                                return TypeInfoFromTypespec(mts, owner);
+                        }
+                        if (unwrapped?.GetFieldRef("Class_defn") is { } cls)
+                        {
+                            for (var cur = cls; cur != null; cur = cur.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+                            {
+                                var field = cur.GetFieldList("Variables").FirstOrDefault(v => v.Name == ma.Name.ValueText);
+                                if (field is not null)
+                                    return TypeInfoFromTypespec(field.GetFieldRef("Typespec"), owner);
+                            }
+                        }
+                    }
+                    return null;
+                }
+
+                case IdentifierSelectNameSyntax isn:
+                {
+                    if (TryInferNamedType(isn.Identifier.ValueText, scope, owner, sm) is not { } cur) return null;
+                    foreach (var sel in isn.Selectors.Items)
+                    {
+                        if (ApplyElementSelectType(cur, sel, scope, owner) is not { } next) return null;
+                        cur = next;
+                    }
+                    return cur;
+                }
+
+                case ElementSelectExpressionSyntax esel:
+                {
+                    if (TryInferExprType(esel.Left, scope, owner, sm, depth + 1) is not { } cur) return null;
+                    return ApplyElementSelectType(cur, esel.Select, scope, owner);
+                }
+
+                case LiteralExpressionSyntax lit:
+                    return lit.Kind switch
+                    {
+                        SyntaxKind.IntegerLiteralExpression => MakeVecType(32, true, true, owner),
+                        SyntaxKind.RealLiteralExpression or SyntaxKind.TimeLiteralExpression => CreateRealTypeInfo(owner),
+                        SyntaxKind.StringLiteralExpression => new TypeInfo
+                        {
+                            Typespec = CreateStringTs(owner),
+                            Width = 64,
+                            IsTwoState = true,
+                            VarKind = UhdmObjectType.StringVar
+                        },
+                        SyntaxKind.UnbasedUnsizedLiteralExpression => MakeVecType(1, false, false, owner),
+                        _ => null
+                    };
+
+                case IntegerVectorExpressionSyntax vec:
+                {
+                    long vw = UnsizedVectorLiteralWidth(vec);
+                    bool vsgn = vec.Base.RawText.IndexOfAny(['s', 'S']) >= 0;
+                    return MakeVecType(vw, vsgn, false, owner);
+                }
+
+                case PrefixUnaryExpressionSyntax pu:
+                {
+                    if (pu.Kind is SyntaxKind.UnaryLogicalNotExpression or
+                        SyntaxKind.UnaryBitwiseAndExpression or SyntaxKind.UnaryBitwiseNandExpression or
+                        SyntaxKind.UnaryBitwiseOrExpression or SyntaxKind.UnaryBitwiseNorExpression or
+                        SyntaxKind.UnaryBitwiseXorExpression or SyntaxKind.UnaryBitwiseXnorExpression)
+                    {
+                        var inner = TryInferExprType(pu.Operand, scope, owner, sm, depth + 1);
+                        return MakeVecType(1, false, inner?.IsTwoState ?? false, owner);
+                    }
+                    return TryInferExprType(pu.Operand, scope, owner, sm, depth + 1);
+                }
+
+                case PostfixUnaryExpressionSyntax post:
+                    return TryInferExprType(post.Operand, scope, owner, sm, depth + 1);
+
+                case BinaryExpressionSyntax bin:
+                {
+                    if (bin.Kind is SyntaxKind.EqualityExpression or SyntaxKind.InequalityExpression or
+                        SyntaxKind.CaseEqualityExpression or SyntaxKind.CaseInequalityExpression or
+                        SyntaxKind.WildcardEqualityExpression or SyntaxKind.WildcardInequalityExpression or
+                        SyntaxKind.LessThanExpression or SyntaxKind.LessThanEqualExpression or
+                        SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanEqualExpression or
+                        SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression or
+                        SyntaxKind.LogicalImplicationExpression or SyntaxKind.LogicalEquivalenceExpression)
+                    {
+                        if (TryInferExprType(bin.Left, scope, owner, sm, depth + 1) is not { } lt ||
+                            TryInferExprType(bin.Right, scope, owner, sm, depth + 1) is not { } rt)
+                            return null;
+                        return MakeVecType(1, false, lt.IsTwoState && rt.IsTwoState, owner);
+                    }
+                    var ltype = TryInferExprType(bin.Left, scope, owner, sm, depth + 1);
+                    var rtype = TryInferExprType(bin.Right, scope, owner, sm, depth + 1);
+                    if (ltype is null || rtype is null) return null;
+                    if (bin.Kind is SyntaxKind.PowerExpression or
+                        SyntaxKind.LogicalShiftLeftExpression or SyntaxKind.LogicalShiftRightExpression or
+                        SyntaxKind.ArithmeticShiftLeftExpression or SyntaxKind.ArithmeticShiftRightExpression)
+                        return ltype;
+                    if (ltype.Value.VarKind == UhdmObjectType.RealVar || rtype.Value.VarKind == UhdmObjectType.RealVar)
+                    {
+                        var rts = db.Create(UhdmObjectType.RealTypespec);
+                        rts.Parent = owner;
+                        return new TypeInfo { Typespec = rts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+                    }
+                    if (ltype.Value.VarKind == UhdmObjectType.ShortRealVar || rtype.Value.VarKind == UhdmObjectType.ShortRealVar)
+                    {
+                        var srts = db.Create(UhdmObjectType.ShortRealTypespec);
+                        srts.Parent = owner;
+                        return new TypeInfo { Typespec = srts, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ShortRealVar };
+                    }
+                    long maxW = Math.Max(ltype.Value.Width, rtype.Value.Width);
+                    bool signed = ltype.Value.IsSigned && rtype.Value.IsSigned;
+                    bool twoState = ltype.Value.IsTwoState && rtype.Value.IsTwoState;
+                    return MakeVecType(maxW, signed, twoState, owner);
+                }
+
+                case ConditionalExpressionSyntax cond:
+                {
+                    if (cond.Predicate.Conditions.FirstNode?.Expr is { } pexpr &&
+                        TryInferExprType(pexpr, scope, owner, sm, depth + 1) is null)
+                        return null;
+                    var tt = TryInferExprType(cond.Left, scope, owner, sm, depth + 1);
+                    var ft = TryInferExprType(cond.Right, scope, owner, sm, depth + 1);
+                    if (tt is null || ft is null) return null;
+                    if (tt.Value.VarKind == ft.Value.VarKind && tt.Value.VarKind is UhdmObjectType.StringVar or UhdmObjectType.ClassVar or UhdmObjectType.StructVar or UhdmObjectType.UnionVar)
+                        return tt;
+                    if (tt.Value.VarKind == UhdmObjectType.RealVar || ft.Value.VarKind == UhdmObjectType.RealVar)
+                    {
+                        var rts = db.Create(UhdmObjectType.RealTypespec);
+                        rts.Parent = owner;
+                        return new TypeInfo { Typespec = rts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+                    }
+                    if (tt.Value.VarKind == UhdmObjectType.ShortRealVar || ft.Value.VarKind == UhdmObjectType.ShortRealVar)
+                    {
+                        var srts = db.Create(UhdmObjectType.ShortRealTypespec);
+                        srts.Parent = owner;
+                        return new TypeInfo { Typespec = srts, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ShortRealVar };
+                    }
+                    return MakeVecType(Math.Max(tt.Value.Width, ft.Value.Width), tt.Value.IsSigned && ft.Value.IsSigned, tt.Value.IsTwoState && ft.Value.IsTwoState, owner);
+                }
+
+                case CastExpressionSyntax ce:
+                {
+                    if (TryResolveTypeExpr(ce.Left, scope, owner, sm) is { Typespec: not null } ctype)
+                        return ctype;
+                    if (EvalConst(ce.Left, scope) is long cw && cw > 0 &&
+                        TryInferExprType(ce.Right.Expression, scope, owner, sm, depth + 1) is { } inner)
+                        return MakeVecType(cw, inner.IsSigned, inner.IsTwoState, owner);
+                    return null;
+                }
+
+                case SignedCastExpressionSyntax sce:
+                {
+                    if (TryInferExprType(sce.Inner.Expression, scope, owner, sm, depth + 1) is not { } inner)
+                        return null;
+                    bool sgn = sce.Signing.Kind == TokenKind.SignedKeyword;
+                    return MakeVecType(inner.Width, sgn, inner.IsTwoState, owner);
+                }
+
+                case ConcatenationExpressionSyntax:
+                case MultipleConcatenationExpressionSyntax:
+                    return EvalBitsOfExpr(expr, scope) is long catW && catW > 0
+                        ? MakeVecType(catW, false, false, owner) : null;
+
+                case InvocationExpressionSyntax inv:
+                {
+                    if (inv.Left is SystemNameSyntax sys)
+                    {
+                        string sn = sys.SystemIdentifier.ValueText;
+                        if (sn is "$bits" or "$clog2" or "$size" or "$left" or "$right" or "$low" or "$high" or
+                            "$increment" or "$dimensions" or "$unpacked_dimensions" or "$rtoi" or "$urandom" or "$random")
+                            return MakeVecType(32, true, true, owner);
+                        if (sn is "$itor" or "$bitstoreal" or "$realtime" or "$sin" or "$cos" or "$tan" or "$sqrt" or "$ln" or "$log10" or "$exp" or "$floor" or "$ceil"
+                            or "$asin" or "$asinh" or "$atan" or "$atan2" or "$atanh" or "$cosh" or "$hypot" or "$pow" or "$sinh" or "$tanh")
+                        {
+                            var rts = db.Create(UhdmObjectType.RealTypespec);
+                            rts.Parent = owner;
+                            return new TypeInfo { Typespec = rts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+                        }
+                        if (sn == "$bitstoshortreal")
+                        {
+                            var srts = db.Create(UhdmObjectType.ShortRealTypespec);
+                            srts.Parent = owner;
+                            return new TypeInfo { Typespec = srts, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ShortRealVar };
+                        }
+                        if (sn is "$sformatf" or "$psprintf" or "$typename")
+                            return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
+                        if (sn is "$signed" or "$unsigned" && inv.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax oa &&
+                            UnwrapPropExpr(oa.Expr) is { } a0 &&
+                            TryInferExprType(a0, scope, owner, sm, depth + 1) is { } inner)
+                            return MakeVecType(inner.Width, sn == "$signed", inner.IsTwoState, owner);
+                    }
+                    else if (inv.Left is IdentifierNameSyntax fid)
+                    {
+                        if (scope.LookupFunction(fid.Identifier.ValueText)?.GetFieldRef("Return") is { } retNode)
+                            return TypeInfoFromTypespec(retNode.GetFieldRef("Typespec"), owner);
+                        if (scope.LookupDecl(fid.Identifier.ValueText) is null &&
+                            fid.Identifier.ValueText is "asin" or "asinh" or "atan" or "atan2" or "atanh" or
+                                "ceil" or "cos" or "cosh" or "exp" or "floor" or "hypot" or
+                                "ln" or "log" or "pow" or "sin" or "sinh" or "sqrt" or "tan" or "tanh")
+                        {
+                            var rts = db.Create(UhdmObjectType.RealTypespec);
+                            rts.Parent = owner;
+                            return new TypeInfo { Typespec = rts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+                        }
+                    }
+                    return null;
+                }
+
+                default:
+                    return null;
+            }
+        }
+
+        private UhdmNode CreateStringTs(UhdmNode? owner)
+        {
+            var sts = db.Create(UhdmObjectType.StringTypespec);
+            sts.Parent = owner;
+            return sts;
+        }
+
+        private TypeInfo CreateRealTypeInfo(UhdmNode? owner)
+        {
+            var rts = db.Create(UhdmObjectType.RealTypespec);
+            rts.Parent = owner;
+            return new TypeInfo { Typespec = rts, Width = 64, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.RealVar };
+        }
+
         private static string ExtractNameText(NameSyntax? name) => name switch
         {
+            { Kind: SyntaxKind.ConstructorName } => "new",
+            { Kind: SyntaxKind.UnitScope } => "$unit",
+            { Kind: SyntaxKind.RootScope } => "$root",
             IdentifierNameSyntax id => id.Identifier.ValueText,
-            ScopedNameSyntax sc => ExtractNameText(sc.Left) + "::" + ExtractNameText(sc.Right),
+            SystemNameSyntax sys => sys.SystemIdentifier.ValueText,
+            ScopedNameSyntax sc => ExtractNameText(sc.Left) + (sc.Separator.Kind == TokenKind.Dot ? "." : "::") + ExtractNameText(sc.Right),
             _ => string.Empty,
         };
+
+        // Import direct declarations, never the package's own wildcard
+        // imports or synthetic names added by template specialization.
+        private static IEnumerable<string> DeclaredTypeNames(MemberSyntax member)
+        {
+            switch (member)
+            {
+                case ClassDeclarationSyntax cls:
+                    yield return cls.Name.ValueText;
+                    break;
+                case TypedefDeclarationSyntax alias:
+                    yield return alias.Name.ValueText;
+                    break;
+                case ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd }:
+                    foreach (var td in tpd.Declarators.Nodes)
+                        if (td.Name.ValueText.Length > 0)
+                            yield return td.Name.ValueText;
+                    break;
+            }
+        }
+
+        private TypeInfo? QualifiedType(ScopedNameSyntax path)
+        {
+            if (path is not {Separator.Kind:TokenKind.DoubleColon,Left:IdentifierNameSyntax pkg,Right:IdentifierNameSyntax type})
+                return null;
+            string source=pkg.Identifier.ValueText, name=type.Identifier.ValueText;
+            if (!packages.TryGetValue(source,out var def) ||
+                !def.Syntax.Members.Items.Any(m=>DeclaredTypeNames(m).Contains(name,StringComparer.Ordinal))) return null;
+            EnsurePackageElaborated(source);
+            return pkgTypedefs.TryGetValue(source,out var types) && types.TryGetValue(name,out var result) ? result : null;
+        }
+
+        private ScopeContext ModuleTypeParent(ModuleDef def)
+        {
+            if (def.UnitImports is not {Length:>0} imports) return rootScope;
+            // Keep imports out of the module's local table, where a
+            // declaration can legally hide a wildcard candidate.
+            Dictionary<string,(string Package,bool Explicit,bool Ambiguous)> candidates=[];
+            foreach (var import in imports)
+            foreach (var item in import.Items.Nodes)
+            {
+                string source=item.Package.ValueText, requested=item.Item.ValueText;
+                if (!packages.TryGetValue(source,out var package))
+                {
+                    AddError($"VFE_PACKAGE_IMPORT {def.Sm.GetFileName(item.Package.Location)}:{def.Sm.GetLineNumber(item.Package.Location)} unknown package {source}");
+                    continue;
+                }
+                bool single=requested.Length!=0 && requested!="*";
+                foreach (var member in package.Syntax.Members.Items)
+                {
+                    foreach (var name in DeclaredTypeNames(member))
+                    {
+                        if (single && requested!=name) continue;
+                        if (!candidates.TryGetValue(name,out var prior) || single && !prior.Explicit)
+                            candidates[name]=(source,single,false);
+                        else if (prior.Explicit==single && prior.Package!=source)
+                            candidates[name]=(prior.Package,single,true);
+                    }
+                }
+            }
+            TypeInfo? Resolve(string name)
+            {
+                if (!candidates.TryGetValue(name,out var entry) ||
+                    !entry.Explicit && rootScope.Typedefs.ContainsKey(name)) return null;
+                if (entry.Ambiguous)
+                {
+                    var token=def.Syntax.Header.Name;
+                    AddError($"VFE_AMBIGUOUS_IMPORT {def.Sm.GetFileName(token.Location)}:{def.Sm.GetLineNumber(token.Location)} ambiguous unit type {name}");
+                    return null;
+                }
+                EnsurePackageElaborated(entry.Package);
+                return pkgTypedefs.TryGetValue(entry.Package,out var types) && types.TryGetValue(name,out var result) ? result : null;
+            }
+            var unitScope = new ScopeContext { ScopeNode = rootScope.ScopeNode, Parent = rootScope, UnitType = Resolve };
+            foreach (var import in imports)
+            foreach (var item in import.Items.Nodes)
+            {
+                string source = item.Package.ValueText, requested = item.Item.ValueText;
+                if (!packages.ContainsKey(source)) continue;
+                bool single = requested.Length != 0 && requested != "*";
+                EnsurePackageElaborated(source);
+                bool Allow<T>(Dictionary<string, T> rootMap, string key) => single || !rootMap.ContainsKey(key);
+                void CopyMap<T>(Dictionary<string, Dictionary<string, T>> pkgMap, Dictionary<string, T> dst, Dictionary<string, T> rootMap)
+                {
+                    if (!pkgMap.TryGetValue(source, out var src)) return;
+                    foreach (var (k, v) in src)
+                        if ((single ? k == requested : Allow(rootMap, k)))
+                            dst[k] = v;
+                }
+                CopyMap(pkgParams, unitScope.Params, rootScope.Params);
+                CopyMap(pkgWideParams, unitScope.WideParams, rootScope.WideParams);
+                if (pkgUnboundedParams.TryGetValue(source, out var upm))
+                    foreach (var u in upm)
+                        if (single ? u == requested : !rootScope.UnboundedParams.Contains(u))
+                            unitScope.UnboundedParams.Add(u);
+                CopyMap(pkgStringParams, unitScope.StringParams, rootScope.StringParams);
+                CopyMap(pkgParamPackedDims, unitScope.ParamPackedDims, rootScope.ParamPackedDims);
+                CopyMap(pkgConstArrays, unitScope.ConstArrays, rootScope.ConstArrays);
+                CopyMap(pkgDecls, unitScope.Decls, rootScope.Decls);
+                CopyMap(pkgDeclTypes, unitScope.DeclTypes, rootScope.DeclTypes);
+                CopyMap(pkgArrayDims, unitScope.ArrayDims, rootScope.ArrayDims);
+                CopyMap(pkgEnums, unitScope.Enums, rootScope.Enums);
+                CopyMap(pkgFuncDecls, unitScope.FuncDecls, rootScope.FuncDecls);
+                CopyMap(pkgFunctions, unitScope.Functions, rootScope.Functions);
+                CopyMap(pkgPropDecls, unitScope.PropDecls, rootScope.PropDecls);
+                CopyMap(pkgSeqDecls, unitScope.SeqDecls, rootScope.SeqDecls);
+                CopyMap(pkgLetDecls, unitScope.LetDecls, rootScope.LetDecls);
+                if (pkgCheckers.TryGetValue(source, out var cm))
+                    foreach (var c in cm)
+                        if (single ? c == requested : !rootScope.Checkers.Contains(c))
+                            unitScope.Checkers.Add(c);
+            }
+            return unitScope;
+        }
 
         private void EnsurePackageElaborated(string pkgName)
         {
@@ -348,6 +1941,13 @@ public sealed partial class UhdmElaborator
             designNode?.AddListRef("AllPackages", pnode);
 
             var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName };
+            ExtractLocalTimeUnits(def.Syntax.Members.Items, out var pkgLocalTu, out var pkgLocalTp);
+            var (pkgTu, pkgTp) = ResolveEffectiveTimeScale(pkgLocalTu, pkgLocalTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
+            if (pkgTu.HasValue || pkgTp.HasValue)
+            {
+                pscope.SetTimescale(pkgTu, pkgTp);
+                AttachTimeScale(pnode, pkgTu, pkgTp, def.Sm, def.Syntax);
+            }
             var pfuncs = new Dictionary<string, FunctionDeclarationSyntax>(StringComparer.Ordinal);
             var pfuncNodes = new Dictionary<string, UhdmNode>(StringComparer.Ordinal);
             var pprops = new Dictionary<string, PropertyDeclarationSyntax>(StringComparer.Ordinal);
@@ -355,11 +1955,21 @@ public sealed partial class UhdmElaborator
             var plets = new Dictionary<string, LetDeclarationSyntax>(StringComparer.Ordinal);
             var pcheckers = new HashSet<string>(StringComparer.Ordinal);
             var funcDeclList = new List<FunctionDeclarationSyntax>();
+            var deferredData = new List<DataDeclarationSyntax>();
+            var deferredNets = new List<NetDeclarationSyntax>();
 
             foreach (var imp in def.Syntax.Header.Imports.Items)
                 foreach (var item in imp.Items.Nodes)
                     ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
 
+            // Make identities visible to qualified aliases inside the
+            // package. Populate bodies after binding the package typedefs.
+            var classes=DeclareScopedClasses(def.Syntax.Members.Items,pscope,pnode,def.Sm);
+            pkgTypedefs[pkgName]=pscope.Typedefs;
+            // Register definitions before any alias can specialize a class.
+            foreach (var method in def.Syntax.Members.Items.OfType<FunctionDeclarationSyntax>())
+                if (method.Prototype.Name is ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon} path)
+                    RegisterExternal(pkgName+"::",path,method,def.Sm);
             foreach (var m in def.Syntax.Members.Items)
             {
                 switch (m)
@@ -368,30 +1978,75 @@ public sealed partial class UhdmElaborator
                         foreach (var item in imp.Items.Nodes)
                             ImportPackageInto(item.Package.ValueText, item.Item.ValueText, pscope);
                         break;
+                    case ParameterDeclarationStatementSyntax { Parameter: TypeParameterDeclarationSyntax tpd }:
+                    {
+                        foreach (var td in tpd.Declarators.Nodes)
+                        {
+                            string tname = td.Name.ValueText;
+                            if (tname.Length > 0 && td.Assignment?.Type is { } rhsType)
+                                pscope.Typedefs[tname] = ResolveDataType(rhsType, pscope, pnode, def.Sm);
+                        }
+                        break;
+                    }
                     case ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }:
                     {
                         bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
                         var explicitTypeInfo = ResolveExplicitParamType(pd.Type, pscope);
-                        (uint Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
+                        (uint? Width, bool IsSigned)? explicitWs = explicitTypeInfo is { } eti ? (eti.Width, eti.IsSigned) : null;
                         foreach (var decl in pd.Declarators.Nodes)
                         {
                             string pname = decl.Name.ValueText;
-                            if (explicitTypeInfo is { PackedDims.Length: >= 2 } eti2)
+                            if (explicitTypeInfo is { PackedDims.Length: >= 1 } eti2)
                                 pscope.ParamPackedDims[pname] = eti2.PackedDims;
                             if (EvalConstArrayParam(pd, decl, pscope) is { } carr)
                             {
                                 pscope.ConstArrays[pname] = carr;
                                 continue;
                             }
+                            if (pd.Type.Kind is SyntaxKind.RealType or SyntaxKind.RealTimeType or SyntaxKind.ShortRealType)
+                            {
+                                double rval = decl.Initializer?.Expr is { } rie
+                                    ? (EvalConstReal(rie, pscope) ?? (EvalConst(rie, pscope) is long rli ? (double)rli : 0.0))
+                                    : 0.0;
+                                EmitRealParameter(pscope, pnode, pd.Type, decl, pname, rval, isLocal, false, def.Sm);
+                                continue;
+                            }
                             if (decl.Initializer?.Expr is { } ie)
                             {
-                                if (EvalConstString(ie, pscope) is string sv)
+                                if (IsUnboundedExpr(ie, pscope))
+                                {
+                                    pscope.UnboundedParams.Add(pname);
+                                    ConstBits? cbOptU = explicitWs is (uint ewU, bool esU) ? ConstBits.FromI64(0, ewU, esU)
+                                        : explicitWs is (null, bool esU2) ? ConstBits.FromI64(0, 32, esU2) : null;
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, 0, isLocal, false, def.Sm, cbOptU);
+                                    continue;
+                                }
+                                if (EvalParamText(ie, pscope, pnode, def.Sm) is string sv)
                                 {
                                     pscope.StringParams[pname] = sv;
                                     continue;
                                 }
+                                if (pd.Type is ImplicitTypeSyntax && explicitWs is null && EvalConstReal(ie, pscope) is double irv)
+                                {
+                                    EmitRealParameter(pscope, pnode, pd.Type, decl, pname, irv, isLocal, false, def.Sm);
+                                    continue;
+                                }
+                                if (EvalConstReal(ie, pscope) is double irvInt && double.IsFinite(irvInt) &&
+                                    explicitWs is not null)
+                                {
+                                    long riv = (long)Math.Round(irvInt, MidpointRounding.AwayFromZero);
+                                    var cb = CoerceParamBits(ie, ConstBits.FromI64(riv, 64, true), explicitWs);
+                                    EmitParameter(pscope, pnode, pd.Type, decl, pname, cb.ToI64(), isLocal, false, def.Sm, cb);
+                                    continue;
+                                }
                                 if (EvalConstStructParam(pd.Type, ie, pscope) is { } stVal)
                                 {
+                                    if (pd.Type is not ImplicitTypeSyntax)
+                                    {
+                                        var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                        if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                            pscope.DeclTypes[pname] = pti;
+                                    }
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, stVal.Full.ToI64(), isLocal, false, def.Sm, stVal.Full);
                                     foreach (var (fname, fb) in stVal.Fields)
                                     {
@@ -401,15 +2056,28 @@ public sealed partial class UhdmElaborator
                                     }
                                     continue;
                                 }
-                                if (EvalConstBits(ie, pscope, null, 0) is ConstBits bv)
+                                if (EvalParamBits(ie, pscope, explicitTypeInfo) is ConstBits bv)
                                 {
+                                    if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
+                                    {
+                                        var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                        if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                            pscope.DeclTypes[pname] = pti;
+                                    }
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(pscope, pnode, pd.Type, decl, pname, cb.ToI64(), isLocal, false, def.Sm, cb);
                                     continue;
                                 }
                             }
-                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? 0 : 0;
-                            ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es) : null;
+                            if (pd.Type is not ImplicitTypeSyntax && ResolveStructTypespecNode(pd.Type, pscope) is not null)
+                            {
+                                var pti = ResolveDataType(pd.Type, pscope, pnode, def.Sm);
+                                if (UnwrapToStructTypespec(pti.Typespec) is not null || pti.ElemStructTs is not null)
+                                    pscope.DeclTypes[pname] = pti;
+                            }
+                            long val = decl.Initializer?.Expr is { } ie2 ? EvalConst(ie2, pscope) ?? ReportUnresolvedParameter(decl, pname, def.Sm) : 0;
+                            ConstBits? cbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
+                                : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                             EmitParameter(pscope, pnode, pd.Type, decl, pname, val, isLocal, false, def.Sm, cbOpt);
                         }
                         break;
@@ -417,15 +2085,32 @@ public sealed partial class UhdmElaborator
                     case TypedefDeclarationSyntax td:
                     {
                         string tname = td.Name.ValueText;
-                        var ti = ResolveDataType(td.Type, pscope, pnode, def.Sm);
+                        // An import must retain the package's associative key,
+                        // including when the consumer shadows its spelling.
+                        var ti = ResolveAlias(td,pscope,pnode,def.Sm);
                         if (ti.Typespec is not null)
                         {
-                            ti.Typespec.SetString("VpiName", tname);
+                            // Adding an alias must not rename the shared typespec.
+                            if (ti.Typespec.Name.Length == 0) ti.Typespec.SetString("VpiName", tname);
                             pnode.AddListRef("Typespecs", ti.Typespec);
                         }
                         pscope.Typedefs[tname] = ti;
                         break;
                     }
+                    case DPIImportSyntax pkgDpiImp:
+                    {
+                        string impName = ExtractNameText(pkgDpiImp.Method.Name);
+                        ElaborateDpiImport(pkgDpiImp, pscope, pnode, pkgName + "::", def.Sm);
+                        if (impName.Length > 0 && pscope.Functions.TryGetValue(impName, out var impTf))
+                            pfuncNodes[impName] = impTf;
+                        break;
+                    }
+                    case DPIExportSyntax pkgDpiExp:
+                        ApplyDpiExport(pkgDpiExp, pscope, def.Sm);
+                        break;
+                    case FunctionDeclarationSyntax {Prototype.Name:ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon}}:
+                        // An external definition is a class member, never a free function.
+                        break;
                     case FunctionDeclarationSyntax fd:
                     {
                         string fname = ExtractNameText(fd.Prototype.Name);
@@ -443,9 +2128,19 @@ public sealed partial class UhdmElaborator
                             pscope.Functions[fname] = tf;
                             pfuncNodes[fname] = tf;
                             funcDeclList.Add(fd);
+                            // Class bodies are bound first and may call this function.
+                            pendingFuncSigs[tf] = (fd, pscope, def.Sm);
                         }
                         break;
                     }
+                    case ForwardTypedefDeclarationSyntax:
+                        break;
+                    case DataDeclarationSyntax dd:
+                        deferredData.Add(dd);
+                        break;
+                    case NetDeclarationSyntax nd:
+                        deferredNets.Add(nd);
+                        break;
                     case PropertyDeclarationSyntax propDecl:
                     {
                         string propName = propDecl.Name.ValueText;
@@ -473,13 +2168,60 @@ public sealed partial class UhdmElaborator
                 }
             }
 
+            // A class body can call a function of the package before its signature is built.
+            foreach (var fd in funcDeclList)
+                if (pscope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)) is { } early) pendingFuncSigs[early] = (fd, pscope, def.Sm);
+            if (classes.Count!=0) PopulateClasses(pscope,classes);
+            foreach (var fd in funcDeclList)
+                PreElaborateFunctionSignature(fd, pscope, def.Sm);
+            foreach (var dd in deferredData)
+            {
+                var ti = ResolveDataType(dd.Type, pscope, pnode, def.Sm);
+                foreach (var decl in dd.Declarators.Nodes)
+                {
+                    var v = EmitSignalDecl(pscope, pnode, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, def.Sm);
+                    MarkConstant(v, dd);
+                    AttachAttributes(v, dd.Attributes, pscope, def.Sm, out _, out _);
+                }
+            }
+            foreach (var nd in deferredNets)
+            {
+                var ti = ResolveDataType(nd.Type, pscope, pnode, def.Sm);
+                int netType = NetTypeFromToken(nd.NetType.Kind);
+                foreach (var decl in nd.Declarators.Nodes)
+                {
+                    string nname = decl.Name.ValueText;
+                    var net = EmitSignalDecl(pscope, pnode, nname, ti, isNet: true, decl, isPort: false, def.Sm, netType: netType);
+                    AttachAttributes(net, nd.Attributes, pscope, def.Sm, out _, out _);
+                    AttachDriverDelay(net, nd.Delay, pscope, def.Sm, true);
+                    AttachDriveStrength(net, nd.Strength);
+                    if (decl.Initializer?.Expr is { } nie)
+                        pendingNetInits.Add(new PendingNetInit(pnode, net, nname, nie, def.Sm));
+                    else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && decl.Dimensions.Count == 0 && ti.FixedRow == null)
+                        EmitSupplyDriver(pnode, net, nname, ti, nd.NetType.Kind, decl, def.Sm);
+                }
+            }
+            for (int i = 0; i < pendingNetInits.Count; i++)
+            {
+                var pni = pendingNetInits[i];
+                if (!ReferenceEquals(pni.ScopeNode, pnode)) continue;
+                var ca = db.Create(UhdmObjectType.ContAssign);
+                ca.Parent = pnode;
+                ca.SetBool("VpiNetDeclAssign", true);
+                CopyDriveStrength(pni.NetNode, ca);
+                SetLoc(ca, pni.RhsExpr, pni.Sm);
+                ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
+                ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, pscope, ca, pni.Sm));
+                pnode.AddListRef("Instance_items", ca);
+            }
+            pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, pnode));
             foreach (var fd in funcDeclList)
                 ElaborateFunctionBody(fd, pscope, def.Sm);
 
             foreach (var (ename, einfo) in pscope.Enums)
             {
                 pscope.Params[ename] = einfo.Value;
-                pscope.WideParams[ename] = ConstBits.FromI64(einfo.Value, (uint)Math.Max(1L, einfo.Width), einfo.IsSigned);
+                pscope.WideParams[ename] = einfo.Bits;
             }
 
             pkgParams[pkgName] = pscope.Params;
@@ -488,6 +2230,9 @@ public sealed partial class UhdmElaborator
             pkgParamPackedDims[pkgName] = pscope.ParamPackedDims;
             pkgConstArrays[pkgName] = pscope.ConstArrays;
             pkgTypedefs[pkgName] = pscope.Typedefs;
+            pkgDecls[pkgName] = pscope.Decls;
+            pkgDeclTypes[pkgName] = pscope.DeclTypes;
+            pkgArrayDims[pkgName] = pscope.ArrayDims;
             pkgEnums[pkgName] = pscope.Enums;
             pkgFuncDecls[pkgName] = pfuncs;
             pkgFunctions[pkgName] = pfuncNodes;
@@ -495,6 +2240,7 @@ public sealed partial class UhdmElaborator
             pkgSeqDecls[pkgName] = pseqs;
             pkgLetDecls[pkgName] = plets;
             pkgCheckers[pkgName] = pcheckers;
+            pkgUnboundedParams[pkgName] = pscope.UnboundedParams;
         }
 
         private void ImportPackageInto(string pkgName, string itemName, ScopeContext target)
@@ -509,6 +2255,9 @@ public sealed partial class UhdmElaborator
             if (pkgWideParams.TryGetValue(pkgName, out var wm))
                 foreach (var (k, v) in wm)
                     if (all || k == itemName) target.WideParams[k] = v;
+            if (pkgUnboundedParams.TryGetValue(pkgName, out var upm))
+                foreach (var u in upm)
+                    if (all || u == itemName) target.UnboundedParams.Add(u);
             if (pkgStringParams.TryGetValue(pkgName, out var sm))
                 foreach (var (k, v) in sm)
                     if (all || k == itemName) target.StringParams[k] = v;
@@ -521,6 +2270,15 @@ public sealed partial class UhdmElaborator
             if (pkgTypedefs.TryGetValue(pkgName, out var tm))
                 foreach (var (k, v) in tm)
                     if (all || k == itemName) target.Typedefs[k] = v;
+            if (pkgDecls.TryGetValue(pkgName, out var dm))
+                foreach (var (k, v) in dm)
+                    if (all || k == itemName) target.Decls[k] = v;
+            if (pkgDeclTypes.TryGetValue(pkgName, out var dtm))
+                foreach (var (k, v) in dtm)
+                    if (all || k == itemName) target.DeclTypes[k] = v;
+            if (pkgArrayDims.TryGetValue(pkgName, out var adm))
+                foreach (var (k, v) in adm)
+                    if (all || k == itemName) target.ArrayDims[k] = v;
             if (pkgEnums.TryGetValue(pkgName, out var em))
                 foreach (var (k, v) in em)
                     if (all || k == itemName) target.Enums[k] = v;
@@ -554,7 +2312,20 @@ public sealed partial class UhdmElaborator
             tp.SetString("VpiName", pname);
             tp.SetString("VpiFullName", scope.HierPath + "." + pname);
             tp.SetBool("VpiLocalParam", isLocal);
-            if (ti.Typespec is not null) tp.SetRef("Typespec", WrapRefTypespec(ti.Typespec, tp));
+            // A handle collection argument must retain its shape on the
+            // type parameter as well as every instantiated property.
+            if (ti.VarKind==UhdmObjectType.ClassVar && ti.AliasKind==UhdmVpi.VpiAssocArray &&
+                ti.MapAlias?.Key is {VarKind:UhdmObjectType.StringVar} index)
+                WriteMapType(tp,ti,"string",index.Typespec);
+            else if (ti.VarKind==UhdmObjectType.ClassVar && ti.AliasKind==UhdmVpi.VpiQueueArray)
+            {
+                var sequence=db.Create(UhdmObjectType.ArrayTypespec);
+                sequence.Parent=tp;
+                sequence.SetInt("VpiArrayType",UhdmVpi.VpiQueueArray);
+                sequence.SetRef("Elem_typespec",WrapRefTypespec(ti.Typespec,sequence));
+                tp.SetRef("Typespec",WrapRefTypespec(sequence,tp));
+            }
+            else if (ti.Typespec is not null) tp.SetRef("Typespec", WrapRefTypespec(ti.Typespec, tp));
             owner.AddListRef("Parameters", tp);
         }
 
@@ -600,60 +2371,188 @@ public sealed partial class UhdmElaborator
             return dirs;
         }
 
+        private static HashSet<string> ExtractModportClockings(ModuleDef idef, string? modportName)
+        {
+            var cbs = new HashSet<string>(StringComparer.Ordinal);
+            if (modportName is null) return cbs;
+            foreach (var mem in idef.Syntax.Members.Items)
+            {
+                if (mem is ModportDeclarationSyntax mpd)
+                {
+                    foreach (var item in mpd.Items.Nodes)
+                    {
+                        if (item.Name.ValueText != modportName) continue;
+                        foreach (var p in item.Ports.Ports.Nodes)
+                            if (p is ModportClockingPortSyntax mcp && !mcp.Name.IsEmpty)
+                                cbs.Add(mcp.Name.ValueText);
+                    }
+                }
+            }
+            return cbs;
+        }
+
         private string? ExtractIfaceFromDataType(DataTypeSyntax? dt) =>
             dt is NamedTypeSyntax { Name: IdentifierNameSyntax id } && interfaces.ContainsKey(id.Identifier.ValueText)
                 ? id.Identifier.ValueText : null;
 
-        private List<long>? EvalUnpackedDimIndices(SyntaxList<VariableDimensionSyntax> dims, ScopeContext scope)
+        // Expand in declaration order with the rightmost dimension varying
+        // fastest. The bound limits the entire instance fan-out, not each axis.
+        private InterfaceShape? EvalUnpackedDimIndices(SyntaxList<VariableDimensionSyntax> dims, ScopeContext scope,
+            UhdmNode owner, string name)
         {
-            if (dims.Count == 0) return null;
-            var first = dims.Items[0];
-            SyntaxNode? inner = first.Specifier is RangeDimensionSpecifierSyntax rds ? rds.Selector : first.Specifier;
-            var indices = new List<long>();
-            if (inner is RangeSelectSyntax { Kind: SyntaxKind.SimpleRangeSelect } rs)
+            if (dims.Count==0) return null;
+            const int maxInstances=4096;
+            InterfaceShape? Invalid()
             {
-                if (EvalConst(rs.Left, scope) is not long lv || EvalConst(rs.Right, scope) is not long rv) return null;
-                long count = Math.Abs(lv - rv) + 1;
-                if (count <= 0 || count > 4096) return null;
-                long step = lv <= rv ? 1 : -1;
-                for (long k = 0, cur = lv; k < count; k++, cur += step) indices.Add(cur);
+                AddError($"VFE_INTERFACE_SHAPE {owner.File}:{owner.LineNo} {name} requires constant dimensions with 1..{maxInstances} total instances");
+                return null;
             }
-            else if (inner is BitSelectSyntax bs)
+            var axes=new InterfaceAxis[dims.Count];
+            string[] suffixes=[string.Empty];
+            int axis=0;
+            foreach (var dim in dims.Items)
             {
-                if (EvalConst(bs.Expr, scope) is not long sz || sz <= 0 || sz > 4096) return null;
-                for (long k = 0; k < sz; k++) indices.Add(k);
+                SyntaxNode? inner=dim.Specifier is RangeDimensionSpecifierSyntax rds ? rds.Selector : dim.Specifier;
+                long first,step;
+                int length;
+                if (inner is RangeSelectSyntax {Kind:SyntaxKind.SimpleRangeSelect} range &&
+                    EvalConst(range.Left,scope) is long left && EvalConst(range.Right,scope) is long right)
+                {
+                    // Widen before subtraction to reject extreme bounds without overflow.
+                    var distance=Int128.Abs((Int128)right-left);
+                    if (distance>=maxInstances) return Invalid();
+                    length=(int)distance+1;
+                    step=left<=right ? 1 : -1;
+                    first=left;
+                }
+                else if (inner is BitSelectSyntax bit && EvalConst(bit.Expr,scope) is long size &&
+                    size is >=1 and <=maxInstances)
+                {
+                    first=0;
+                    step=1;
+                    length=(int)size;
+                }
+                else return Invalid();
+                if (length>maxInstances/suffixes.Length) return Invalid();
+                axes[axis++]=new(first,(int)step,length);
+                var expanded=new string[suffixes.Length*length];
+                int pos=0;
+                foreach (var prefix in suffixes)
+                    for (int k=0;k<length;k++) expanded[pos++]=$"{prefix}[{first+k*step}]";
+                suffixes=expanded;
             }
-            else return null;
-            return indices;
+            return new(axes,suffixes);
         }
 
         private ScopeContext EvalIfaceScopeParams(ModuleDef ifaceDef,
-            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null)
+            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null,
+            IReadOnlyDictionary<string, TypeInfo>? namedTypeOv = null,
+            IReadOnlyList<long?>? orderedOv = null,
+            IReadOnlyList<ConstBits?>? orderedBitsOv = null,
+            IReadOnlyList<TypeInfo?>? orderedTypeOv = null,
+            IReadOnlyDictionary<string, string>? namedStrOv = null,
+            IReadOnlyList<string?>? orderedStrOv = null,
+            IReadOnlyDictionary<string, double>? namedRealOv = null,
+            IReadOnlyList<double?>? orderedRealOv = null,
+            SourceManager? sm = null,
+            UhdmNode? owner = null)
         {
             var ifaceScope = new ScopeContext { Parent = rootScope };
-            void ProcessPd(ParameterDeclarationSyntax pd)
+            int paramPos = 0;
+            void ProcessNode(SyntaxNode pnode, bool inHeader)
             {
-                bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
-                foreach (var decl in pd.Declarators.Nodes)
+                if (pnode is ParameterDeclarationSyntax pd)
                 {
-                    string k = decl.Name.ValueText;
-                    if (!isLocal && portParamOv is not null && portParamOv.TryGetValue(k, out var ov))
+                    bool isLocal = pd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                    foreach (var decl in pd.Declarators.Nodes)
                     {
-                        ifaceScope.Params[k] = ov.Val;
-                        ifaceScope.WideParams[k] = ov.Bits ?? ConstBits.FromI64(ov.Val, 32, true);
-                        continue;
-                    }
-                    if (decl.Initializer?.Expr is { } ie)
-                    {
-                        if (EvalConstBits(ie, ifaceScope, null, 0) is ConstBits wb)
+                        string k = decl.Name.ValueText;
+                        bool overridden = false;
+                        if (!isLocal)
                         {
-                            ifaceScope.Params[k] = wb.ToI64();
-                            ifaceScope.WideParams[k] = wb;
+                            if (namedStrOv is not null && namedStrOv.TryGetValue(k, out var nsv))
+                            {
+                                ifaceScope.StringParams[k] = nsv;
+                                overridden = true;
+                            }
+                            else if (namedRealOv is not null && namedRealOv.TryGetValue(k, out var nrv))
+                            {
+                                ifaceScope.RealParams[k] = nrv;
+                                overridden = true;
+                            }
+                            else if (portParamOv is not null && portParamOv.TryGetValue(k, out var ov))
+                            {
+                                ifaceScope.Params[k] = ov.Val;
+                                ifaceScope.WideParams[k] = ov.Bits ?? ConstBits.FromI64(ov.Val, 32, true);
+                                overridden = true;
+                            }
+                            else if (orderedStrOv is not null && paramPos < orderedStrOv.Count && orderedStrOv[paramPos] is string osv)
+                            {
+                                ifaceScope.StringParams[k] = osv;
+                                overridden = true;
+                            }
+                            else if (orderedRealOv is not null && paramPos < orderedRealOv.Count && orderedRealOv[paramPos] is double orv)
+                            {
+                                ifaceScope.RealParams[k] = orv;
+                                overridden = true;
+                            }
+                            else if (orderedBitsOv is not null && paramPos < orderedBitsOv.Count && orderedBitsOv[paramPos] is ConstBits obv)
+                            {
+                                ifaceScope.Params[k] = obv.ToI64();
+                                ifaceScope.WideParams[k] = obv;
+                                overridden = true;
+                            }
+                            else if (orderedOv is not null && paramPos < orderedOv.Count && orderedOv[paramPos] is long olv)
+                            {
+                                ifaceScope.Params[k] = olv;
+                                ifaceScope.WideParams[k] = ConstBits.FromI64(olv, 32, true);
+                                overridden = true;
+                            }
+                            if (inHeader || ifaceDef.Syntax.Header.Parameters is null) paramPos++;
                         }
-                        else if (EvalConst(ie, ifaceScope) is long v)
+                        if (!overridden && decl.Initializer?.Expr is { } ie)
                         {
-                            ifaceScope.Params[k] = v;
-                            ifaceScope.WideParams[k] = ConstBits.FromI64(v, 32, true);
+                            if (EvalConstString(ie, ifaceScope) is string sv)
+                                ifaceScope.StringParams[k] = sv;
+                            else if (EvalConstReal(ie, ifaceScope) is double rv)
+                                ifaceScope.RealParams[k] = rv;
+                            else if (EvalConstBits(ie, ifaceScope, null, 0) is ConstBits wb)
+                            {
+                                ifaceScope.Params[k] = wb.ToI64();
+                                ifaceScope.WideParams[k] = wb;
+                            }
+                            else if (EvalConst(ie, ifaceScope) is long v)
+                            {
+                                ifaceScope.Params[k] = v;
+                                ifaceScope.WideParams[k] = ConstBits.FromI64(v, 32, true);
+                            }
+                        }
+                    }
+                }
+                else if (pnode is TypeParameterDeclarationSyntax tpd)
+                {
+                    bool isLocal = tpd.Keyword.Kind == TokenKind.LocalParamKeyword;
+                    foreach (var decl in tpd.Declarators.Nodes)
+                    {
+                        string k = decl.Name.ValueText;
+                        bool overridden = false;
+                        if (!isLocal)
+                        {
+                            if (namedTypeOv is not null && namedTypeOv.TryGetValue(k, out var nti))
+                            {
+                                ifaceScope.Typedefs[k] = nti;
+                                overridden = true;
+                            }
+                            else if (orderedTypeOv is not null && paramPos < orderedTypeOv.Count && orderedTypeOv[paramPos] is TypeInfo oti)
+                            {
+                                ifaceScope.Typedefs[k] = oti;
+                                overridden = true;
+                            }
+                            if (inHeader || ifaceDef.Syntax.Header.Parameters is null) paramPos++;
+                        }
+                        if (!overridden && decl.Assignment?.Type is { } dt && sm is not null)
+                        {
+                            ifaceScope.Typedefs[k] = ResolveDataType(dt, ifaceScope, owner, sm);
                         }
                     }
                 }
@@ -661,10 +2560,10 @@ public sealed partial class UhdmElaborator
             if (ifaceDef.Syntax.Header.Parameters is not null)
             {
                 foreach (var pnode in ifaceDef.Syntax.Header.Parameters.Declarations.Nodes)
-                    if (pnode is ParameterDeclarationSyntax pd) ProcessPd(pd);
+                    ProcessNode(pnode, inHeader: true);
             }
             foreach (var mem in ifaceDef.Syntax.Members.Items)
-                if (mem is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd }) ProcessPd(pd);
+                if (mem is ParameterDeclarationStatementSyntax { Parameter: not null } pds) ProcessNode(pds.Parameter, inHeader: false);
             return ifaceScope;
         }
 
@@ -679,62 +2578,334 @@ public sealed partial class UhdmElaborator
             UhdmNode modNode,
             ref long portIdx,
             SourceManager sm,
-            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null)
+            IReadOnlyDictionary<string, (long Val, ConstBits? Bits)>? portParamOv = null,
+            HashSet<string>? ancestors = null)
         {
             var ifaceScope = EvalIfaceScopeParams(ifaceDef, portParamOv);
             ifaceScope.ScopeNode = modNode;
             foreach (var (k, v) in ifaceScope.Params) scope.Params[$"{pname}.{k}"] = v;
             foreach (var (k, wb) in ifaceScope.WideParams) scope.WideParams[$"{pname}.{k}"] = wb;
 
+            scope.IfaceBindings.TryAdd(pname,new InterfaceBinding(ifaceName,new Dictionary<string,UhdmNode>()));
+            if (portParamOv!=null) scope.IfaceInstParams[pname]=new(portParamOv,StringComparer.Ordinal);
             var mpDirs = ExtractModportDirs(ifaceDef, modportName);
-            bool filterByMp = modportName is not null && mpDirs.Count > 0;
+            var mpClockings = ExtractModportClockings(ifaceDef, modportName);
+            // An explicit member has a name in the view and a separate path
+            // in the interface. Never reinterpret an expression as a wire.
+            var aliases=new Dictionary<string,string[]>(StringComparer.Ordinal);
+            var slices=new Dictionary<string,(long Left,long Right)>(StringComparer.Ordinal);
+            if (modportName!=null)
+                foreach (var port in ifaceDef.Syntax.Members.Items.OfType<ModportDeclarationSyntax>()
+                    .SelectMany(x=>x.Items.Nodes).Where(x=>x.Name.ValueText==modportName)
+                    .SelectMany(x=>x.Ports.Ports.Nodes).OfType<ModportSimplePortListSyntax>()
+                    .SelectMany(x=>x.Ports.Nodes).OfType<ModportExplicitPortSyntax>())
+                {
+                    var path=new List<string>();
+                    var signal=StripParens(port.Expr!);
+                    ElementSelectSyntax? select=null;
+                    if (signal is ElementSelectExpressionSyntax element) (signal,select)=(element.Left,element.Select);
+                    else if (signal is IdentifierSelectNameSyntax {Selectors.Count:1} selected)
+                        (signal,select)=(new IdentifierNameSyntax(selected.Identifier),selected.Selectors[0]);
+                    if (select!=null)
+                    {
+                        if (ConstantRange(select,ifaceScope) is { } range) slices[port.Name.ValueText]=range;
+                        else signal=null;
+                    }
+                    if (!CollectDottedParts(signal,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
+                        AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
+                }
+            bool filterByMp = modportName is not null && (mpDirs.Count > 0 || mpClockings.Count > 0);
             if (filterByMp)
-                scope.IfacePortMpMembers[pname] = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
-            var indices = EvalUnpackedDimIndices(portDims, scope);
-            if (indices is not null) scope.IfaceArrays[pname] = (ifaceName, indices);
-
-            var expanded = new List<(long? Idx, string MemberName, UhdmNode Port)>();
-            var prefixes = new List<(long? Idx, string Prefix)>();
+            {
+                var mpMembers = new HashSet<string>(mpDirs.Keys, StringComparer.Ordinal);
+                mpMembers.UnionWith(mpClockings);
+                scope.IfacePortMpMembers[pname] = mpMembers;
+            }
+            var indices = EvalUnpackedDimIndices(portDims, scope, modNode, pname);
+            var actual=scope.IfaceBindings[pname];
             if (indices is not null)
-                foreach (long idx in indices) prefixes.Add((idx, $"{pname}[{idx}]"));
+            {
+                scope.IfaceArrays[pname] = (ifaceName, indices);
+                if (actual.Elements is { } elements && elements.Count==indices.Suffixes.Length)
+                    for (int i=0;i<elements.Count;i++)
+                        scope.IfaceBindings[pname+indices.Suffixes[i]]=actual with { Instance=elements[i], Elements=null };
+            }
+
+            // Data port widths and aliases must use the same specialization.
+            // All elements in a single interface declaration share parameters.
+            var specialization=actual.Instance ?? actual.Elements?.FirstOrDefault();
+            if (specialization!=null)
+                foreach (var (key,type) in specialization.Typedefs) ifaceScope.Typedefs[key]=type;
+
+            var expanded = new List<(int? Position, string[] MemberPath, UhdmNode Port)>();
+            var prefixes = new List<(int? Position, string Prefix)>();
+            if (indices is not null)
+                for (int i=0;i<indices.Suffixes.Length;i++)
+                    prefixes.Add((i,pname+indices.Suffixes[i]));
             else
                 prefixes.Add((null, pname));
 
+            var members=new List<MemberSyntax>();
+            FlattenGenRegions(ifaceDef.Syntax.Members.Items,members);
+
+            // Interface header nets and body signals share the same view.
+            // Direction here is relative to the modport, not the declaration
+            // that connects the interface instance to its enclosing module.
+            void Expose(DeclaratorSyntax decl,TypeInfo ti,bool net,int? index,string prefix,ref long ordinal,int netType=UhdmVpi.VpiWire)
+            {
+                string name=decl.Name.ValueText;
+                if (filterByMp && (!mpDirs.ContainsKey(name) || aliases.ContainsKey(name))) return;
+                var direction=mpDirs.GetValueOrDefault(name,TokenKind.InOutKeyword);
+                string flatName=$"{prefix}.{name}";
+                var sig=EmitSignalDecl(scope,modNode,flatName,ti,net,decl,true,ifaceDef.Sm,netType:netType,dimScope:ifaceScope);
+                var port=CreatePort(modNode,flatName,TokenToVpiDir(direction),sig,ti,ordinal++,locSyn,sm);
+                if (direction==TokenKind.InputKeyword) modportInputs.Add(sig);
+                expanded.Add((index,[name],port));
+            }
+
             foreach (var (optIdx, pfx) in prefixes)
             {
-                foreach (var mem in ifaceDef.Syntax.Members.Items)
+                foreach (var (visible,path) in aliases)
+                {
+                    // Use the actual specialization for parameter widths and
+                    // descend through interface instances only.
+                    var owner=specialization;
+                    for (int j=0;j<path.Length-1 && owner!=null;j++)
+                        owner=owner.IfaceBindings.GetValueOrDefault(path[j])?.Instance;
+                    if (owner==null || !owner.DeclTypes.TryGetValue(path[^1],out var ti) ||
+                        !owner.Decls.TryGetValue(path[^1],out var raw) || raw.ObjectType==UhdmObjectType.ArrayVar ||
+                        ti.AliasKind!=null || ti.VarKind==UhdmObjectType.ClassVar)
+                    {
+                        AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} unresolved scalar storage for {visible}");
+                        continue;
+                    }
+                    if (slices.TryGetValue(visible,out var slice))
+                    {
+                        long left=ti.HasExplicitRange ? ti.Left : ti.Width-1,right=ti.HasExplicitRange ? ti.Right : 0;
+                        if (ti.PackedDims is {Length:>1} || slice.Left!=slice.Right && slice.Left<slice.Right!=left<right ||
+                            Math.Min(slice.Left,slice.Right)<Math.Min(left,right) || Math.Max(slice.Left,slice.Right)>Math.Max(left,right))
+                        {
+                            AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} unsupported or out-of-range select for {visible}");
+                            continue;
+                        }
+                        ti=SliceType(Math.Abs(slice.Left-slice.Right)+1,ti.IsTwoState,modNode);
+                    }
+                    var dir=mpDirs[visible];
+                    string flatName=pfx+"."+visible;
+                    var sig=EmitSignalDecl(scope,modNode,flatName,ti,false,null,true,ifaceDef.Sm);
+                    var port=CreatePort(modNode,flatName,TokenToVpiDir(dir),sig,ti,portIdx++,locSyn,sm);
+                    if (dir==TokenKind.InputKeyword) modportInputs.Add(sig);
+                    aliasViewNames[port]=visible;
+                    if (slices.ContainsKey(visible)) aliasSlices[port]=slice;
+                    expanded.Add((optIdx,path,port));
+                }
+                if (specialization!=null && ifaceDef.Syntax.Header.Ports is AnsiPortListSyntax header)
+                    foreach (var item in header.Ports.Nodes)
+                        if (item is ImplicitAnsiPortSyntax input &&
+                            specialization.DeclTypes.TryGetValue(input.Declarator.Name.ValueText,out var portType))
+                            Expose(input.Declarator,portType,input.Header is NetPortHeaderSyntax,optIdx,pfx,ref portIdx,
+                                input.Header is NetPortHeaderSyntax ihNph ? NetTypeFromToken(ihNph.NetType.Kind) : UhdmVpi.VpiWire);
+                foreach (var mem in members)
                 {
                     if (mem is DataDeclarationSyntax dd)
                     {
-                        var ti = ResolveDataType(dd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                        foreach (var decl in dd.Declarators.Nodes)
-                        {
-                            string mname = decl.Name.ValueText;
-                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                            string flatName = $"{pfx}.{mname}";
-                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: false, decl, isPort: true, sm);
-                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                            expanded.Add((optIdx, mname, port));
-                        }
+                        var ti=ResolveDataType(dd.Type,ifaceScope,modNode,ifaceDef.Sm);
+                        foreach (var decl in dd.Declarators.Nodes) Expose(decl,ti,false,optIdx,pfx,ref portIdx);
                     }
                     else if (mem is NetDeclarationSyntax nd)
                     {
-                        var ti = ResolveDataType(nd.Type, ifaceScope, modNode, ifaceDef.Sm);
-                        foreach (var decl in nd.Declarators.Nodes)
+                        var ti=ResolveDataType(nd.Type,ifaceScope,modNode,ifaceDef.Sm);
+                        int netType=NetTypeFromToken(nd.NetType.Kind);
+                        foreach (var decl in nd.Declarators.Nodes) Expose(decl,ti,true,optIdx,pfx,ref portIdx,netType);
+                    }
+                    else if (modportName==null && mem is HierarchyInstantiationSyntax hi &&
+                        interfaces.TryGetValue(hi.Type.ValueText,out var childDef))
+                    {
+                        // The outer ordinal selects a cell. Keep each nested name
+                        // as a separate path component when wiring that cell.
+                        ancestors ??= new(StringComparer.Ordinal);
+                        if (ancestors.Count>=options.MaxDepth || !ancestors.Add(ifaceName))
                         {
-                            string mname = decl.Name.ValueText;
-                            if (filterByMp && !mpDirs.ContainsKey(mname)) continue;
-                            var dirTok = mpDirs.TryGetValue(mname, out var d) ? d : TokenKind.InOutKeyword;
-                            string flatName = $"{pfx}.{mname}";
-                            var sig = EmitSignalDecl(scope, modNode, flatName, ti, isNet: true, decl, isPort: true, sm);
-                            var port = CreatePort(modNode, flatName, TokenToVpiDir(dirTok), sig, ti, portIdx++, locSyn, sm);
-                            expanded.Add((optIdx, mname, port));
+                            AddError($"VFE_INTERFACE_SHAPE {modNode.File}:{modNode.LineNo} recursive interface expansion for {pfx}");
+                            continue;
                         }
+                        var parameters=ResolveHiParamMap(hi,childDef,ifaceScope);
+                        foreach (var child in hi.Instances.Nodes)
+                        {
+                            if (child.Decl is not { } instance || instance.Dimensions.Count!=0)
+                            {
+                                AddError($"VFE_INTERFACE_SHAPE {modNode.File}:{modNode.LineNo} expected a scalar nested interface under {pfx}");
+                                continue;
+                            }
+                            string name=instance.Name.ValueText;
+                            var nested=ElaborateInterfaceAnsiPort(hi.Type.ValueText,childDef,null,pfx+"."+name,
+                                instance.Dimensions,locSyn,scope,modNode,ref portIdx,sm,parameters,ancestors);
+                            foreach (var (_,member,port) in nested.Expanded)
+                                expanded.Add((optIdx,[name,..member],port));
+                        }
+                        ancestors.Remove(ifaceName);
                     }
                 }
             }
+            if (modportName is not null && (mpClockings.Count > 0 || expanded.Count == 0))
+            {
+                foreach (var (optIdx, pfx) in prefixes)
+                {
+                    var scopePort = db.Create(UhdmObjectType.Port);
+                    scopePort.Parent = modNode;
+                    SetLoc(scopePort, locSyn, sm);
+                    scopePort.SetString("VpiName", pfx);
+                    scopePort.SetInt("VpiDirection", UhdmVpi.VpiRef);
+                    var refLow = db.Create(UhdmObjectType.RefObj);
+                    refLow.Parent = scopePort;
+                    refLow.SetString("VpiName", pfx);
+                    scopePort.SetRef("Low_conn", refLow);
+                    modNode.AddListRef("Ports", scopePort);
+                    portIdx++;
+                    expanded.Add((optIdx, [], scopePort));
+                }
+            }
             return new IfacePortInfo(ifaceName, indices, expanded);
+        }
+
+        // Check declaration identity after lowering so a local with the same
+        // spelling as an interface member remains writable.
+        private readonly Dictionary<UhdmNode,(long Left,long Right)> aliasSlices=new(ReferenceEqualityComparer.Instance);
+
+        private (long Left,long Right)? ConstantRange(ElementSelectSyntax select,ScopeContext scope)
+        {
+            if (select.Selector is BitSelectSyntax bit && EvalConst(bit.Expr,scope) is long index) return (index,index);
+            if (select.Selector is not RangeSelectSyntax range || EvalConst(range.Left,scope) is not long left ||
+                EvalConst(range.Right,scope) is not long right) return null;
+            if (range.Kind==SyntaxKind.SimpleRangeSelect) return (left,right);
+            if (right<=0) return null;
+            return range.Kind==SyntaxKind.AscendingRangeSelect ? (left+right-1,left) : (left,left-right+1);
+        }
+
+        private TypeInfo SliceType(long width,bool twoState,UhdmNode owner)
+        {
+            var type=db.Create(twoState ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
+            type.Parent=owner;
+            type.AddListRef("Ranges",MakeRange(width-1,0,type));
+            return new TypeInfo {Typespec=type,Width=width,Left=width-1,Right=0,HasExplicitRange=true,IsTwoState=twoState,
+                VarKind=twoState ? UhdmObjectType.BitVar : UhdmObjectType.LogicVar};
+        }
+
+        private readonly Dictionary<UhdmNode,string> aliasViewNames=new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<UhdmNode> modportInputs=new(ReferenceEqualityComparer.Instance);
+        private void CheckModportWrite(UhdmNode lhs)
+        {
+            if (lhs.GetFieldRef("Actual_group") is { } signal && modportInputs.Contains(signal))
+                AddError($"VFE_MODPORT_INPUT_WRITE {lhs.File}:{lhs.LineNo} cannot drive {signal.Name}");
+        }
+
+        // A range selects an array view, even when the requested width
+        // is one. A fully subscripted element still uses its own binding.
+        private static IdentifierSelectNameSyntax? InterfaceView(ExpressionSyntax? expr,ScopeContext scope)
+        {
+            while (expr is ParenthesizedExpressionSyntax group) expr=group.Expression;
+            if (expr is not IdentifierSelectNameSyntax selected ||
+                scope.LookupIfaceArray(selected.Identifier.ValueText) is not { } array) return null;
+            if (selected.Selectors.Count<array.Shape.Axes.Length) return selected;
+            foreach (var part in selected.Selectors.Items)
+                if (part.Selector is RangeSelectSyntax) return selected;
+            return null;
+        }
+
+        // Suffixes are stored in row-major declaration order. Fixed prefix
+        // subscripts followed by at most one interval name a contiguous view.
+        // Evaluate subscripts in the caller (including generate variables).
+        private InterfaceShape? SelectInterfaceView(IdentifierSelectNameSyntax view,
+            InterfaceShape actual,ScopeContext scope)
+        {
+            int offset=0,extent=actual.Suffixes.Length,axisIndex=0;
+            foreach (var selector in view.Selectors.Items)
+            {
+                if (axisIndex>=actual.Axes.Length) return null;
+                var axis=actual.Axes[axisIndex++];
+                extent/=axis.Length;
+                if (selector.Selector is BitSelectSyntax single)
+                {
+                    if (EvalConst(single.Expr,scope) is not long index || !axis.TryPosition(index,out int row))
+                        return null;
+                    offset+=row*extent;
+                    continue;
+                }
+                if (axisIndex!=view.Selectors.Count || selector.Selector is not RangeSelectSyntax range ||
+                    EvalConst(range.Left,scope) is not long left || EvalConst(range.Right,scope) is not long right)
+                    return null;
+
+                // The sign of +: or -: chooses the anchor, never the
+                // enumeration direction. Widen before computing the other end.
+                Int128 first=left,last=right;
+                if (range.Kind!=SyntaxKind.SimpleRangeSelect)
+                {
+                    if (right<=0 || right>axis.Length) return null;
+                    Int128 low=range.Kind==SyntaxKind.AscendingRangeSelect ? left : (Int128)left-right+1;
+                    Int128 high=low+right-1;
+                    first=axis.Step>0 ? low : high;
+                    last=axis.Step>0 ? high : low;
+                }
+                if (!axis.TryPosition(first,out int start) || !axis.TryPosition(last,out int end))
+                    return null;
+                if (end<start)
+                {
+                    if (range.Kind!=SyntaxKind.SimpleRangeSelect) return null;
+                    int revLen=start-end+1;
+                    var reversed=new string[revLen*extent];
+                    for (int k=0; k<revLen; k++)
+                        Array.Copy(actual.Suffixes, offset+(start-k)*extent, reversed, k*extent, extent);
+                    var revRemaining=actual.Axes[(axisIndex-1)..];
+                    revRemaining[0]=new((long)first, -axis.Step, revLen);
+                    return new(revRemaining, reversed);
+                }
+                int length=end-start+1;
+                offset+=start*extent;
+                extent*=length;
+                var remaining=actual.Axes[(axisIndex-1)..];
+                remaining[0]=new((long)first,axis.Step,length);
+                return new(remaining,actual.Suffixes[offset..(offset+extent)]);
+            }
+            return new(actual.Axes[axisIndex..],actual.Suffixes[offset..(offset+extent)]);
+        }
+
+        private static bool HasArrayPort(ModuleDef def,string port) =>
+            def.Syntax.Header.Ports is AnsiPortListSyntax header && header.Ports.Nodes.OfType<ImplicitAnsiPortSyntax>()
+                .Any(x=>x.Declarator.Name.ValueText==port && x.Declarator.Dimensions.Count!=0);
+
+        // IEEE 1800-2023 23.3.3.5. An array of instances takes one element each from an
+        // interface array of the same size. A single interface connects to all of them.
+        private string? InterfaceLane(ExpressionSyntax? actual,string port,IdentifierSelectNameSyntax? view,
+            ScopeContext scope,int position,int count)
+        {
+            string? name=actual==null ? port : view!=null ? view.Identifier.ValueText : (StripParens(actual) as IdentifierNameSyntax)?.Identifier.ValueText;
+            if (name==null || scope.LookupIfaceArray(name) is not { } array) return null;
+            var shape=view==null ? array.Shape : SelectInterfaceView(view,array.Shape,scope);
+            if (shape?.Suffixes.Length==count) return name+shape.Suffixes[position];
+            if (position==0)
+                AddError($"VFE_INTERFACE_SHAPE {scope.ScopeNode?.File}:{scope.ScopeNode?.LineNo} {port} needs {count} elements of {name}");
+            return null;
+        }
+
+        // Rebuild the source form of an elaborated path such as "bus[1]", "data".
+        private static ExpressionSyntax PathExpression(IReadOnlyList<string> path,SourceLocation location)
+        {
+            ExpressionSyntax? result=null;
+            foreach (string part in path)
+            {
+                int bracket=part.EndsWith(']') ? part.IndexOf('[') : -1;
+                string name=bracket<0 ? part : part[..bracket];
+                result=result==null ? new IdentifierNameSyntax(MakeToken(TokenKind.Identifier,name,location)) : SelectMember(result,name,location);
+                if (bracket<0) continue;
+                var selectors=part[(bracket+1)..^1].Split("][").Select(x=>new ElementSelectSyntax(
+                    MakeToken(TokenKind.OpenBracket,"[",location),
+                    new BitSelectSyntax(MakeInteger(long.Parse(x,System.Globalization.CultureInfo.InvariantCulture),location)),
+                    MakeToken(TokenKind.CloseBracket,"]",location))).ToArray();
+                if (result is IdentifierNameSyntax root)
+                    result=new IdentifierSelectNameSyntax(root.Identifier,new SyntaxList<ElementSelectSyntax>(selectors));
+                else foreach (var selector in selectors) result=new ElementSelectExpressionSyntax(result,selector);
+            }
+            return result!;
         }
 
         private void WireInterfacePortConn(
@@ -742,11 +2913,21 @@ public sealed partial class UhdmElaborator
             PropertyExprSyntax? actualPropExpr,
             string fallbackName,
             ScopeContext scope,
-            SourceManager sm)
+            SourceManager sm,
+            int instance,
+            int instances)
         {
             var baseParts = new List<string>();
             ExpressionSyntax? innerExpr = actualPropExpr is not null ? UnwrapPropExpr(actualPropExpr) : null;
-            if (innerExpr is not null)
+            var view=InterfaceView(innerExpr,scope);
+            if (instances>0 && ifinfo.Shape==null &&
+                InterfaceLane(innerExpr,fallbackName,view,scope,instance,instances) is { } lane)
+            {
+                baseParts.Add(lane);
+                view=null;
+            }
+            else if (view!=null) baseParts.Add(view.Identifier.ValueText);
+            else if (innerExpr is not null)
             {
                 if (!CollectDottedPartsEval(innerExpr, scope, baseParts) || baseParts.Count == 0)
                 {
@@ -768,9 +2949,24 @@ public sealed partial class UhdmElaborator
                 if (InterfaceHasModport(idef, baseParts[^1]))
                     baseParts.RemoveAt(baseParts.Count - 1);
             }
-            List<long>? actualArrayIdxs = null;
-            if (ifinfo.Indices is not null && baseParts.Count == 1 && scope.LookupIfaceArray(baseParts[0]) is { } arr)
-                actualArrayIdxs = arr.Indices;
+            InterfaceShape? actualShape=baseParts.Count==1 ? scope.LookupIfaceArray(baseParts[0])?.Shape : null;
+            if (view!=null)
+            {
+                actualShape=SelectInterfaceView(view,actualShape!,scope);
+                if (actualShape==null || ifinfo.Shape==null || !ifinfo.Shape.Matches(actualShape))
+                {
+                    var location=view.Identifier.Location;
+                    AddError($"VFE_INTERFACE_SHAPE {sm.GetFileName(location)}:{sm.GetLineNumber(location)} invalid or incompatible interface slice for {baseParts[0]}");
+                    return;
+                }
+            }
+            else if (ifinfo.Shape is { } formal &&
+                (actualShape==null || !formal.Matches(actualShape)))
+            {
+                var port=ifinfo.Expanded.FirstOrDefault().Port;
+                AddError($"VFE_INTERFACE_SHAPE {port?.File}:{port?.LineNo} incompatible dimensions for {baseParts[0]}");
+                return;
+            }
             HashSet<string>? allowedMpMembers = null;
             if (baseParts.Count == 1)
             {
@@ -779,19 +2975,51 @@ public sealed partial class UhdmElaborator
                 allowedMpMembers = scope.LookupIfacePortMpMembers(baseRoot);
             }
 
-            foreach (var (optFidx, mname, pid) in ifinfo.Expanded)
+            foreach (var (optFidx, memberPath, pid) in ifinfo.Expanded)
             {
-                if (allowedMpMembers is not null && !allowedMpMembers.Contains(mname))
+                if (memberPath.Length == 0)
+                {
+                    var scopeParts = new List<string>(baseParts);
+                    if (optFidx is int sPos && actualShape != null)
+                        scopeParts[^1] += actualShape.Suffixes[sPos];
+                    if (scopeParts.Count == 1)
+                    {
+                        pid.SetRef("High_conn", MakeRefObj(scopeParts[0], scope.LookupDecl(scopeParts[0]), pid));
+                    }
+                    else
+                    {
+                        var hpScope = db.Create(UhdmObjectType.HierPath);
+                        hpScope.Parent = pid;
+                        if (innerExpr is not null) SetLoc(hpScope, innerExpr, sm);
+                        hpScope.SetString("VpiFullName", string.Join('.', scopeParts));
+                        for (int i = 0; i < scopeParts.Count; i++)
+                            hpScope.AddListRef("Path_elems", MakeRefObj(scopeParts[i], i == 0 ? scope.LookupDecl(scopeParts[0]) : null, hpScope));
+                        pid.SetRef("High_conn", hpScope);
+                    }
                     continue;
+                }
+                // A restricted parent already exposes the alias, whereas an
+                // actual interface instance exposes the physical path.
+                var target=memberPath;
+                if (allowedMpMembers!=null)
+                {
+                    if (aliasViewNames.TryGetValue(pid,out var forwarded) && allowedMpMembers.Contains(forwarded))
+                        target=[forwarded];
+                    else if (!allowedMpMembers.Contains(memberPath[0])) continue;
+                }
                 var fullParts = new List<string>(baseParts.Count + 1);
                 fullParts.AddRange(baseParts);
-                if (optFidx is long fidx && ifinfo.Indices is { } fidxs && actualArrayIdxs is not null)
+                if (optFidx is int position && actualShape!=null)
+                    fullParts[^1]+=actualShape.Suffixes[position];
+                // Escaped identifiers can contain dots. Keep the original components.
+                fullParts.AddRange(target);
+                if (aliasSlices.TryGetValue(pid,out var slice) && ReferenceEquals(target,memberPath))
                 {
-                    int pos = fidxs.IndexOf(fidx);
-                    if (pos >= 0 && pos < actualArrayIdxs.Count)
-                        fullParts[^1] += $"[{actualArrayIdxs[pos]}]";
+                    var location=innerExpr?.FirstToken()?.Location ?? default;
+                    var storage=PathExpression(fullParts.GetRange(0,fullParts.Count-1),location);
+                    pid.SetRef("High_conn",LowerExpr(SelectMember(storage,fullParts[^1],location,slice),scope,pid,sm));
+                    continue;
                 }
-                fullParts.Add(mname);
                 var hp = db.Create(UhdmObjectType.HierPath);
                 hp.Parent = pid;
                 if (innerExpr is not null) SetLoc(hp, innerExpr, sm);

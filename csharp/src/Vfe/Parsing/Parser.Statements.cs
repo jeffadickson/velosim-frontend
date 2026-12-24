@@ -102,7 +102,7 @@ public sealed partial class Parser
             && SyntaxFacts.IsPossibleDelayOrEventControl(Base.PeekKind())
             ? ParseTimingControl()
             : null;
-        return new EventTriggerStatementSyntax(kind, label, attributes, trigger, timing, ParseName(), Base.Expect(TokenKind.Semicolon));
+        return new EventTriggerStatementSyntax(kind, label, attributes, trigger, timing, ParseExpression(), Base.Expect(TokenKind.Semicolon));
     }
 
     public SyntaxList<SyntaxNode> ParseBlockItems(Func<TokenKind, bool> isEnd)

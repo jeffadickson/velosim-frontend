@@ -13,4 +13,5 @@ public sealed class ParserMetadata
     public List<string> ModuleNames { get; } = [];
     public List<string> PackageNames { get; } = [];
     public List<string> ClassNames { get; } = [];
+    public HashSet<string> CellDefineModules { get; } = new(StringComparer.Ordinal);
 }

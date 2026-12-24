@@ -16,8 +16,11 @@ velosim-frontend/
 │   └── gen_uhdm.py     # Generates UHDM schema & VPI bindings for C++26, Rust, and C#
 ├── cpp/                # Zero-dependency C++26 library (`vfe_cpp`), CLI (`vfe-cpp`), & tests
 ├── rust/               # Zero-dependency Rust library (`slang`) & CLI (`vfe-rs`)
-└── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`vfe-cs`), & tests
+├── csharp/             # Zero-dependency .NET 11 / C# 15 library (`Slang`), CLI (`vfe-cs`), & tests
+└── CPP-RUST-PARITY-PLAN.md # Phased C++ and Rust parity plan against `csharp/` (issue #58)
 ```
+
+> **Parity Plan:** `cpp/` and `rust/` are paused at `58cce485` (`VFE-M10-INTERVAL-016`/`017`) while M10 closure completes on `csharp/`. See [CPP-RUST-PARITY-PLAN.md](CPP-RUST-PARITY-PLAN.md) and issue [#58](https://github.com/jeffadickson/velosim-frontend/issues/58) for the phased catch-up roadmap (`#1`–`#58`).
 
 ## Features (Shared Across Implementations)
 
@@ -138,3 +141,8 @@ Measured on a 2 vCPU Intel Xeon @ 2.30 GHz (all three clean-room frontends produ
 | **C# NativeAOT (`csharp/`)** | 4.9 MB | 158.9 ms | 51.1 MB | 269.3 ms | 52.5 MB |
 | **Rust (`rust/`)** | 3.2 MB | 214.0 ms | 81.1 MB | 409.2 ms | 199.4 MB |
 | **C# JIT (.NET 11)** | — | 514.6 ms | 75.2 MB | 1,060.9 ms | 83.9 MB |
+
+## Cross-port qualification
+
+Run the [sv-tests adapter and UHDM differential checks](scripts/svtests/README.md)
+to compare C++, C# and Rust independently of simulator regression results.

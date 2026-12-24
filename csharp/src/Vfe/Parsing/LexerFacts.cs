@@ -32,6 +32,20 @@ public static class LexerFacts
         _ => null,
     };
 
+    public static (LanguageVersion Lang, KeywordVersion Keywords)? ParseLanguageSpec(string text) => text switch
+    {
+        "1364-1995" => (LanguageVersion.V1364_2005, KeywordVersion.V1364_1995),
+        "1364-2001-noconfig" => (LanguageVersion.V1364_2005, KeywordVersion.V1364_2001NoConfig),
+        "1364-2001" => (LanguageVersion.V1364_2005, KeywordVersion.V1364_2001),
+        "1364-2005" or "v1364_2005" => (LanguageVersion.V1364_2005, KeywordVersion.V1364_2005),
+        "1800-2005" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2005),
+        "1800-2009" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2009),
+        "1800-2012" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2012),
+        "1800-2017" or "v1800_2017" or "VAMS-2.3" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
+        "1800-2023" or "v1800_2023" => (LanguageVersion.V1800_2023, KeywordVersion.V1800_2023),
+        _ => null,
+    };
+
     public static KeywordVersion GetDefaultKeywordVersion(LanguageVersion lang) => lang switch
     {
         LanguageVersion.V1364_2005 => KeywordVersion.V1364_2005,
@@ -51,6 +65,7 @@ public static class LexerFacts
         "1800-2012" => KeywordVersion.V1800_2012,
         "1800-2017" => KeywordVersion.V1800_2017,
         "1800-2023" => KeywordVersion.V1800_2023,
+        "VAMS-2.3" => KeywordVersion.V1800_2017,
         _ => null,
     };
 

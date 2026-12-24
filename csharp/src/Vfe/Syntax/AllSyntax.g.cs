@@ -8469,10 +8469,10 @@ public sealed class EventTriggerStatementSyntax : StatementSyntax
 {
     public Token Trigger { get; }
     public TimingControlSyntax? Timing { get; }
-    public NameSyntax Name { get; }
+    public ExpressionSyntax Name { get; }
     public Token Semi { get; }
 
-    public EventTriggerStatementSyntax(SyntaxKind kind, NamedLabelSyntax? label, SyntaxList<AttributeInstanceSyntax> attributes, Token trigger, TimingControlSyntax? timing, NameSyntax name, Token semi) : base(kind, label, attributes)
+    public EventTriggerStatementSyntax(SyntaxKind kind, NamedLabelSyntax? label, SyntaxList<AttributeInstanceSyntax> attributes, Token trigger, TimingControlSyntax? timing, ExpressionSyntax name, Token semi) : base(kind, label, attributes)
     {
         Trigger = trigger;
         Timing = timing;
@@ -10740,16 +10740,23 @@ public sealed class AssertionItemPortSyntax : SyntaxNode
     public SyntaxList<AttributeInstanceSyntax> Attributes { get; }
     public Token Local { get; }
     public Token Direction { get; }
+    public Token VarKeyword { get; }
     public DataTypeSyntax Type { get; }
     public Token Name { get; }
     public SyntaxList<VariableDimensionSyntax> Dimensions { get; }
     public EqualsAssertionArgClauseSyntax? DefaultValue { get; }
 
-    public AssertionItemPortSyntax(SyntaxList<AttributeInstanceSyntax> attributes, Token local, Token direction, DataTypeSyntax type, Token name, SyntaxList<VariableDimensionSyntax> dimensions, EqualsAssertionArgClauseSyntax? defaultValue) : base(SyntaxKind.AssertionItemPort)
+    public AssertionItemPortSyntax(SyntaxList<AttributeInstanceSyntax> attributes, Token local, Token direction, DataTypeSyntax type, Token name, SyntaxList<VariableDimensionSyntax> dimensions, EqualsAssertionArgClauseSyntax? defaultValue)
+        : this(attributes, local, direction, Token.Empty, type, name, dimensions, defaultValue)
+    {
+    }
+
+    public AssertionItemPortSyntax(SyntaxList<AttributeInstanceSyntax> attributes, Token local, Token direction, Token varKeyword, DataTypeSyntax type, Token name, SyntaxList<VariableDimensionSyntax> dimensions, EqualsAssertionArgClauseSyntax? defaultValue) : base(SyntaxKind.AssertionItemPort)
     {
         Attributes = attributes;
         Local = local;
         Direction = direction;
+        VarKeyword = varKeyword;
         Type = type;
         Name = name;
         Dimensions = dimensions;
@@ -10762,6 +10769,7 @@ public sealed class AssertionItemPortSyntax : SyntaxNode
         visitor.WriteSyntaxList("attributes"u8, Attributes);
         visitor.WriteToken("local"u8, Local);
         visitor.WriteToken("direction"u8, Direction);
+        if (!VarKeyword.IsEmpty) visitor.WriteToken("varKeyword"u8, VarKeyword);
         visitor.WriteNode("type"u8, Type);
         visitor.WriteToken("name"u8, Name);
         visitor.WriteSyntaxList("dimensions"u8, Dimensions);
@@ -10774,6 +10782,7 @@ public sealed class AssertionItemPortSyntax : SyntaxNode
         foreach (var item in Attributes.Items) item.Print(printer);
         printer.PrintToken(Local);
         printer.PrintToken(Direction);
+        printer.PrintToken(VarKeyword);
         Type.Print(printer);
         printer.PrintToken(Name);
         foreach (var item in Dimensions.Items) item.Print(printer);
@@ -10785,6 +10794,7 @@ public sealed class AssertionItemPortSyntax : SyntaxNode
         foreach (var item in Attributes.Items) if (item.FirstToken() is {} t) return t;
         if (!Local.IsEmpty) return Local;
         if (!Direction.IsEmpty) return Direction;
+        if (!VarKeyword.IsEmpty) return VarKeyword;
         if (Type.FirstToken() is {} t_Type) return t_Type;
         if (!Name.IsEmpty) return Name;
         foreach (var item in Dimensions.Items) if (item.FirstToken() is {} t) return t;
@@ -10798,6 +10808,7 @@ public sealed class AssertionItemPortSyntax : SyntaxNode
         for (int i = Dimensions.Items.Length - 1; i >= 0; i--) if (Dimensions.Items[i].LastToken() is {} t) return t;
         if (!Name.IsEmpty) return Name;
         if (Type.LastToken() is {} t_Type) return t_Type;
+        if (!VarKeyword.IsEmpty) return VarKeyword;
         if (!Direction.IsEmpty) return Direction;
         if (!Local.IsEmpty) return Local;
         for (int i = Attributes.Items.Length - 1; i >= 0; i--) if (Attributes.Items[i].LastToken() is {} t) return t;

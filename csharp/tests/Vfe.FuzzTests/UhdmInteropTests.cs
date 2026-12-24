@@ -110,3 +110,208 @@ public sealed class UhdmInteropTests
         finally { Directory.Delete(dir, true); }
     }
 }
+
+/// <summary>Checks action transport without depending on external UHDM tools.</summary>
+public sealed class ConcurrentActionTests
+{
+    /// <summary>Preserve assertion actions and report unrepresentable assumption actions.</summary>
+    [Fact]
+    public void ConcurrentActionSchema()
+    {
+        var valid = SyntaxTree.FromText("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; assume property (@(posedge clk) clk) else n++; endmodule");
+        var result = UhdmElaborator.Elaborate(valid, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var assertions = result.Database.GetFactory(UhdmObjectType.AssertStmt).ToArray();
+        Assert.Equal(2, assertions.Length);
+        Assert.All(assertions, a => Assert.NotNull(a.GetFieldRef("Else_stmt")));
+        Assert.Contains(assertions, a => a.GetFieldList("Attributes").Any(attr => attr.Name == "vfe.assume.1"));
+        var bad = SyntaxTree.FromText("module t(input bit clk); int n;\ncover property (@(posedge clk) clk) else n++; endmodule");
+        var rejected = UhdmElaborator.Elaborate(bad, new ElaborationOptions());
+        var error = Assert.Single(rejected.Errors);
+        Assert.StartsWith("VFE_UNSUPPORTED_SVA_ELSE ", error);
+        Assert.Contains(":2 ", error);
+    }
+}
+
+/// <summary>Check explicit identity for updates without merging independent evaluations.</summary>
+public sealed class IndexedUpdateTests
+{
+    /// <summary>Only the three read-modify-write operations should share their LHS.</summary>
+    [Fact]
+    public void IndexedUpdateIdentity()
+    {
+        var tree = SyntaxTree.FromText("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var assignments = result.Database.GetFactory(UhdmObjectType.Assignment);
+        Assert.Equal(4, assignments.Count);
+        Assert.Equal(3, assignments.Count(a => ReferenceEquals(a.GetFieldRef("Lhs"),
+            a.GetFieldRef("Rhs")!.GetFieldList("Operands")[0])));
+    }
+}
+
+/// <summary>Parallel blocks must retain their actual barrier policy.</summary>
+public sealed class ForkJoinTests
+{
+    /// <summary>Check both named and anonymous fork nodes.</summary>
+    [Fact]
+    public void ForkJoinModes()
+    {
+        var tree = SyntaxTree.FromText("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        Assert.Single(result.Database.GetFactory(UhdmObjectType.WaitFork));
+        Assert.Single(result.Database.GetFactory(UhdmObjectType.DisableFork));
+        var plain = result.Database.GetFactory(UhdmObjectType.ForkStmt);
+        var named = result.Database.GetFactory(UhdmObjectType.NamedFork);
+        Assert.Equal(new long[] { 0, 1 }, plain.Select(n => n.GetFieldInt("VpiJoinType")));
+        Assert.Equal(2L, Assert.Single(named).GetFieldInt("VpiJoinType"));
+    }
+}
+
+/// <summary>Preserve conditional suspension, including empty bodies.</summary>
+public sealed class ConditionalWaitTests
+{
+    /// <summary>Keep the predicate and controlled assignment on the wait node.</summary>
+    [Fact]
+    public void ConditionalWait()
+    {
+        var tree = SyntaxTree.FromText("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var waits = result.Database.GetFactory(UhdmObjectType.WaitStmt);
+        Assert.Equal(2, waits.Count);
+        Assert.All(waits, w => Assert.NotNull(w.GetFieldRef("VpiCondition")));
+        Assert.NotNull(waits[0].GetFieldRef("VpiStmt"));
+    }
+}
+
+/// <summary>Check reversed streaming with a short high group.</summary>
+public sealed class PartialStreamTests
+{
+    /// <summary>Never silently accept invalid or unsupported reversals.</summary>
+    [Fact]
+    public void PartialStreamErrors()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; string s; bit [3:0] a, b; initial begin y={<<0{x}}; y={<<0{a, b}}; y={<<{s}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.Equal(3, result.Database.Errors.Count);
+        Assert.All(result.Database.Errors, msg =>
+        {
+            Assert.StartsWith("VFE_STREAM_SLICE ", msg);
+            Assert.Contains(":1 ", msg);
+        });
+    }
+
+    /// <summary>Lower wide (>64-slice), partial non-identifier, and multi-item reverse streaming to VpiStreamRLOp.</summary>
+    [Fact]
+    public void WideAndMultiItemStreamRL()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [64:0] x,y; bit [3:0] a,b; bit [7:0] z; initial begin y={<<1{x}}; y={<<3{x+x}}; z={<<4{a,b}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok, string.Join("\n", result.Database.Errors));
+        var ops = result.Database.GetFactory(UhdmObjectType.Operation)
+            .Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiStreamRLOp)
+            .ToArray();
+        Assert.Equal(3, ops.Length);
+        Assert.Equal(1L, ops[0].GetFieldInt("VpiSize"));
+        Assert.Single(ops[0].GetFieldList("Operands"));
+        Assert.Equal(3L, ops[1].GetFieldInt("VpiSize"));
+        Assert.Single(ops[1].GetFieldList("Operands"));
+        Assert.Equal(4L, ops[2].GetFieldInt("VpiSize"));
+        Assert.Equal(2, ops[2].GetFieldList("Operands").Count);
+    }
+
+    /// <summary>Preserve declared direction and offset when grouping low bits first.</summary>
+    [Fact]
+    public void PartialStream()
+    {
+        var tree = SyntaxTree.FromText("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        // A reversal stays one stream operator, so a wider target can be left-aligned
+        // (IEEE 1800-2023 11.4.14). The operand's declaration keeps its direction.
+        var ops = result.Database.GetFactory(UhdmObjectType.Operation);
+        Assert.Equal(3, ops.Count);
+        string[] names = ["x", "a", "b"];
+        for (int i = 0; i < names.Length; ++i)
+        {
+            Assert.Equal(UhdmVpi.VpiStreamRLOp, ops[i].GetFieldInt("VpiOpType"));
+            Assert.Equal(3L, ops[i].GetFieldInt("VpiSize"));
+            var operand = Assert.Single(ops[i].GetFieldList("Operands"));
+            Assert.Equal(names[i], operand.Name);
+            Assert.NotNull(operand.GetFieldRef("Actual_group"));
+        }
+    }
+}
+
+/// <summary>Resolve earlier declarations in the current package.</summary>
+public sealed class PackageSelfTypeTests
+{
+    /// <summary>Do not manufacture a one-bit type for a missing alias.</summary>
+    [Fact]
+    public void MissingType()
+    {
+        var tree = SyntaxTree.FromText("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.Contains(result.Database.Errors, e => e.StartsWith("VFE_PACKAGE_TYPE ", StringComparison.Ordinal));
+    }
+
+    /// <summary>Qualification must preserve the original packed width.</summary>
+    [Fact]
+    public void PackageSelfType()
+    {
+        var tree = SyntaxTree.FromText("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+        var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(result.Ok);
+        var variable = Assert.Single(result.Database.GetFactory(UhdmObjectType.LogicVar));
+        Assert.Equal("a", variable.Name);
+        Assert.Equal(12L, variable.GetFieldInt("VpiSize"));
+    }
+}
+
+/// <summary>Wave 230 package variables, $unit, mixed-string unpacked structs, gates/UDPs, and timescale round-trips.</summary>
+public sealed class Wave230ParityTests
+{
+    /// <summary>Resolve $unit:: calls/variables and package scalars.</summary>
+    [Fact]
+    public void PackageAndUnitVarsRoundTrip()
+    {
+        const string src = "typedef int u_t; int uv = 3; function automatic int uf(int x); return x + 1; endfunction package pkga; int pvar = 5; class C; function int getpvar(); return pvar; endfunction endclass endpackage module t; pkga::C c; initial begin pkga::pvar = $unit::uf($unit::uv); end endmodule";
+        var tree = SyntaxTree.FromText(src, "pkgunit.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Contains(rt.GetFactory(UhdmObjectType.FuncCall), f => f.Name == "uf" && f.GetFieldRef("Function") != null);
+        Assert.Contains(rt.GetFactory(UhdmObjectType.RefObj), r => r.Name == "pkga::pvar" && r.GetFieldRef("Actual_group") != null);
+    }
+
+    /// <summary>Keep non-packed mixed-string structs out of packed PartSelect slicing.</summary>
+    [Fact]
+    public void MixedStringStructUsesHierPath()
+    {
+        const string src = "package pkg; typedef struct { string a, b; struct { bit a, b; } has; } strings; endpackage module t; initial begin pkg::strings s; s.a = \"hi\"; s.has.b = 1'b1; end endmodule";
+        var tree = SyntaxTree.FromText(src, "mix.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Empty(rt.GetFactory(UhdmObjectType.PartSelect));
+        Assert.Contains(rt.GetFactory(UhdmObjectType.HierPath), h => h.Name == "s.a");
+        Assert.Contains(rt.GetFactory(UhdmObjectType.HierPath), h => h.Name == "s.has.b");
+    }
+
+    /// <summary>Lower built-in gates and UDPs to UHDM nodes.</summary>
+    [Fact]
+    public void GatesAndUdpLowering()
+    {
+        const string src = "primitive my_udp(output z, input a, input b); table 0 ? : 0; 1 1 : 1; endtable endprimitive module t; logic a, b, y, u; and g(y, a, b); my_udp(u, a, b); endmodule";
+        var tree = SyntaxTree.FromText(src, "udp.sv");
+        var res = UhdmElaborator.Elaborate(tree, new ElaborationOptions());
+        Assert.True(res.Ok, string.Join("\n", res.Database.Errors));
+        var rt = UhdmDatabase.Load(res.Database.ToPackedBytes());
+        Assert.Single(rt.GetFactory(UhdmObjectType.Gate));
+        Assert.Single(rt.GetFactory(UhdmObjectType.UdpDefn));
+        Assert.Single(rt.GetFactory(UhdmObjectType.Udp));
+    }
+}
+

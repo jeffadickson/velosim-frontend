@@ -20,8 +20,9 @@ public union UhdmFieldValue(
     IReadOnlyList<UhdmNode>);
 
 /// <summary>
-/// Zero-boxing internal field storage slot (scalar stored unboxed in <see cref="Scalar"/>,
-/// reference types stored in <see cref="Ref"/>).
+/// Zero-boxing internal field storage slot: 16 bytes, because a node holds one slot for every field
+/// of its class, set or not. A scalar lives in <see cref="Scalar"/>, and <see cref="Ref"/> then holds
+/// a shared marker for its type. Otherwise <see cref="Ref"/> is the value, and its type is the tag.
 /// </summary>
 internal struct UhdmSlot
 {
@@ -37,9 +38,32 @@ internal struct UhdmSlot
 
     public long Scalar;
     public object? Ref;
-    public byte Tag;
 
-    public readonly bool HasValue => Tag != Empty;
+    private sealed class ScalarMark(byte tag) { public readonly byte Tag = tag; }
+    private static readonly ScalarMark[] ScalarMarks =
+        [new(Empty), new(BoolTag), new(Int64Tag), new(UInt64Tag), new(UInt32Tag), new(UInt16Tag)];
+
+    /// <summary>
+    /// Setting a string, node or list tag changes nothing, so assign <see cref="Ref"/> as well.
+    /// </summary>
+    public byte Tag
+    {
+        readonly get => Ref switch
+        {
+            null => Empty,
+            ScalarMark mark => mark.Tag,
+            string => StringTag,
+            UhdmNode => NodeTag,
+            _ => ListTag,
+        };
+        set
+        {
+            if (value == Empty) Ref = null;
+            else if (value <= UInt16Tag) Ref = ScalarMarks[value];
+        }
+    }
+
+    public readonly bool HasValue => Ref is not null;
 }
 
 /// <summary>
@@ -270,6 +294,16 @@ public sealed class UhdmNode
         throw new ArgumentException($"UHDM class '{ClassName}' has no list reference field '{fieldName}'.", nameof(fieldName));
     }
 
+    public bool RemoveListRef(string fieldName, UhdmNode target)
+    {
+        if (spec.FlatFieldIndexByName.TryGetValue(fieldName, out int slotIdx) &&
+            slots[slotIdx].Ref is List<UhdmNode> list)
+        {
+            return list.Remove(target);
+        }
+        return false;
+    }
+
     internal string ComputeFullName()
     {
         if (ObjectType == UhdmObjectType.ModuleInst && Parent is { ObjectType: UhdmObjectType.ModuleInst })
@@ -341,6 +375,11 @@ public sealed class UhdmDatabase
     public uint Version { get; private set; } = UhdmVpi.FormatVersion;
 
     public IReadOnlyList<string> Errors => elaborationErrors;
+
+    // These are elaboration events. Reopening a packed graph must not replay them.
+    internal readonly List<int> ParameterDisplays = [];
+    /// <summary>Signed integer displays emitted by completed constant calls in source execution order.</summary>
+    public IReadOnlyList<int> ConstantDisplays => ParameterDisplays;
 
     public void AddElaborationError(string message) => elaborationErrors.Add(message);
 
@@ -569,7 +608,42 @@ public sealed class UhdmDatabase
         File.WriteAllBytes(path, ToPackedBytes());
     }
 
-    public byte[] ToPackedBytes()
+    /// <summary>
+    /// Write a fresh protected graph. Never reuse a cache entry or overwrite
+    /// an existing graph. Stage beside the destination for a single rename.
+    /// </summary>
+    public Result<VfeError> TrySaveProtected(string path,string key) =>
+        Result.Try(() =>
+        {
+            var bytes=ToIdentifierProtectedBytes(key);
+            string destination=Path.GetFullPath(path);
+            var folder=Path.GetDirectoryName(destination)!;
+            Directory.CreateDirectory(folder);
+            var temporary=Path.Combine(folder,Path.GetRandomFileName());
+            bool staged=false;
+            try
+            {
+                using (var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                {
+                    staged=true;
+                    output.Write(bytes);
+                }
+                File.Move(temporary,destination);
+                staged=false;
+            }
+            finally { if (staged) File.Delete(temporary); }
+        },ex=>(VfeError)new VfeError.IoWrite(path,ex.Message,ex.GetType().Name));
+
+    public byte[] ToPackedBytes() => Serialize(null);
+
+    /// <summary>
+    /// Export a scalar-class graph under keyed identifiers without modifying
+    /// the source database. Literal program output is deliberately preserved.
+    /// Unsupported symbol payloads fail before a result is produced.
+    /// </summary>
+    public byte[] ToIdentifierProtectedBytes(string key) => Serialize(new ProtectedNames(key));
+
+    private byte[] Serialize(ProtectedNames? protection)
     {
         var symbolMap = new Dictionary<string, ulong>(256, StringComparer.Ordinal) { [BadSymbol] = 0 };
         List<string> symbolList = [with(capacity: 256), BadSymbol];
@@ -589,7 +663,9 @@ public sealed class UhdmDatabase
         foreach (var (_, list) in factories)
             for (int i = 0; i < list.Count; i++) nodeIndex[list[i]] = (ulong)(i + 1);
 
-        var writer = new CapnpMessageWriter(Math.Max(totalNodes * 12, 1024));
+        // One delegate for the whole graph, not one per node.
+        Func<string?, ulong> intern = Intern;
+        var writer = new CapnpMessageWriter(EstimateWords());
         int rootStart = writer.AllocateStruct(0, UhdmSchema.RootDataWords, UhdmSchema.RootPointerCount);
         writer.SetUInt32(rootStart, 0, Version);
         writer.SetUInt32(rootStart, 4, (uint)nextObjectId);
@@ -618,7 +694,7 @@ public sealed class UhdmDatabase
             int firstElemWord = writer.AllocateCompositeStructList(listPtrWord, list.Count, spec.DataWords, spec.PointerCount);
             int stride = spec.DataWords + spec.PointerCount;
             for (int i = 0; i < list.Count; i++)
-                WriteNodeChain(writer, list[i], firstElemWord + i * stride, Intern, nodeIndex);
+                WriteNodeChain(writer, list[i], firstElemWord + i * stride, intern, nodeIndex, protection);
         }
 
         int symPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootSymbolsPointerSlot;
@@ -628,8 +704,34 @@ public sealed class UhdmDatabase
         return writer.ToPackedBytes();
     }
 
+    /// <summary>
+    /// Words the message will need, so the writer's buffer does not double (and copy) its way up.
+    /// Text is only covered by the margin. A low estimate costs a resize, never correctness.
+    /// </summary>
+    private int EstimateWords()
+    {
+        long words = 1024;
+        foreach (var (_, list) in factories)
+        {
+            if (list.Count == 0) continue;
+            // Every node ends its chain with the common base, which points at the parent object.
+            int perNode = UhdmSchema.AnyDataWords + UhdmSchema.AnyPointerCount + UhdmSchema.ObjIndexDataWords;
+            foreach (var level in list[0].Spec.Chain) perNode += level.DataWords + level.PointerCount;
+            words += (long)perNode * list.Count;
+            foreach (var node in list)
+            {
+                foreach (ref readonly var slot in node.Slots.AsSpan())
+                {
+                    if (slot.Ref is UhdmNode) words += UhdmSchema.ObjIndexDataWords;
+                    else if (slot.Ref is List<UhdmNode> refs) words += 1 + (long)UhdmSchema.ObjIndexDataWords * refs.Count;
+                }
+            }
+        }
+        return (int)Math.Min(words + words / 16, int.MaxValue / 16);
+    }
+
     private static void WriteNodeChain(CapnpMessageWriter writer, UhdmNode node, int structStartWord,
-        Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex)
+        Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex, ProtectedNames? protection)
     {
         int curStart = structStartWord;
         var chain = node.Spec.Chain;
@@ -653,7 +755,7 @@ public sealed class UhdmDatabase
                 switch (field.Kind)
                 {
                     case UhdmFieldKind.Symbol:
-                        if (slot.Ref is string s) writer.SetUInt64(curStart, field.Offset, intern(s));
+                        if (slot.Ref is string s) writer.SetUInt64(curStart, field.Offset, intern(protection?.Symbol(node,field.Name,s) ?? s));
                         break;
                     case UhdmFieldKind.Bool:
                         writer.SetBool(curStart, field.Offset, slot.Scalar != 0);
@@ -729,7 +831,7 @@ public sealed class UhdmDatabase
             {
                 int anyStart = writer.AllocateStruct(ptrBase, UhdmSchema.AnyDataWords, UhdmSchema.AnyPointerCount);
                 writer.SetUInt64(anyStart, UhdmSchema.AnyUhdmIdByteOffset, node.UhdmId);
-                writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(node.File));
+                writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(protection?.Name(node.File) ?? node.File));
                 writer.SetUInt32(anyStart, UhdmSchema.AnyVpiLineNoByteOffset, node.LineNo);
                 writer.SetUInt32(anyStart, UhdmSchema.AnyVpiEndLineNoByteOffset, node.EndLineNo);
                 writer.SetUInt16(anyStart, UhdmSchema.AnyVpiColumnNoByteOffset, node.ColumnNo);

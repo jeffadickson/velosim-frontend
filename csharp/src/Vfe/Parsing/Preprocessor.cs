@@ -11,6 +11,7 @@ public sealed class PreprocessorOptions
     public List<string> Predefines { get; init; } = [];
     public List<string> Undefines { get; init; } = [];
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
+    public KeywordVersion? InitialKeywordVersion { get; init; }
     public LexerOptions LexerOptions { get; init; } = new();
 }
 
@@ -65,14 +66,14 @@ public sealed class Preprocessor
     public DiagnosticCollection Diagnostics => _diagnostics;
     public PreprocessorOptions Options => _options;
     public KeywordVersion CurrentKeywordVersion =>
-        _keywordVersionStack.Count > 0 ? _keywordVersionStack.Peek() : LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion);
+        _keywordVersionStack.Count > 0 ? _keywordVersionStack.Peek() : (_options.InitialKeywordVersion ?? LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion));
 
     public Preprocessor(SourceManager sourceManager, DiagnosticCollection diagnostics, PreprocessorOptions? options = null)
     {
         _sourceManager = sourceManager;
         _diagnostics = diagnostics;
         _options = options ?? new PreprocessorOptions();
-        _keywordVersionStack.Push(LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion));
+        _keywordVersionStack.Push(_options.InitialKeywordVersion ?? LexerFacts.GetDefaultKeywordVersion(_options.LanguageVersion));
 
         RegisterIntrinsics();
         ApplyPredefines();
@@ -182,7 +183,6 @@ public sealed class Preprocessor
                     break;
 
                 case TokenKind.LineContinuation:
-                    _diagnostics.Add(DiagCode.MisplacedDirectiveChar, raw.Location);
                     _pendingTrivia.AddRange(raw.TriviaList);
                     _pendingTrivia.Add(Trivia.FromText(TriviaKind.SkippedTokens, raw.RawText));
                     break;
@@ -579,7 +579,14 @@ public sealed class Preprocessor
 
     // --- Conditional directives ---
 
-    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseConditionalExpr() => ParseCondOr();
+    private const int MaxConditionalSize = 8192;
+    private int _conditionalSize;
+
+    private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseConditionalExpr()
+    {
+        _conditionalSize = 0;
+        return ParseCondOr();
+    }
 
     private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondOr()
     {
@@ -632,6 +639,13 @@ public sealed class Preprocessor
     private (ConditionalDirectiveExpressionSyntax Expr, bool Value) ParseCondPrimary()
     {
         var tok = NextRawOnSameLine();
+        // Every operand and operator passes through here, so this bounds the tree's height.
+        if (tok is not null && ++_conditionalSize > MaxConditionalSize)
+        {
+            _diagnostics.Add(DiagCode.ParseTreeTooDeep, tok.Location);
+            while (NextRawOnSameLine() is not null) { }
+            tok = null;
+        }
         if (tok is null)
             return (new NamedConditionalDirectiveExpressionSyntax(Token.Missing(TokenKind.Identifier, SourceLocation.NoLocation)), false);
 
@@ -642,7 +656,7 @@ public sealed class Preprocessor
         }
         if (tok.Kind == TokenKind.OpenParenthesis)
         {
-            var (op, v) = ParseConditionalExpr();
+            var (op, v) = ParseCondOr();
             var close = NextRawOnSameLine();
             if (close is null || close.Kind != TokenKind.CloseParenthesis)
             {
@@ -1144,7 +1158,16 @@ public sealed class Preprocessor
         }
 
         var expBuffer = _sourceManager.CreateExpansionSource(def.Location, new SourceRange(loc, endLoc), name, false);
-        var expanded = ExpandMacroBody(def.Body, argMap, expBuffer);
+        List<Token> expanded;
+        _activeMacros.Add(name);
+        try
+        {
+            expanded = ExpandMacroBody(def.Body, argMap, expBuffer);
+        }
+        finally
+        {
+            _activeMacros.Remove(name);
+        }
         if (expanded.Count > 0)
         {
             _activeMacros.Add(name);
@@ -1211,34 +1234,157 @@ public sealed class Preprocessor
         }
     }
 
+    private List<Token> ExpandMacroTokensPass(List<Token> inputToks)
+    {
+        int savedDepth = _expansionStack.Count;
+        var rootFrame = new ExpansionFrame("", inputToks);
+        _expansionStack.Push(rootFrame);
+        _actualArgFloors.Add(savedDepth);
+        try
+        {
+            List<Token> result = [with(capacity: inputToks.Count)];
+            TokenKind? quoteCloseKind = null;
+            bool inDefineLine = false;
+            bool skipDirectiveTarget = false;
+            while (_expansionStack.Count > savedDepth)
+            {
+                var frame = _expansionStack.Peek();
+                if (frame.Index >= frame.Tokens.Count)
+                {
+                    if (!string.IsNullOrEmpty(frame.MacroName))
+                        _activeMacros.Remove(frame.MacroName);
+                    _expansionStack.Pop();
+                    continue;
+                }
+                var tok = frame.Tokens[frame.Index++];
+                bool inRoot = ReferenceEquals(frame, rootFrame);
+                if (inRoot)
+                {
+                    if (inDefineLine)
+                    {
+                        foreach (var tr in tok.TriviaList)
+                        {
+                            if (tr.Kind == TriviaKind.EndOfLine)
+                            {
+                                inDefineLine = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (quoteCloseKind is TokenKind qk)
+                    {
+                        if (tok.Kind == qk) quoteCloseKind = null;
+                        result.Add(tok);
+                        continue;
+                    }
+                    if (tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+                    {
+                        quoteCloseKind = tok.Kind;
+                        result.Add(tok);
+                        continue;
+                    }
+                    if (skipDirectiveTarget)
+                    {
+                        skipDirectiveTarget = false;
+                        result.Add(tok);
+                        continue;
+                    }
+                    if (tok.Kind == TokenKind.Directive && tok.DirectiveKind != SyntaxKind.MacroUsage)
+                    {
+                        if (tok.DirectiveKind == SyntaxKind.DefineDirective)
+                            inDefineLine = true;
+                        else if (tok.DirectiveKind is SyntaxKind.UndefDirective or SyntaxKind.IfDefDirective
+                            or SyntaxKind.IfNDefDirective or SyntaxKind.ElsIfDirective)
+                            skipDirectiveTarget = true;
+                        result.Add(tok);
+                        continue;
+                    }
+                }
+                if (!inDefineLine && tok.Kind == TokenKind.Directive && tok.DirectiveKind == SyntaxKind.MacroUsage)
+                {
+                    string rawName = tok.RawText.TrimStart('`');
+                    string mname = rawName.StartsWith('\\') ? rawName[1..] : rawName;
+                    if (IsMacroDefined(mname))
+                    {
+                        bool alreadyActive = _activeMacros.Contains(mname);
+                        int depthBefore = _expansionStack.Count;
+                        HandleMacroUsage(tok);
+                        if (!alreadyActive && _expansionStack.Count == depthBefore)
+                            result.Add(new Token(TokenKind.EmptyMacroArgument, string.Empty, tok.Location, tok.TriviaList));
+                        continue;
+                    }
+                }
+                result.Add(tok);
+            }
+            return result;
+        }
+        finally
+        {
+            _actualArgFloors.RemoveAt(_actualArgFloors.Count - 1);
+        }
+    }
+
     private List<Token> ExpandMacroBody(IReadOnlyList<Token> body, Dictionary<string, IReadOnlyList<Token>> argMap, BufferID expBuf)
     {
         var kv = CurrentKeywordVersion;
         List<Token> substituted = [with(capacity: body.Count)];
 
-        // Pass 1: substitute formal args & stringify `" ... `"
+        static void AppendArgTokens(List<Token> dst, IReadOnlyList<Token> replacement, Token origTok, bool emptyMarkerIfZero)
+        {
+            if (replacement.Count == 0)
+            {
+                if (emptyMarkerIfZero)
+                    dst.Add(new Token(TokenKind.EmptyMacroArgument, "", origTok.Location, origTok.TriviaList));
+                return;
+            }
+            for (int j = 0; j < replacement.Count; j++)
+            {
+                if (j == 0)
+                {
+                    dst.Add(replacement[j].WithTrivia(origTok.TriviaList));
+                }
+                else
+                {
+                    var rt = replacement[j];
+                    bool hasEol = false;
+                    foreach (var tr in rt.TriviaList)
+                        if (tr.Kind == TriviaKind.EndOfLine) { hasEol = true; break; }
+                    if (hasEol)
+                    {
+                        var newTr = new Trivia[rt.TriviaList.Length];
+                        for (int ti = 0; ti < rt.TriviaList.Length; ti++)
+                        {
+                            newTr[ti] = rt.TriviaList[ti].Kind == TriviaKind.EndOfLine
+                                ? Trivia.FromText(TriviaKind.Whitespace, " ")
+                                : rt.TriviaList[ti];
+                        }
+                        dst.Add(rt.WithTrivia(newTr));
+                    }
+                    else
+                    {
+                        dst.Add(rt);
+                    }
+                }
+            }
+        }
+
+        // Pass 1: substitute formal args (preserving `"..."` and `` for subsequent expansion & pasting)
+        TokenKind? quoteKind1 = null;
         for (int i = 0; i < body.Count;)
         {
             var tok = body[i];
-            if (tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+            if (quoteKind1 is null && tok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
             {
-                var closeKind = tok.Kind;
+                quoteKind1 = tok.Kind;
+                substituted.Add(tok);
                 i++;
-                List<Token> strBody = [];
-                Token? endTok = null;
-                while (i < body.Count)
-                {
-                    if (body[i].Kind == closeKind) { endTok = body[i++]; break; }
-                    var cur = body[i++];
-                    if (cur.Kind == TokenKind.MacroPaste) continue;
-                    if (argMap.TryGetValue(cur.ValueText, out var rep))
-                    {
-                        for (int j = 0; j < rep.Count; j++)
-                            strBody.Add(j == 0 ? rep[j].WithTrivia(cur.TriviaList) : rep[j]);
-                    }
-                    else strBody.Add(cur);
-                }
-                substituted.Add(Lexer.Stringify(_options.LexerOptions, tok, strBody, endTok));
+                continue;
+            }
+            if (quoteKind1 is TokenKind qk && tok.Kind == qk)
+            {
+                quoteKind1 = null;
+                substituted.Add(tok);
+                i++;
                 continue;
             }
 
@@ -1262,40 +1408,7 @@ public sealed class Preprocessor
             if ((tok.Kind == TokenKind.Identifier || LexerFacts.IsKeyword(tok.Kind))
                 && argMap.TryGetValue(tok.ValueText, out var replacement))
             {
-                if (replacement.Count == 0)
-                    substituted.Add(new Token(TokenKind.EmptyMacroArgument, "", tok.Location, tok.TriviaList));
-                else
-                {
-                    for (int j = 0; j < replacement.Count; j++)
-                    {
-                        if (j == 0)
-                        {
-                            substituted.Add(replacement[j].WithTrivia(tok.TriviaList));
-                        }
-                        else
-                        {
-                            var rt = replacement[j];
-                            bool hasEol = false;
-                            foreach (var tr in rt.TriviaList)
-                                if (tr.Kind == TriviaKind.EndOfLine) { hasEol = true; break; }
-                            if (hasEol)
-                            {
-                                var newTr = new Trivia[rt.TriviaList.Length];
-                                for (int ti = 0; ti < rt.TriviaList.Length; ti++)
-                                {
-                                    newTr[ti] = rt.TriviaList[ti].Kind == TriviaKind.EndOfLine
-                                        ? Trivia.FromText(TriviaKind.Whitespace, " ")
-                                        : rt.TriviaList[ti];
-                                }
-                                substituted.Add(rt.WithTrivia(newTr));
-                            }
-                            else
-                            {
-                                substituted.Add(rt);
-                            }
-                        }
-                    }
-                }
+                AppendArgTokens(substituted, replacement, tok, emptyMarkerIfZero: quoteKind1 is null);
             }
             else
             {
@@ -1304,22 +1417,69 @@ public sealed class Preprocessor
             i++;
         }
 
-        // Pass 2: token pasting (``)
-        List<Token> pasted = [with(capacity: substituted.Count)];
-        for (int k = 0; k < substituted.Count;)
+        // Pass 1.5: expand defined macro calls in the body before token pasting (undefined `NAME stays intact)
+        bool hasMacroUsageOutsideQuotes = false;
+        TokenKind? scanQuote = null;
+        for (int s = 0; s < substituted.Count; s++)
         {
-            if (substituted[k].Kind == TokenKind.MacroPaste)
+            var st = substituted[s];
+            if (scanQuote is null && st.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+                scanQuote = st.Kind;
+            else if (scanQuote is TokenKind sq && st.Kind == sq)
+                scanQuote = null;
+            else if (scanQuote is null && st.Kind == TokenKind.Directive && st.DirectiveKind == SyntaxKind.MacroUsage)
+            {
+                string rawName = st.RawText.TrimStart('`');
+                string mname = rawName.StartsWith('\\') ? rawName[1..] : rawName;
+                if (IsMacroDefined(mname))
+                {
+                    hasMacroUsageOutsideQuotes = true;
+                    break;
+                }
+            }
+        }
+        List<Token> expandedBody = hasMacroUsageOutsideQuotes ? ExpandMacroTokensPass(substituted) : substituted;
+
+        // Pass 2: token pasting (``) outside `"..."`
+        List<Token> pasted = [with(capacity: expandedBody.Count)];
+        TokenKind? quoteKind2 = null;
+        for (int k = 0; k < expandedBody.Count;)
+        {
+            var curTok = expandedBody[k];
+            if (quoteKind2 is null && curTok.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+            {
+                quoteKind2 = curTok.Kind;
+                pasted.Add(curTok);
+                k++;
+                continue;
+            }
+            if (quoteKind2 is TokenKind qk2 && curTok.Kind == qk2)
+            {
+                quoteKind2 = null;
+                pasted.Add(curTok);
+                k++;
+                continue;
+            }
+            if (quoteKind2 is not null)
+            {
+                if (curTok.Kind == TokenKind.MacroPaste) { k++; continue; }
+                pasted.Add(expandedBody[k++]);
+                continue;
+            }
+            if (curTok.Kind == TokenKind.MacroPaste)
             {
                 k++;
-                while (k < substituted.Count && substituted[k].Kind == TokenKind.EmptyMacroArgument) k++;
-                if (k < substituted.Count)
+                while (k < expandedBody.Count &&
+                       expandedBody[k].Kind is TokenKind.EmptyMacroArgument or TokenKind.MacroPaste)
+                    k++;
+                if (k < expandedBody.Count)
                 {
-                    var right = substituted[k++];
+                    var right = expandedBody[k++];
                     static bool IsIdentChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$';
                     string? combinedRight = null;
-                    while (k < substituted.Count)
+                    while (k < expandedBody.Count)
                     {
-                        var nextT = substituted[k];
+                        var nextT = expandedBody[k];
                         if (nextT.TriviaList.Length > 0 ||
                             nextT.Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument or TokenKind.EndOfFile)
                             break;
@@ -1347,16 +1507,16 @@ public sealed class Preprocessor
                         if (left.Kind == TokenKind.Slash && right.Kind == TokenKind.Star)
                         {
                             var sb = new System.Text.StringBuilder("/*");
-                            while (k < substituted.Count)
+                            while (k < expandedBody.Count)
                             {
-                                var cur = substituted[k++];
+                                var cur = expandedBody[k++];
                                 if (cur.Kind == TokenKind.Star)
                                 {
                                     int next = k;
-                                    while (next < substituted.Count &&
-                                           substituted[next].Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument)
+                                    while (next < expandedBody.Count &&
+                                           expandedBody[next].Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument)
                                         next++;
-                                    if (next < substituted.Count && substituted[next].Kind == TokenKind.Slash)
+                                    if (next < expandedBody.Count && expandedBody[next].Kind == TokenKind.Slash)
                                     {
                                         sb.Append("*/");
                                         k = next + 1;
@@ -1378,13 +1538,13 @@ public sealed class Preprocessor
                         if (left.Kind == TokenKind.Slash && right.Kind == TokenKind.Slash)
                         {
                             var sb = new System.Text.StringBuilder("//");
-                            while (k < substituted.Count)
+                            while (k < expandedBody.Count)
                             {
                                 bool hasEol = false;
-                                foreach (var tr in substituted[k].TriviaList)
+                                foreach (var tr in expandedBody[k].TriviaList)
                                     if (tr.Kind == TriviaKind.EndOfLine) { hasEol = true; break; }
                                 if (hasEol) break;
-                                var cur = substituted[k++];
+                                var cur = expandedBody[k++];
                                 if (cur.Kind is not (TokenKind.MacroPaste or TokenKind.EmptyMacroArgument))
                                 {
                                     foreach (var tr in cur.TriviaList) sb.Append(tr.RawText);
@@ -1406,14 +1566,39 @@ public sealed class Preprocessor
                 }
                 continue;
             }
-            pasted.Add(substituted[k++]);
+            pasted.Add(expandedBody[k++]);
+        }
+
+        // Pass 2.5: evaluate `" ... `" and `""" ... `""" macro stringify delimiters
+        List<Token> stringified = [with(capacity: pasted.Count)];
+        for (int q = 0; q < pasted.Count;)
+        {
+            var pt = pasted[q];
+            if (pt.Kind is TokenKind.MacroQuote or TokenKind.MacroTripleQuote)
+            {
+                var closeKind = pt.Kind;
+                q++;
+                List<Token> strBody = [];
+                Token? endTok = null;
+                while (q < pasted.Count)
+                {
+                    if (pasted[q].Kind == closeKind) { endTok = pasted[q++]; break; }
+                    var cur = pasted[q++];
+                    if (cur.Kind is TokenKind.MacroPaste or TokenKind.EmptyMacroArgument) continue;
+                    strBody.Add(cur);
+                }
+                stringified.Add(Lexer.Stringify(_options.LexerOptions, pt, strBody, endTok));
+                continue;
+            }
+            stringified.Add(pt);
+            q++;
         }
 
         // Pass 3: strip empty markers and relocate into expansion buffer
-        List<Token> output = [with(capacity: pasted.Count)];
+        List<Token> output = [with(capacity: stringified.Count)];
         int offset = 0;
         List<Trivia> carry = [];
-        foreach (var rawTok in pasted)
+        foreach (var rawTok in stringified)
         {
             var tok = rawTok;
             if (tok.Kind == TokenKind.EmptyMacroArgument)

@@ -7,9 +7,11 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <set>
 #include <string_view>
 #ifdef _WIN32
 #include <process.h>
@@ -152,19 +154,29 @@ SyntaxTree parse_ok(std::string src) {
 // ============================================================================
 
 struct JsonValue {
-    using Object = std::vector<std::pair<std::string, JsonValue>>;
+    // A vector may name an incomplete element. Defer the by-value member
+    // definition until JsonValue is complete, including on libstdc++ 14.
+    struct Member;
+    using Object = std::vector<Member>;
     using Array = std::vector<JsonValue>;
     std::variant<std::nullptr_t, bool, std::string, double, Array, Object> data;
 
-    const JsonValue* find(std::string_view key) const {
-        if (auto* obj = std::get_if<Object>(&data)) {
-            for (const auto& [k, v] : *obj) {
-                if (k == key) return &v;
-            }
-        }
-        return nullptr;
-    }
+    const JsonValue* find(std::string_view key) const;
 };
+
+struct JsonValue::Member {
+    std::string key;
+    JsonValue value;
+};
+
+const JsonValue* JsonValue::find(std::string_view key) const {
+    if (auto* obj = std::get_if<Object>(&data)) {
+        for (const auto& [k, v] : *obj) {
+            if (k == key) return &v;
+        }
+    }
+    return nullptr;
+}
 
 class MiniJsonParser {
 public:
@@ -364,9 +376,9 @@ void format_canonical_json(const JsonValue& v, std::string& out, int indent) {
             out.append("{\n");
             for (size_t i = 0; i < obj->size(); ++i) {
                 write_indent(indent + 1);
-                write_str((*obj)[i].first);
+                write_str((*obj)[i].key);
                 out.append(": ");
-                format_canonical_json((*obj)[i].second, out, indent + 1);
+                format_canonical_json((*obj)[i].value, out, indent + 1);
                 if (i + 1 < obj->size()) out.push_back(',');
                 out.push_back('\n');
             }
@@ -1918,10 +1930,13 @@ endmodule
         assert_eq(rev_ops.size(), size_t{4});
         assert_eq_str(rev_ops[0]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:7");
         assert_eq_str(rev_ops[3]->get_field_ref("Left_range")->get_field_string("VpiValue"), "UINT:31");
-        // case inside expanded [2:4] -> 3 case item expressions
+        // The closed interval retains its two original sized bounds.
         auto citems = reloaded.get_factory(UhdmObjectType::CaseItem);
         assert_true(citems.size() >= 1, "expected CaseItem");
-        assert_eq(citems[0]->many(UhdmVpi::VpiExpr).size(), size_t{3});
+        auto bounds = citems[0]->many(UhdmVpi::VpiExpr);
+        assert_eq(bounds.size(), size_t{1});
+        assert_eq_str(bounds[0]->get_field_ref("Left_expr")->get_field_string("VpiValue"), "DEC:2");
+        assert_eq_str(bounds[0]->get_field_ref("Right_expr")->get_field_string("VpiValue"), "DEC:4");
         // ANSI port default value bound to High_conn of sub_def.a
         auto sub_mods = top->many(UhdmVpi::VpiModule);
         assert_eq(sub_mods.size(), size_t{1});
@@ -3564,6 +3579,2461 @@ endmodule
             }
         }
         assert_true(has_wb_scaled_ps, "expected wb_dout_way_pre[3:0] to scale to PartSelect [283:0]");
+    });
+
+    run_test("nested_class_identity_survives_roundtrip", [&]() {
+        auto tree = parse_ok(R"SV(
+class A;
+  class Inner; int x; endclass
+endclass
+class B extends A;
+  class Inner extends A::Inner; int y; endclass
+endclass
+typedef class Later;
+class Later; endclass
+module top; endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(elab.ok(), "nested classes elaborate");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        UhdmNode* base = nullptr;
+        UhdmNode* derived = nullptr;
+        unsigned later = 0;
+        for (auto* cd : graph.get_factory(UhdmObjectType::ClassDefn)) {
+            if (cd->name() == "Later") ++later;
+            if (cd->name() != "Inner" || !cd->parent) continue;
+            if (cd->parent->name() == "A") base = cd;
+            if (cd->parent->name() == "B") derived = cd;
+        }
+        assert_true(later == 1, "reuse a same-scope forward declaration");
+        assert_true(base && derived && base != derived, "derived class owns a fresh nested type");
+        auto* ext = derived->get_field_ref("Extends");
+        auto* ref = ext ? ext->get_field_ref("Class_typespec") : nullptr;
+        auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(type && type->get_field_ref("Class_defn") == base, "nested inheritance preserves base identity");
+    });
+
+    run_test("reject_class_inheritance_cycle", [&]() {
+        auto tree = parse_ok("class Loop extends Loop; endclass module top; endmodule");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_INHERITANCE_CYCLE") != std::string::npos,
+                    "self-inheritance must terminate with a diagnostic");
+    });
+
+    run_test("forward_class_cycle_has_definition_location", [&]() {
+        auto tree = parse_ok("typedef class B; class A extends B; endclass\n"
+                             "class B extends A; endclass module top; endmodule");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find(":2 cyclic base class for B") != std::string::npos,
+                    "the forward placeholder must acquire the definition location");
+    });
+
+    run_test("reject_lossy_constructor_arguments", [&]() {
+        for (const auto* args : {".b(4)", ",4"}) {
+            auto tree = parse_ok(std::string("module top; class C; function new(int a=1,int b=2); "
+                                              "endfunction endclass C c; initial c=new(") + args + "); endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            assert_true(!elab.ok() && !elab.errors.empty() &&
+                        elab.errors.front().find("VFE_UNSUPPORTED_CTOR_ARGUMENT") != std::string::npos,
+                        "do not silently shift a later actual into an earlier slot");
+        }
+    });
+
+    run_test("base_constructor_slots", [&]() {
+        const std::string base = "class B; function new(int a=1,int b=2); endfunction endclass class C extends B";
+        for (const auto* form : {"(.b(4));", "(,4);", "; function new(); super.new(.b(4)); endfunction",
+                                 "; function new(); super.new(,4); endfunction",
+                                 "; function new(); super.new(default); endfunction"}) {
+            auto tree = parse_ok(base + form + " endclass module t; C c; endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_UNSUPPORTED_CTOR_ARGUMENT") != std::string::npos,
+                        std::string("lost constructor slot in ") + form);
+        }
+        auto tree = parse_ok(base + "(5,6); endclass module t; C c; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool checked = false;
+        for (auto* c : db.get_factory(UhdmObjectType::ClassDefn)) if (c->name() == "C") {
+            auto* ext = c->get_field_ref("Extends");
+            assert_true(ext && ext->get_field_list("Arguments").size() == 2, "base constructor slots after reload");
+            checked = true;
+        }
+        assert_true(checked && result.ok(), "ordered base constructor");
+    });
+
+    run_test("interface_class_edges_roundtrip", [&]() {
+        auto tree = parse_ok("module top; interface class I; endclass interface class J; endclass "
+                             "interface class K extends I,J; endclass class B; endclass "
+                             "class C extends B implements K,J; endclass endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "interface class elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        unsigned checked = 0;
+        for (auto* cd : graph.get_factory(UhdmObjectType::ClassDefn)) {
+            if (cd->name() != "K" && cd->name() != "C") continue;
+            auto links = cd->get_field_list("Class_typespecs");
+            assert_true(links.size() == 3 && links[0]->get_field_ref("Class_defn") == cd,
+                        "self and both direct interfaces");
+            assert_true(links[1]->get_field_ref("Class_defn")->name() == (cd->name() == "K" ? "I" : "K") &&
+                        links[2]->get_field_ref("Class_defn")->name() == "J", "ordered interface identities");
+            if (cd->name() == "C") assert_true(cd->get_field_ref("Extends") != nullptr, "keep concrete base");
+            ++checked;
+        }
+        assert_true(checked == 2, "both edges checked");
+    });
+
+    run_test("reject_concrete_implements", [&]() {
+        auto tree = parse_ok("module top; class B; endclass class C implements B; endclass endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_INVALID_INTERFACE") != std::string::npos,
+                    "implements needs an interface class");
+    });
+
+    run_test("packed_map_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int m[bit signed [64:0]]; initial m[65'h10000000000000001]=7; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "wide map");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 1, "one map");
+        auto* ref = maps.front()->get_field_ref("Typespec");
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        auto* index = ts ? ts->get_field_ref("Index_typespec") : nullptr;
+        auto* key = index ? index->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(key && key->get_field_bool("VpiSigned") && key->get_field_list("Ranges").size() == 1,
+                    "key retains signed packed dimension");
+        auto selects = graph.get_factory(UhdmObjectType::BitSelect);
+        auto* value = selects.size() == 1 ? selects.front()->get_field_ref("VpiIndex") : nullptr;
+        assert_true(value && value->get_field_int("VpiSize") == 65, "wide literal survives select lowering");
+    });
+
+    run_test("integral_foreach_roundtrip", [&]() {
+        auto tree = parse_ok("module top; bit [7:0] m[int]; string i; initial foreach(m[i]) $display(i); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "integer map iteration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto loops = graph.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size() == 1, "one loop");
+        auto* loop = loops.front();
+        auto* first = loop->get_field_ref("VpiForInitStmt")->get_field_ref("Rhs");
+        auto* next = loop->get_field_ref("VpiForIncStmt")->get_field_ref("Rhs");
+        assert_true(first && first->name() == "first" && next && next->name() == "next",
+                    "iterate actual integer keys");
+        auto args = first->get_field_list("Tf_call_args");
+        auto* cursor = args.size() == 1 ? args[0]->get_field_ref("Actual_group") : nullptr;
+        assert_true(cursor && cursor->parent == loop && cursor->object_type() == UhdmObjectType::IntVar,
+                    "use the key type, independent of element type and outer name");
+    });
+
+    run_test("string_foreach_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int m[string]; int i; initial foreach(m[i]) $display(i); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "string iteration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto loops = graph.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size() == 1, "one loop");
+        auto* loop = loops.front();
+        auto* init = loop->get_field_ref("VpiForInitStmt");
+        auto* step = loop->get_field_ref("VpiForIncStmt");
+        auto* first = init ? init->get_field_ref("Rhs") : nullptr;
+        auto* next = step ? step->get_field_ref("Rhs") : nullptr;
+        assert_true(first && first->name() == "first" && next && next->name() == "next",
+                    "iterate actual keys instead of element bounds");
+        auto args = first->get_field_list("Tf_call_args");
+        auto* cursor = args.size() == 1 ? args[0]->get_field_ref("Actual_group") : nullptr;
+        assert_true(cursor && cursor->parent == loop && cursor->object_type() == UhdmObjectType::StringVar,
+                    "cursor must not alias outer int");
+    });
+
+    run_test("empty_sequence_declaration", [&]() {
+        auto tree = parse_ok("module top; int a[] = '{}; int b[$] = '{}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "empty sequence declarations");
+        auto arrays = result.database.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 2, "queue and dynamic array");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp &&
+                        init->get_field_list("Operands").empty(), "empty sequence has no fabricated element");
+        }
+    });
+
+    run_test("sequence_rank", [&]() {
+        auto tree = parse_ok("module top; int a[][$][]; int x; int y; initial begin "
+                             "x=$unpacked_dimensions(a); y=$dimensions(a); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "sequence rank");
+        auto assigns = result.database.get_factory(UhdmObjectType::Assignment);
+        assert_true(assigns.size() == 2, "both rank queries");
+        assert_eq_str(assigns[0]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:3");
+        assert_eq_str(assigns[1]->get_field_ref("Rhs")->get_field_string("VpiValue"), "INT:4");
+    });
+
+    run_test("constraint_braces_progress", [] {
+        parse_ok("class C; rand bit a,b; constraint c { {a,b} != 0; if(a) { {b,a} == 2; } else {a,b} != 1; } endclass");
+        auto bad = SyntaxTree::from_text("class C; constraint c { , ) ; } endclass");
+        assert_true(!bad.diagnostics().empty(), "expected constraint recovery diagnostic");
+        auto tree = parse_ok("class C; rand int x; extern constraint k; endclass constraint C::k {x==3;} module t; C c; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "constraint prototype");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        const auto blocks = db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size() == 1 && blocks.front()->name() == "k", "missing constraint prototype");
+    });
+
+    run_test("class_statement_calls", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  int n;
+  function void reset(); n = 7; endfunction
+  function void run(); reset; endfunction
+endclass
+module t; C c; initial begin c = new; c.run; end endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class statement calls");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool bare = false, explicit_handle = false;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall))
+            if (call->name() == "reset" && call->get_field_ref("Function") &&
+                call->get_field_ref("Function")->name() == "reset") bare = true;
+        for (auto* call : db.get_factory(UhdmObjectType::MethodTaskCall))
+            if (call->name() == "run" && call->get_field_ref("Prefix")) explicit_handle = true;
+        assert_true(bare && explicit_handle, "lost zero argument side effect");
+    });
+
+    run_test("random_field_metadata", [&]() {
+        auto tree = parse_ok(R"SV(
+class Base;
+  rand byte x, z;
+  randc bit [2:0] y;
+  int keep;
+  constraint impossible { x == 1; x == 2; }
+endclass
+class Derived extends Base;
+  rand int other;
+endclass
+module t; Derived obj; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "random property declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned checked = 0, blocks = 0;
+        for (auto* c : db.get_factory(UhdmObjectType::ClassDefn)) {
+            for (auto* v : c->get_field_list("Variables")) {
+                const int expected = v->name() == "keep" ? 1 : v->name() == "y" ? 3 : 2;
+                assert_true(v->get_field_int("VpiRandType") == expected &&
+                            v->get_field_bool("VpiIsRandomized") == (expected != 1), "field qualifier");
+                ++checked;
+            }
+            for (auto* block : c->get_field_list("Constraints")) {
+                const auto attrs = block->get_field_list("Attributes");
+                assert_true(c->name() == "Base" && block->name() == "impossible" &&
+                            block->line_no && block->get_field_bool("VpiIsConstraintEnabled") &&
+                            attrs.size() == 1 && attrs.front()->get_field_string("VpiValue").find("x == 2") != std::string::npos,
+                            "constraint ownership and source after reload");
+                auto terms = block->get_field_list("Constraint_items");
+                assert_true(attrs.front()->name() == "vfe.hard_intervals.1" && terms.size() == 2 &&
+                            terms[1]->get_field_list("Operands").size() == 2 &&
+                            terms[1]->get_field_list("Operands")[1]->get_field_string("VpiValue") == "INT:2",
+                            "hard conjunction survives reload");
+                ++blocks;
+            }
+        }
+        assert_true(checked == 5 && blocks == 1, "field or constraint missing after reload");
+        for (const auto* call : {"c.randomize() with { x == 1; };",
+                                 "if (c.randomize() with { x == 1; }) $finish;",
+                                 "if (c.randomize(x) with { x == 1; }) $finish;"}) {
+            auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
+                                 call + " end endmodule");
+            auto accepted = UhdmElaborator::elaborate(test);
+            assert_true(accepted.ok(), "inline hard comparison");
+            auto packed = UhdmDatabase::load(accepted.database.to_packed_bytes());
+            auto calls = packed.get_factory(call[0] == 'c' ? UhdmObjectType::MethodTaskCall : UhdmObjectType::MethodFuncCall);
+            assert_true(calls.size() == 1 && calls.front()->get_field_ref("Prefix"), "inline object receiver");
+            auto* with = calls.front()->get_field_ref("With");
+            if (std::string_view(call).find("randomize(x)")!=std::string_view::npos)
+                assert_true(calls.front()->get_field_list("Tf_call_args").at(0)->name()=="x" &&
+                            with && with->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1",
+                            "an explicit activation list must survive reload");
+            assert_true(with && with->object_type() == UhdmObjectType::Constraint && with->line_no &&
+                        with->get_field_list("Constraint_items").size() == 1 &&
+                        with->get_field_list("Attributes").size() == 1, "packed call-local interval");
+        }
+        for (const auto* call : {"c.randomize() with { x == 1; soft x != 2; };",
+                                 "if (c.randomize() with { soft x == 1; }) $finish;",
+                                 "if (c.randomize(x) with { soft x == 1; }) $finish;"}) {
+            auto test = parse_ok(std::string("class C; rand int x; endclass module t; C c; initial begin ") +
+                                 call + " end endmodule");
+            auto rejected = UhdmElaborator::elaborate(test);
+            const auto& errors = rejected.database.elaboration_errors();
+            assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_INLINE_CONSTRAINT") != std::string::npos,
+                        "inline constraint must not disappear");
+        }
+    });
+
+    run_test("membership_missing_operand", [] {
+        for (auto list : {"{}", "{1,}"}) {
+            auto sv = std::string("module t; int x; initial if(x inside ") + list + ") $finish; endmodule";
+            auto tree = SyntaxTree::from_text(sv);
+            assert_true(tree.diagnostics().has_errors(), "missing membership value");
+            assert_eq_str(tree.to_source_string(), sv);
+        }
+    });
+
+    run_test("symbolic_select_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand bit [1:0] idx;
+  rand bit [7:0] x[4];
+  rand bit [7:0] value;
+  constraint c {solve idx before value; value==x[idx]; foreach(x[i]) x[i] inside {[8'd10:8'd50]};}
+  constraint bad {solve idx before value; value==x[idx++];}
+  int q[$];
+  function new; q='{10{3}}; endfunction
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "symbolic select syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int repeats = 0;
+        for (auto* op : db.get_factory(UhdmObjectType::Operation))
+            for (auto* tag : op->get_field_list("Attributes"))
+                if (tag->name()=="vfe.pattern.repeat_one") ++repeats;
+        assert_true(repeats==1, "retain replicated pattern identity");
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "reject side effects and partial order");
+                continue;
+            }
+            assert_true(terms.size()==3, "preserve order, select and range");
+            auto* order = terms[0]->get_field_list("Operands").front();
+            auto* selection = terms[1]->get_field_list("Operands").front();
+            assert_true(order->name()=="vfe.array.before" && selection->name()=="vfe.array.select", "retain roles");
+            auto args = selection->get_field_list("Tf_call_args");
+            assert_true(args.size()==2 && args[0]->name()=="x" && args[1]->name()=="idx", "retain index");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete selection");
+    });
+
+    run_test("occurrence_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand byte x[6];
+  rand byte y;
+  constraint legal {
+    x.sum() with (int'(item == y)) == 2;
+    foreach (x[j]) x[j] != y -> x.sum() with (int'(item == x[j])) == 1;
+  }
+  constraint bad {
+    x.sum() with (int'(item == y)) == 2;
+    foreach (x[j]) x[j] != y -> x.sum() with (int'(item == x[k])) == 1;
+  }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "occurrence syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "do not discard foreign index");
+                continue;
+            }
+            assert_true(terms.size()==2, "retain count and uniqueness");
+            auto* count = terms[0]->get_field_list("Operands").front();
+            auto* unique = terms[1]->get_field_list("Operands").front();
+            assert_true(count->name()=="vfe.array.count" && unique->name()=="vfe.array.unique_except",
+                        "preserve distinct aggregate operations");
+            auto args = count->get_field_list("Tf_call_args");
+            assert_true(args.size()==2 && args[1]->name()=="y", "retain target field");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete occurrence constraint");
+    });
+
+    run_test("coupled_iterator_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand int a[4];
+  constraint legal {
+    foreach(a[j]) a[j] inside {[0:j*2]};
+    a.sum() with ((item.index<2) ? item : 0) <= a.sum() with ((item.index>=2) ? item : 0);
+    a.sum() with (item) >= -3;
+  }
+  constraint bad { a.sum() with (item.index) == 1; foreach(a[j]) a[j] inside {[0:k*2]}; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "coupled iterator syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* b : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = b->get_field_list("Constraint_items");
+            if (b->name()=="bad") {
+                assert_true(terms.empty(), "foreign iterator rejects conjunction");
+                continue;
+            }
+            assert_true(terms.size()==3, "retain all three clauses");
+            auto pair = terms[1]->get_field_list("Operands");
+            assert_true(pair.size()==2 && pair[1]->name()=="vfe.array.index.sum", "retain rhs fold");
+            assert_true(terms[0]->get_field_list("Operands").front()->name()=="vfe.array.each_scaled",
+                        "preserve index-dependent range");
+            ++seen;
+        }
+        assert_true(seen==1, "one complete block");
+    });
+
+    run_test("index_reduction_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand int a[4];
+  constraint legal { a.sum() with (item.index * 2 + item) <= 20; }
+  constraint bad { a.sum() with (item.index + unknown()) == 0; }
+endclass
+)SV");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "iterator syntax");
+        auto db = UhdmDatabase::load(elab.database.to_packed_bytes());
+        int valid = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = block->get_field_list("Constraint_items");
+            if (block->name()=="bad") {
+                assert_true(terms.empty(), "reject arbitrary iterator calls");
+                continue;
+            }
+            assert_true(terms.size()==1, "retain indexed fold");
+            auto args = terms.front()->get_field_list("Operands");
+            assert_true(args.size()==2 && args[0]->name()=="vfe.array.index.sum", "distinct indexed selector");
+            auto parts = args[0]->get_field_list("Tf_call_args");
+            assert_true(parts.size()==2 && parts[1]->get_field_int("VpiOpType")==UhdmVpi::VpiAddOp,
+                        "retain arithmetic after serialization");
+            ++valid;
+        }
+        assert_true(valid==1, "one legal block");
+    });
+
+    run_test("array_reduction_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand int a[];
+  rand bit [7:0] b[3];
+  rand int r;
+  constraint k { a.sum()==200; r==a.xor(); b.or()!=0; r==a.product(); r==a.and(); }
+  constraint opaque { a.size()==4; a.sum() with (item * 2) == 3; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "reduction class");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int found = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto terms = block->get_field_list("Constraint_items");
+            if (block->name()=="opaque") {
+                assert_true(terms.empty(), "no partial reduction solve");
+                continue;
+            }
+            const char* kinds[] = {"sum","xor","or","product","and"};
+            assert_true(terms.size()==5, "retain all reduction terms");
+            size_t i=0;
+            for (auto* op : terms) {
+                auto args = op->get_field_list("Operands");
+                assert_true(args.size()==2 && args[0]->name()==std::string("vfe.array.")+kinds[i++],
+                            "normalized reduction name");
+            }
+            ++found;
+        }
+        assert_true(found==1, "one typed block");
+        bool fixed=false;
+        for (auto* array : db.get_factory(UhdmObjectType::ArrayVar))
+            for (auto* tag : array->get_field_list("Attributes"))
+                if (array->name()=="b" && tag->name()=="vfe.fixed_sequence.1") fixed=true;
+        assert_true(fixed, "one resolved fixed axis");
+    });
+
+    run_test("array_constraint_terms", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand int n;
+  rand int q[$];
+  rand byte d[];
+  constraint lengths { n inside {[2:6]}; d.size == n; q.size() == n; }
+  constraint elements {
+    foreach(q[i]) q[i] inside {[10:20]};
+    q[0] != q[q.size()-1];
+    foreach(d[j]) d[j] inside {8'h00,8'hff};
+  }
+  constraint indexed { q[1] == q[0] + 1; }
+  constraint opaque { q.size()==3; foreach(q[i]) q[i] == n*i; }
+endclass
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class constraints");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto tags = block->get_field_list("Attributes");
+            auto terms = block->get_field_list("Constraint_items");
+            assert_true(tags.size() == 1, "one tag");
+            if (block->name() == "opaque") {
+                assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "no partial solve");
+                continue;
+            }
+            assert_true(tags.front()->name()=="vfe.hard_intervals.3", std::string(block->name()));
+            auto expected = block->name()=="indexed" ? 1u : 3u;
+            assert_true(terms.size()==expected, "all terms");
+            auto* selector = terms.back()->get_field_list("Operands").front();
+            assert_true(selector->object_type()==UhdmObjectType::SysFuncCall &&
+                        selector->name()==(block->name()=="lengths" ? "vfe.array.size" :
+                            block->name()=="indexed" ? "vfe.array.at" : "vfe.array.each"), "select kind");
+            ++count;
+        }
+        assert_true(count==3, "all supported blocks preserved");
+        auto vars = db.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size()==2, "two sequences");
+        for (auto* v : vars) {
+            auto tags = v->get_field_list("Attributes");
+            assert_true(v->get_field_int("VpiRandType")==2 && v->get_field_bool("VpiAutomatic") &&
+                        tags.size()==1 && tags.front()->name()=="vfe.unbounded_sequence.1", "random sequence metadata");
+        }
+    });
+
+    run_test("implicit_formals", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x,y; function int run(bit [7:0] a,bit [7:0] b); return randomize() with { x==a; y==b; }; endfunction endclass module t; E e; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"implicit receiver with input formals");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0);
+        auto* block=call->get_field_ref("With");
+        assert_true(call->get_field_ref("Prefix")->name()=="this" && block &&
+            block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.9","implicit receiver");
+        auto ops=block->get_field_list("Constraint_items");
+        assert_true(ops.size()==2,"both equalities");
+        for (size_t i=0;i<ops.size();++i) {
+            auto* io=ops[i]->get_field_list("Operands").at(1)->get_field_ref("Actual_group");
+            assert_true(io && io->object_type()==UhdmObjectType::IoDecl &&
+                io->name()==(i ? "b" : "a") && io->get_field_int("VpiSize")==8,"bound formal");
+        }
+        auto wrong=parse_ok("class E; rand bit [7:0] x,y; function int run(bit [7:0] a,bit [7:0] b); return randomize() with { x==a; y==absent; }; endfunction endclass module t; E e; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"missing formal must reject the entire block");
+    });
+
+    run_test("explicit_field", [&]() {
+        auto tree=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<22; }; endmodule");
+        auto wrong=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<8'dx; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject malformed bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"explicit field");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="INT:3" && pair[1]->get_field_int("VpiSize")==32 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="x","explicit target and signed bound");
+    });
+
+    run_test("class_bound_specialization", [&]() {
+        auto tree=parse_ok("class C #(int N=3); rand int x; constraint cap { x<=N; } endclass "
+                           "module t; C#() a; C#(5) b; C#(-2) c; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"class parameter binding");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        std::set<std::string> bounds;
+        for (auto* cd:graph.get_factory(UhdmObjectType::ClassDefn)) {
+            auto* block=cd->get_field_list("Constraints").at(0);
+            assert_true(block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4",
+                        "bound must be a typed comparison");
+            auto* rhs=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands").at(1);
+            assert_true(rhs->get_field_int("VpiSize")==32,"parameter width");
+            bounds.emplace(rhs->get_field_string("VpiValue"));
+        }
+        assert_true(bounds==std::set<std::string>{"INT:3","INT:5","INT:4294967294"},"specialization values");
+    });
+
+    run_test("decimal_exclusion", [&]() {
+        auto tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
+        auto wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unsupported conjunct");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"decimal exclusion");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="INT:1000" && pair[1]->get_field_int("VpiSize")==32 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="x","receiver operands");
+    });
+
+    run_test("field_order", [&]() {
+        auto tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
+        auto wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>8'dx; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unknown bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"field order");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.field_order.1","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->name()=="y" && !pair[1]->get_field_ref("Actual_group") &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver operands");
+    });
+
+    run_test("receiver_bounds", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'dx; y<8'd22; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject unknown bound");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"receiver bounds");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto ops=block->get_field_list("Constraint_items");
+        auto pair=ops.at(0)->get_field_list("Operands");
+        assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
+            pair[1]->get_field_string("VpiValue")=="UINT:3" && pair[1]->get_field_int("VpiSize")==8 &&
+            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver and unsigned bound");
+    });
+
+    run_test("handle_slot", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject foreign receiver index");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"selected child");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_slot.1","foreach contract");
+        auto ops=block->get_field_list("Constraint_items");
+        auto lhs=ops.at(0)->get_field_list("Operands").at(0)->get_field_list("Path_elems");
+        assert_true(ops.size()==2 && lhs.size()==2 && lhs[0]->name()=="items" &&
+            lhs[0]->get_field_ref("VpiIndex")->get_field_string("VpiValue")=="INT:1" &&
+            lhs[1]->name()=="x" && ops[0]->get_field_list("Operands").at(1)->get_field_int("VpiSize")==8,
+            "selected path and bound width");
+    });
+
+    run_test("handle_foreach", [&]() {
+        auto tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
+        auto wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(wrong).ok(),"reject foreign iterator");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"member foreach");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_foreach.1","foreach contract");
+        auto* loop=block->get_field_list("Constraint_items").at(0);
+        assert_true(loop->object_type()==UhdmObjectType::ConstrForeach &&
+            loop->get_field_ref("Variable")->name()=="items" && loop->get_field_list("VpiLoopVars").at(0)->name()=="i","loop binding");
+        auto ops=loop->get_field_list("Constraint_exprs");
+        assert_true(ops.size()==2 && ops[0]->get_field_list("Operands").at(0)->name()=="x" &&
+            ops[1]->get_field_list("Operands").at(1)->get_field_string("VpiValue")=="INT:22","projected fields");
+    });
+
+    run_test("object_path_inputs", [&]() {
+        auto tree=parse_ok("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"bind object paths");
+        auto other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+        assert_true(!UhdmElaborator::elaborate(other).ok(),"different receiver");
+        auto g=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=g.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==6,"ordinary and guarded object relations");
+        for (size_t i=3;i<6;i++) {
+            auto* block=calls[i]->get_field_ref("With");
+            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.8","guard contract");
+            auto items=block->get_field_list("Constraint_items");
+            assert_true(items.size()==2,"ordered guard and consequent");
+            auto guard=items[0]->get_field_list("Operands");
+            auto rhs=items[1]->get_field_list("Operands").at(1);
+            if (i==3) {
+                auto path=guard[0]->get_field_list("Path_elems");
+                auto root=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems").at(0);
+                assert_true(path.size()==3 && path[2]->name()=="sel" && path[0]->get_field_ref("Actual_group") &&
+                    path[0]->get_field_ref("Actual_group")==root->get_field_ref("Actual_group"),"guard root");
+            } else assert_true(guard[0]->name()==(i==4 ? "sel" : "wanted"),"relative guard");
+            assert_true(bool(rhs->get_field_ref("Actual_group"))==(i==3),"guarded local binding");
+        }
+        for (size_t i=0;i<3;i++) {
+            auto* block=calls[i]->get_field_ref("With");
+            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.7","path contract");
+            auto operands=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands");
+            auto prefix=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems");
+            assert_true(prefix.size()==2 && prefix[1]->name()=="b","child receiver");
+            if (!i) {
+                auto path=operands[0]->get_field_list("Path_elems");
+                auto* decl=prefix[0]->get_field_ref("Actual_group");
+                assert_true(path.size()==3 && path[2]->name()=="x" && decl &&
+                    path[0]->get_field_ref("Actual_group")==decl,"bound root");
+            } else assert_true(operands[1]->name()=="wanted" &&
+                bool(operands[1]->get_field_ref("Actual_group"))==(i==1),"local and receiver input");
+        }
+    });
+
+    run_test("guarded_scope_draws", [&]() {
+        auto tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"guarded draw");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=graph.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==1 && calls.front()->name()=="vfe.std.guarded.1","guarded tag");
+        auto* call=calls.front();
+        auto args=call->get_field_list("Tf_call_args");
+        auto terms=call->get_field_ref("With")->get_field_list("Constraint_items");
+        assert_true(call->get_field_ref("Prefix")->name()=="a" && args.size()==1 &&
+                    args.front()->get_field_int("VpiOpType")==UhdmVpi::VpiGtOp && terms.size()==2 &&
+                    terms[0]->get_field_int("VpiOpType")==UhdmVpi::VpiLogAndOp &&
+                    terms[1]->get_field_int("VpiOpType")==UhdmVpi::VpiNeqOp,"retain guard, range and exclusion");
+        auto* member=args.front()->get_field_list("Operands").at(0);
+        auto path=member->get_field_list("Path_elems");
+        assert_true(path.size()==2 && path[1]->name()=="n" &&
+                    path[0]->object_type()==UhdmObjectType::BitSelect,"indexed receiver");
+        auto* idx=path[0]->get_field_ref("VpiIndex");
+        auto* base=path[0]->get_field_ref("Actual_group");
+        assert_true(idx && idx->name()=="i" && idx->get_field_ref("Actual_group") && base &&
+                    base->get_field_list("Path_elems").at(1)->name()=="q","retain queue and bound iterator");
+    });
+
+    run_test("joint_scope_draws", [&]() {
+        auto tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"joint targets");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=graph.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==1 && calls.front()->name()=="vfe.std.joint.1","joint tag");
+        auto* call=calls.front();
+        auto targets=call->get_field_list("Tf_call_args");
+        auto terms=call->get_field_ref("With")->get_field_list("Constraint_items");
+        assert_true(call->get_field_ref("Prefix")->name()=="a" && targets.size()==1 &&
+                    targets.front()->get_field_list("Path_elems")[1]->name()=="n" && terms.size()==3 &&
+                    terms[2]->get_field_list("Operands")[1]->get_field_int("VpiOpType")==UhdmVpi::VpiAddOp,
+                    "retain target tuple and relational operands");
+        for (auto clause:{"std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
+                          "std::randomize(a,b) with {soft b>a;}"}) {
+            auto t=parse_ok(std::string("module t; int a,b,z; initial z=")+clause+"; endmodule");
+            assert_true(!UhdmElaborator::elaborate(t).ok(),clause);
+        }
+    });
+
+    run_test("selected_dimensions", [&]() {
+        auto tree=parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"two indices");
+        auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall).front();
+        auto* arr=call->get_field_ref("Prefix")->get_field_ref("Actual_group");
+        auto axes=arr->get_field_list("Attributes");
+        assert_true(axes.size()==2 && axes[0]->name()=="vfe.fixed_axis.1" &&
+                    axes[0]->get_field_string("VpiValue")=="4:3" &&
+                    axes[1]->get_field_string("VpiValue")=="1:3" &&
+                    call->get_field_list("Tf_call_args").size()==2,"original axes and selector rank");
+        auto invalid=parse_ok("module t; const int a[2]='{1,2}; int ok; initial ok=std::randomize(a[1]) with {a[1] inside {[1:2]};}; endmodule");
+        assert_true(!UhdmElaborator::elaborate(invalid).ok(),"constant storage");
+        auto observer=parse_ok("class Leaf; int d[2]; endclass class Root; Leaf child; endclass module t; Root r; int ok; initial ok=r.randomize(child) with {child.d[1] inside {[2:6]};}; endmodule");
+        auto guarded=UhdmElaborator::elaborate(observer);
+        assert_true(guarded.ok(),"explicit handle predicate");
+        auto check=UhdmDatabase::load(guarded.database.to_packed_bytes());
+        auto* guard=check.get_factory(UhdmObjectType::MethodFuncCall).front();
+        auto parts=guard->get_field_ref("Prefix")->get_field_list("Path_elems");
+        assert_true(guard->name()=="vfe.object.selection.1" && parts.size()==3 &&
+                    parts[0]->name()=="r" && parts[1]->name()=="child" && parts[2]->name()=="d" &&
+                    guard->get_field_list("Tf_call_args").size()==1,"receiver-relative predicate");
+    });
+
+    run_test("selected_scope_draws", [&]() {
+        auto tree=parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"selection");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=db.get_factory(UhdmObjectType::MethodFuncCall);
+        assert_true(calls.size()==3,"three calls");
+        for (auto* call:calls) {
+            auto* p=call->get_field_ref("Prefix");
+            assert_true(call->name()=="vfe.std.randomize.2" && p,"selection protocol");
+            auto* root=p->object_type()==UhdmObjectType::HierPath ? p->get_field_list("Path_elems").front() : p;
+            auto* decl=root->get_field_ref("Actual_group");
+            assert_true(decl && decl->name()==root->name(),"bound root");
+            auto args=call->get_field_ref("With")->get_field_list("Constraint_items").front()->get_field_list("Operands");
+            assert_true(args.size()==2 && args[0]==p,"shared selector");
+            assert_true(call->get_field_list("Tf_call_args").size()==(root->name()=="x"?0u:1u),"selection rank");
+            if (root->name()=="x") assert_true(args[1]->get_field_list("Path_elems")[1]->name()=="q","member source");
+            else assert_true(args[1]->get_field_ref("Right_expr")->get_field_string("VpiValue")==
+                             (root->name()=="a"?"INT:6":"INT:8"),"interval bound");
+        }
+        for (auto term:{"a[2] inside {[2:6]}", "a[i] inside {[8:2]}", "a[i] inside {missing.q}", "soft a[i] inside {[2:6]}"}) {
+            auto invalid=parse_ok(std::string("module t; int a[4]; int i,ok; initial ok=std::randomize(a[i]) with {")+term+";}; endmodule");
+            assert_true(!UhdmElaborator::elaborate(invalid).ok(),term);
+        }
+    });
+
+    run_test("scope_randomize_targets", [&]() {
+        auto tree=parse_ok("module t; int x,ok; int q[$]; initial begin "
+                           "ok=std::randomize(x) with {x inside {q};}; "
+                           "std::randomize(q) with {foreach(q[i]) q[i]<32'd50;}; "
+                           "if (!(x inside {q})) $stop; end endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"scope targets");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls=db.get_factory(UhdmObjectType::MethodFuncCall);
+        auto tasks=db.get_factory(UhdmObjectType::MethodTaskCall);
+        assert_true(calls.size()==1 && tasks.size()==1,"value and discarded draws");
+        auto target=[&](UhdmNode* call) {
+            auto* arg=call->get_field_ref("Prefix");
+            auto* decl=arg ? arg->get_field_ref("Actual_group") : nullptr;
+            assert_true(call->name()=="vfe.std.randomize.1" && decl && arg->line_no==1 &&
+                        decl->name()==arg->name(),"bound target survives reload");
+            return decl;
+        };
+        auto* x=target(calls.front());
+        auto* q=target(tasks.front());
+        auto operands=[&](UhdmNode* call) {
+            auto* block=call->get_field_ref("With");
+            assert_true(block && block->get_field_list("Constraint_items").size()==1,"one inline predicate");
+            return block->get_field_list("Constraint_items").front()->get_field_list("Operands");
+        };
+        auto scalar=operands(calls.front());
+        auto each=operands(tasks.front());
+        assert_true(scalar.size()==2 && scalar[0]->get_field_ref("Actual_group")==x &&
+                    scalar[1]->get_field_ref("Actual_group")==q && x!=q,"read-only sequence source");
+        assert_true(each.size()==2 && each[0]->name()=="vfe.array.each" &&
+                    each[0]->get_field_list("Tf_call_args").size()==1 &&
+                    each[0]->get_field_list("Tf_call_args")[0]->get_field_ref("Actual_group")==q &&
+                    each[1]->get_field_int("VpiSize")==32 && each[1]->get_field_string("VpiValue")=="UINT:50",
+                    "typed foreach comparison");
+        for (const char* call : {"std::randomize(x,y)", "std::randomize(k)", "std::randomize(w)",
+                                 "std::randomize(q[0])", "std::randomize(missing)",
+                                 "std::randomize(x) with {x>1; y==2;}",
+                                 "std::randomize(q) with {foreach(q[i]) q[j]<3;}"}) {
+            auto bad=parse_ok(std::string("module t; int x,y,j; int q[$]; const int k=4; wire w; initial ")+
+                              call+"; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),std::string("reject scope call ")+call);
+        }
+    });
+
+    run_test("caller_interval_operands", [&]() {
+        auto tree=parse_ok("class C; rand int x; endclass "
+                           "class D; function int solve_it(C c, int x); "
+                           "return c.randomize() with {x == local::x;}; endfunction endclass "
+                           "module t; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"capture caller input");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size()==1,"one inline constraint");
+        auto terms=blocks[0]->get_field_list("Constraint_items");
+        auto attrs=blocks[0]->get_field_list("Attributes");
+        assert_true(terms.size()==1 && attrs.size()==1 && attrs[0]->name()=="vfe.hard_intervals.6",
+                    "versioned captured input");
+        auto args=terms[0]->get_field_list("Operands");
+        assert_true(args.size()==2 && args[1]->line_no==1 && args[1]->name()=="x","capture location");
+        auto* bound=args[1]->get_field_ref("Actual_group");
+        assert_true(bound && bound->object_type()==UhdmObjectType::IoDecl &&
+                    bound->parent && bound->parent->name()=="solve_it" &&
+                    bound->get_field_int("VpiSize")==32 && !args[0]->get_field_ref("Actual_group"),
+                    "packed RHS belongs to caller, LHS resolves on receiver");
+        // Fixed arrays in separate prototypes and old-style declarations
+        // can carry the scalar element typespec on their IoDecl.
+        for (const char* declaration : {
+                 "class D; function int apply; input C c; input int x[2]; "
+                 "return c.randomize() with {x==local::x;}; endfunction endclass ",
+                 "class D; extern function int apply(input C c, input int x[2]); endclass "
+                 "function int D::apply(input C c, input int x[2]); "
+                 "return c.randomize() with {x==local::x;}; endfunction "}) {
+            auto bad=parse_ok(std::string("class C; rand int x; endclass ")+declaration+"module t; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),"do not capture an array as its first element");
+        }
+        for (const char* arg : {"output int x", "ref int x", "int x[2]", "int y",
+                                "string x", "longint x", "int x[]"}) {
+            auto bad=parse_ok(std::string("class C; rand int x; endclass class D; function int f(C c, ")+
+                              arg+"); return c.randomize() with {x == local::x;}; endfunction endclass module t; endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),std::string("invalid capture ")+arg);
+        }
+    });
+
+    run_test("enum_interval_operands", [&]() {
+        auto tree=parse_ok("typedef enum int { READY=20, DONE=33 } state_e; "
+                           "class C; rand state_e r; constraint k {r != DONE;} endclass "
+                           "module t; C c; initial c.randomize() with {r == READY;}; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"named and inline enum label");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        auto labels=db.get_factory(UhdmObjectType::EnumConst);
+        assert_true(blocks.size()==2 && labels.size()==2,"both blocks and both labels");
+        for (auto* block : blocks) {
+            auto tags=block->get_field_list("Attributes");
+            auto terms=block->get_field_list("Constraint_items");
+            assert_true(tags.size()==1 && tags.front()->name()=="vfe.hard_intervals.5" &&
+                        terms.size()==1,"versioned enum block");
+            auto args=terms.front()->get_field_list("Operands");
+            assert_true(args.size()==2,"selector and RHS");
+            auto* rhs=args[1];
+            auto* label=rhs->get_field_ref("Actual_group");
+            const bool named=block->name()=="k";
+            assert_true(rhs->object_type()==UhdmObjectType::RefObj && rhs->line_no==1 &&
+                        label==labels[named ? 1 : 0] && label->name()==(named ? "DONE" : "READY") &&
+                        rhs->name()==label->name(),"enum identity survives packed reload");
+        }
+        for (const char* value : {"MISSING","4'hx"}) {
+            auto bad=parse_ok(std::string("typedef enum logic [3:0] { BAD=")+value+
+                " } E; class C; rand E x; endclass module t; C c; initial c.randomize(); endmodule");
+            assert_true(!UhdmElaborator::elaborate(bad).ok(),"no guessed enum ordinal");
+        }
+        auto partial=parse_ok("typedef enum int { LABEL[0:1024] } E; class C; rand E r; endclass "
+                              "module t; C c; initial c.randomize(); endmodule");
+        assert_true(!UhdmElaborator::elaborate(partial).ok(),"no truncated random enum domain");
+        auto hidden=parse_ok("typedef enum int { READY=20 } E; class C; rand E r; endclass "
+                             "module t; C c; int READY; initial c.randomize() with {r==READY;}; endmodule");
+        assert_true(!UhdmElaborator::elaborate(hidden).ok(),"do not capture a shadowed enum label");
+    });
+
+    run_test("sized_interval_operands", [&]() {
+        auto tree=parse_ok("class C; rand bit [7:0] x; constraint k { x <= 8'hf0; } endclass "
+                           "module t; C c; initial c.randomize() with { x == 4'shf; }; endmodule");
+        auto result=UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"typed hard literals");
+        auto db=UhdmDatabase::load(result.database.to_packed_bytes());
+        auto blocks=db.get_factory(UhdmObjectType::Constraint);
+        assert_true(blocks.size()==2,"declaration and inline block");
+        for (auto* block : blocks) {
+            auto tags=block->get_field_list("Attributes");
+            auto terms=block->get_field_list("Constraint_items");
+            assert_true(tags.size()==1 && tags[0]->name()=="vfe.hard_intervals.4" &&
+                        terms.size()==1,"versioned typed block");
+            auto args=terms[0]->get_field_list("Operands");
+            assert_true(args.size()==2,"two comparison operands");
+            const bool decl=block->name()=="k";
+            assert_true(args[1]->get_field_int("VpiSize")==(decl ? 8 : 4) &&
+                        args[1]->get_field_string("VpiValue")== (decl ? "UINT:240" : "INT:15"),
+                        "preserve literal width, sign and masked bits");
+        }
+        for (const auto* bad : {"8'hx1","8'b1z","33'h1"}) {
+            auto negative=parse_ok(std::string("class C; rand int x; endclass module t; C c; ")+
+                "initial c.randomize() with {x>1; x=="+bad+";}; endmodule");
+            assert_true(!UhdmElaborator::elaborate(negative).ok(),"no partially solved block");
+        }
+    });
+
+    run_test("jagged_foreach_binding", [&]() {
+        auto tree = parse_ok("module t; int j=77; int a[][]; initial foreach (a[i,j]) a[i][j]=i+j; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"jagged foreach");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto loops = db.get_factory(UhdmObjectType::ForStmt);
+        assert_true(loops.size()==2,"two axes");
+        auto* outer = loops[0]->get_field_ref("VpiStmt")==loops[1] ? loops[0] : loops[1];
+        auto* inner = outer->get_field_ref("VpiStmt");
+        assert_true(inner && inner->object_type()==UhdmObjectType::ForStmt,"nested loop");
+        auto vars=outer->get_field_list("Variables");
+        auto cols=inner->get_field_list("Variables");
+        assert_true(vars.size()==1 && cols.size()==1 && vars[0]->name()=="i" &&
+                    cols[0]->name()=="j","local cursors");
+        auto operands=inner->get_field_ref("VpiCondition")->get_field_list("Operands");
+        assert_true(operands.size()==2 && operands[0]->get_field_ref("Actual_group")==cols[0],
+                    "shadow enclosing j");
+        auto* row=operands[1]->get_field_ref("Prefix");
+        assert_true(row && row->object_type()==UhdmObjectType::BitSelect &&
+                    row->get_field_ref("VpiIndex")->get_field_ref("Actual_group")==vars[0],
+                    "live length of selected row");
+    });
+
+    run_test("procedural_queue_rows", [&]() {
+        auto tree = parse_ok("module t; int q[$][$]; initial begin "
+                             "q='{'{5},{7,8}}; q[0]={9}; q.push_back('{11}); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(),"procedural queue rows");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto assignments = db.get_factory(UhdmObjectType::Assignment);
+        assert_true(assignments.size()==2,"whole and row assignments");
+        bool whole=false, row=false;
+        for (auto* a : assignments) {
+            auto* rhs = a->get_field_ref("Rhs");
+            auto items = rhs->get_field_list("Operands");
+            if (items.size()==2)
+                whole = items[0]->get_field_list("Operands").size()==1 &&
+                        items[1]->get_field_list("Operands").size()==2;
+            if (items.size()==1) row = rhs->get_field_int("VpiOpType")==UhdmVpi::VpiConcatOp;
+        }
+        assert_true(whole && row,"preserve singleton row delimiters");
+        auto pushes = db.get_factory(UhdmObjectType::MethodTaskCall);
+        assert_true(pushes.size()==1,"one push");
+        auto args = pushes[0]->get_field_list("Tf_call_args");
+        assert_true(args.size()==1 && args[0]->get_field_list("Operands").size()==1,
+                    "one queue argument containing one scalar");
+    });
+
+    run_test("queue_outer_domains", [&]() {
+        auto tree = parse_ok("module t; int fixed_rows[5:3][$]; int mapped[int][$]; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "outer domains");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned count=0;
+        for (auto* a : db.get_factory(UhdmObjectType::ArrayVar)) {
+            if (a->name()!="fixed_rows" && a->name()!="mapped") continue;
+            auto rows=a->get_field_list("Variables");
+            assert_true(rows.size()==1 && rows.front()->object_type()==UhdmObjectType::ArrayVar &&
+                        rows.front()->get_field_int("VpiArrayType")==UhdmVpi::VpiQueueArray, "inner queue");
+            if (a->name()=="fixed_rows")
+                assert_true(a->get_field_list("Ranges").size()==1 &&
+                            a->get_field_int("VpiArrayType")==UhdmVpi::VpiStaticArray, "one fixed dimension");
+            else assert_true(a->get_field_int("VpiArrayType")==UhdmVpi::VpiAssocArray, "map domain");
+            ++count;
+        }
+        assert_true(count==2,"both outer domains");
+    });
+
+    run_test("queue_bounds", [&]() {
+        auto tree = parse_ok("module t; int flat[$:2]; int nested[$][$:3]; int freeq[$][$]; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "bounded queue declaration");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned seen=0;
+        for (auto* a : db.get_factory(UhdmObjectType::ArrayVar)) {
+            if (a->name()!="flat" && a->name()!="nested" && a->name()!="freeq") continue;
+            bool bounded=false;
+            for (auto* tag : a->get_field_list("Attributes"))
+                bounded |= tag->name()=="vfe.bounded_queue.1";
+            assert_true(bounded==(a->name()!="freeq"), "queue bound "+a->name());
+            ++seen;
+        }
+        assert_true(seen==3,"all named queues");
+    });
+
+    run_test("expanded_delay_operands", [&]() {
+        auto tree = parse_ok(R"SV(
+`define PAUSE(n) # n;
+module t;
+  task run;
+    `PAUSE(1)
+    # /* delay */ 2.5ns;
+  endtask
+  initial run();
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "expanded delays");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        unsigned first=0, second=0;
+        for (auto* control : db.get_factory(UhdmObjectType::DelayControl)) {
+            auto text = control->get_field_string("VpiDelay");
+            if (text=="#1") ++first;
+            if (text=="#2.5ns") ++second;
+            assert_true(control->get_field_ref("Delay") && control->line_no>0, "retain expression and location");
+        }
+        assert_true(first==1 && second==1, "expanded delay text");
+    });
+
+    run_test("distribution_domains", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand bit [3:0] a[4];
+  rand int x;
+  int hi;
+  constraint d { foreach (a[i]) { a[i] dist {0 := 3, [1:hi] :/ 1}; } }
+  constraint s { x dist {[-9:0]}; }
+  constraint wrong { foreach (a[i]) a[j] dist {0}; }
+  constraint bound { foreach (a[i]) a[i] dist {[0:i]}; }
+  constraint weight { foreach (a[i]) a[i] dist {1 := i}; }
+  rand bit mode;
+  constraint choose { if(mode) { x dist {0:=1,1:=3}; } else x dist {0:=3,1:=1}; }
+  constraint mismatch { if(mode) x dist {0,1}; else x dist {0,2}; }
+  constraint missing { if(mode) x dist {0,1}; }
+  constraint longer { if(mode) x dist {0}; else x dist {0,1}; }
+  constraint shorter { if(mode) x dist {0,1}; else x dist {0}; }
+  bit en, live;
+  constraint gated { foreach(a[i]) if(en==1'b1) { a[i] dist {1,2}; } }
+  constraint chained { foreach(a[i]) en -> (live -> (a[i] dist {1,2})); }
+  constraint capture { foreach(a[i]) i -> a[i] dist {1,2}; }
+  constraint otherwise { foreach(a[i]) if(en) a[i] dist {1}; else a[i] dist {2}; }
+endclass
+module t; P p; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "distribution domains");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count=0;
+        for (auto* c : db.get_factory(UhdmObjectType::Constraint)) {
+            ++count;
+            auto tags=c->get_field_list("Attributes");
+            auto terms=c->get_field_list("Constraint_items");
+            assert_true(tags.size()==1, "one distribution tag");
+            if (c->name()=="d" || c->name()=="s") {
+                assert_true(tags.front()->name()=="vfe.dist.2" && !terms.empty(), "extended distribution");
+                auto args=terms.back()->get_field_list("Tf_call_args");
+                assert_true(args.size()==4, "dist item shape");
+                if (c->name()=="d")
+                    assert_true(terms.size()==2 && terms.back()->name()=="vfe.dist.foreach.range" &&
+                                args[0]->name()=="a" && args[2]->name()=="hi", "foreach binding and live bound");
+                else assert_true(args[1]->get_field_string("VpiValue")=="INT:-9", "signed lower endpoint");
+            } else if (c->name()=="gated" || c->name()=="chained") {
+                assert_true(tags.front()->name()=="vfe.dist.4" && terms.size()==2, "guarded "+c->name());
+                for (auto* t : terms) {
+                    auto args=t->get_field_list("Tf_call_args");
+                    assert_true(args.size()==(c->name()=="gated" ? 5 : 6) && args[4]->name()=="en" &&
+                                (args.size()==5 || args[5]->name()=="live"), "preserve guard order");
+                }
+            } else if (c->name()=="choose") {
+                assert_true(tags.front()->name()=="vfe.dist.3" && terms.size()==2, "conditional tag");
+                auto args=terms.back()->get_field_list("Tf_call_args");
+                assert_true(args.size()==6 && args[4]->name()=="mode" &&
+                    args[3]->get_field_string("VpiValue")=="INT:3" &&
+                    args[5]->get_field_string("VpiValue")=="INT:1", "preserve both masses");
+            } else assert_true(terms.empty() && tags.front()->name()=="vfe.unsolved_constraint", "invalid binder or branch");
+        }
+        assert_true(count==14, "distribution cases");
+    });
+
+    run_test("scalar_distribution", [&]() {
+        auto tree = parse_ok(R"SV(
+class P;
+  rand bit [7:0] x;
+  int w;
+  constraint valid { x dist {8'd0 := w, [8'd1:8'd9] :/ 3, 10}; }
+  constraint mixed { x dist {1,2}; x>1; }
+  constraint dependent { x dist {1,2 := w+1}; }
+  constraint truncation { x dist {2'd7}; }
+  constraint soft_dist { soft x dist {1}; }
+endclass
+module t; P p; endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "dist syntax");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* c : db.get_factory(UhdmObjectType::Constraint)) {
+            ++count;
+            auto tags = c->get_field_list("Attributes");
+            auto terms = c->get_field_list("Constraint_items");
+            assert_true(tags.size()==1, "one version tag");
+            if (c->name()!="valid") {
+                assert_true(tags.front()->name()=="vfe.unsolved_constraint" && terms.empty(), "opaque entire block");
+                continue;
+            }
+            assert_true(tags.front()->name()=="vfe.dist.1" && terms.size()==3, "typed distribution");
+            for (int i=0; i<3; ++i) {
+                auto args = terms[i]->get_field_list("Tf_call_args");
+                assert_true(terms[i]->name()==(i==1 ? "vfe.dist.range" : "vfe.dist.each") &&
+                            terms[i]->line_no==5 && args.size()==4 && args[0]->name()=="x", "source and operator");
+                if (!i) assert_true(args[3]->name()=="w", "variable weight");
+                if (i==1) assert_true(args[1]->get_field_string("VpiValue")=="INT:1" &&
+                    args[2]->get_field_string("VpiValue")=="INT:9" && args[3]->get_field_string("VpiValue")=="INT:3", "range");
+                if (i==2) assert_true(args[3]->get_field_string("VpiValue")=="INT:1", "implicit weight");
+            }
+        }
+        assert_true(count==5, "all constraints accounted");
+    });
+
+    run_test("hard_membership_ranges", [&]() {
+        auto tree = parse_ok(R"SV(
+class C;
+  rand bit [3:0] x;
+  constraint a {x inside {4, [1:5], 4}; x>1;}
+  constraint opaque {x inside {3, [1:x]}; x==2;}
+endclass
+module t;
+  C c;
+  initial if (c.randomize() with {x inside {1,2};}) $finish;
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "membership block");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* block : db.get_factory(UhdmObjectType::Constraint)) {
+            auto tags = block->get_field_list("Attributes");
+            auto terms = block->get_field_list("Constraint_items");
+            assert_true(tags.size() == 1, "one version tag");
+            if (block->name() == "opaque") {
+                assert_true(tags.front()->name() == "vfe.unsolved_constraint" && terms.empty(), "no partial terms");
+                continue;
+            }
+            assert_true(tags.front()->name() == "vfe.hard_intervals.2" && !terms.empty(), "typed membership");
+            auto values = terms.front()->get_field_list("Operands");
+            assert_true(terms.front()->get_field_int("VpiOpType") == UhdmVpi::VpiInsideOp &&
+                        values.size() >= 3 && values.front()->name() == "x", "set shape");
+            if (block->name() == "a") {
+                auto* range = values[2];
+                assert_true(values.size() == 4 && terms.size() == 2 && range->object_type() == UhdmObjectType::Range &&
+                            range->get_field_ref("Left_expr") && range->get_field_ref("Right_expr") &&
+                            range->get_field_ref("Left_expr")->get_field_string("VpiValue") == "INT:1" &&
+                            range->get_field_ref("Right_expr")->get_field_string("VpiValue") == "INT:5",
+                            "closed bounds retained through packed transport");
+            }
+            ++count;
+        }
+        assert_true(count == 2, "class and inline membership");
+    });
+
+    run_test("constant_string_returns", [&]() {
+        auto tree = parse_ok(R"SV(module t;
+            function automatic string f(int n);
+                return $sformatf("'%d'", n);
+            endfunction
+            function automatic string g();
+                g = "x";
+                for (int i=0; i<3; i++) g=$sformatf("%s%0d",g,i);
+            endfunction
+            localparam string F=f(-5), G=g();
+            initial $display("%s%s", F, G);
+        endmodule)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "string constants");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool padded = false, loop = false;
+        for (auto* c : db.get_factory(UhdmObjectType::Constant)) {
+            auto v = c->get_field_string("VpiValue");
+            padded |= v == "STRING:'         -5'";
+            loop |= v == "STRING:x012";
+        }
+        assert_true(padded && loop, "function results after reload");
+        auto bad = parse_ok(R"SV(module t; localparam string X=$sformatf("%d"); endmodule)SV");
+        assert_true(!UhdmElaborator::elaborate(bad).ok(), "missing argument must not become zero");
+    });
+
+    run_test("ordered_case_ranges", [&]() {
+        auto tree = parse_ok("module t; int x; initial case(x) inside [5:1], [x:900]: x=1; endcase endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "inside case");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto items = db.get_factory(UhdmObjectType::CaseItem);
+        assert_true(items.size() == 1, "one action");
+        auto es = items[0]->get_field_list("VpiExprs");
+        assert_true(es.size() == 2 && es[0]->object_type() == UhdmObjectType::Range &&
+                    es[1]->object_type() == UhdmObjectType::Range, "no enumeration");
+        assert_true(es[0]->get_field_ref("Left_expr")->get_field_string("VpiValue") == "INT:5" &&
+                    es[0]->get_field_ref("Right_expr")->get_field_string("VpiValue") == "INT:1" &&
+                    es[1]->get_field_ref("Left_expr")->object_type() == UhdmObjectType::RefObj,
+                    "direction and dynamic bounds after reload");
+    });
+
+    run_test("weighted_branches", [&]() {
+        auto tree = parse_ok("module t; int x; initial randcase 0: ; 2: x=3; endcase endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "weighted case");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto cases = db.get_factory(UhdmObjectType::CaseStmt);
+        assert_true(cases.size() == 1 && cases[0]->get_field_int("VpiRandType") == 2 &&
+                    cases[0]->get_field_list("Case_items").size() == 2, "random case after reload");
+        for (auto* item : cases[0]->get_field_list("Case_items"))
+            assert_true(item->get_field_list("VpiExprs").size() == 1 && item->get_field_ref("Stmt"),
+                        "weight and action after reload");
+        auto actions = parse_ok("module t; initial randsequence (a) a : b b; b : { $stop; }; endsequence endmodule");
+        auto expanded = UhdmElaborator::elaborate(actions);
+        assert_true(expanded.ok(), "finite production must elaborate");
+        auto graph = UhdmDatabase::load(expanded.database.to_packed_bytes());
+        assert_true(graph.get_factory(UhdmObjectType::SysTaskCall).size() == 2,
+                    "each production invocation must preserve its action");
+        auto unsupported = parse_ok("module t; initial randsequence (a) a : a; endsequence endmodule");
+        auto bad = UhdmElaborator::elaborate(unsupported);
+        const auto& errors = bad.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_RANDSEQUENCE") != std::string::npos,
+                    "recursive production must fail closed");
+    });
+
+    run_test("driver_delay_slots", [&]() {
+        auto tree = parse_ok("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "delayed drivers");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int nets = 0, drivers = 0;
+        for (auto* net : db.get_factory(UhdmObjectType::LogicNet))
+            for (auto* ctrl : net->get_field_list("Exprs"))
+                if (ctrl->get_field_string("VpiDelay") == "#3") ++nets;
+        for (auto* ca : db.get_factory(UhdmObjectType::ContAssign))
+            if (auto* ctrl = ca->get_field_ref("Delay"))
+                if (ctrl->get_field_string("VpiDelay") == "#2") ++drivers;
+        assert_true(nets == 2 && drivers == 1, "independent net and driver controls");
+        auto array = parse_ok("module t; wire [3:0] #5 n[2]; endmodule");
+        auto rejected = UhdmElaborator::elaborate(array);
+        const auto& errors = rejected.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_UNSUPPORTED_NET_DELAY") != std::string::npos,
+                    "diagnose unpacked net without writing an invalid Exprs field");
+    });
+
+    run_test("dependent_class_defaults", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus #(int unsigned W=16); endinterface
+package lib;
+ class Reader;
+   int data;
+   extern virtual task read(output int status,output longint value);
+ endclass
+ task Reader::read(output int status,output longint value);
+   status=3;
+   value=data;
+ endtask
+endpackage
+class Item; endclass
+class Tag #(type T=int); endclass
+class Pool #(type T=int,type U=T);
+ static int n;
+ static function int inc(); return ++n; endfunction
+endclass
+class Nested #(type T=int,type V=Tag#(T));
+ static int n;
+ static function int inc(); return ++n; endfunction
+endclass
+module t;
+ import lib::*;
+ initial begin
+   Reader r;
+   int status, value;
+   r=new;
+   r.data=81;
+   r.read(status,value);
+   $display("%0d %0d",status,value);
+   $display("%0d",Pool#(Item)::inc());
+   $display("%0d",Pool#(Item,Item)::inc());
+   $display("%0d",Pool#(Item,int)::inc());
+   $display("%0d",Nested#(Item)::inc());
+   $display("%0d",Nested#(Item,Tag#(Item))::inc());
+   $display("%0d",Pool#(real)::inc());
+   $display("%0d",Pool#(real,real)::inc());
+   $display("%0d",Pool#(virtual Bus#(8),int)::inc());
+   $display("%0d",Pool#(virtual Bus#(),int)::inc());
+   $display("%0d",Pool#(virtual Bus#(16),int)::inc());
+ end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "specialized class declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> calls;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "inc") calls.push_back(fn);
+        }
+        assert_true(calls.size() == 10, "missing bound count calls");
+        assert_true(calls[0] == calls[1] && calls[1] != calls[2], "dependent alias default");
+        assert_true(calls[3] == calls[4], "nested class default");
+        assert_true(calls[5] == calls[6] && calls[5] != calls[0], "real key");
+        assert_true(calls[7] != calls[8] && calls[8] == calls[9], "interface width key");
+    });
+
+    run_test("procedural_conditions_are_preserved", [&]() {
+        auto tree = parse_ok(R"SV(
+module t #(parameter IMAGE="");
+  initial begin
+    if (IMAGE != "") $stop;
+    if ("other" == IMAGE) $stop;
+    if ((5'b10110 << 2) != 5'b11000) $stop;
+    if ((3'sb111 >>> 3) != -1) $stop;
+    if ((4'b0010 <-> 4'b1000) != 1) $stop;
+    $display("predicate widths verified");
+    $finish;
+  end
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "width-sensitive procedural conditions");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        auto checks = db.get_factory(UhdmObjectType::IfStmt);
+        assert_true(checks.size() == 3, "the parameter evaluator must not delete procedural branches");
+        for (auto* check : checks)
+            assert_true(check->get_field_ref("VpiCondition") && check->get_field_ref("VpiStmt"),
+                        "missing predicate or conditional action after reload");
+    });
+
+    run_test("interface_dependent_struct_width", [&]() {
+        auto tree = parse_ok(R"SV(
+interface sample_bus #(parameter W=1)();
+  typedef logic [W-1:0] element_t;
+endinterface
+module t;
+  localparam int N=13;
+  sample_bus #(N) source();
+  typedef source.element_t item_t;
+  typedef struct packed { item_t first; item_t last; logic valid; } pair_t;
+  pair_t pair;
+  localparam int TOTAL=$bits(pair_t);
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "dependent consumer");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        bool width = false;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "TOTAL" && p->get_field_string("VpiValue") == "INT:27") width = true;
+        assert_true(width, "packed consumer must use the specialized member size");
+    });
+
+    run_test("interface_actual_type_parameters", [&]() {
+        auto tree = parse_ok(R"SV(
+interface chan #(parameter W=3)();
+  typedef logic [W-1:0] word_t;
+endinterface
+module sink(chan pins[5:4]);
+  localparam type sample_t = pins[4].word_t;
+  sample_t payload;
+  initial if ($bits(payload)!=11) $fatal;
+endmodule
+module t;
+  chan #(.W(7)) narrow();
+  chan #(.W(11)) wide[0:1]();
+  localparam type item_t = narrow.word_t;
+  item_t item;
+  sink consume(wide);
+  initial begin
+    if ($bits(item)!=7) $fatal;
+    #1;
+    $display("checked specialized interface aliases");
+    $finish;
+  end
+endmodule
+)SV");
+        auto res = UhdmElaborator::elaborate(tree);
+        assert_true(res.ok(), "resolve parameterized interface member types");
+        auto db = UhdmDatabase::load(res.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* v : db.get_factory(UhdmObjectType::LogicVar)) {
+            if (v->name() == "item" && v->get_field_int("VpiSize") == 7) ++seen;
+            if (v->name() == "payload" && v->get_field_int("VpiSize") == 11) ++seen;
+        }
+        assert_true(seen == 2, "actual width must survive formal reindexing and packed reload");
+        auto bad = parse_ok("interface i; endinterface module t; i x(); localparam type A=x.unknown; endmodule");
+        auto rejected = UhdmElaborator::elaborate(bad);
+        const auto& errors = rejected.database.elaboration_errors();
+        assert_true(!errors.empty() && errors.front().find("VFE_INTERFACE_TYPE") != std::string::npos,
+                    "do not invent a scalar member type");
+        auto header = parse_ok("module t #(parameter type T = x.data_t) (); endmodule");
+        auto invalid = UhdmElaborator::elaborate(header);
+        assert_true(!invalid.database.elaboration_errors().empty(), "unavailable header alias must fail");
+    });
+
+    run_test("nested_callback_type_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+// A specialized callback may use another specialization of its own
+// template. The base callback is shared by all variants of a given T.
+class Root; endclass
+class Derived extends Root; endclass
+class Row; endclass
+class Family #(type T=Root, type CB=Root);
+  static int count;
+  static function int step();
+    count=count+1;
+    return count;
+  endfunction
+  static function int base_step();
+    return Family#(T,Root)::step();
+  endfunction
+endclass
+module t;
+  initial begin
+    if (Family#(Row,Derived)::base_step()!=1) $stop;
+    if (Family#(Row,Root)::step()!=2) $stop;
+    if (Family#(Row,Derived)::step()!=1) $stop;
+    if (Family#(Root,Root)::step()!=1) $stop;
+    if (Family#(Row,Derived)::base_step()!=3) $stop;
+    $display("callback identity 5");
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "different bindings of the same template are not a cycle");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> steps;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "step") {
+                if (std::find(steps.begin(), steps.end(), fn) == steps.end()) steps.push_back(fn);
+            }
+        }
+        assert_true(steps.size() == 3, "default, base and derived step targets must remain distinct");
+    });
+
+    run_test("scalar_class_type_identity", [&]() {
+        // A class default must not dictate the actual type of subsequent
+        // specializations. Resolve identical scalars through aliases too.
+        auto tree = parse_ok(R"SV(
+class Base; endclass
+typedef bit flag_t;
+typedef int counter_t;
+class Slot #(type T=Base);
+  static int count;
+  static function int step(); return ++count; endfunction
+endclass
+module t;
+  initial begin
+    $display("%0d", Slot#(bit)::step());
+    $display("%0d", Slot#(flag_t)::step());
+    $display("%0d", Slot#(logic)::step());
+    $display("%0d", Slot#(bit signed)::step());
+    $display("%0d", Slot#(bit [0:0])::step());
+    $display("%0d", Slot#(int)::step());
+    $display("%0d", Slot#(counter_t)::step());
+    $display("%0d", Slot#(int unsigned)::step());
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "scalar specialization rejected");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> methods;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name()=="step") methods.push_back(fn);
+        }
+        const int group[] = {0,0,1,2,3,4,4,5};
+        assert_true(methods.size()==8, "missing scalar specialization");
+        for (size_t i=0; i<methods.size(); ++i)
+            for (size_t j=0; j<i; ++j)
+                assert_true((methods[i]==methods[j]) == (group[i]==group[j]), "wrong scalar method identity");
+    });
+
+    run_test("packed_class_type_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+typedef logic signed [7:0] octet_t;
+typedef logic signed [7:0] twin_t;
+typedef logic signed [0:7] reverse_t;
+typedef logic [7:0] unsigned_t;
+typedef logic signed [1:0][3:0] matrix_t;
+typedef bit signed [7:0] bits_t;
+class Slot #(type T=int);
+  static int count;
+  static function int step(); return ++count; endfunction
+endclass
+module t;
+  initial begin
+    $display("%0d", Slot#(octet_t)::step());
+    $display("%0d", Slot#(twin_t)::step());
+    $display("%0d", Slot#(reverse_t)::step());
+    $display("%0d", Slot#(unsigned_t)::step());
+    $display("%0d", Slot#(matrix_t)::step());
+    $display("%0d", Slot#(bits_t)::step());
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "packed specialization rejected");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> methods;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name()=="step") methods.push_back(fn);
+        }
+        assert_true(methods.size()==6, "missing packed specialization");
+        assert_true(methods[0]==methods[1], "matching typedefs must share a specialization");
+        for (size_t i=2; i<methods.size(); ++i)
+            for (size_t j=0; j<i; ++j)
+                assert_true(methods[i]!=methods[j], "distinct packed type keys merged");
+    });
+
+    run_test("class_extern_specialization", [&]() {
+        auto tree = parse_ok(R"SV(
+class Box #(type T=int unsigned);
+ T data;
+ extern static function Box#(T) create(T value);
+endclass
+function Box#(Box::T) Box::create(T value);
+ Box#(T) b=new();
+ b.data=value;
+ return b;
+endfunction
+module t;
+ class Bank #(byte N=0);
+   static int count;
+   static function int bump(); return ++count; endfunction
+ endclass
+ initial begin
+   Box#(string) a,b;
+   Box#(int unsigned) number;
+   string payload;
+   payload="long-prefix-Atail";
+   a=Box#(string)::create("Atail");
+   b=Box#(string)::create("Btail");
+   number=Box#(int unsigned)::create(73);
+   $display("%s %s %0d",a.data,b.data,number.data);
+   a=Box#(string)::create(payload);
+   $display("%s %s",a.data,b.data);
+   $display("%0d",Bank#(-1)::bump());
+   $display("%0d",Bank#(255)::bump());
+   $display("%0d",Bank#(0)::bump());
+ end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class type and byte specialization");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<UhdmNode*> factories, counters;
+        for (auto* call : db.get_factory(UhdmObjectType::FuncCall)) {
+            auto* fn = call->get_field_ref("Function");
+            if (fn && fn->name() == "create") factories.push_back(fn);
+            if (fn && fn->name() == "bump") counters.push_back(fn);
+        }
+        assert_true(factories.size() == 4 && factories[0] == factories[1] &&
+                    factories[0] == factories[3] && factories[0] != factories[2],
+                    "specialized extern prototype identity");
+        bool string_field = false;
+        for (auto* field : factories[0]->parent->many(UhdmVpi::VpiVariables))
+            if (field->name() == "data" && field->object_type() == UhdmObjectType::StringVar)
+                string_field = true;
+        assert_true(string_field, "string specialization retained integer storage");
+        assert_true(counters.size() == 3 && counters[0] == counters[1] && counters[0] != counters[2],
+                    "normalized byte parameter identity");
+    });
+
+    run_test("class_static_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+class Bank #(parameter N=1);
+  static int count;
+  static function int inc();
+    int fresh = 1;
+    static int persistent = 2;
+    return ++count;
+  endfunction
+endclass
+module t;
+  int a,b,c;
+  initial begin
+    a=Bank#(1)::inc();
+    b=Bank#(2)::inc();
+    c=Bank#(.N(2))::inc();
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "static specialization elaboration");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto calls = db.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 3, "expected three calls");
+        auto* one = calls[0]->get_field_ref("Function");
+        auto* two = calls[1]->get_field_ref("Function");
+        assert_true(one && two && one != two && one->parent != two->parent, "specializations share a declaration");
+        assert_true(calls[2]->get_field_ref("Function") == two, "equivalent arguments split storage");
+        auto vars = two->get_field_list("Variables");
+        assert_true(vars.size() == 2 && vars[0]->get_field_bool("VpiAutomatic") &&
+                    !vars[1]->get_field_bool("VpiAutomatic"), "method local lifetime lost");
+    });
+
+    run_test("package_self_type_missing", [&]() {
+        auto tree = parse_ok("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(!result.ok() && !result.errors.empty() &&
+                    result.errors.front().starts_with("VFE_PACKAGE_TYPE "), "expected missing package type");
+    });
+
+    run_test("package_self_type", [&]() {
+        auto tree = parse_ok("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "package alias failed");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto vars = db.get_factory(UhdmObjectType::LogicVar);
+        assert_true(vars.size() == 1 && vars[0]->name() == "a", "lost alias variable");
+        assert_eq(vars[0]->get_field_int("VpiSize"), int64_t{12});
+    });
+
+    run_test("partial_stream_errors", [&]() {
+        auto tree = parse_ok("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        const auto& errors = result.database.elaboration_errors();
+        assert_true(!result.ok() && errors.size() == 3, "expected three rejected streams");
+        for (const auto& msg : errors)
+            assert_true(msg.starts_with("VFE_STREAM_SLICE ") && msg.find(":1 ") != std::string::npos,
+                        "expected located stream error");
+    });
+
+    run_test("partial_stream", [&]() {
+        auto tree = parse_ok("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "stream must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto parts = db.get_factory(UhdmObjectType::PartSelect);
+        assert_true(parts.size() == 6, "each stream needs both groups");
+        // The short high group follows the three low bits in concat order.
+        size_t i = 0;
+        for (int bound : {2,0,3,3,1,3,0,0,6,4,7,7}) {
+            auto* c = parts[i / 2]->get_field_ref(i % 2 ? "Right_range" : "Left_range");
+            assert_true(c != nullptr, "missing stream bound");
+            assert_eq_str(c->get_field_string("VpiValue"), "UINT:" + std::to_string(bound));
+            ++i;
+        }
+    });
+
+    run_test("conditional_wait", [&]() {
+        auto tree = parse_ok("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "wait must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto waits = db.get_factory(UhdmObjectType::WaitStmt);
+        assert_true(waits.size() == 2, "wait disappeared");
+        for (auto* w : waits)
+            assert_true(w->get_field_ref("VpiCondition") && w->line_no, "lost predicate or source");
+        auto* body = waits[0]->get_field_ref("VpiStmt");
+        assert_true(body && body->object_type() == UhdmObjectType::Assignment, "lost wait body");
+    });
+
+    run_test("fork_join_modes", [&]() {
+        auto tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "fork modes must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        assert_true(db.get_factory(UhdmObjectType::WaitFork).size() == 1 &&
+                    db.get_factory(UhdmObjectType::DisableFork).size() == 1, "lost child control");
+        auto plain = db.get_factory(UhdmObjectType::ForkStmt);
+        auto named = db.get_factory(UhdmObjectType::NamedFork);
+        assert_true(plain.size() == 2 && named.size() == 1, "parallel block identity");
+        assert_true(plain[0]->get_field_int("VpiJoinType") == 0 &&
+                    plain[1]->get_field_int("VpiJoinType") == 1 &&
+                    named[0]->get_field_int("VpiJoinType") == 2, "lost join policy");
+    });
+
+    run_test("indexed_update_identity", [&]() {
+        auto tree = parse_ok("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "indexed updates must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int shared = 0, distinct = 0;
+        for (auto* a : db.get_factory(UhdmObjectType::Assignment)) {
+            auto* lhs = a->get_field_ref("Lhs");
+            auto args = a->get_field_ref("Rhs")->get_field_list("Operands");
+            assert_true(args.size() == 2, "expected binary RHS");
+            if (lhs == args[0]) ++shared;
+            else ++distinct;
+        }
+        assert_true(shared == 3 && distinct == 1, "lost indexed update identity");
+    });
+
+    run_test("concurrent_action_schema", [&]() {
+        auto valid = parse_ok("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
+        auto result = UhdmElaborator::elaborate(valid);
+        assert_true(result.ok(), "plain assume and assert action must elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto asserts = db.get_factory(UhdmObjectType::AssertStmt);
+        assert_true(asserts.size() == 1 && asserts[0]->get_field_ref("Else_stmt"),
+                    "assert failure action must survive serialization");
+        auto bad = parse_ok("module t(input bit clk); int n;\nassume property (@(posedge clk) clk) else n++; endmodule");
+        auto rejected = UhdmElaborator::elaborate(bad);
+        assert_true(rejected.errors.size() == 1 &&
+                    rejected.errors.front().starts_with("VFE_UNSUPPORTED_SVA_ELSE ") &&
+                    rejected.errors.front().find(":2 ") != std::string::npos,
+                    "assume failure action requires a located diagnostic");
+    });
+
+    run_test("nested_interface_specializations", [&]() {
+        auto tree = parse_ok(R"(
+interface leaf #(parameter int W=1) ();
+  localparam int N=2*W;
+  typedef logic [N-1:0] word_t;
+endinterface
+interface bus #(parameter int W=2) ();
+  leaf #(W) data();
+  leaf #(W+1) check();
+  typedef data.word_t alias_t;
+endinterface
+module sink(input logic valid, bus io);
+  typedef io.alias_t payload;
+  typedef io.check.word_t checksum;
+  localparam int result = 10000*$bits(payload)+100*$bits(checksum)+io.data.N;
+endmodule
+module top;
+  bus #(3) x();
+  bus #(7) y();
+  sink a(.valid(1'b1),.io(x));
+  sink b(1'b1,y);
+  typedef x.check.word_t parent_t;
+  initial $display("%0d", $bits(parent_t));
+endmodule
+)");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "interface binding");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* p : graph.get_factory(UhdmObjectType::Parameter)) {
+            if (p->name() != "result") continue;
+            assert_eq_str(p->get_field_string("VpiValue"), p->parent->name() == "a" ? "INT:60806" : "INT:141614");
+            ++seen;
+        }
+        assert_true(seen == 2, "independent nested interface specializations");
+    });
+
+    run_test("named_event_trigger_diagnostic", [&]() {
+        for (std::string op : {"->", "->>", "->> #2"}) {
+            auto tree = parse_ok("module t; event done; initial @done $stop;\n"
+                                 "initial begin " + op + " done; end endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_UNSUPPORTED_EVENT_TRIGGER") != std::string::npos,
+                        "event trigger disappeared");
+            auto events = result.database.get_factory(UhdmObjectType::EventStmt);
+            assert_true(events.size() == 1 && events.front()->line_no == 2 &&
+                        events.front()->get_field_bool("VpiBlocking") == (op == "->"),
+                        "lost event trigger location or region");
+        }
+    });
+
+    run_test("virtual_interface_identity", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus; logic value; modport reader(input value); endinterface
+interface Param #(parameter N=1); logic [N-1:0] value; endinterface
+module top;
+  virtual Bus plain;
+  virtual Bus.reader restricted;
+  virtual Param #(2) specialized;
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "virtual interface declarations");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        bool plain = false, restricted = false, specialized = false;
+        for (auto* ts : db.get_factory(UhdmObjectType::InterfaceTypespec)) {
+            if (ts->name() == "Bus" && ts->def_name() == "work@Bus") {
+                if (ts->get_field_bool("VpiIsModPort")) restricted = true;
+                else plain = true;
+            }
+            if (ts->name() == "Param" && ts->def_name().empty()) specialized = true;
+        }
+        assert_true(plain && restricted && specialized, "lost virtual interface type or view");
+    });
+
+    run_test("class_property_bits", [&]() {
+        auto tree = parse_ok(R"SV(
+package dims; parameter OFFSET=3; endpackage
+class Base;
+  int data;
+  bit [0:12] tag;
+endclass
+class Child extends Base;
+  logic [70:0] payload;
+endclass
+module Sink #(parameter P); endmodule
+module t;
+  Child c;
+  Sink #(.P(dims::OFFSET+$bits(c.data))) a();
+  Sink #(.P($bits(c.tag))) b();
+  Sink #(.P($bits(c.payload))) d();
+  initial begin
+    $display("widths %0d %0d %0d",a.P,b.P,d.P);
+    if (a.P!=35 || b.P!=13 || d.P!=71) $stop;
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class property widths through null handle");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<std::string> widths;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "P") widths.emplace_back(p->get_field_string("VpiValue"));
+        std::sort(widths.begin(), widths.end());
+        assert_true(widths == std::vector<std::string>{"INT:13", "INT:35", "INT:71"},
+                    "wrong class property width or lost parameter");
+    });
+
+    run_test("class_property_bits_rejected", [&]() {
+        // A default parameter width must never stand in for a specialization.
+        for (std::string cls : {"class C; int other;", "class C; string x;",
+                                "class C #(parameter N=5); bit [N-1:0] x;"}) {
+            auto tree = parse_ok(cls + " endclass module Sub #(parameter P); endmodule "
+                "module top; C c; Sub #(.P($bits(c.x))) s(); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_CLASS_BITS") != std::string::npos,
+                        "invalid or unsupported property folded");
+        }
+    });
+
+    run_test("interface_call_targets", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bank #(parameter int Bias=0);
+  int value;
+  task automatic put(input int v); value=v+Bias; endtask
+  function automatic int get(); return value; endfunction
+  modport client(import put, get);
+endinterface
+module Access(interface.client port, input int d, output int ack);
+  initial begin
+    #1;
+    port.put(d);
+    ack=port.get();
+  end
+endmodule
+module Relay(interface link, input int d, output int reply);
+  Access a(.port(link),.d(d),.ack(reply));
+endmodule
+module t;
+  Bank #(2) x(); Bank #(5) y();
+  wire [31:0] a,b;
+  Relay first(x,10,a); Relay second(y,20,b);
+  initial begin
+    #2;
+    if(a!==12 || b!==25 || x.value!=12 || y.value!=25) $stop;
+    $display("readback %0d %0d",a,b);
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "forwarded interface calls");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        // Packing must preserve distinct receiver identities even for two
+        // specializations whose method names and signatures coincide.
+        auto check = [&](UhdmObjectType kind, const char* field, const char* name) {
+            std::vector<std::string> owners;
+            for (auto* call : db.get_factory(kind)) {
+                if (call->name() != name) continue;
+                auto* target = call->get_field_ref(field);
+                assert_true(target && target->parent && target->name() == name, "lost interface target");
+                owners.emplace_back(target->parent->name());
+            }
+            std::sort(owners.begin(), owners.end());
+            assert_true(owners == std::vector<std::string>{"x", "y"}, "wrong receiver");
+        };
+        check(UhdmObjectType::TaskCall, "Task", "put");
+        check(UhdmObjectType::FuncCall, "Function", "get");
+    });
+
+    run_test("interface_call_rejected", [&]() {
+        for (std::string stmt : {"p.put(3)", "x=p.put(3)", "p.get(4)", "p.missing()", "p.get(.v(2))"}) {
+            // Restrict only the first case. Forwarding through an unrestricted
+            // formal must not make put visible again.
+            std::string view = stmt == "p.put(3)" ? ".reader" : "";
+            auto tree = parse_ok("interface Bus; int v; task put(input int i); v=i; endtask "
+                "function int get(); return v; endfunction modport reader(import get); endinterface "
+                "module Leaf(interface p); int x; initial " + stmt + "; endmodule "
+                "module Relay(interface" + view + " q); Leaf l(q); endmodule "
+                "module top; Bus b(); Relay r(b); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok() && !result.errors.empty() &&
+                        result.errors.front().find("VFE_INTERFACE_CALL") != std::string::npos,
+                        "bad interface call accepted: " + stmt);
+        }
+    });
+
+    run_test("generic_interface_binding", [&]() {
+        auto tree = parse_ok(R"SV(
+interface One #(parameter W=1); int v; endinterface
+interface Two #(parameter W=2); int z; endinterface
+module Leaf(input logic en, interface io);
+  localparam int actual=io.W;
+endmodule
+module Relay(interface data); Leaf leaf(1'b1,data); endmodule
+module top;
+  One #(7) x(); Two #(13) y();
+  Relay a(.data(x)); Relay b(y);
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "generic forwarding");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::vector<std::string> values;
+        for (auto* p : db.get_factory(UhdmObjectType::Parameter))
+            if (p->name() == "actual") values.emplace_back(p->get_field_string("VpiValue"));
+        assert_true(values == std::vector<std::string>{"INT:7", "INT:13"}, "instance-local parameter binding");
+        for (auto* form : {"module use_it(interface.mp p); initial p.v=1; endmodule",
+                           "module use_it(interface.mp p); assign p.v=1; endmodule",
+                           "module use_it(interface.missing p); endmodule"}) {
+            auto bad = parse_ok(std::string("interface Bus; int v; modport mp(input v); endinterface ") +
+                                form + " module t; Bus b(); use_it u(b); endmodule");
+            auto rejected = UhdmElaborator::elaborate(bad);
+            const auto code = std::string_view(form).find("missing") != std::string_view::npos
+                ? "VFE_GENERIC_INTERFACE" : "VFE_MODPORT_INPUT_WRITE";
+            assert_true(!rejected.ok() && !rejected.errors.empty() &&
+                        rejected.errors.front().find(code) != std::string::npos, form);
+        }
+    });
+
+    run_test("explicit_modport_alias_forwarding", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Bus #(parameter W=4);
+  logic [W-1:0] source, sink;
+  modport view(input .read_data(source), output .write_data(sink));
+endinterface
+module Leaf(Bus.view p);
+  assign p.write_data = p.read_data ^ 8'h5a;
+endmodule
+module Relay(Bus.view link);
+  Leaf child(link);
+endmodule
+module t;
+  Bus #(8) b();
+  Relay relay(b);
+  initial begin
+    b.source = 8'ha5;
+    #1;
+    if (b.sink !== 8'hff) $fatal;
+    b.source = 8'h6d;
+    #1;
+    if (b.sink !== 8'h37) $fatal;
+    $display("alias %0h", b.sink);
+    $finish;
+  end
+endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "explicit aliases elaborate");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        std::unordered_map<std::string, std::string> paths;
+        for (auto* port : db.get_factory(UhdmObjectType::Port))
+            if (auto* high = port->get_field_ref("High_conn"))
+                paths[port->name()] = high->get_field_string("VpiFullName");
+        assert_true(paths["link.read_data"] == "b.source" && paths["link.write_data"] == "b.sink" &&
+                    paths["p.read_data"] == "link.read_data" && paths["p.write_data"] == "link.write_data",
+                    "bind backing names only at concrete instance");
+        for (const auto& [expr, code] : std::vector<std::pair<std::string, std::string>>{
+                 {"x", "VFE_MODPORT_INPUT_WRITE"}, {"x + 1", "VFE_MODPORT_EXPRESSION"},
+                 {"absent", "VFE_MODPORT_EXPRESSION"}}) {
+            auto bad = parse_ok("interface I; int x; modport m(input .v(" + expr +
+                                ")); endinterface module L(I.m a); assign a.v=0; endmodule "
+                                "module top; I b(); L child(b); endmodule");
+            auto rejected = UhdmElaborator::elaborate(bad);
+            assert_true(!rejected.ok() && rejected.errors.front().find(code) != std::string::npos,
+                        "reject invalid alias " + expr);
+        }
+    });
+
+    run_test("explicit_modport_projections", [&]() {
+        auto tree = parse_ok(R"SV(
+interface Window;
+  logic [2:17] raw;
+  logic [7:0] d;
+  modport tap(input .d(raw[2:9]));
+endinterface
+module Capture(Window.tap bus); endmodule
+module top; Window w(); Capture c(w); endmodule
+)SV");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "part select shadows raw name");
+        auto db = UhdmDatabase::load(result.database.to_packed_bytes());
+        int count = 0;
+        for (auto* port : db.get_factory(UhdmObjectType::Port)) {
+            if (port->name() != "bus.d") continue;
+            ++count;
+            auto* high = port->get_field_ref("High_conn");
+            assert_true(port->get_field_int("VpiSize") == 8 && high &&
+                        high->object_type() == UhdmObjectType::Operation, "unsigned 8-bit input projection");
+        }
+        assert_true(count == 1, "single public port");
+        for (auto form : {"input .d(raw[20:13])", "input .d(raw[9:2])", "output .d(raw[2:9])"}) {
+            auto invalid = parse_ok(std::string("interface I; logic [2:17] raw; modport m(") + form +
+                                    "); endinterface module L(I.m a); endmodule module t; I b(); L c(b); endmodule");
+            auto bad = UhdmElaborator::elaborate(invalid);
+            assert_true(!bad.ok() && bad.errors.front().find("VFE_MODPORT_EXPRESSION") != std::string::npos, form);
+        }
+        auto cross = parse_ok(R"SV(
+interface I;
+  logic a,b;
+  modport first(input .val(a));
+  modport second(input .val(b));
+endinterface
+module Leaf(I.first p); endmodule
+module Relay(I.second q); Leaf l(q); endmodule
+module top; I x(); Relay r(x); endmodule
+)SV");
+        auto rejected = UhdmElaborator::elaborate(cross);
+        assert_true(!rejected.ok() && rejected.errors.front().find("cannot rebind") != std::string::npos,
+                    "do not confuse equal names on different views");
+    });
+
+    run_test("forwarded_interface_width_property", [&]() {
+        std::mt19937 widths(2238);
+        for (unsigned i = 0; i < 20; ++i) {
+            const unsigned w = 2 + widths() % 127;
+            auto tree = parse_ok("interface bus #(parameter W=1) (); localparam int N=W+1; "
+                "typedef logic [N-1:0] word_t; endinterface "
+                "module sink(bus port); typedef port.word_t item_t; "
+                "localparam int n=$bits(item_t)+port.N; endmodule "
+                "module relay(bus io); sink s(io); endmodule "
+                "module top; bus #(" + std::to_string(w) + ") actual(); relay r(actual); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(result.ok(), "forwarded interface");
+            int seen = 0;
+            for (auto* p : result.database.get_factory(UhdmObjectType::Parameter)) {
+                if (p->name() != "n") continue;
+                assert_eq_str(p->get_field_string("VpiValue"), "INT:" + std::to_string(2 * (w + 1)));
+                ++seen;
+            }
+            assert_true(seen == 1, "missing forwarded parameter");
+        }
+    });
+
+    run_test("wrong_interface_actual", [&]() {
+        auto tree = parse_ok("interface bus; typedef logic [3:0] word_t; endinterface "
+                             "interface other; typedef logic [6:0] word_t; endinterface "
+                             "module sink(bus io); typedef io.word_t t; endmodule "
+                             "module top; other bad(); sink s(bad); endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(!result.ok(), "unrelated interface cannot supply same-named member type");
+    });
+
+    run_test("specialized_class_typedefs", [&]() {
+        auto tree = parse_ok(R"(
+class C #(parameter W=2, localparam type T=logic [W-1:0]);
+  typedef struct packed { T a,b; } pair_t;
+endclass
+module sink #(parameter type T=logic);
+  localparam int actual_width=$bits(T);
+endmodule
+module top;
+  typedef C#(5) five;
+  typedef five::pair_t pair5;
+  sink #(C#(8)::pair_t) a();
+  sink #(.T(pair5)) b();
+  sink #(.T(C#(.W(3))::pair_t)) c();
+endmodule
+)");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "class typedef elaboration");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        int seen = 0;
+        for (auto* p : graph.get_factory(UhdmObjectType::Parameter)) {
+            if (p->name() != "actual_width") continue;
+            auto name = p->parent->name();
+            auto value = p->get_field_string("VpiValue");
+            assert_eq_str(value, name == "a" ? "INT:16" : name == "b" ? "INT:10" : "INT:6");
+            ++seen;
+        }
+        assert_true(seen == 3, "all parameter overrides must survive serialization");
+    });
+
+    run_test("specialized_type_width_property", [&]() {
+        // An independently chosen width must survive both type arguments
+        // and packing. Include widths beyond a machine word.
+        std::mt19937 widths(2238);
+        for (unsigned i = 0; i < 24; ++i) {
+            const unsigned w = 1 + widths() % 129;
+            auto tree = parse_ok("class Box #(parameter type T=logic); "
+                "typedef struct packed { T a, b; bit flag; } payload; endclass "
+                "module top; typedef logic [" + std::to_string(w - 1) + ":0] word_t; "
+                "typedef Box#(word_t)::payload pair_t; localparam int n=$bits(pair_t); endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(result.ok(), "type parameter specialization");
+            bool seen = false;
+            for (auto* p : result.database.get_factory(UhdmObjectType::Parameter)) {
+                if (p->name() != "n") continue;
+                assert_eq_str(p->get_field_string("VpiValue"), "INT:" + std::to_string(2 * w + 1),
+                              "payload width for W=" + std::to_string(w));
+                seen = true;
+            }
+            assert_true(seen, "width parameter must be emitted");
+        }
+    });
+
+    run_test("specialized_class_bad_arguments", [&]() {
+        for (const std::string args : {".BAD(5)", ".W(4),.W(5)", "3,4"}) {
+            auto tree = parse_ok("class C #(parameter W=2); typedef logic [W-1:0] word_t; endclass "
+                                 "module top; typedef C#(" + args + ")::word_t bad_t; bad_t x; endmodule");
+            auto result = UhdmElaborator::elaborate(tree);
+            assert_true(!result.ok(), "invalid specialization cannot fall back to one bit");
+        }
+    });
+
+    run_test("singleton_unpacked_concat", [&]() {
+        // Both a single element and a single spliced sequence require
+        // an outer concatenation even after packed database transport.
+        auto tree = parse_ok("module top; int q[$] = {13}; int d[] = {q}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "singleton concatenations");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 2, "queue and dynamic array");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiConcatOp,
+                        "retain unpacked concatenation");
+            auto items = init->get_field_list("Operands");
+            assert_true(items.size() == 1 && items.front()->parent == init, "one owned operand");
+        }
+    });
+
+    run_test("nested_sequence_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int rows[][$] = '{'{}, '{4}, '{5,6}}; "
+                             "int fixed_rows[$][2] = '{}; endmodule");
+        auto result = UhdmElaborator::elaborate(tree);
+        assert_true(result.ok(), "nested declarations");
+        auto graph = UhdmDatabase::load(result.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 4, "retain two axes per declaration");
+        for (auto* array : arrays) {
+            auto* init = array->get_field_ref("Expr");
+            if (!init) continue;
+            auto* inner = array->get_field_list("Variables").front();
+            assert_true(inner->object_type() == UhdmObjectType::ArrayVar, "nested array element");
+            assert_true(init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp, "outer pattern");
+            auto rows = init->get_field_list("Operands");
+            if (array->name() == "rows") {
+                assert_true(inner->get_field_int("VpiArrayType") == UhdmVpi::VpiQueueArray, "queue row");
+                assert_true(rows.size() == 3, "retain all rows");
+                for (size_t i = 0; i < rows.size(); ++i)
+                    assert_true(rows[i]->get_field_list("Operands").size() == i, "preserve row length");
+            } else {
+                assert_true(rows.empty() && inner->get_field_list("Ranges").size() == 1, "empty outer and fixed shape");
+            }
+        }
+    });
+
+    run_test("checked_flattening_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int a[2][-1:1]; int j; int dst; "
+                             "initial begin dst=a[0][2]; a[1][j]=7; end endmodule");
+        ElaborationOptions opts;
+        opts.checked_multidim_indices = true;
+        auto elab = UhdmElaborator::elaborate(tree, opts);
+        assert_true(elab.ok(), "checked index");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 2, "retain both constant and dynamic coordinates");
+        for (auto* call : calls) {
+            auto args = call->get_field_list("Tf_call_args");
+            assert_true(call->name() == "$vfe$checked_index" && args.size() == 6, "two triples");
+            assert_eq_str(args[1]->get_field_string("VpiValue"), "INT:0");
+            assert_eq_str(args[2]->get_field_string("VpiValue"), "UINT:2");
+            assert_eq_str(args[4]->get_field_string("VpiValue"), "INT:-1");
+            assert_eq_str(args[5]->get_field_string("VpiValue"), "UINT:3");
+        }
+    });
+
+    run_test("indexed_pattern_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int d[3:2]; int a,b; initial d='{2:b,3:a}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "indexed assignment");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto assigns = graph.get_factory(UhdmObjectType::Assignment);
+        assert_true(assigns.size() == 1, "one assignment");
+        auto* rhs = assigns.front()->get_field_ref("Rhs");
+        assert_true(rhs && rhs->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp,
+                    "preserve two elements");
+        auto items = rhs->get_field_list("Operands");
+        assert_true(items.size() == 2 && items[0]->name() == "a" && items[1]->name() == "b",
+                    "declaration order after reload");
+    });
+
+    run_test("invalid_indexed_patterns", [&]() {
+        for (const char* keys : {"1:4,1:5", "1:4,3:5", "1:4", "i:4,2:5"}) {
+            auto tree = parse_ok(std::string("module top; int i; int d[1:2]; initial d='{") +
+                                 keys + "}; endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            bool diagnosed = false;
+            for (const auto& msg : elab.database.elaboration_errors())
+                if (msg.find("VFE_PATTERN_INDEX") != std::string::npos) diagnosed = true;
+            assert_true(diagnosed, keys);
+        }
+    });
+
+    run_test("static_counter_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int result; function automatic int next(); "
+                             "static int count=4; int tmp; ++count; tmp=count; return tmp; "
+                             "endfunction initial result=next(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "static counter");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1 && fs.front()->get_field_bool("VpiAutomatic"), "function lifetime");
+        auto vars = fs.front()->get_field_list("Variables");
+        assert_true(vars.size() == 2, "counter and temporary");
+        for (auto* v : vars)
+            assert_true(v->get_field_bool("VpiAutomatic") == (v->name() == "tmp"), "local lifetime");
+        assert_true(graph.get_factory(UhdmObjectType::FuncCall).size() == 1, "stateful call retained");
+    });
+
+    run_test("fixed_result_roundtrip", [&]() {
+        auto tree = parse_ok("module top; typedef int row_t[8]; row_t dst; "
+                             "function automatic row_t make(); row_t tmp; tmp[1]=7; return tmp; "
+                             "endfunction initial dst=make(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "fixed result");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1, "one function");
+        auto* rv = fs.front()->get_field_ref("Return");
+        auto* ref = rv ? rv->get_field_ref("Typespec") : nullptr;
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(ts && ts->object_type() == UhdmObjectType::ArrayTypespec &&
+                    ts->get_field_int("VpiArrayType") == UhdmVpi::VpiStaticArray &&
+                    ts->get_field_list("Ranges").size() == 1, "fixed return domain");
+        auto vars = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size() == 2, "two fixed arrays");
+        for (auto* v : vars) assert_true(v->get_field_list("Ranges").size() == 1, "typedef dimension");
+    });
+
+    run_test("retain_effectful_calls", [&]() {
+        // An unmodeled write or output cannot be removed by folding a scalar return.
+        for (const char* effect : {"++y.y;", "y.y--;", "$display(\"called\");"}) {
+            auto tree = parse_ok(std::string("module top; typedef struct {int y;} y_t; int dst; "
+                                 "function automatic int make(); y_t y; ") + effect +
+                                 " return y.y; endfunction initial dst=make(); endmodule");
+            auto elab = UhdmElaborator::elaborate(tree);
+            assert_true(elab.ok(), "effectful call");
+            auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+            auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+            assert_true(calls.size() == 1 && calls.front()->name() == "make" &&
+                        calls.front()->get_field_ref("Function"), effect);
+        }
+    });
+
+    run_test("preserve_container_call", [&]() {
+        auto tree = parse_ok("module top; typedef int dict_t[int]; dict_t dst; "
+                             "function automatic dict_t make(); dict_t tmp; tmp[1]=7; return tmp; endfunction "
+                             "initial dst=make(); endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "container call");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto calls = graph.get_factory(UhdmObjectType::FuncCall);
+        assert_true(calls.size() == 1 && calls.front()->name() == "make" &&
+                    calls.front()->get_field_ref("Function"), "do not fold a map to integer bits");
+    });
+
+    run_test("map_function_domain_roundtrip", [&]() {
+        auto tree = parse_ok("module top; typedef string dict_t[int]; int wild[*]; "
+                             "function automatic dict_t make(); static int keep[$]; dict_t tmp; return tmp; endfunction endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "map function");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto fs = graph.get_factory(UhdmObjectType::Function);
+        assert_true(fs.size() == 1, "function retained");
+        auto* rv = fs.front()->get_field_ref("Return");
+        auto* ref = rv ? rv->get_field_ref("Typespec") : nullptr;
+        auto* ts = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        assert_true(ts && ts->get_field_int("VpiArrayType") == UhdmVpi::VpiAssocArray &&
+                    ts->name() == "assoc_int" && ts->get_field_ref("Index_typespec"),
+                    "typed associative return survives packed reload");
+        auto vars = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(vars.size() == 3, "three containers");
+        for (auto* v : vars) {
+            if (v->name() == "wild") assert_true(v->get_field_string("VpiDecompile") == "wildcard", "wildcard tag");
+            else assert_true(v->get_field_bool("VpiAutomatic") == (v->name() == "tmp"), "local lifetime");
+        }
+    });
+
+    run_test("associative_lifetime_roundtrip", [&]() {
+        auto tree = parse_ok("module top; initial begin automatic int tmp[int]; static int kept[int]; "
+                             "automatic int seeded[int] = '{default:7}; end endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "block maps");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 3, "three block maps");
+        for (auto* map : maps)
+            assert_true(map->get_field_bool("VpiAutomatic") == (map->name() != "kept"),
+                        "explicit lifetime survives independently of initialization");
+    });
+
+    run_test("associative_initializer_roundtrip", [&]() {
+        auto tree = parse_ok("module top; int d[int] = '{default:45, 7:123}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "associative declaration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto maps = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(maps.size() == 1, "one associative declaration");
+        auto* init = maps.front()->get_field_ref("Expr");
+        assert_true(init && init->get_field_int("VpiOpType") == UhdmVpi::VpiAssignmentPatternOp,
+                    "initializer retains pattern");
+        const auto& ops = init->get_field_list("Operands");
+        assert_true(ops.size() == 3 && ops[2]->object_type() == UhdmObjectType::TaggedPattern &&
+                    ops[2]->get_field_ref("Pattern"), "key, value, tagged fallback survive packed reload");
+    });
+
+    run_test("associative_default_roundtrip", [&]() {
+        auto tree = parse_ok(R"(module top;
+            string m[string];
+            initial begin
+                m = '{"key":"value", default:"fallback"};
+                m = '{default:"only"};
+                m = '{};
+            end
+        endmodule)");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "associative patterns");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto tags = graph.get_factory(UhdmObjectType::TaggedPattern);
+        assert_true(tags.size() == 2, "explicit defaults must survive packed reload");
+        unsigned count = 0;
+        for (auto* tag : tags) {
+            assert_true(tag->name() == "default", "default name");
+            auto* expr = tag->get_field_ref("Pattern");
+            assert_true(expr != nullptr, "default expression");
+            auto* op = tag->parent;
+            assert_true(op && op->object_type() == UhdmObjectType::Operation, "assignment pattern");
+            const auto operands = op->get_field_list("Operands");
+            const auto value = expr->get_field_string("VpiValue");
+            if (value == "STRING:fallback" && operands.size() == 3) count |= 1;
+            if (value == "STRING:only" && operands.size() == 1) count |= 2;
+        }
+        assert_true(count == 3, "preserve pairs and default-only patterns independently");
+    });
+
+    run_test("reject_duplicate_associative_default", [&]() {
+        auto tree = parse_ok("module top; int m[int]; initial m = '{default:1, default:2}; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(!elab.ok() && !elab.errors.empty() &&
+                    elab.errors.front().find("VFE_DUPLICATE_DEFAULT") != std::string::npos,
+                    "do not silently pick one of two defaults");
+    });
+
+    run_test("class_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; class Key; endclass int cache[Key]; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "class key");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto arrays = graph.get_factory(UhdmObjectType::ArrayVar);
+        assert_true(arrays.size() == 1, "one map");
+        auto* ref = arrays[0]->get_field_ref("Typespec");
+        auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+        auto* index = type ? type->get_field_ref("Index_typespec") : nullptr;
+        auto* key = index ? index->get_field_ref("Actual_typespec") : nullptr;
+        auto* def = key ? key->get_field_ref("Class_defn") : nullptr;
+        assert_true(def && def->name() == "Key", "class key identity survives reload");
+    });
+
+    run_test("negative_index_roundtrip", [&]() {
+        auto tree = parse_ok("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "negative select");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto selects = graph.get_factory(UhdmObjectType::BitSelect);
+        assert_true(selects.size() == 1, "one select");
+        auto* index = selects[0]->get_field_ref("VpiIndex");
+        assert_true(index && index->get_field_string("VpiValue") == "INT:-5", "negative index must stay signed");
+    });
+
+    run_test("formal_defaults_roundtrip", [&]() {
+        auto tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
+        auto elab = UhdmElaborator::elaborate(tree);
+        assert_true(elab.ok(), "formal elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        auto ports = graph.get_factory(UhdmObjectType::IoDecl);
+        assert_true(ports.size() == 3, "three formals");
+        for (auto* io : ports)
+            assert_true((io->get_field_ref("Expr") != nullptr) == (io->get_field_string("VpiName") != "a"),
+                        "explicit zero differs from absent default");
+    });
+
+    run_test("packed_member_sign_survives_select_roundtrip", [&]() {
+        auto tree = parse_ok(R"SV(
+module top;
+  typedef struct packed { logic [3:0] a; logic signed [3:0] b; } pair;
+  pair items[2];
+  initial $display("%d %d", items[1].a, items[1].b);
+endmodule
+)SV");
+        std::vector<const SyntaxTree*> trees = { &tree };
+        auto elab = UhdmElaborator::elaborate(trees);
+        assert_true(elab.ok(), "member elaboration");
+        auto graph = UhdmDatabase::load(elab.database.to_packed_bytes());
+        unsigned signed_count = 0, unsigned_count = 0;
+        for (auto* ps : graph.get_factory(UhdmObjectType::PartSelect)) {
+            if (!ps->get_field_bool("VpiStructMember")) continue;
+            auto* ref = ps->get_field_ref("Typespec");
+            auto* type = ref ? ref->get_field_ref("Actual_typespec") : nullptr;
+            assert_true(type != nullptr, "member has declared type");
+            if (type->get_field_bool("VpiSigned")) ++signed_count;
+            else ++unsigned_count;
+        }
+        assert_true(signed_count == 1 && unsigned_count == 1, "both member signs preserved");
     });
 
     run_test("uhdm_integration_suite_parity_regressions", [&]() {

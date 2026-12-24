@@ -6,6 +6,8 @@ namespace Vfe.Parsing;
 public sealed class ParserOptions
 {
     public int MaxRecursionDepth { get; init; } = 1024;
+    /// <summary>Tallest expression tree accepted, counting each operator of a left-associative chain.</summary>
+    public int MaxTreeHeight { get; init; } = 8192;
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
 }
 
@@ -35,7 +37,7 @@ public sealed partial class Parser
     public Parser(Preprocessor preprocessor, ParserOptions? options = null)
     {
         Options = options ?? new ParserOptions();
-        Base = new ParserBase(preprocessor, Options.MaxRecursionDepth);
+        Base = new ParserBase(preprocessor, Options.MaxRecursionDepth, Options.MaxTreeHeight);
     }
 
     public CompilationUnitSyntax ParseCompilationUnit()
@@ -118,9 +120,15 @@ public sealed partial class Parser
         return new NamedLabelSyntax(name, colon);
     }
 
+    private bool IsIdentKind(TokenKind k, int offset = 0) =>
+        k == TokenKind.Identifier || (k == TokenKind.GlobalKeyword && Base.PeekKindAt(offset + 1) != TokenKind.ClockingKeyword);
+
+    private Token ExpectIdent() =>
+        IsIdentKind(Base.PeekKind()) ? Base.Consume() : Base.Expect(TokenKind.Identifier);
+
     public DeclaratorSyntax ParseDeclarator(bool allowMinTypMax = false)
     {
-        var name = Base.Expect(TokenKind.Identifier);
+        var name = ExpectIdent();
         var dims = ParseVariableDimensions();
         var init = Base.PeekKind() == TokenKind.Equals ? ParseEqualsValueClause(allowMinTypMax) : null;
         return new DeclaratorSyntax(name, dims, init);
@@ -219,6 +227,7 @@ public sealed partial class Parser
 
     public NameSyntax ParseName(NameOptions opts = NameOptions.None)
     {
+        int outerTree = Base.BeginTree();
         var left = ParseNamePrimary(opts);
         while (true)
         {
@@ -228,16 +237,17 @@ public sealed partial class Parser
                 if (opts == NameOptions.NoClassScope) break;
                 var sep = Base.Consume();
                 var right = ParseNamePrimary(opts);
-                left = new ScopedNameSyntax(left, sep, right);
+                left = Base.GrowTree() ? new ScopedNameSyntax(left, sep, right) : right;
             }
             else if (k == TokenKind.Dot && opts is not (NameOptions.IsType or NameOptions.ExpectingExpression))
             {
                 var sep = Base.Consume();
                 var right = ParseNamePrimary(opts);
-                left = new ScopedNameSyntax(left, sep, right);
+                left = Base.GrowTree() ? new ScopedNameSyntax(left, sep, right) : right;
             }
             else break;
         }
+        Base.EndTree(outerTree);
         return left;
     }
 
@@ -251,7 +261,7 @@ public sealed partial class Parser
         if (kind == TokenKind.SystemIdentifier)
             return new SystemNameSyntax(Base.Consume());
 
-        if (kind == TokenKind.Identifier)
+        if (IsIdentKind(kind))
         {
             var id = Base.Consume();
             if (Base.PeekKind() == TokenKind.Hash
@@ -296,7 +306,10 @@ public sealed partial class Parser
         if (Base.PeekKind() != TokenKind.Hash || Base.PeekKindAt(1) != TokenKind.OpenParenthesis)
             return false;
         int? after = ScanBalancedParens(1);
-        return after is int idx && Base.PeekKindAt(idx) == TokenKind.DoubleColon;
+        return after is int idx && Base.PeekKindAt(idx) is TokenKind.DoubleColon
+            or TokenKind.CloseParenthesis or TokenKind.Comma
+            or TokenKind.Apostrophe or TokenKind.ApostropheOpenBrace
+            or TokenKind.Semicolon or TokenKind.Equals or TokenKind.Dot;
     }
 
     private bool IsFinalForeachBracket()
@@ -458,7 +471,8 @@ public sealed partial class Parser
         var signing = ConsumeSigning();
         var ob = Base.Expect(TokenKind.OpenBrace);
         List<StructUnionMemberSyntax> members = [];
-        while (!Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
+        bool nested = Base.EnterRecursion();
+        while (nested && !Base.IsAtEnd && Base.PeekKind() != TokenKind.CloseBrace)
         {
             long before = Base.ConsumedCount;
             var attrs = ParseAttributes();
@@ -469,6 +483,7 @@ public sealed partial class Parser
             members.Add(new StructUnionMemberSyntax(attrs, rand, dt, decls, semi));
             if (Base.ConsumedCount == before) Base.SkipToken();
         }
+        if (nested) Base.LeaveRecursion();
         var cb = Base.Expect(TokenKind.CloseBrace);
         var dims = ParseVariableDimensions();
         return new StructUnionTypeSyntax(kind, kw, taggedOrSoft, packed, signing, ob, new SyntaxList<StructUnionMemberSyntax>(members), cb, dims);
@@ -599,7 +614,7 @@ public sealed partial class Parser
     public int? ScanQualifiedName(int idx)
     {
         var k = Base.PeekKindAt(idx);
-        if (k is not (TokenKind.Identifier or TokenKind.UnitSystemName or TokenKind.LocalKeyword))
+        if (!IsIdentKind(k, idx) && k is not (TokenKind.UnitSystemName or TokenKind.LocalKeyword))
             return null;
         idx++;
         while (true)
@@ -613,7 +628,7 @@ public sealed partial class Parser
             if (Base.PeekKindAt(idx) == TokenKind.DoubleColon)
             {
                 idx++;
-                if (Base.PeekKindAt(idx) != TokenKind.Identifier) return null;
+                if (!IsIdentKind(Base.PeekKindAt(idx), idx)) return null;
                 idx++;
             }
             else break;
@@ -684,7 +699,7 @@ public sealed partial class Parser
             }
         }
 
-        if (Base.PeekKindAt(idx) != TokenKind.Identifier) return false;
+        if (!IsIdentKind(Base.PeekKindAt(idx), idx)) return false;
         idx = ScanDimensions(idx + 1);
         return Base.PeekKindAt(idx) == TokenKind.OpenParenthesis;
     }
@@ -736,12 +751,12 @@ public sealed partial class Parser
         }
 
         if (k == TokenKind.TypeKeyword && Base.PeekKindAt(idx + 1) == TokenKind.OpenParenthesis)
-            return ScanBalancedParens(idx + 1) is int after && Base.PeekKindAt(after) == TokenKind.Identifier;
+            return ScanBalancedParens(idx + 1) is int after && IsIdentKind(Base.PeekKindAt(after), after);
 
-        if (k is TokenKind.Identifier or TokenKind.UnitSystemName && ScanQualifiedName(idx) is int afterNameOnly)
+        if ((IsIdentKind(k, idx) || k == TokenKind.UnitSystemName) && ScanQualifiedName(idx) is int afterNameOnly)
         {
             int afterType = ScanDimensions(afterNameOnly);
-            if (Base.PeekKindAt(afterType) == TokenKind.Identifier)
+            if (IsIdentKind(Base.PeekKindAt(afterType), afterType))
             {
                 if (idx == 0 && IsHierarchyInstantiation(0)) return false;
                 int afterName = ScanDimensions(afterType + 1);

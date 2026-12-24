@@ -9,6 +9,8 @@ namespace Vfe.Syntax;
 public sealed class ParseOptions
 {
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
+    public KeywordVersion? InitialKeywordVersion { get; init; }
+    public IReadOnlyDictionary<string, (LanguageVersion Lang, KeywordVersion Keywords)>? ExtensionLanguages { get; init; }
     public PreprocessorOptions Preprocessor { get; init; } = new();
     public ParserOptions Parser { get; init; } = new();
 
@@ -22,6 +24,44 @@ public sealed class ParseOptions
         },
         Parser = new ParserOptions { LanguageVersion = version },
     };
+
+    public ParseOptions ForFile(string? path)
+    {
+        if (ExtensionLanguages is null || ExtensionLanguages.Count == 0 || string.IsNullOrEmpty(path))
+            return this;
+        string ext = Path.GetExtension(path);
+        if (string.IsNullOrEmpty(ext))
+            return this;
+        if (!ExtensionLanguages.TryGetValue(ext, out var mapped) &&
+            !ExtensionLanguages.TryGetValue(ext.TrimStart('.'), out mapped))
+            return this;
+        return new ParseOptions
+        {
+            LanguageVersion = mapped.Lang,
+            InitialKeywordVersion = mapped.Keywords,
+            ExtensionLanguages = ExtensionLanguages,
+            Preprocessor = new PreprocessorOptions
+            {
+                MaxIncludeDepth = Preprocessor.MaxIncludeDepth,
+                Predefines = Preprocessor.Predefines,
+                Undefines = Preprocessor.Undefines,
+                LanguageVersion = mapped.Lang,
+                InitialKeywordVersion = mapped.Keywords,
+                LexerOptions = new LexerOptions
+                {
+                    MaxErrors = Preprocessor.LexerOptions.MaxErrors,
+                    LanguageVersion = mapped.Lang,
+                    EnableLegacyProtect = Preprocessor.LexerOptions.EnableLegacyProtect,
+                    AllowMacroTrailingSpace = Preprocessor.LexerOptions.AllowMacroTrailingSpace,
+                },
+            },
+            Parser = new ParserOptions
+            {
+                MaxRecursionDepth = Parser.MaxRecursionDepth,
+                LanguageVersion = mapped.Lang,
+            },
+        };
+    }
 }
 
 /// <summary>A parsed SystemVerilog Concrete Syntax Tree together with its source manager, diagnostics, and parser metadata.</summary>
@@ -31,13 +71,16 @@ public sealed class SyntaxTree
     public SourceManager SourceManager { get; }
     public DiagnosticCollection Diagnostics { get; }
     public ParserMetadata Metadata { get; }
+    /// <summary>Name of the first source buffer, for in-memory text as well as files.</summary>
+    public string SourceName { get; }
 
-    private SyntaxTree(SyntaxNode root, SourceManager sourceManager, DiagnosticCollection diagnostics, ParserMetadata metadata)
+    private SyntaxTree(SyntaxNode root, SourceManager sourceManager, DiagnosticCollection diagnostics, ParserMetadata metadata, string sourceName)
     {
         Root = root;
         SourceManager = sourceManager;
         Diagnostics = diagnostics;
         Metadata = metadata;
+        SourceName = sourceName;
     }
 
     public static SyntaxTree FromText(string text, string name = "<source>", ParseOptions? options = null)
@@ -77,8 +120,9 @@ public sealed class SyntaxTree
         for (int i = buffers.Count - 1; i >= 0; i--)
             pp.PushSource(buffers[i]);
         var parser = new Parser(pp, opts.Parser);
-        var unit = parser.ParseCompilationUnit();
-        return new SyntaxTree(unit, sourceManager, diags, parser.Meta);
+        var unit = DeepStack.Run(parser.ParseCompilationUnit);
+        return new SyntaxTree(unit, sourceManager, diags, parser.Meta,
+            buffers.Count > 0 ? sourceManager.GetRawFileName(buffers[0].Id) : "");
     }
 
     public static SyntaxTree ParseExpression(string text, ParseOptions? options = null)
@@ -90,8 +134,8 @@ public sealed class SyntaxTree
         var pp = new Preprocessor(sm, diags, opts.Preprocessor);
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
-        var expr = parser.ParseExpression();
-        return new SyntaxTree(expr, sm, diags, parser.Meta);
+        var expr = DeepStack.Run(parser.ParseExpression);
+        return new SyntaxTree(expr, sm, diags, parser.Meta, "<expression>");
     }
 
     public static SyntaxTree ParseStatement(string text, ParseOptions? options = null)
@@ -103,8 +147,8 @@ public sealed class SyntaxTree
         var pp = new Preprocessor(sm, diags, opts.Preprocessor);
         pp.PushSource(buf);
         var parser = new Parser(pp, opts.Parser);
-        var stmt = parser.ParseStatement();
-        return new SyntaxTree(stmt, sm, diags, parser.Meta);
+        var stmt = DeepStack.Run(parser.ParseStatement);
+        return new SyntaxTree(stmt, sm, diags, parser.Meta, "<statement>");
     }
 
     public string FormatDiagnostics() =>
@@ -112,9 +156,9 @@ public sealed class SyntaxTree
 
     /// <summary>Reconstructs the lossless source text of the parsed CST.</summary>
     public string ToSourceString() =>
-        SyntaxPrinter.PrintNode(Root, SourceManager);
+        DeepStack.Run(() => SyntaxPrinter.PrintNode(Root, SourceManager));
 
     /// <summary>Serializes the CST to JSON matching upstream <c>slang --cst-json</c>.</summary>
     public string ToCstJson(CstJsonMode mode = CstJsonMode.Full, bool pretty = false) =>
-        CstSerializer.SerializeTreeToString(Root, SourceManager, mode, pretty);
+        DeepStack.Run(() => CstSerializer.SerializeTreeToString(Root, SourceManager, mode, pretty));
 }

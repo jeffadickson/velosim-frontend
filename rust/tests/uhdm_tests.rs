@@ -549,6 +549,22 @@ endmodule
 }
 
 #[test]
+fn procedural_conditions_are_preserved() {
+    // Parameter evaluation must not erase width-sensitive runtime checks.
+    let tree = parse_ok(r#"module t #(parameter IMAGE=""); initial begin
+    if (IMAGE != "") $stop;
+    if ("other" == IMAGE) $stop;
+    if ((5'b10110 << 2) != 5'b11000) $stop;
+    if ((3'sb111 >>> 3) != -1) $stop;
+    if ((4'b0010 <-> 4'b1000) != 1) $stop;
+end endmodule"#);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let reloaded = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    assert_eq!(reloaded.all_nodes().iter()
+        .filter(|node| node.object_type() == UhdmObjectType::IfStmt).count(), 3);
+}
+
+#[test]
 fn uhdm_const_if_shortcircuit_pow2_shift_and_param_override() {
     let tree = parse_ok(
         r#"module ptest #(parameter int W = 8, parameter int EN = 1) (
@@ -823,7 +839,13 @@ endmodule
         .filter(|n| n.object_type() == UhdmObjectType::CaseItem)
         .collect();
     assert!(!citems.is_empty());
-    assert_eq!(citems[0].many(VPI_EXPR).len(), 3);
+    let bounds = citems[0].many(VPI_EXPR);
+    assert_eq!(bounds.len(), 1);
+    let range = reloaded.node(bounds[0]);
+    for (field, expected) in [("Left_expr", "DEC:2"), ("Right_expr", "DEC:4")] {
+        let value = reloaded.node(range.get_ref_field(field).unwrap());
+        assert_eq!(value.get_string_field("VpiValue"), Some(expected));
+    }
     let sub_mods = top.many(VPI_MODULE);
     assert_eq!(sub_mods.len(), 1);
     let mut bound_default = false;
@@ -2270,6 +2292,354 @@ endmodule
 }
 
 #[test]
+fn negative_index_roundtrip() {
+    let tree = parse_ok("module top; logic [-1:-6] bits; initial bits[-5]=1; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let selects: Vec<_> = graph.all_nodes().into_iter()
+        .filter(|n| n.object_type() == UhdmObjectType::BitSelect).collect();
+    assert_eq!(selects.len(), 1);
+    let index = graph.node(selects[0].get_ref_field("VpiIndex").expect("index"));
+    assert_eq!(index.get_string_field("VpiValue"), Some("INT:-5"));
+}
+
+#[test]
+
+fn formal_defaults_roundtrip() {
+    let tree = parse_ok("module top; function int f(int a, int b=42, int c=0); return a+b+c; endfunction endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut count = 0;
+    for io in graph.all_nodes() {
+        if io.object_type() == UhdmObjectType::IoDecl {
+            count += 1;
+            assert_eq!(io.get_ref_field("Expr").is_some(), io.get_string_field("VpiName") != Some("a"));
+        }
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn explicit_field() {
+    let tree=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<22; }; endmodule");
+    let wrong=parse_ok("class E; int x; endclass module t; E e; int x,ok; initial ok=e.randomize(x) with { x>3 && x<8'dx; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.object.field.1"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    assert_eq!(g.node(pair[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[0]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(pair[1]).get_string_field("VpiValue"),Some("INT:3"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(32));
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("x"));
+}
+
+#[test]
+fn decimal_exclusion() {
+    let tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; x==1; }; endmodule");
+    let wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x!=1000; soft x==1; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.4"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    assert_eq!(g.node(pair[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[0]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(pair[1]).get_string_field("VpiValue"),Some("INT:1000"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(32));
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("x"));
+}
+
+#[test]
+fn field_order() {
+    let tree=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>z; }; endmodule");
+    let wrong=parse_ok("class E; rand int x,y,z; endclass module t; E e; int y,ok; initial ok=e.randomize() with { x<y; y>8'dx; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.field_order.1"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    assert_eq!(g.node(pair[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[0]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(pair[1]).get_string(VPI_NAME),Some("y"));
+    assert_eq!(g.node(pair[1]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("y"));
+}
+
+#[test]
+fn receiver_bounds() {
+    let tree=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'd3; y<8'd22; }; endmodule");
+    let wrong=parse_ok("class E; rand bit [7:0] x,y; endclass module t; E e; int ok; initial ok=e.randomize() with { this.x>8'dx; y<8'd22; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.4"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    assert_eq!(g.node(pair[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[0]).get_ref_field("Actual_group"),None);
+    assert_eq!(g.node(pair[1]).get_string_field("VpiValue"),Some("UINT:3"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(8));
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("y"));
+}
+
+#[test]
+fn handle_slot() {
+    let tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[i].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    let wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b[2]; int i,j,ok; initial ok=b[i].randomize() with { b[j].items[1].x>8'd3; items[1].x<22; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.handle_slot.1"));
+    let ops=block.get_list_field("Constraint_items");
+    assert_eq!(ops.len(),2);
+    let pair=g.node(ops[0]).get_list_field("Operands");
+    let lhs=g.node(pair[0]).get_list_field("Path_elems");
+    assert_eq!(lhs.len(),2);
+    assert_eq!(g.node(lhs[0]).get_string(VPI_NAME),Some("items"));
+    assert_eq!(g.node(g.node(lhs[0]).get_ref_field("VpiIndex").unwrap()).get_string_field("VpiValue"),Some("INT:1"));
+    assert_eq!(g.node(lhs[1]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(pair[1]).get_int_field("VpiSize"),Some(8));
+}
+
+#[test]
+fn handle_foreach() {
+    let tree=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[i].x<22; } }; endmodule");
+    let wrong=parse_ok("class E; rand bit [7:0] x; endclass class B; rand E items[]; endclass module t; B b; int ok; initial ok=b.randomize() with { foreach (items[i]) { items[i].x>3; items[j].x<22; } }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&wrong],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let block=g.node(call.get_ref_field("With").unwrap());
+    assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.handle_foreach.1"));
+    let loop_node=g.node(block.get_list_field("Constraint_items")[0]);
+    assert_eq!(loop_node.object_type(),UhdmObjectType::ConstrForeach);
+    assert_eq!(g.node(loop_node.get_ref_field("Variable").unwrap()).get_string(VPI_NAME),Some("items"));
+    assert_eq!(g.node(loop_node.get_list_field("VpiLoopVars")[0]).get_string(VPI_NAME),Some("i"));
+    let ops=loop_node.get_list_field("Constraint_exprs");
+    assert_eq!(ops.len(),2);
+    assert_eq!(g.node(g.node(ops[0]).get_list_field("Operands")[0]).get_string(VPI_NAME),Some("x"));
+    assert_eq!(g.node(g.node(ops[1]).get_list_field("Operands")[1]).get_string_field("VpiValue"),Some("INT:22"));
+}
+
+#[test]
+
+fn object_path_inputs() {
+    let tree=parse_ok("class B; rand int x,sel; int wanted; endclass class A; B b; endclass module t; A a; int wanted,ok; initial begin ok=a.b.randomize() with { a.b.x<3; }; ok=a.b.randomize() with { x==local::wanted; }; ok=a.b.randomize() with { x==wanted; }; ok=a.b.randomize() with { if (a.b.sel==1) a.b.x==local::wanted; }; ok=a.b.randomize() with { if (sel==2) x==wanted; }; ok=a.b.randomize() with { if (wanted==97) x==11; }; end endmodule");
+    let other=parse_ok("class B; rand int x; endclass class A; B b; endclass module t; A a,other; int ok; initial ok=a.b.randomize() with { other.b.x<3; }; endmodule");
+    let bad=UhdmElaborator::elaborate(&[&other],&ElaborationOptions::new());
+    assert!(bad.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_INLINE_CONSTRAINT")));
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let calls:Vec<_>=g.all_nodes().into_iter().filter(|n| n.object_type()==UhdmObjectType::MethodFuncCall).collect();
+    assert_eq!(calls.len(),6);
+    for (i,call) in calls.iter().enumerate().skip(3) {
+        let block=g.node(call.get_ref_field("With").unwrap());
+        assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.8"));
+        let items=block.get_list_field("Constraint_items");
+        assert_eq!(items.len(),2);
+        let guard=g.node(items[0]).get_list_field("Operands");
+        let rhs=g.node(g.node(items[1]).get_list_field("Operands")[1]);
+        if i==3 {
+            let path=g.node(guard[0]).get_list_field("Path_elems");
+            let root=g.node(g.node(call.get_ref_field("Prefix").unwrap()).get_list_field("Path_elems")[0]);
+            assert_eq!(path.len(),3);
+            assert_eq!(g.node(path[2]).get_string(VPI_NAME),Some("sel"));
+            let decl=g.node(path[0]).get_ref_field("Actual_group").unwrap();
+            assert_eq!(root.get_ref_field("Actual_group"),Some(decl));
+        } else {
+            assert_eq!(g.node(guard[0]).get_string(VPI_NAME),Some(if i==4 {"sel"} else {"wanted"}));
+        }
+        assert_eq!(rhs.get_ref_field("Actual_group").is_some(),i==3);
+    }
+    for (i,call) in calls.iter().enumerate().take(3) {
+        let block=g.node(call.get_ref_field("With").unwrap());
+        assert_eq!(g.node(block.get_list_field("Attributes")[0]).get_string(VPI_NAME),Some("vfe.hard_intervals.7"));
+        let operands=g.node(block.get_list_field("Constraint_items")[0]).get_list_field("Operands");
+        let prefix=g.node(call.get_ref_field("Prefix").unwrap()).get_list_field("Path_elems");
+        assert_eq!(prefix.len(),2);
+        assert_eq!(g.node(prefix[1]).get_string(VPI_NAME),Some("b"));
+        if i==0 {
+            let path=g.node(operands[0]).get_list_field("Path_elems");
+            assert_eq!(path.len(),3);
+            assert_eq!(g.node(path[2]).get_string(VPI_NAME),Some("x"));
+            let decl=g.node(prefix[0]).get_ref_field("Actual_group").unwrap();
+            assert_eq!(g.node(path[0]).get_ref_field("Actual_group"),Some(decl));
+        } else {
+            assert_eq!(g.node(operands[1]).get_string(VPI_NAME),Some("wanted"));
+            assert_eq!(g.node(operands[1]).get_ref_field("Actual_group").is_some(),i==1);
+        }
+    }
+}
+
+#[test]
+
+fn guarded_scope_draws() {
+    let tree=parse_ok("class C; static int n; endclass class B; C q[$]; endclass module t; B b; int i,a,ok; initial ok=std::randomize(a) with { if (b.q[i].n>1) { a inside {[0:(b.q[i].n-1)]}; a!=0; } }; endmodule");
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(call.get_string(VPI_NAME),Some("vfe.std.guarded.1"));
+    assert_eq!(g.node(call.get_ref_field("Prefix").unwrap()).get_string(VPI_NAME),Some("a"));
+    let args=call.get_list_field("Tf_call_args");
+    assert_eq!(args.len(),1);
+    assert_eq!(g.node(args[0]).get_int_field("VpiOpType"),Some(VPI_GT_OP as i64));
+    let terms=g.node(call.get_ref_field("With").unwrap()).get_list_field("Constraint_items");
+    assert_eq!(terms.len(),2);
+    assert_eq!(g.node(terms[0]).get_int_field("VpiOpType"),Some(VPI_LOG_AND_OP as i64));
+    assert_eq!(g.node(terms[1]).get_int_field("VpiOpType"),Some(VPI_NEQ_OP as i64));
+    let member=g.node(g.node(args[0]).get_list_field("Operands")[0]);
+    let path=member.get_list_field("Path_elems");
+    assert_eq!(path.len(),2);
+    assert_eq!(g.node(path[1]).get_string(VPI_NAME),Some("n"));
+    let selected=g.node(path[0]);
+    assert_eq!(selected.object_type(),UhdmObjectType::BitSelect);
+    let idx=g.node(selected.get_ref_field("VpiIndex").unwrap());
+    assert_eq!(idx.get_string(VPI_NAME),Some("i"));
+    assert!(idx.get_ref_field("Actual_group").is_some());
+    let base=g.node(selected.get_ref_field("Actual_group").unwrap());
+    assert_eq!(g.node(base.get_list_field("Path_elems")[1]).get_string(VPI_NAME),Some("q"));
+}
+
+#[test]
+
+fn joint_scope_draws() {
+    let tree=parse_ok("class C; int n; endclass module t; int a, ok, lim; C c; initial ok=std::randomize(a,c.n) with { 2<a; a<lim; c.n==a+1; }; endmodule");
+    let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+    let g=UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call=g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(call.get_string(VPI_NAME),Some("vfe.std.joint.1"));
+    assert_eq!(g.node(call.get_ref_field("Prefix").unwrap()).get_string(VPI_NAME),Some("a"));
+    let parts=g.node(call.get_list_field("Tf_call_args")[0]).get_list_field("Path_elems");
+    assert_eq!(g.node(parts[1]).get_string(VPI_NAME),Some("n"));
+    let terms=g.node(call.get_ref_field("With").unwrap()).get_list_field("Constraint_items");
+    assert_eq!(terms.len(),3);
+    let rhs=g.node(terms[2]).get_list_field("Operands")[1];
+    assert_eq!(g.node(rhs).get_int_field("VpiOpType"),Some(VPI_ADD_OP as i64));
+    for clause in ["std::randomize(a,a) with {a>2;}", "std::randomize(a,b) with {a>1; z==2;}",
+                   "std::randomize(a,b) with {soft b>a;}"] {
+        let tree=parse_ok(&("module t; int a,b,z; initial z=".to_string()+clause+"; endmodule"));
+        let db=UhdmElaborator::elaborate(&[&tree],&ElaborationOptions::new());
+        assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")));
+    }
+}
+
+#[test]
+
+fn selected_dimensions() {
+    let tree = parse_ok("module t; int cells[4:3][1:3]; int ok; initial ok=std::randomize(cells[4][2]) with {cells[4][2] inside {[7:9]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let g = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let call = g.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    let prefix = g.node(call.get_ref_field("Prefix").unwrap());
+    let axes = g.node(prefix.get_ref_field("Actual_group").unwrap()).get_list_field("Attributes");
+    assert_eq!(axes.len(),2);
+    assert_eq!(g.node(axes[0]).get_string(VPI_NAME),Some("vfe.fixed_axis.1"));
+    assert_eq!(g.node(axes[0]).get_string_field("VpiValue"),Some("4:3"));
+    assert_eq!(g.node(axes[1]).get_string_field("VpiValue"),Some("1:3"));
+    assert_eq!(call.get_list_field("Tf_call_args").len(),2);
+    let observer = parse_ok("class Leaf; int d[2]; endclass class Root; Leaf child; endclass module t; Root r; int ok; initial ok=r.randomize(child) with {child.d[1] inside {[2:6]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&observer], &ElaborationOptions::new());
+    let check = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let guard = check.all_nodes().into_iter().find(|n| n.object_type()==UhdmObjectType::MethodFuncCall).unwrap();
+    assert_eq!(guard.get_string(VPI_NAME),Some("vfe.object.selection.1"));
+    let path = check.node(guard.get_ref_field("Prefix").unwrap());
+    let parts: Vec<_> = path.get_list_field("Path_elems").iter().map(|p| check.node(*p).get_string(VPI_NAME).unwrap()).collect();
+    assert_eq!(parts,["r","child","d"]);
+    assert_eq!(guard.get_list_field("Tf_call_args").len(),1);
+    let invalid = parse_ok("module t; const int a[2]='{1,2}; int ok; initial ok=std::randomize(a[1]) with {a[1] inside {[1:2]};}; endmodule");
+    let db = UhdmElaborator::elaborate(&[&invalid], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")));
+}
+
+#[test]
+
+fn selected_scope_draws() {
+    let tree = parse_ok("class Box; int q[$]; int d[]; endclass module t; Box b; int a[4]; int x,i,ok; initial begin ok=std::randomize(a[i]) with {a[i] inside {[2:6]};}; ok=std::randomize(b.d[1]) with {b.d[1] inside {[4:8]};}; ok=std::randomize(x) with {x inside {b.q};}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty(), "{:?}", db.elaboration_errors());
+    let g = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut count = 0;
+    for call in g.all_nodes() {
+        if call.object_type() != UhdmObjectType::MethodFuncCall { continue; }
+        count += 1;
+        assert_eq!(call.get_string(VPI_NAME), Some("vfe.std.randomize.2"));
+        let p = call.get_ref_field("Prefix").unwrap();
+        let path = g.node(p);
+        let root = if path.object_type()==UhdmObjectType::HierPath { g.node(path.get_list_field("Path_elems")[0]) } else { path };
+        let name = root.get_string(VPI_NAME).unwrap();
+        assert_eq!(g.node(root.get_ref_field("Actual_group").unwrap()).get_string(VPI_NAME),Some(name));
+        let block = g.node(call.get_ref_field("With").unwrap());
+        let op = g.node(block.get_list_field("Constraint_items")[0]);
+        assert_eq!(op.get_list_field("Operands")[0],p);
+        assert_eq!(call.get_list_field("Tf_call_args").len(),usize::from(name!="x"));
+        let rhs = g.node(op.get_list_field("Operands")[1]);
+        if name=="x" {
+            assert_eq!(g.node(rhs.get_list_field("Path_elems")[1]).get_string(VPI_NAME),Some("q"));
+        } else {
+            assert_eq!(g.node(rhs.get_ref_field("Right_expr").unwrap()).get_string_field("VpiValue"),Some(if name=="a" {"INT:6"} else {"INT:8"}));
+        }
+    }
+    assert_eq!(count,3);
+    for term in ["a[2] inside {[2:6]}", "a[i] inside {[8:2]}", "a[i] inside {missing.q}", "soft a[i] inside {[2:6]}"] {
+        let tree = parse_ok(&("module t; int a[4]; int i,ok; initial ok=std::randomize(a[i]) with {".to_string()+term+";}; endmodule"));
+        let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+        assert!(db.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_SCOPE_RANDOMIZE")), "{term}");
+    }
+}
+
+#[test]
+fn packed_member_sign_survives_select_roundtrip() {
+    let tree = parse_ok(r#"
+module top;
+  typedef struct packed { logic [3:0] a; logic signed [3:0] b; } pair;
+  pair items[2];
+  initial $display("%d %d", items[1].a, items[1].b);
+endmodule
+"#);
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let graph = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).expect("reload");
+    let mut signs = Vec::new();
+    for node in graph.all_nodes() {
+        if node.object_type() != UhdmObjectType::PartSelect || !node.get_bool_field("VpiStructMember") {
+            continue;
+        }
+        let reference = graph.node(node.get_ref_field("Typespec").expect("member type"));
+        let ty = graph.node(reference.get_ref_field("Actual_typespec").expect("actual type"));
+        signs.push(ty.get_bool_field("VpiSigned"));
+    }
+    signs.sort();
+    assert_eq!(signs, [false, true]);
+}
+
+#[test]
 fn uhdm_integration_suite_parity_regressions() {
     let src = r#"
 package parity_util_pkg;
@@ -2398,6 +2768,24 @@ endmodule
         })
     });
     assert!(has_pkg_param, "expected MUBI_TRUE Parameter (size 4) on Package node");
+}
+
+#[test]
+fn driver_delay_slots() {
+    let tree = SyntaxTree::from_text("module t; bit d; wire #3 n, m=d; assign #2 n=d; endmodule");
+    assert!(tree.diagnostics().is_empty());
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let nets = db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::LogicNet)
+        .flat_map(|n| n.get_list_field("Exprs"))
+        .filter(|&&id| db.node(id).get_string_field("VpiDelay") == Some("#3")).count();
+    let drivers = db.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::ContAssign)
+        .filter_map(|n| n.get_ref_field("Delay"))
+        .filter(|&id| db.node(id).get_string_field("VpiDelay") == Some("#2")).count();
+    assert_eq!((nets, drivers), (2, 1));
+    let array = SyntaxTree::from_text("module t; wire [3:0] #5 n[2]; endmodule");
+    let rejected = UhdmElaborator::elaborate(&[&array], &ElaborationOptions::new());
+    assert!(rejected.elaboration_errors().iter().any(|e| e.contains("VFE_UNSUPPORTED_NET_DELAY")));
 }
 
 #[test]
@@ -2877,4 +3265,113 @@ endmodule
         });
         assert!(found, "lost SVA op '{label}' (VpiOpType={code}) after Cap'n Proto roundtrip");
     }
+}
+
+#[test]
+fn concurrent_action_schema() {
+    let valid = parse_ok("module t(input bit clk); int n; assume property (@(posedge clk) clk); assert property (@(posedge clk) clk) else n++; endmodule");
+    let db = UhdmElaborator::elaborate(&[&valid], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().is_empty());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    assert!(restored.all_nodes().iter().any(|n|
+        n.object_type() == UhdmObjectType::AssertStmt && n.get_ref_field("Else_stmt").is_some()));
+    let bad = parse_ok("module t(input bit clk); int n;\nassume property (@(posedge clk) clk) else n++; endmodule");
+    let rejected = UhdmElaborator::elaborate(&[&bad], &ElaborationOptions::new());
+    let errors = rejected.elaboration_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("VFE_UNSUPPORTED_SVA_ELSE ") && errors[0].contains(":2 "));
+}
+
+#[test]
+fn indexed_update_identity() {
+    let tree = parse_ok("module t; int a[4]; int i; initial begin a[i]++; --a[i]; a[i] += 3; a[i] = a[i] + 1; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let mut counts = [0, 0];
+    for a in restored.all_nodes().iter().filter(|n| n.object_type() == UhdmObjectType::Assignment) {
+        let lhs = a.get_ref_field("Lhs").unwrap();
+        let rhs = restored.node(a.get_ref_field("Rhs").unwrap());
+        let args = rhs.get_list_field("Operands");
+        assert_eq!(args.len(), 2);
+        counts[usize::from(lhs == args[0])] += 1;
+    }
+    assert_eq!(counts, [1, 3]);
+}
+
+// A fork must survive packing as a parallel block with its own barrier.
+#[test]
+fn fork_join_modes() {
+    let tree = parse_ok("module t; int x; initial fork x=1; join initial fork x=2; join_none initial fork : f x=3; join_any initial begin wait fork; disable fork; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    // Packed zero fields may be absent. Check the source policy explicitly.
+    let original: Vec<_> = db.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::ForkStmt)
+        .map(|n| n.get_int_field("VpiJoinType")).collect();
+    assert_eq!(original, [Some(0), Some(1)]);
+    let modes = |kind| restored.all_nodes().iter().filter(|n| n.object_type() == kind)
+        .map(|n| n.get_int_field("VpiJoinType").unwrap_or(0)).collect::<Vec<_>>();
+    assert_eq!(modes(UhdmObjectType::ForkStmt), [0, 1]);
+    assert_eq!(modes(UhdmObjectType::NamedFork), [2]);
+    for kind in [UhdmObjectType::WaitFork, UhdmObjectType::DisableFork] {
+        assert_eq!(restored.all_nodes().iter().filter(|n| n.object_type() == kind).count(), 1);
+    }
+}
+
+// Both a controlled assignment and an empty wait must survive packing.
+#[test]
+fn conditional_wait() {
+    let tree = parse_ok("module t; bit a,b; initial begin wait(a) b=1; wait(b); end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let waits: Vec<_> = restored.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::WaitStmt).collect();
+    assert_eq!(waits.len(), 2);
+    assert!(waits.iter().all(|w| w.get_ref_field("VpiCondition").is_some()));
+    let body = restored.node(waits[0].get_ref_field("VpiStmt").unwrap());
+    assert_eq!(body.object_type(), UhdmObjectType::Assignment);
+}
+
+// Preserve group order and translate packed indices across a packed reload.
+#[test]
+fn partial_stream() {
+    let tree = parse_ok("module t; bit [3:0] x; bit [0:3] a; bit [7:4] b; bit [3:0] y; initial begin y={<<3{x}}; y={<<3{a}}; y={<<3{b}}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let parts: Vec<_> = restored.all_nodes().iter()
+        .filter(|n| n.object_type() == UhdmObjectType::PartSelect).collect();
+    assert_eq!(parts.len(), 6);
+    for (i, bound) in [2,0,3,3,1,3,0,0,6,4,7,7].iter().enumerate() {
+        let key = if i % 2 == 0 { "Left_range" } else { "Right_range" };
+        let c = restored.node(parts[i / 2].get_ref_field(key).unwrap());
+        assert_eq!(c.get_string_field("VpiValue").unwrap(), format!("UINT:{bound}"));
+    }
+}
+
+// Reject invalid or unsupported reversals with their original location.
+#[test]
+fn partial_stream_errors() {
+    let tree = parse_ok("module t; bit [64:0] x,y; initial begin y={<<0{x}}; y={<<1{x}}; y={<<3{x+x}}; end endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert_eq!(db.elaboration_errors().len(), 3);
+    assert!(db.elaboration_errors().iter().all(|e| e.starts_with("VFE_STREAM_SLICE ") && e.contains(":1 ")));
+}
+
+// Qualification within P must not recursively elaborate the same package.
+#[test]
+fn package_self_type() {
+    let tree = parse_ok("package P; typedef logic [11:0] word_t; typedef P::word_t alias_t; endpackage module t; P::alias_t a; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    let restored = UhdmDatabase::from_packed_bytes(&db.to_packed_bytes()).unwrap();
+    let var = restored.all_nodes().iter().find(|n| n.object_type() == UhdmObjectType::LogicVar
+        && n.get_string_field("VpiName") == Some("a")).unwrap();
+    assert_eq!(var.get_int_field("VpiSize"), Some(12));
+}
+
+// Missing package members must fail without recursive elaboration.
+#[test]
+fn package_self_type_missing() {
+    let tree = parse_ok("package P; typedef P::missing bad_t; endpackage module t; import P::*; bad_t v; endmodule");
+    let db = UhdmElaborator::elaborate(&[&tree], &ElaborationOptions::new());
+    assert!(db.elaboration_errors().iter().any(|e| e.starts_with("VFE_PACKAGE_TYPE ")));
 }

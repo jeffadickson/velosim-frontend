@@ -852,7 +852,18 @@ impl<'a> Parser<'a> {
                 let name = self.base.expect(TokenKind::Identifier);
                 let assignment = if self.base.peek_kind() == TokenKind::Equals {
                     let equals = self.base.consume();
-                    let dt = self.parse_data_type(false);
+                    // Keep the indexed path just as in an interface typedef.
+                    let dotted = if self.base.peek_kind() == TokenKind::Identifier {
+                        let after = self.scan_dimensions(1);
+                        self.base.peek_kind_at(after) == TokenKind::Dot
+                    } else { false };
+                    let dt = if dotted {
+                        NamedTypeSyntax {
+                            name: Box::new(self.parse_name_with_options(NameOptions::None)),
+                        }.into()
+                    } else {
+                        self.parse_data_type(false)
+                    };
                     Some(Box::new(EqualsTypeClauseSyntax {
                         equals,
                         type_: Box::new(dt),
@@ -2190,7 +2201,12 @@ impl<'a> Parser<'a> {
         let open_brace = self.base.expect(TokenKind::OpenBrace);
         let mut items = Vec::new();
         while !self.base.is_at_end() && self.base.peek_kind() != TokenKind::CloseBrace {
+            let before = self.base.consumed_count();
             items.push(self.parse_constraint_item());
+            // Recovery may synthesize both expression and semicolon.
+            if self.base.consumed_count() == before {
+                self.base.skip_token();
+            }
         }
         let close_brace = self.base.expect(TokenKind::CloseBrace);
         ConstraintBlockSyntax {
@@ -2201,8 +2217,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_constraint_item(&mut self) -> SyntaxNode {
+        // A concatenation closes before its statement terminator.
+        if self.base.peek_kind() == TokenKind::OpenBrace {
+            let mut depth = 1usize;
+            for i in 1.. {
+                match self.base.peek_kind_at(i) {
+                    TokenKind::EndOfFile | TokenKind::Semicolon => return self.parse_constraint_block().into(),
+                    TokenKind::CloseBrace if i == 1 => return self.parse_constraint_block().into(),
+                    TokenKind::OpenBrace => depth += 1,
+                    TokenKind::CloseBrace => {
+                        depth -= 1;
+                        if depth == 0 { break; }
+                    }
+                    _ => {}
+                }
+            }
+        }
         match self.base.peek_kind() {
-            TokenKind::OpenBrace => self.parse_constraint_block().into(),
             TokenKind::SolveKeyword => {
                 let solve = self.base.consume();
                 let before_expr = self.parse_expression_list(TokenKind::BeforeKeyword);

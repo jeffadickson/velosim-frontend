@@ -20,7 +20,7 @@ public sealed partial class UhdmElaborator
     /// immutable/copy-on-write <c>ulong[]</c> in the thread-local pool indexed by <see cref="_wideIdx"/>.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
-    private struct ConstBits
+    private partial struct ConstBits
     {
         public ulong Lo;
         private uint _widthSign;
@@ -74,7 +74,7 @@ public sealed partial class UhdmElaborator
         private readonly ulong[] GetWide() => t_widePool![_wideIdx - 1];
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ConstBits FromWords(ulong[] words, uint w, bool s)
+        public static ConstBits FromWords(ulong[] words, uint w, bool s)
         {
             uint rem = w & 63u;
             if (rem != 0 && words.Length > 0) words[^1] &= (1UL << (int)rem) - 1UL;
@@ -273,6 +273,42 @@ public sealed partial class UhdmElaborator
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly long ToI64() => unchecked((long)ToExtendedU64());
+
+        public readonly double ToDouble()
+        {
+            uint w = Width;
+            if (w == 0) return 0.0;
+            if (w <= 64) return IsSigned ? (double)ToI64() : (double)ToU64();
+            bool neg = SignBit;
+            uint nw = NumWords(w);
+            double d = 0.0;
+            if (!neg)
+            {
+                for (int i = (int)nw - 1; i >= 0; i--)
+                {
+                    ulong word = GetWord((uint)i);
+                    if (i == (int)nw - 1) word &= TopMask(w);
+                    d = Math.ScaleB(d, 64) + word;
+                }
+                return d;
+            }
+            ulong carry = 1UL;
+            ulong[]? tmp = nw <= 8 ? null : new ulong[nw];
+            Span<ulong> mag = tmp is null ? stackalloc ulong[(int)nw] : tmp;
+            for (uint i = 0; i < nw; i++)
+            {
+                ulong raw = GetWord(i);
+                if (i == nw - 1) raw &= TopMask(w);
+                ulong inv = ~raw;
+                if (i == nw - 1) inv &= TopMask(w);
+                ulong sum = unchecked(inv + carry);
+                carry = (carry != 0 && sum == 0) ? 1UL : 0UL;
+                mag[(int)i] = sum;
+            }
+            for (int i = (int)nw - 1; i >= 0; i--)
+                d = Math.ScaleB(d, 64) + mag[i];
+            return -d;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ConstBits Resize(uint newW, bool newSigned = false) =>
@@ -707,6 +743,57 @@ public sealed partial class UhdmElaborator
             for (uint i = 0; i < nw; i++)
                 dst[i] = (ulong)rl[(int)(2 * i)] | ((ulong)rl[(int)(2 * i + 1)] << 32);
             return FromWords(dst, w, s);
+        }
+
+        public static ConstBits Pow(in ConstBits a, in ConstBits b)
+        {
+            uint w = a.Width;
+            bool s = a.IsSigned;
+            if (w == 0) return Zero(0, s);
+            if (!b.IsNonZero) return FromU64(1UL, w, s);
+            if (b.IsSigned && b.SignBit)
+            {
+                bool isOne = a.Lo == 1UL;
+                if (isOne && a._wideIdx != 0)
+                {
+                    uint anw = a.Nw;
+                    for (uint i = 1; i < anw; i++) if (a.GetWord(i) != 0) { isOne = false; break; }
+                }
+                if (isOne) return FromU64(1UL, w, s);
+                if (s)
+                {
+                    bool allOnes = true;
+                    uint anw = NumWords(w);
+                    for (uint i = 0; i < anw; i++)
+                    {
+                        ulong expected = (i + 1 == anw) ? TopMask((w & 63u) == 0 ? 64u : (w & 63u)) : ulong.MaxValue;
+                        if (a.GetWord(i) != expected) { allOnes = false; break; }
+                    }
+                    if (allOnes) return (b.Lo & 1UL) == 0 ? FromU64(1UL, w, s) : Ones(w, s);
+                }
+                return Zero(w, s);
+            }
+            uint used = 0;
+            for (uint i = b.Width; i > 0; i--)
+            {
+                if (b.GetBit(i - 1)) { used = i; break; }
+            }
+            var acc = FromU64(1UL, w, s);
+            var cur = a;
+            cur.IsSigned = s;
+            cur.MaskTop();
+            for (uint i = 0; i < used; i++)
+            {
+                if (b.GetBit(i)) acc = Mul(in acc, in cur);
+                if (i + 1 < used)
+                {
+                    cur = Mul(in cur, in cur);
+                    if (!cur.IsNonZero) return Zero(w, s);
+                }
+            }
+            acc.IsSigned = s;
+            acc.MaskTop();
+            return acc;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

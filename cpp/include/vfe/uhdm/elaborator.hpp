@@ -25,6 +25,9 @@ struct ElaborationOptions {
     /// Flatten multi-dimensional unpacked arrays (e.g. `logic [31:0] mem [0:3][0:7]`) into
     /// 1D memories (`[0:31]`) and linearize multi-index accesses (`mem[i][j]`).
     bool flatten_multidim_arrays = true;
+    /// Native compiler contract. Preserve each coordinate until its bounds
+    /// have been checked. Other UHDM consumers retain arithmetic lowering.
+    bool checked_multidim_indices = false;
 };
 
 struct ElaborationResult {
