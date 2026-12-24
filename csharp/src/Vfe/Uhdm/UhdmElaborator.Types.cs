@@ -792,7 +792,9 @@ public sealed partial class UhdmElaborator
                 allDims.Add((baseW - 1, 0));
             long tw = 1;
             foreach (var (l, r) in allDims) tw *= Math.Abs(l - r) + 1;
-            var pts = db.Create(UhdmObjectType.LogicTypespec);
+            var record = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
+            bool bits = btd.IsTwoState && record is null;
+            var pts = db.Create(bits ? UhdmObjectType.BitTypespec : UhdmObjectType.LogicTypespec);
             pts.Parent = owner;
             foreach (var (left, right) in allDims)
                 pts.AddListRef("Ranges", MakeRange(left, right, pts));
@@ -803,7 +805,8 @@ public sealed partial class UhdmElaborator
             // typedef does not inherit signedness onto the outer vector.
             wrapped.IsSigned = false;
             wrapped.IsTwoState = btd.IsTwoState;
-            wrapped.ElemStructTs = UnwrapToStructTypespec(btd.Typespec) ?? btd.ElemStructTs;
+            if (bits) wrapped.VarKind = UhdmObjectType.BitVar;
+            wrapped.ElemStructTs = record;
             wrapped.PackedDims = [.. allDims];
             var pls = new bool[allDims.Count];
             if (btd.PackedLevelSigned is { Length: > 0 } bpls)
@@ -919,7 +922,7 @@ public sealed partial class UhdmElaborator
                     UhdmObjectType.InterfaceTypespec => "virtual interface " + ts.Name,
                     UhdmObjectType.StructTypespec => FormatAggregate("struct", ts, hierPrefix),
                     UhdmObjectType.UnionTypespec => FormatAggregate("union", ts, hierPrefix),
-                    UhdmObjectType.EnumTypespec => FormatEnum(ts, hierPrefix ?? scope.HierPath),
+                    UhdmObjectType.EnumTypespec => FormatEnum(ts, ti, hierPrefix ?? scope.HierPath),
                     _ => ti.VarKind switch
                     {
                         UhdmObjectType.RealVar => "real",
@@ -999,21 +1002,18 @@ public sealed partial class UhdmElaborator
             string FormatAggregate(string kw, UhdmNode ts, string? hierPrefix)
             {
                 var sb = new System.Text.StringBuilder(kw).Append('{');
-                bool first = true;
                 foreach (var m in ts.GetFieldList("Members"))
                 {
-                    if (!first) sb.Append(';');
-                    first = false;
                     var mts = m.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec");
                     var mti = mts is not null ? TypeInfoFromTypespec(mts, owner) : TypeInfo.Default;
-                    sb.Append(FormatTypeNode(mti)).Append(' ').Append(m.Name);
+                    sb.Append(FormatTypeNode(mti)).Append(' ').Append(m.Name).Append(';');
                 }
                 sb.Append('}');
                 if (!string.IsNullOrEmpty(ts.Name)) sb.Append(ts.Name);
                 return sb.ToString();
             }
 
-            string FormatEnum(UhdmNode ts, string? scopeHier)
+            string FormatEnum(UhdmNode ts, TypeInfo ti, string? scopeHier)
             {
                 var sb = new System.Text.StringBuilder("enum{");
                 bool first = true;
@@ -1021,7 +1021,11 @@ public sealed partial class UhdmElaborator
                 {
                     if (!first) sb.Append(',');
                     first = false;
-                    sb.Append(item.Name).Append('=').Append(item.GetFieldString("VpiDecompile") is { Length: > 0 } d ? d : "0");
+                    sb.Append(item.Name).Append('=');
+                    // Plain labels are stored without a base. The standard writes them as sized decimals.
+                    string value = item.GetFieldString("VpiDecompile") is { Length: > 0 } d ? d : "0";
+                    if (!value.Contains('\'')) sb.Append(System.FormattableString.Invariant($"{item.GetFieldInt("VpiSize")}'{(ti.IsSigned ? "s" : "")}d"));
+                    sb.Append(value);
                 }
                 sb.Append('}');
                 if (!string.IsNullOrEmpty(ts.Name)) sb.Append(ts.Name);
@@ -1771,7 +1775,7 @@ public sealed partial class UhdmElaborator
                             srts.Parent = owner;
                             return new TypeInfo { Typespec = srts, Width = 32, IsSigned = true, IsTwoState = true, VarKind = UhdmObjectType.ShortRealVar };
                         }
-                        if (sn is "$sformatf" or "$psprintf" or "$typename")
+                        if (sn is "$sformatf" or "$psprintf" or "$typename" or "$stacktrace")
                             return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
                         if (sn is "$signed" or "$unsigned" && inv.Arguments?.Parameters.FirstNode is OrderedArgumentSyntax oa &&
                             UnwrapPropExpr(oa.Expr) is { } a0 &&
@@ -2643,7 +2647,7 @@ public sealed partial class UhdmElaborator
                         if (ConstantRange(select,ifaceScope) is { } range) slices[port.Name.ValueText]=range;
                         else signal=null;
                     }
-                    if (!CollectDottedParts(signal,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
+                    if (!CollectInstancePath(signal,ifaceScope,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
                         AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
                 }
             bool filterByMp = modportName is not null && (mpDirs.Count > 0 || mpClockings.Count > 0);
@@ -2803,6 +2807,35 @@ public sealed partial class UhdmElaborator
         // Check declaration identity after lowering so a local with the same
         // spelling as an interface member remains writable.
         private readonly Dictionary<UhdmNode,(long Left,long Right)> aliasSlices=new(ReferenceEqualityComparer.Instance);
+
+        // Like CollectDottedParts, but a constant index may pick an instance
+        // of an array on the way, as in ch[0].wr.
+        private bool CollectInstancePath(ExpressionSyntax? expr,ScopeContext scope,List<string> path)
+        {
+            while (expr is ParenthesizedExpressionSyntax nested) expr=nested.Expression;
+            bool Select(ElementSelectSyntax select)
+            {
+                if (path.Count==0 || select.Selector is not BitSelectSyntax || ConstantRange(select,scope) is not { } index) return false;
+                path[^1]+=$"[{index.Left}]";
+                return true;
+            }
+            switch (expr)
+            {
+                case ElementSelectExpressionSyntax element:
+                    return CollectInstancePath(element.Left,scope,path) && Select(element.Select);
+                case IdentifierSelectNameSyntax name:
+                    path.Add(name.Identifier.ValueText);
+                    return name.Selectors.Items.All(Select);
+                case MemberAccessExpressionSyntax member:
+                    if (!CollectInstancePath(member.Left,scope,path)) return false;
+                    path.Add(member.Name.ValueText);
+                    return true;
+                case ScopedNameSyntax scoped when scoped.Separator.Kind==TokenKind.Dot:
+                    return CollectInstancePath(scoped.Left,scope,path) && CollectInstancePath(scoped.Right,scope,path);
+                default:
+                    return CollectDottedParts(expr,path);
+            }
+        }
 
         private (long Left,long Right)? ConstantRange(ElementSelectSyntax select,ScopeContext scope)
         {
