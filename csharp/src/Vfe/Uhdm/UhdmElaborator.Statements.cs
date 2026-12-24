@@ -316,6 +316,8 @@ public sealed partial class UhdmElaborator
                     });
                     n.Parent = parent;
                     SetLoc(n, stmt, sm);
+                    if (stmt is not EmptyStatementSyntax && !scope.TimingOff)
+                        RequireTiming(stmt.FirstToken(), sm, "a fork control statement");
                     return n;
                 }
                 case BlockStatementSyntax blk:
@@ -328,6 +330,7 @@ public sealed partial class UhdmElaborator
                     ScanTimingPragmasFromToken(blk.Begin, ref blkStartTimingOff);
                     scope.TimingOff = blkStartTimingOff;
                     bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement && !scope.TimingOff;
+                    if (isFork) CheckForkTiming(blk, sm);
                     var kind = isFork
                         ? (hasName ? UhdmObjectType.NamedFork : UhdmObjectType.ForkStmt)
                         : (hasName ? UhdmObjectType.NamedBegin : UhdmObjectType.Begin);
@@ -532,6 +535,9 @@ public sealed partial class UhdmElaborator
                         if (LowerStmt(tcs.Statement, scope, node, sm) is { } body1s) node.SetRef("Stmt", body1s);
                         return node;
                     }
+                    // The event control that heads an always block only names its trigger.
+                    if (parent.ObjectType != UhdmObjectType.Always)
+                        RequireTiming(tcs.FirstToken(), sm, "an event control inside a process");
                     var ec = db.Create(UhdmObjectType.EventControl);
                     ec.Parent = parent;
                     SetLoc(ec, tcs, sm);
@@ -1162,6 +1168,7 @@ public sealed partial class UhdmElaborator
                 {
                     if (scope.TimingOff)
                         return LowerStmt(wait.Statement, scope, parent, sm);
+                    RequireTiming(wait.FirstToken(), sm, "a wait statement");
                     // Preserve the suspension point independently of the body.
                     var node = db.Create(UhdmObjectType.WaitStmt);
                     node.Parent = parent;
@@ -1664,6 +1671,7 @@ public sealed partial class UhdmElaborator
                     ? LowerStreamLhs(lhsSt, scope, asgn, sm)
                     : LowerExpr(bin.Left, scope, asgn, sm);
                 CheckModportWrite(lhs);
+                if (CompoundAssignOp(bin.Kind) == 0) CheckStreamWidths(bin.Left, rhsSyn, scope, sm);
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
                 var rhs = (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj

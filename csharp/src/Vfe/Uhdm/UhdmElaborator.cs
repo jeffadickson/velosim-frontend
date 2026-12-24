@@ -33,6 +33,12 @@ public sealed record ElaborationOptions
     /// for a reader that lets VPI applications look them up.
     /// </summary>
     public bool DeclareAllParameters { get; init; }
+    /// <summary>
+    /// Keep every digit of a time literal, as Verilator does. IEEE 1800-2023 5.8 rounds it to the time precision, which is the default.
+    /// </summary>
+    public bool UnroundedTimeLiterals { get; init; }
+    /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
+    public bool NoTiming { get; init; }
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
@@ -188,6 +194,8 @@ public sealed partial class UhdmElaborator
         // Inherited by sequential blocks. Static class methods also have
         // automatic locals, independently of their receiver convention.
         public bool AutomaticLocals;
+        // Set on the scope of a module, interface, program or package declared automatic.
+        public bool AutomaticUnit;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;
@@ -547,6 +555,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, Dictionary<string, ConstBits>> ifaceSpecParams = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IfaceSpecOverride> ifaceSpecOverrides = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ConfigDeclarationSyntax> configs = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SourceManager> configSources = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
         // Type names each package declares itself, filled on the first qualified lookup.
@@ -801,15 +810,17 @@ public sealed partial class UhdmElaborator
             node.AddListRef("Attributes", attr);
         }
 
-        private static double? EvalTimeLiteral(Token tok, ScopeContext scope)
+        private double? EvalTimeLiteral(Token tok, ScopeContext scope)
         {
             if (tok.Value is not TimeTokenValue tv || !double.IsFinite(tv.Value)) return null;
             int litExp = -3 * (int)tv.Unit;
             int scopeU = scope.EffectiveTimeUnitExp();
             int scopeP = scope.EffectiveTimePrecExp();
-            double inUnits = tv.Value * Math.Pow(10.0, litExp - scopeU);
+            // Negative powers of ten are inexact, so divide by the positive one.
+            double inUnits = litExp < scopeU ? tv.Value / Math.Pow(10.0, scopeU - litExp) : tv.Value * Math.Pow(10.0, litExp - scopeU);
             double precSteps = Math.Pow(10.0, scopeU - scopeP);
             if (!double.IsFinite(inUnits) || !double.IsFinite(precSteps) || precSteps <= 0.0) return null;
+            if (options.UnroundedTimeLiterals) return inUnits;
             return Math.Round(inUnits * precSteps, MidpointRounding.AwayFromZero) / precSteps;
         }
 
@@ -1100,7 +1111,7 @@ public sealed partial class UhdmElaborator
                     else if (member is ConfigDeclarationSyntax cfg)
                     {
                         string cname = cfg.Name.ValueText;
-                        if (cname.Length > 0) configs[cname] = cfg;
+                        if (cname.Length > 0) { configs[cname] = cfg; configSources[cname] = sm; }
                     }
                 }
             }
@@ -1541,6 +1552,7 @@ public sealed partial class UhdmElaborator
                         }
                         if (seenTops.Add(cellName)) tops.Add(cellName);
                     }
+                    CheckConfigInstances(cfg, seenTops, configSources[options.TopModule]);
                     if (tops.Count == 0)
                     {
                         AddError($"top module '{options.TopModule}' not found");
