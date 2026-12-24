@@ -19,7 +19,7 @@ public static partial class VerilatorConfig
 {
     // These steer Verilator's optimizer or its generated interface, never simulation results.
     private static readonly HashSet<string> s_toolOnly = new(StringComparer.Ordinal)
-        { "inline", "no_inline", "public", "clocker", "no_clocker" };
+        { "inline", "no_inline", "public", "clocker", "no_clocker", "split_var" };
 
     [GeneratedRegex("""//[^\n]*|/\*.*?\*/""", RegexOptions.Singleline)]
     private static partial Regex Comments();
