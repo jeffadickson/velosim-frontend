@@ -3644,6 +3644,13 @@ public sealed partial class UhdmElaborator
         // Deep enough for ordinary recursion. The stack check covers calls inside tall expressions.
         private const int MaxConstCallDepth = 4096;
         private bool CanNestConstCall => constCallDepth < MaxConstCallDepth && RuntimeHelpers.TryEnsureSufficientExecutionStack();
+        // ConstBits has no x or z, so folding a run-time call with such an argument
+        // would treat it as 0. The simulator knows its own value set.
+        private bool HasUnknownBits(ExpressionSyntax expr, ScopeContext scope) =>
+            expr is IdentifierNameSyntax id && scope.LookupEnum(id.Identifier.ValueText) is { } constant
+                ? constant.Node.GetFieldString("VpiValue") is { } text && text.StartsWith("BIN:", StringComparison.Ordinal) &&
+                    text.AsSpan(4).IndexOfAny('x', 'z') >= 0
+                : TryEvalFourStatePart(expr, scope, null) is { HasXZ: true };
         private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null,List<int>? displays=null)
         {
             if (depth > 256 || !CanNestConstCall || constCallSuppression > 0 || inv.Left is SystemNameSyntax) return null;
@@ -3747,11 +3754,13 @@ public sealed partial class UhdmElaborator
                     }
                     uint formalW = GetFormalDeclarator(fdecl, i) is var (formalType, _) && formalType is not null
                         ? ResolveTypeWidthConst(formalType, fnOuter).Width : 0;
+                    if (runtimeOpportunisticFold > 0 && frame is null && HasUnknownBits(ae, scope)) return null;
                     if (EvalConstBits(ae, scope, frame, depth + 1, formalW) is not ConstBits av) return null;
                     args.Add(av);
                 }
                 else if (formals[i].Default is { } defExpr)
                 {
+                    if (runtimeOpportunisticFold > 0 && HasUnknownBits(defExpr, fnOuter)) return null;
                     if (EvalConstBits(defExpr, fnOuter, null, depth + 1) is not ConstBits dv) return null;
                     args.Add(dv);
                 }
