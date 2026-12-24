@@ -3871,13 +3871,13 @@ public sealed partial class UhdmElaborator
         // A static function's locals keep their values between calls (13.4.2), so a run-time call that may read or
         // leave such a value has to happen. Only a local that is assigned as a whole before any other use is safe.
         private enum LocalUse { None, Stores, Other }
-        private readonly Dictionary<FunctionDeclarationSyntax, bool> keepsLocals = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<(FunctionDeclarationSyntax, ScopeContext), bool> keepsLocals = [];
         private bool KeepsLocals(FunctionDeclarationSyntax fd, ScopeContext outer)
         {
             if (fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword || fd.Prototype.Lifetime.IsEmpty &&
                 (outer.AutomaticLocals || outer.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn)) return false;
-            if (keepsLocals.TryGetValue(fd, out bool known)) return known;
-            return keepsLocals[fd] = KeepsAny(fd.Items.Items);
+            if (keepsLocals.TryGetValue((fd, outer), out bool known)) return known;
+            return keepsLocals[(fd, outer)] = KeepsAny(fd.Items.Items);
 
             static bool Mentions(SyntaxNode? node, string name)
             {
@@ -3897,7 +3897,7 @@ public sealed partial class UhdmElaborator
 
             // What the statement does first with the variable: nothing (or not on every path), store a whole new
             // value, or anything else.
-            static LocalUse FirstUse(SyntaxNode? node, string name)
+            LocalUse FirstUse(SyntaxNode? node, string name, (long Left, long Right)? range)
             {
                 if (!Mentions(node, name)) return LocalUse.None;
                 switch (node)
@@ -3905,14 +3905,15 @@ public sealed partial class UhdmElaborator
                     case ExpressionStatementSyntax statement when Assigns(statement.Expr, name):
                         return LocalUse.Stores;
                     case BlockStatementSyntax block:
-                        return FirstOf(block.Items.Items, name);
+                        return FirstOf(block.Items.Items, name, range);
                     case ForLoopStatementSyntax loop:
                         if (loop.Initializers.Nodes.FirstOrDefault(item => Mentions(item, name)) is { } start)
                             return Assigns(start, name) ? LocalUse.Stores : LocalUse.Other;
+                        if (range is { } elements && StoresEvery(loop, name, elements)) return LocalUse.Stores;
                         return Mentions(loop.StopExpr, name) || loop.Steps.Nodes.Any(step => Mentions(step, name)) ||
-                            FirstUse(loop.Statement, name) == LocalUse.Other ? LocalUse.Other : LocalUse.None;
+                            FirstUse(loop.Statement, name, null) == LocalUse.Other ? LocalUse.Other : LocalUse.None;
                     case ConditionalStatementSyntax choice when !Mentions(choice.Predicate, name):
-                        var (taken, skipped) = (FirstUse(choice.Statement, name), FirstUse(choice.ElseClause?.Clause, name));
+                        var (taken, skipped) = (FirstUse(choice.Statement, name, range), FirstUse(choice.ElseClause?.Clause, name, range));
                         return taken == LocalUse.Other || skipped == LocalUse.Other ? LocalUse.Other :
                             taken == skipped ? taken : LocalUse.None;
                     default:
@@ -3920,14 +3921,58 @@ public sealed partial class UhdmElaborator
                 }
             }
 
-            static LocalUse FirstOf(IEnumerable<SyntaxNode> items, string name)
+            // The bounds of a variable with one dimension, packed or unpacked.
+            (long Left, long Right)? OnlyRange(DataTypeSyntax type, DeclaratorSyntax variable)
+            {
+                if (variable.Dimensions.Items.Length > 0)
+                    return variable.Dimensions.Items is [var elements] ? EvalDimRange(elements, outer) : null;
+                return type is IntegerTypeSyntax { Dimensions.Items: [var bits] } ? EvalDimRange(bits, outer) : null;
+            }
+
+            // `for (i = 0; i < N; i = i + 1) begin a[i] = 0; ... end` stores every element of `a` before any use.
+            bool StoresEvery(ForLoopStatementSyntax loop, string name, (long Left, long Right) range)
+            {
+                if (loop.Initializers.Nodes.ToArray() is not [BinaryExpressionSyntax
+                        { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax counter } start] ||
+                    loop.StopExpr is not BinaryExpressionSyntax { Left: IdentifierNameSyntax tested } stop ||
+                    loop.Steps.Nodes.ToArray() is not [var step]) return false;
+                string index = counter.Identifier.ValueText;
+                static string Compact(SyntaxNode node) => string.Concat(new SyntaxPrinter().Print(node).ToString().Where(c => !char.IsWhiteSpace(c)));
+                string change = Compact(step);
+                bool up = change == $"{index}={index}+1" || change == $"{index}++" || change == $"++{index}" || change == $"{index}+=1";
+                bool down = change == $"{index}={index}-1" || change == $"{index}--" || change == $"--{index}" || change == $"{index}-=1";
+                if (tested.Identifier.ValueText != index || EvalConst(start.Right, outer) is not long first ||
+                    EvalConst(stop.Right, outer) is not long bound) return false;
+                var (low, high) = stop.Kind switch
+                {
+                    SyntaxKind.LessThanExpression when up => (first, bound - 1),
+                    SyntaxKind.LessThanEqualExpression when up => (first, bound),
+                    SyntaxKind.GreaterThanExpression when down => (bound + 1, first),
+                    SyntaxKind.GreaterThanEqualExpression when down => (bound, first),
+                    _ => (0L, -1L)
+                };
+                if (low > Math.Min(range.Left, range.Right) || high < Math.Max(range.Left, range.Right)) return false;
+                if (new[] { "break", "continue", "return", "disable" }.Any(word => Mentions(loop.Statement, word))) return false;
+                IReadOnlyList<SyntaxNode> body = loop.Statement is BlockStatementSyntax block ? block.Items.Items : [loop.Statement];
+                if (body.FirstOrDefault(item => Mentions(item, name)) is not ExpressionStatementSyntax
+                        { Expr: BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } store } ||
+                    Compact(store.Left) != $"{name}[{index}]" || Mentions(store.Right, name)) return false;
+                // Another element may not have a value yet.
+                string text = Compact(loop.Statement);
+                for (int at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+                    if ((at == 0 || !IsNameCharacter(text[at - 1])) && !text.AsSpan(at + name.Length).StartsWith($"[{index}]") &&
+                        (at + name.Length == text.Length || !IsNameCharacter(text[at + name.Length]))) return false;
+                return true;
+            }
+
+            LocalUse FirstOf(IEnumerable<SyntaxNode> items, string name, (long Left, long Right)? range)
             {
                 foreach (var item in items)
-                    if (FirstUse(item, name) is not LocalUse.None and var use) return use;
+                    if (FirstUse(item, name, range) is not LocalUse.None and var use) return use;
                 return LocalUse.None;
             }
 
-            static bool KeepsAny(IReadOnlyList<SyntaxNode> items)
+            bool KeepsAny(IReadOnlyList<SyntaxNode> items)
             {
                 for (int i = 0; i < items.Count; i++)
                 {
@@ -3935,14 +3980,14 @@ public sealed partial class UhdmElaborator
                     {
                         if (declaration.Modifiers.Tokens.Any(m => m.Kind == TokenKind.AutomaticKeyword)) continue;
                         foreach (var variable in declaration.Declarators.Nodes)
-                            if (FirstOf(items.Skip(i + 1), variable.Name.ValueText) == LocalUse.Other) return true;
+                            if (FirstOf(items.Skip(i + 1), variable.Name.ValueText, OnlyRange(declaration.Type, variable)) == LocalUse.Other) return true;
                     }
                     else if (KeepsInside(items[i])) return true;
                 }
                 return false;
             }
 
-            static bool KeepsInside(SyntaxNode? node) => node switch
+            bool KeepsInside(SyntaxNode? node) => node switch
             {
                 BlockStatementSyntax block => KeepsAny(block.Items.Items),
                 ForLoopStatementSyntax loop => KeepsInside(loop.Statement),
