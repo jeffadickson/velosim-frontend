@@ -16769,6 +16769,34 @@ RunTest("null_display_argument_is_a_space", () =>
     AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.SysTaskCall).Select(c => c.GetFieldList("Tf_call_args").Count).Order()), "0,3");
 });
 
+RunTest("deep_constant_recursion_is_folded", () =>
+{
+    const string sum = "function automatic int sum(input int i); if (i == 0) sum = 0; else sum = i + sum(i - 1); endfunction";
+    AssertParams($"module t; {sum} localparam int P = sum(1500); endmodule", "deep_recursion.sv", ("P", "INT:1125750/32"));
+    var (_, errors) = ElabParams("module t; function automatic int f(int i); return f(i + 1) + f(i + 2); endfunction localparam int P = f(1); endmodule", "endless_recursion.sv");
+    AssertTrue(errors.Contains("VFE_UNRESOLVED_PARAMETER", StringComparison.Ordinal), $"endless recursion was folded: '{errors}'");
+});
+
+RunTest("packed_array_of_a_two_state_typedef_is_two_state", () =>
+{
+    var rt = ElabOk("typedef bit node; module t; node [2:0] x; typedef struct { node a, b; } s_t; s_t s; string n, m; assign n = $typename(x); assign m = $typename(s); endmodule", "bit_typedef.sv");
+    var text = rt.GetFactory(UhdmObjectType.BitTypespec).Where(t => t.GetFieldList("Ranges").Count > 0).ToList();
+    AssertTrue(text.Count > 0, "the outer dimension made the type four-state");
+});
+
+RunTest("indices_inside_a_mixed_structure_path_are_kept", () =>
+{
+    var rt = ElabOk("module t; typedef struct { string n; int v; } e_t; typedef struct { e_t e[2]; } r_t; r_t r; int i; initial begin r.e[1].v = 1; r.e[i].v = 2; end endmodule", "record_path.sv");
+    var paths = rt.GetFactory(UhdmObjectType.HierPath).Where(p => p.GetFieldList("Path_elems").Count == 3).ToList();
+    AssertEq(paths.Count, 2);
+    foreach (var path in paths) AssertEq(path.GetFieldList("Path_elems")[1].ObjectType, UhdmObjectType.BitSelect);
+});
+
+RunTest("stream_of_an_interface_structure_member_has_a_width", () =>
+{
+    ElabOk("interface b; struct packed { logic [31:0] x; logic [7:0] y; } s; endinterface module t; b u(); byte q[$]; initial q = {>>{u.s.x}}; endmodule", "stream_member.sv");
+});
+
 RunTest("illegal_code_is_refused", () =>
 {
     static string Errors(string src, bool noTiming = false, string top = "t") =>
