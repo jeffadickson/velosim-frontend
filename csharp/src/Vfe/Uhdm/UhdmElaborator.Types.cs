@@ -2647,7 +2647,7 @@ public sealed partial class UhdmElaborator
                         if (ConstantRange(select,ifaceScope) is { } range) slices[port.Name.ValueText]=range;
                         else signal=null;
                     }
-                    if (!CollectDottedParts(signal,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
+                    if (!CollectInstancePath(signal,ifaceScope,path) || path.Count==0 || !aliases.TryAdd(port.Name.ValueText,path.ToArray()))
                         AddError($"VFE_MODPORT_ALIAS {modNode.File}:{modNode.LineNo} expected a unique signal path for {port.Name.ValueText}");
                 }
             bool filterByMp = modportName is not null && (mpDirs.Count > 0 || mpClockings.Count > 0);
@@ -2807,6 +2807,35 @@ public sealed partial class UhdmElaborator
         // Check declaration identity after lowering so a local with the same
         // spelling as an interface member remains writable.
         private readonly Dictionary<UhdmNode,(long Left,long Right)> aliasSlices=new(ReferenceEqualityComparer.Instance);
+
+        // Like CollectDottedParts, but a constant index may pick an instance
+        // of an array on the way, as in ch[0].wr.
+        private bool CollectInstancePath(ExpressionSyntax? expr,ScopeContext scope,List<string> path)
+        {
+            while (expr is ParenthesizedExpressionSyntax nested) expr=nested.Expression;
+            bool Select(ElementSelectSyntax select)
+            {
+                if (path.Count==0 || select.Selector is not BitSelectSyntax || ConstantRange(select,scope) is not { } index) return false;
+                path[^1]+=$"[{index.Left}]";
+                return true;
+            }
+            switch (expr)
+            {
+                case ElementSelectExpressionSyntax element:
+                    return CollectInstancePath(element.Left,scope,path) && Select(element.Select);
+                case IdentifierSelectNameSyntax name:
+                    path.Add(name.Identifier.ValueText);
+                    return name.Selectors.Items.All(Select);
+                case MemberAccessExpressionSyntax member:
+                    if (!CollectInstancePath(member.Left,scope,path)) return false;
+                    path.Add(member.Name.ValueText);
+                    return true;
+                case ScopedNameSyntax scoped when scoped.Separator.Kind==TokenKind.Dot:
+                    return CollectInstancePath(scoped.Left,scope,path) && CollectInstancePath(scoped.Right,scope,path);
+                default:
+                    return CollectDottedParts(expr,path);
+            }
+        }
 
         private (long Left,long Right)? ConstantRange(ElementSelectSyntax select,ScopeContext scope)
         {
