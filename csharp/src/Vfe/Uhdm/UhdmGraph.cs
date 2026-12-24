@@ -423,6 +423,9 @@ public sealed class UhdmDatabase
     public IReadOnlyList<UhdmNode> Designs =>
         factories.TryGetValue((uint)UhdmObjectType.Design, out var list) ? list : [];
 
+    internal IReadOnlyList<UhdmNode> NodesOf(UhdmObjectType type) =>
+        factories.TryGetValue((uint)type, out var list) ? list : [];
+
     public UhdmNode Create(UhdmObjectType type)
     {
         var spec = UhdmSchema.GetByUhdmType(type);
@@ -825,7 +828,10 @@ public sealed class UhdmDatabase
                     case UhdmFieldKind.FactoryRef:
                     {
                         if (slot.Ref is UhdmNode target && nodeIndex.TryGetValue(target, out ulong idx))
+                        {
+                            RequireFactory(node, field, target);
                             writer.SetUInt64(curStart, field.Offset, idx);
+                        }
                         break;
                     }
                     case UhdmFieldKind.ObjList:
@@ -854,7 +860,10 @@ public sealed class UhdmDatabase
                                 ? stackIndices.Slice(0, items.Count)
                                 : new ulong[items.Count];
                             for (int k = 0; k < items.Count; k++)
+                            {
                                 raw[k] = nodeIndex.TryGetValue(items[k], out ulong idx) ? idx : 0UL;
+                                if (raw[k] != 0) RequireFactory(node, field, items[k]);
+                            }
                             writer.AllocateUInt64List(ptrBase + field.Offset, raw);
                         }
                         break;
@@ -885,6 +894,13 @@ public sealed class UhdmDatabase
                 }
             }
         }
+    }
+
+    // Such a field stores an index alone. A node of another type would be read back as an unrelated object.
+    private static void RequireFactory(UhdmNode node, UhdmFieldSpec field, UhdmNode target)
+    {
+        if (target.Spec.UhdmType != field.TargetUhdmType)
+            throw new InvalidDataException($"{node.File}:{node.LineNo} {node.ClassName}.{field.Name} cannot refer to a {target.ClassName} ({target.Name})");
     }
 
     public string DumpSummary()

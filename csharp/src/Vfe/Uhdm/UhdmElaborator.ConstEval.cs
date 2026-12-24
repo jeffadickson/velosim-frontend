@@ -210,6 +210,7 @@ public sealed partial class UhdmElaborator
                                 return null;
                             dimIdx = dVal;
                         }
+                        if (NestedTarget(inner0, scope) is { } nestedArray) return NestedBound(fn, nestedArray, dimIdx);
                         if (inner0 is IdentifierNameSyntax idQ)
                         {
                             string nm = idQ.Identifier.ValueText;
@@ -217,7 +218,7 @@ public sealed partial class UhdmElaborator
                             // element. A bounded queue's range is a maximum and
                             // never provides its live size or final index.
                             if (scope.LookupDecl(nm) is { ObjectType:UhdmObjectType.ArrayVar } container &&
-                                (container.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray ||
+                                (container.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray ||
                                  isDimCount && sequenceAxes.ContainsKey(container)) &&
                                 scope.LookupDeclType(nm) is TypeInfo element)
                             {
@@ -228,7 +229,7 @@ public sealed partial class UhdmElaborator
                                 if (fn=="$unpacked_dimensions") return unpacked;
                                 if (arg1!=null && (arg1 is not OrderedArgumentSyntax index ||
                                     EvalConst(UnwrapPropExpr(index.Expr),scope) is not >=1)) return null;
-                                if (dimIdx==1) return fn switch
+                                if (dimIdx==1) return container.GetFieldInt("VpiArrayType")==UhdmVpi.VpiAssocArray ? null : fn switch
                                 {
                                     "$left" or "$low" => 0,
                                     "$increment" => -1,

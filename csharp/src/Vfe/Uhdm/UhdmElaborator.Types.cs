@@ -1426,6 +1426,8 @@ public sealed partial class UhdmElaborator
         {
             if (scope.LookupDecl(name) is { } decl)
             {
+                if (nestedAxes.TryGetValue(decl, out var nested) && scope.LookupDeclType(name) is { } nestedLeaf)
+                    return WithAxes(nestedLeaf, nested);
                 if (decl.ObjectType == UhdmObjectType.ArrayVar)
                 {
                     var elemTi = scope.LookupDeclType(name) ??
@@ -1497,6 +1499,7 @@ public sealed partial class UhdmElaborator
             }
             if (sel.Selector is BitSelectSyntax)
             {
+                if (baseTi.InnerAxes is { } rows) return WithAxes(baseTi, rows);
                 if (baseTi.AliasDims is { Length: > 0 } adims)
                 {
                     if (adims.Length == 1)
@@ -2155,7 +2158,13 @@ public sealed partial class UhdmElaborator
                         string tname = td.Name.ValueText;
                         // An import must retain the package's associative key,
                         // including when the consumer shadows its spelling.
-                        var ti = ResolveAlias(td,pscope,pnode,def.Sm);
+                        // The alias can specialize a class before its siblings have members, so
+                        // its method bodies wait until the package's classes are declared.
+                        bool bindsBodies=unitBound;
+                        unitBound=false;
+                        TypeInfo ti;
+                        try { ti = ResolveAlias(td,pscope,pnode,def.Sm); }
+                        finally { unitBound=bindsBodies; }
                         if (ti.Typespec is not null)
                         {
                             // Adding an alias must not rename the shared typespec.
@@ -2173,9 +2182,8 @@ public sealed partial class UhdmElaborator
                             pfuncNodes[impName] = impTf;
                         break;
                     }
-                    case DPIExportSyntax pkgDpiExp:
-                        ApplyDpiExport(pkgDpiExp, pscope, def.Sm);
-                        break;
+                    case DPIExportSyntax:
+                        break;  // Applied below. The function may be declared after its export.
                     case FunctionDeclarationSyntax {Prototype.Name:ScopedNameSyntax {Separator.Kind:TokenKind.DoubleColon}}:
                         // An external definition is a class member, never a free function.
                         break;
@@ -2240,8 +2248,11 @@ public sealed partial class UhdmElaborator
             foreach (var fd in funcDeclList)
                 if (pscope.Functions.GetValueOrDefault(ExtractNameText(fd.Prototype.Name)) is { } early) pendingFuncSigs[early] = (fd, pscope, def.Sm);
             if (classes.Count!=0) PopulateClasses(pscope,classes);
+            else if (unitBound) BindClassBodies();
             foreach (var fd in funcDeclList)
                 PreElaborateFunctionSignature(fd, pscope, def.Sm);
+            foreach (var export in def.Syntax.Members.Items.OfType<DPIExportSyntax>())
+                ApplyDpiExport(export, pscope, def.Sm);
             foreach (var dd in deferredData)
             {
                 var ti = ResolveDataType(dd.Type, pscope, pnode, def.Sm);
@@ -2873,6 +2884,19 @@ public sealed partial class UhdmElaborator
         {
             if (lhs.GetFieldRef("Actual_group") is { } signal && modportInputs.Contains(signal))
                 AddError($"VFE_MODPORT_INPUT_WRITE {lhs.File}:{lhs.LineNo} cannot drive {signal.Name}");
+        }
+
+        // An element of an array that can be resized, and for a continuous assignment a member of an
+        // object, may be gone when the value arrives (6.21). The whole array may be assigned.
+        private void CheckLifetime(UhdmNode target,bool continuous)
+        {
+            if (target.ObjectType==UhdmObjectType.HierPath && target.GetFieldList("Path_elems") is { Count: >0 } path) target=path[^1];
+            if (target.GetFieldRef("Actual_group") is not { } storage) return;
+            bool element=storage.ObjectType==UhdmObjectType.ArrayVar &&
+                target.ObjectType is UhdmObjectType.BitSelect or UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect &&
+                storage.GetFieldInt("VpiArrayType") is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray;
+            if (element || continuous && storage.Parent?.ObjectType==UhdmObjectType.ClassDefn && storage.GetFieldBool("VpiAutomatic"))
+                AddError($"VFE_AUTOMATIC_WRITE {target.File}:{target.LineNo} {storage.Name} cannot be written by a {(continuous ? "continuous" : "nonblocking")} assignment");
         }
 
         // A range selects an array view, even when the requested width
