@@ -342,7 +342,7 @@ public sealed partial class UhdmElaborator
                         : (blk.Label is not null && !blk.Label.Name.IsEmpty ? blk.Label.Name : null);
                     bool hasName = nameTok is { IsEmpty: false };
                     bool blkStartTimingOff = scope.TimingOff;
-                    ScanTimingPragmasFromToken(blk.Begin, ref blkStartTimingOff);
+                    ScanTimingPragmasFromToken(blk.Begin, sm, ref blkStartTimingOff);
                     scope.TimingOff = blkStartTimingOff;
                     bool isFork = blk.Kind == SyntaxKind.ParallelBlockStatement && !scope.TimingOff;
                     if (isFork) CheckForkTiming(blk, sm);
@@ -375,6 +375,7 @@ public sealed partial class UhdmElaborator
                                 _ => UhdmVpi.VpiJoin,
                             });
                         if (hasName) b.SetString("VpiName", nameTok!.ValueText);
+                        else AttachBlockName(b, blk);
                         if (blk.EndBlockName is { } ebn && !ebn.Name.IsEmpty)
                         {
                             // Unnamed Begin and ForkStmt objects have no end label field, and
@@ -401,9 +402,9 @@ public sealed partial class UhdmElaborator
                     {
                         bool itemTimingOff = blkScope.TimingOff;
                         if (item is TimingControlStatementSyntax tcsItem)
-                            ScanTimingPragmas(tcsItem.TimingControl, ref itemTimingOff);
+                            ScanTimingPragmas(tcsItem.TimingControl, sm, ref itemTimingOff);
                         else if (item is not BlockStatementSyntax)
-                            ScanTimingPragmas(item, ref itemTimingOff);
+                            ScanTimingPragmas(item, sm, ref itemTimingOff);
                         blkScope.TimingOff = itemTimingOff;
                         if (item is TypedefDeclarationSyntax or ParameterDeclarationStatementSyntax)
                             ElaborateLocalDeclaration(item, blkScope, b, sm);
@@ -473,7 +474,7 @@ public sealed partial class UhdmElaborator
                     finally
                     {
                         bool endTimingOff = blkScope.TimingOff;
-                        ScanTimingPragmasFromToken(blk.End, ref endTimingOff);
+                        ScanTimingPragmasFromToken(blk.End, sm, ref endTimingOff);
                         blkScope.TimingOff = endTimingOff;
                         scope.TimingOff = blkScope.TimingOff;
                     }
@@ -482,14 +483,14 @@ public sealed partial class UhdmElaborator
                 case TimingControlStatementSyntax tcs:
                 {
                     bool tcTimingOff = scope.TimingOff;
-                    ScanTimingPragmas(tcs.TimingControl, ref tcTimingOff);
+                    ScanTimingPragmas(tcs.TimingControl, sm, ref tcTimingOff);
                     scope.TimingOff = tcTimingOff;
                     if (scope.TimingOff)
                     {
                         if (tcs.Statement is BlockStatementSyntax subBlk)
                         {
                             bool subOff = scope.TimingOff;
-                            ScanTimingPragmasFromToken(subBlk.Begin, ref subOff);
+                            ScanTimingPragmasFromToken(subBlk.Begin, sm, ref subOff);
                             scope.TimingOff = subOff;
                         }
                         return LowerStmt(tcs.Statement, scope, parent, sm);
@@ -787,6 +788,7 @@ public sealed partial class UhdmElaborator
                     var node = db.Create(UhdmObjectType.ForStmt);
                     node.Parent = parent;
                     SetLoc(node, fl, sm);
+                    AttachBlockName(node, fl);
                     // A loop introduces a scope, not a new declaration lifetime.
                     var loopScope = new ScopeContext { ScopeNode = node, Parent = scope, HierPath = scope.HierPath, AutomaticLocals = scope.AutomaticLocals };
                     TypeInfo? lastForVarTi = null;
@@ -995,6 +997,7 @@ public sealed partial class UhdmElaborator
                         var node = db.Create(UhdmObjectType.ForStmt);
                         node.Parent = outer;
                         SetLoc(node, fe, sm);
+                        if (level == 0) AttachBlockName(node, fe);
                         var loopScope = new ScopeContext { ScopeNode = node, Parent = context, HierPath = context.HierPath, AutomaticLocals = context.AutomaticLocals };
                         UhdmNode modOwner = node;
                         for (var sc = context; sc is not null; sc = sc.Parent)
@@ -1716,6 +1719,7 @@ public sealed partial class UhdmElaborator
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
                     (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
                         FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
+                    RecordElements(bin.Left, rhsSyn, scope, asgn, sm) ??
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?

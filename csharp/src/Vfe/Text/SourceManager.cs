@@ -191,7 +191,7 @@ public sealed class SourceManager
     {
         int rawLine = GetRawLineNumber(loc);
         if (GetEntry(loc.Buffer) is FileBufferInfo fi)
-            fi.LineDirectives.Add(new LineDirectiveInfo(rawLine, lineNum, name, level));
+            fi.LineDirectives.Add(new LineDirectiveInfo(lineNum, rawLine, name, level));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
