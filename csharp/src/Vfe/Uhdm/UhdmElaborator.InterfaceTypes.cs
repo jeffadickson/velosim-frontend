@@ -82,6 +82,21 @@ public sealed partial class UhdmElaborator
             return receiver;
         }
 
+        // The width of a structure member below an interface signal, such as bus.request.address.
+        private static long? InterfaceFieldWidth(ScopeContext scope,List<string> path)
+        {
+            for (int at=path.Count-2;at>0;at--)
+            {
+                if (InterfaceReceiver(scope,path,at) is not { } receiver) continue;
+                if (!receiver.DeclTypes.TryGetValue(path[at],out var signal) || signal.AliasKind!=null ||
+                    receiver.ArrayDims.ContainsKey(path[at])) return null;
+                var type=signal.Typespec;
+                for (int i=at+1;type!=null && i<path.Count;i++) type=FindStructMemberTypespec(type,path[i]);
+                return type!=null && TypespecWidth(type) is > 0 and var width ? width : null;
+            }
+            return null;
+        }
+
         private TypeInfo? InterfaceMemberType(ScopedNameSyntax path,ScopeContext scope,
             out IdentifierSelectNameSyntax? dimensions)
         {

@@ -817,6 +817,7 @@ public sealed partial class UhdmElaborator
                             return signal.Width;
                     }
                 }
+                if (resolved && InterfaceFieldWidth(scope,path) is long fieldWidth) return fieldWidth;
                 if (resolved && path.Count==2 &&
                     scope.LookupDeclType(path[0])?.Typespec?.GetFieldRef("Class_defn") is { } cls &&
                     cls.GetFieldList("Variables").FirstOrDefault(v=>v.Name==path[1]) is { } field &&
@@ -3640,9 +3641,12 @@ public sealed partial class UhdmElaborator
 
         private int runtimeOpportunisticFold;
         private int constCallDepth;
+        // Deep enough for ordinary recursion. The stack check covers calls inside tall expressions.
+        private const int MaxConstCallDepth = 4096;
+        private bool CanNestConstCall => constCallDepth < MaxConstCallDepth && RuntimeHelpers.TryEnsureSufficientExecutionStack();
         private ConstBits? TryFoldConstCall(InvocationExpressionSyntax inv, ScopeContext scope, ConstEvalFrame? frame, int depth,Action<string>? capture=null,List<int>? displays=null)
         {
-            if (depth > 256 || constCallDepth >= 64 || constCallSuppression > 0 || inv.Left is SystemNameSyntax) return null;
+            if (depth > 256 || !CanNestConstCall || constCallSuppression > 0 || inv.Left is SystemNameSyntax) return null;
             FunctionDeclarationSyntax? fdecl = null;
             ScopeContext fnOuter = scope;
             if (inv.Left is IdentifierNameSyntax id)
@@ -3759,7 +3763,7 @@ public sealed partial class UhdmElaborator
             constCallDepth++;
             try
             {
-                return EvalConstFuncBits(fdecl, args, fnOuter, depth + 1, capture: capture, displays: displays, arrayArgs: arrayArgs);
+                return EvalConstFuncBits(fdecl, args, fnOuter, 1, capture: capture, displays: displays, arrayArgs: arrayArgs);
             }
             finally
             {
@@ -3809,7 +3813,7 @@ public sealed partial class UhdmElaborator
 
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null, Dictionary<string, LocalConstArray>? arrayArgs=null)
         {
-            if (depth > 256 || evalConstDepth > 64 || constCallDepth > 64) return null;
+            if (depth > 256 || evalConstDepth > 64 || constCallDepth > MaxConstCallDepth) return null;
             // Persistent implicit results can depend on earlier invocations.
             // Retain runtime calls instead of replaying a zeroed result slot.
             if (arrayCall==null && runtimeOpportunisticFold > 0 && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
