@@ -927,7 +927,7 @@ public sealed partial class UhdmElaborator
             Dictionary<string,(ClassDeclarationSyntax Syntax,SourceManager Sm)> classes=[];
             foreach (var tree in trees)
                 if (tree.Root is CompilationUnitSyntax unit)
-                    foreach (var member in unit.Members.Items)
+                    foreach (var member in UnitMembers(unit))
                         if (member is ClassDeclarationSyntax cls)
                         {
                             var name=cls.Name.ValueText;

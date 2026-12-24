@@ -10906,7 +10906,8 @@ RunTest("modport_export_task_binds_and_restricts_by_entry_name", () =>
     AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "mp_exp");
     var rt = UhdmDatabase.Load(db!.ToPackedBytes());
     var call = rt.GetFactory(UhdmObjectType.TaskCall).Single(c => c.Name == "send");
-    AssertEq(call.GetFieldRef("Task")?.Name, "port.send");
+    AssertEq(call.GetFieldRef("Task")?.Name, "send");
+    AssertEq(call.GetFieldRef("Task")?.Parent?.DefName, "work@driver", "the call reaches the body in the exporting module");
 });
 
 RunTest("const_power_ieee_width_signedness_and_runtime_op_preserved", () =>
@@ -17055,6 +17056,61 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     Allocated(5);
     long small = Allocated(50), large = Allocated(200);
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
+});
+
+RunTest("anonymous_program_and_modport_instance_array", () =>
+{
+    var rt = ElabOk("program; function int f(int i); return i + 1; endfunction class c; static int n = 10; endclass endprogram\nmodule t; int a; initial begin a = f(2); a = c::n; end endmodule", "anonymous.sv");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Function).Any(x => x.Name == "f"), "f is declared in the unit");
+    ElabOk("""
+        interface b; logic [7:0] w; endinterface
+        interface c; b ch[2](); modport m(input .w0(ch[0].w), input .w1(ch[1].w)); endinterface
+        module u(c.m p, output logic [7:0] q); assign q = p.w0 + p.w1; endmodule
+        module t; c i(); logic [7:0] q; u x(i, q); endmodule
+        """, "modport_array.sv");
+});
+
+RunTest("lint_reports_verilator_warning_codes", () =>
+{
+    static string Lint(string src, bool noTiming = false) => string.Join("\n",
+        UhdmElaborator.Elaborate([SyntaxTree.FromText(src, "l.sv")], new ElaborationOptions { TopModule = "t", Lint = true, NoTiming = noTiming })
+            .Errors.Select(x => x[..x.IndexOf(": ", x.IndexOf("l.sv", StringComparison.Ordinal), StringComparison.Ordinal)]));
+    AssertEq(Lint("function int f; int n = 0; return n; endfunction\nmodule t;\nfunction int g(); \nint n = 0; return n; endfunction\nendmodule"),
+        "%Warning-IMPLICITSTATIC: l.sv:1\n%Warning-IMPLICITSTATIC: l.sv:3");
+    AssertEq(Lint("module automatic t; function int f(); int n = 0; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t; function automatic int f(); int n = 0; return n; endfunction\nfunction int g(); static int n = 0; int m; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t(input a);\nwire [1:0] x = {x[0], a};\nendmodule"), "%Warning-UNOPTFLAT: l.sv:2");
+    AssertEq(Lint("module u(input i, output o); assign o = !i; endmodule\nmodule t;\nwire a, b;\nu x(a, b); u y(b, a); endmodule"), "%Warning-UNOPTFLAT: l.sv:3");
+    AssertEq(Lint("module t(input a); wire x = a, y = x; assign #1 z = !z; wire z; endmodule"), "");
+    AssertEq(Lint("module t(input a);\n// verilator lint_off UNOPTFLAT\nwire x = !x;\n// verilator lint_on UNOPTFLAT\nwire y = !y; endmodule"), "%Warning-UNOPTFLAT: l.sv:5");
+    const string delays = "module t; logic a;\ninitial #1 a = 1;\nwire b;\nassign #2 b = a;\ninitial a = #1 0;\nendmodule";
+    AssertEq(Lint(delays), "");
+    AssertEq(Lint(delays, noTiming: true), "%Warning-STMTDLY: l.sv:2\n%Warning-ASSIGNDLY: l.sv:4\n%Warning-ASSIGNDLY: l.sv:5");
+});
+
+RunTest("extern_interface_method_body_in_a_module", () =>
+{
+    const string head = "interface i; extern function int f(input int a); modport e(export f); modport u(import f); endinterface\n";
+    const string user = "module c(i.u p); int v; initial v = p.f(3); endmodule module t; i x(); c y(x); m z(x); endmodule\n";
+    var rt = ElabOk(head + "module m(i.e p); int base = 1; function int p.f(input int a); f = a + base; endfunction endmodule\n" + user, "exported.sv");
+    var body = rt.GetFactory(UhdmObjectType.Function).Single(x => x.Name == "f" && x.GetFieldRef("Stmt") != null);
+    AssertEq(body.Parent!.DefName, "work@m", "the body belongs to the exporting module");
+    AssertTrue(rt.GetFactory(UhdmObjectType.FuncCall).Any(x => ReferenceEquals(x.GetFieldRef("Function"), body)), "the importing module calls that body");
+    foreach (string bad in (string[])["function int p.g(input int a); return a; endfunction", "function int p.f(input int b); return b; endfunction",
+        "function int p.f(input int a); return a; endfunction function int p.f(input int a); return a; endfunction"])
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText(head + $"module m(i.e p); {bad} endmodule\n" + user, "exported.sv"),
+            new ElaborationOptions { TopModule = "t" }).Errors.Any(x => x.StartsWith("VFE_EXTERN_METHOD exported.sv:2", StringComparison.Ordinal)), bad);
+});
+
+RunTest("tristate_net_array_is_a_vector_when_only_elements_are_used", () =>
+{
+    static bool Packed(string declaration, string use) =>
+        ElabOk($"module p(inout a); endmodule module t; {declaration}; {use} endmodule", "nets.sv").GetFactory(UhdmObjectType.LogicNet).Any(x => x.Name == "n");
+    AssertTrue(Packed("tri n[3:0]", "p x(n[1]);"), "elements only");
+    AssertTrue(Packed("wand logic [1:0] n[2]", "assign n[1][0] = 0;"), "elements of vectors");
+    AssertTrue(!Packed("tri n[3:0]", "int s = $size(n); p x(n[1]);"), "whole array used");
+    AssertTrue(!Packed("tri n[3:0]", "wire m[1:0]; assign m = n[1:0];"), "slice used");
+    AssertTrue(!Packed("wire n[3:0]", "p x(n[1]);"), "plain wire");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
