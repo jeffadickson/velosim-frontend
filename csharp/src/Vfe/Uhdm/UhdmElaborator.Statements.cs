@@ -1341,14 +1341,7 @@ public sealed partial class UhdmElaborator
                     {
                         node.SetRef("VpiExpr", MakeRefObj(target.Name.Length > 0 ? target.Name : string.Join('.', parts), target, node));
                     }
-                    else
-                    {
-                        AddError($"VFE_UNRESOLVED_DISABLE {sm.GetFileName(ds.Disable.Location)}:{sm.GetLineNumber(ds.Disable.Location)} unresolved disable target '{new SyntaxPrinter { IncludeTrivia = false }.Print(ds.Name)}'");
-                        var nl = db.Create(UhdmObjectType.NullStmt);
-                        nl.Parent = parent;
-                        SetLoc(nl, ds, sm);
-                        return nl;
-                    }
+                    else pendingDisables.Add((node, ds, scope, sm));
                     return node;
                 }
                 case WaitOrderStatementSyntax wo:
