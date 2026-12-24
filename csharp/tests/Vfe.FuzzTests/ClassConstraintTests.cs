@@ -256,11 +256,11 @@ public sealed class ClassConstraintTests
     [Fact]
     public void EnumInitializer_UsesDeclaredValue()
     {
-        var gen=Gen.Select(Gen.Int[1,1000],Gen.Bool,Gen.Bool,static (n,reverse,bad)=>(n,reverse,bad));
+        var gen=Gen.Select(Gen.Int[1,1000],Gen.Bool,Gen.Bool,static (n,reverse,live)=>(n,reverse,live));
         Check.Sample(gen,sample=>
         {
-            var (n,reverse,bad)=sample;
-            string a=reverse ? "B" : "A", b=bad ? "v" : reverse ? "A" : "B";
+            var (n,reverse,live)=sample;
+            string a=reverse ? "B" : "A", b=live ? "v" : reverse ? "A" : "B";
             var source=$$"""
                 module t;
                   typedef enum int {A={{n}},B} tag_t;
@@ -270,17 +270,13 @@ public sealed class ClassConstraintTests
                 """;
             var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source)],new ElaborationOptions {TopModule="t"});
             var ok=result.TryGetValue(out var db,out var reason);
-            if (bad)
-            {
-                Assert.False(ok);
-                Assert.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER",reason!.Message);
-                return;
-            }
             Assert.True(ok,reason?.Message);
             var graph=UhdmDatabase.Load(db!.ToPackedBytes());
             var values=Assert.Single(graph.GetFactory(UhdmObjectType.ArrayVar)).GetFieldRef("Expr")!.GetFieldList("Operands");
             Assert.Equal("INT:"+(reverse ? n+1 : n),values[0].GetFieldString("VpiValue"));
-            Assert.Equal("INT:"+(reverse ? n : n+1),values[1].GetFieldString("VpiValue"));
+            // A variable is a legal element. Its value is read when the simulation starts.
+            if (live) Assert.Equal("v",values[1].Name);
+            else Assert.Equal("INT:"+(reverse ? n : n+1),values[1].GetFieldString("VpiValue"));
         },iter:FuzzConfig.IterCount,seed:new PCG(1,417001).ToString(),threads:1);
     }
 
