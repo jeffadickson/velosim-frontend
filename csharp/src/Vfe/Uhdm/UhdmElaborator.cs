@@ -28,6 +28,20 @@ public sealed record ElaborationOptions
     /// <summary>Optional compatibility formatter. Exceeding the limit always fails elaboration.</summary>
     public Func<ReductionLimitDiagnostic,string>? FormatReductionLimit { get; init; }
     public string TopModule { get; init; } = string.Empty;
+    /// <summary>
+    /// Also declare parameters that the design uses only as folded constants (text, arrays) and packages that nothing uses,
+    /// for a reader that lets VPI applications look them up.
+    /// </summary>
+    public bool DeclareAllParameters { get; init; }
+    /// <summary>
+    /// Keep every digit of a time literal, as Verilator does. IEEE 1800-2023 5.8 rounds it to the time precision, which is the default.
+    /// </summary>
+    public bool UnroundedTimeLiterals { get; init; }
+    /// <summary>
+    /// Subroutines and their last formals that take a format string and its values, as $sformatf does. The source can ask
+    /// for the same with Verilator's <c>/*verilator sformat*/</c> comment after the formal.
+    /// </summary>
+    public IReadOnlySet<(string Subroutine, string Formal)> FormatArguments { get; init; } = new HashSet<(string, string)>();
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
     /// <summary>Case statements to check as if they carried a synthesis pragma (.vlt full_case and parallel_case).</summary>
@@ -807,15 +821,17 @@ public sealed partial class UhdmElaborator
             node.AddListRef("Attributes", attr);
         }
 
-        private static double? EvalTimeLiteral(Token tok, ScopeContext scope)
+        private double? EvalTimeLiteral(Token tok, ScopeContext scope)
         {
             if (tok.Value is not TimeTokenValue tv || !double.IsFinite(tv.Value)) return null;
             int litExp = -3 * (int)tv.Unit;
             int scopeU = scope.EffectiveTimeUnitExp();
             int scopeP = scope.EffectiveTimePrecExp();
-            double inUnits = tv.Value * Math.Pow(10.0, litExp - scopeU);
+            // Negative powers of ten are inexact, so divide by the positive one.
+            double inUnits = litExp < scopeU ? tv.Value / Math.Pow(10.0, scopeU - litExp) : tv.Value * Math.Pow(10.0, litExp - scopeU);
             double precSteps = Math.Pow(10.0, scopeU - scopeP);
             if (!double.IsFinite(inUnits) || !double.IsFinite(precSteps) || precSteps <= 0.0) return null;
+            if (options.UnroundedTimeLiterals) return inUnits;
             return Math.Round(inUnits * precSteps, MidpointRounding.AwayFromZero) / precSteps;
         }
 
@@ -1641,6 +1657,7 @@ public sealed partial class UhdmElaborator
                 if (!boundExternalMethods.Contains(unbound))
                     AddError($"VFE_UNBOUND_EXTERNAL_MEMBER {source.Where} {unbound} has no matching prototype");
             CheckProceduralAssigns();
+            DeclareAllPackages(design);
             PublishClasses(design);
             if (tops.Count == 0 && modules.Count == 0 && udps.Count == 0 && db.Errors.Count == 0 &&
                 string.IsNullOrEmpty(options.TopModule) &&
