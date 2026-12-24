@@ -1099,18 +1099,18 @@ public sealed partial class UhdmElaborator
                     {
                         if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
                         {
-                            var mdef = new ModuleDef(PackNetArrays(mod), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
+                            var mdef = new ModuleDef(LowerCovergroups(PackNetArrays(mod), sm), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
                             modulesByLib[(cuLib, name)] = mdef;
                             if (cuLib == "work" || !modules.ContainsKey(name)) modules[name] = mdef;
                         }
                         else if (mod.Kind == SyntaxKind.PackageDeclaration)
                         {
-                            packages[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            packages[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else if (mod.Kind == SyntaxKind.InterfaceDeclaration)
                         {
-                            interfaces[name] = new ModuleDef(mod, sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
+                            interfaces[name] = new ModuleDef(LowerCovergroups(mod, sm), sm, null, cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, Library: cuLib);
                         }
                         else
                         {

@@ -6914,7 +6914,7 @@ RunTest("tail_exit_binds_enclosing_sequence", () =>
     {
         var bad=source.Replace("} again;","} "+suffix);
         var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad)],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!invalid.TryGetValue(out _,out var diag) && diag!.Message.Contains("VFE_UNSUPPORTED_RANDSEQUENCE"),suffix);
+        AssertTrue(!invalid.TryGetValue(out _,out var diag) && diag!.Message.Contains(suffix.StartsWith("again;") ? "production again is defined twice" : "VFE_UNSUPPORTED_RANDSEQUENCE"),suffix);
     }
 });
 
@@ -17778,6 +17778,48 @@ RunTest("illegal_library_calls_stay_refused", () =>
     AssertTrue(Refused("module t; task tk(); endtask initial if (tk() == 1) $stop; endmodule"), "a task has no value");
     AssertTrue(Refused("module t; class c extends nothing; endclass c o; initial o = new; endmodule"), "unknown base");
     AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");
+});
+
+RunTest("covergroups_become_classes_that_count", () =>
+{
+    const string group = "covergroup g(int top) with function sample(int v); c: coverpoint v { bins low = {[0:top]}; bins each[] = {[4:5]}; } endgroup g o = new(3); initial o.sample(1);";
+    foreach (var text in new[] { $"module t; {group} endmodule", $"interface i; {group} endinterface module t; i u(); endmodule",
+                                 $"package p; {group.Split(" g o ")[0]} endpackage module t; p::g o = new(3); initial o.sample(1); endmodule" })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "group.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(!result.Errors.Any(), string.Join(' ', result.Errors));
+        AssertTrue(!result.Database.ElaborationMessages.Any(m => m.Contains("NOT_COUNTED")), "counted: " + text);
+        AssertTrue(result.Database.GetFactory(UhdmObjectType.Function).Any(f => f.Name == "get_inst_coverage"), "has a result: " + text);
+    }
+});
+
+RunTest("randsequence_names_the_production", () =>
+{
+    foreach (var (body, why) in new[] { ("first: again;", "production again is not defined"), ("first: { ; }; first: { ; };", "production first is defined twice") })
+    {
+        var result = UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; initial randsequence(first) {body} endsequence endmodule", "seq.sv"), new ElaborationOptions { TopModule = "t" });
+        AssertTrue(result.Errors.Any(e => e.Contains("VFE_RANDSEQUENCE_PRODUCTION") && e.Contains(why)), why);
+    }
+});
+
+RunTest("elaboration_messages_keep_array_rows", () =>
+{
+    var db = UhdmElaborator.Elaborate(SyntaxTree.FromText("module t; parameter logic [4:0] A[1:0][2:0] = '{'{1, 2, 3}, '{4, 5, 6}}; parameter int B[2] = '{7, 8}; $info(\"%p %p\", A, B); endmodule", "rows.sv"),
+        new ElaborationOptions { TopModule = "t" }).Database;
+    string message = db.ElaborationMessages.Single();
+    AssertTrue(message.Contains("'{'{'h1, 'h2, 'h3}, '{'h4, 'h5, 'h6}} '{'h7, 'h8}"), message);
+});
+
+RunTest("dpi_functions_of_unused_packages_are_kept", () =>
+{
+    var rt = ElabOk("""
+        package used_by_c; import "DPI-C" function int from_c(input int a); export "DPI-C" function to_c; function int to_c(int a); return a; endfunction endpackage
+        package unused; function int plain(int a); return a; endfunction endpackage
+        module t; endmodule
+        """, "packages.sv");
+    var names = rt.GetFactory(UhdmObjectType.Function).Select(f => f.Name).ToArray();
+    AssertTrue(names.Contains("from_c") && names.Contains("to_c"), "C code sees them");
+    AssertTrue(!names.Contains("plain"), "nothing sees this one");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

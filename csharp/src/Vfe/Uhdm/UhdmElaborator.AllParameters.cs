@@ -141,10 +141,13 @@ public sealed partial class UhdmElaborator
         }
 
         // Packages elaborate on first use, and $unit appears only when it holds storage. An application sees both always.
+        // C code calls and defines the DPI functions of a package (IEEE 1800-2023 35.5.4) whether or not the design uses it.
         private void DeclareAllPackages(UhdmNode design)
         {
+            foreach (var (name, package) in packages.ToArray())
+                if (options.DeclareAllParameters || package.Syntax.Members.Items.Any(m => m is DPIImportSyntax or DPIExportSyntax))
+                    EnsurePackageElaborated(name);
             if (!options.DeclareAllParameters) return;
-            foreach (string name in packages.Keys.ToArray()) EnsurePackageElaborated(name);
             var unit = design.GetFieldList("AllPackages").FirstOrDefault(p => p.Name == "$unit");
             foreach (var tree in trees)
             {
