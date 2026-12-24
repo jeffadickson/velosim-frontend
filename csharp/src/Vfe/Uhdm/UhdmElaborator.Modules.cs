@@ -2132,8 +2132,8 @@ public sealed partial class UhdmElaborator
                 formalDefaultAst[io] = (defaultExpr, fnScope, sm);
                 // QueueValues retains the braces of a singleton unpacked
                 // concatenation. A scalar default has a different contract.
-                io.SetRef("Expr", sequence && defaultExpr is ConcatenationExpressionSyntax values
-                    ? QueueValues(values, fnScope, io, sm) : LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
+                io.SetRef("Expr", sequence
+                    ? SequenceValue(defaultExpr, RecordOf(io.GetFieldRef("Typespec")), fnScope, io, sm) : LowerTyped(defaultExpr, io.GetFieldRef("Typespec"), fnScope, io, sm));
             }
             return pti;
         }
@@ -2341,13 +2341,15 @@ public sealed partial class UhdmElaborator
             {
                 if (item is StatementSyntax stPre) PreRegisterNamedBlocks(stPre, fnScope, sm);
             }
+            bool arrayStores=false;
             foreach (var item in fd.Items.Items)
             {
                 if (item is DataDeclarationSyntax dd)
                 {
                     var ti = ResolveDataType(dd.Type, fnScope, tf, sm);
-                    foreach (var decl in dd.Declarators.Nodes)
+                    foreach (var declared in dd.Declarators.Nodes)
                     {
+                        var decl=declared;
                         // Non-ANSI formal type redeclarations (e.g. `input num; real num;`) refine the IoDecl;
                         // do not emit a shadowing local variable for the formal.
                         if (fnScope.Decls.TryGetValue(decl.Name.ValueText, out var existingDecl) &&
@@ -2377,8 +2379,12 @@ public sealed partial class UhdmElaborator
                         bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
                             fnScope.AutomaticLocals &&
                             !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
+                        bool deferred=arrayStores && activation && decl.Initializer!=null;
+                        if (deferred) decl=WithoutInitializer(decl);
                         var local=EmitSignalDecl(fnScope,tf,decl.Name.ValueText,ti,false,decl,false,sm,
                             activationRows:activation);
+                        if (deferred) InitializeByStatement(declared,fnScope,bodyBlk,sm);
+                        else if (InitializeArray(local,decl,activation,fnScope,bodyBlk,sm)) arrayStores=true;
                         MarkConstant(local,dd);
                         // Static on the method controls the receiver. A local
                         // has activation lifetime unless declared static.
@@ -2386,23 +2392,22 @@ public sealed partial class UhdmElaborator
                             ti.AliasRange!=null && tf.GetFieldRef("Return") is { } ret && sequenceResults.ContainsKey(ret));
                         if (activation && (local.ObjectType!=UhdmObjectType.ArrayVar ||
                             sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
-                            tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
-                            FixedPattern(local,decl)!=null ||
+                            tf.Parent?.ObjectType==UhdmObjectType.ClassDefn || HasActivationStorage(local,fnScope) ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
                         else if (!member && local.ObjectType!=UhdmObjectType.ArrayVar &&
                             (dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword) ||
-                             fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword))
+                             fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword || decl.Initializer!=null))
                         {
                             // Older graphs lack local lifetime metadata. Mark
                             // explicit static storage without changing their ABI.
+                            // An initial value of a static subroutine's local is
+                            // stored once, not on every call.
                             var storage=db.Create(UhdmObjectType.Attribute);
                             storage.Parent=local;
                             storage.SetString("VpiName","vfe.static_local.1");
                             local.AddListRef("Attributes",storage);
                         }
-                        if (activation && local.GetFieldRef("Expr") is null && FixedPattern(local,decl) is { Type:null } pattern)
-                            bodyBlk.AddListRef("Stmts",AssignPattern(decl,pattern,fnScope,bodyBlk,sm));
                         if (local.ObjectType == UhdmObjectType.NamedEvent && decl.Initializer?.Expr is { } evInit)
                         {
                             var assign = db.Create(UhdmObjectType.Assignment);
@@ -4096,10 +4101,35 @@ public sealed partial class UhdmElaborator
             scope.Decls[pname] = p;
         }
 
+        // \a.b is one name. Without this it would capture the hierarchical name a.b, which
+        // names something else.
+        private readonly HashSet<UhdmNode> escapedDotNames = new(ReferenceEqualityComparer.Instance);
+
+        private void NoteEscapedName(DeclaratorSyntax? decl, UhdmNode node)
+        {
+            if (decl?.Name is { } name && name.RawText.StartsWith('\\') && name.ValueText.Contains('.')) escapedDotNames.Add(node);
+        }
+
         private UhdmNode? TryLowerFourStateParamConst(ExpressionSyntax expr, ScopeContext scope, UhdmNode parent,
             (uint? Width, bool IsSigned)? explicitWs, SourceManager sm)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
+            // The parameter keeps every bit, so that narrower and wider values extend by
+            // the rules for the expression and not by those for an unfinished literal.
+            if (TryEvalFourStatePart(expr, scope, (int?)explicitWs?.Width) is { } four &&
+                TryEvalFourStateEnumInit(expr, scope, (int)Math.Clamp(explicitWs?.Width ?? (long)four.Bin.Length, 1L, 65536L)) is { } bits)
+            {
+                var whole = db.Create(UhdmObjectType.Constant);
+                whole.Parent = parent;
+                SetLoc(whole, expr, sm);
+                whole.SetInt("VpiSize", bits.Length);
+                whole.SetInt("VpiConstType", UhdmVpi.VpiBinaryConst);
+                whole.SetString("VpiValue", "BIN:" + bits);
+                whole.SetString("VpiDecompile", FormattableString.Invariant($"{bits.Length}'b{bits}"));
+                if (explicitWs is { Width: not null } typed ? typed.IsSigned : four.IsSigned || explicitWs is { IsSigned: true })
+                    whole.SetRef("Typespec", WrapRefTypespec(GetSignedConstTs(), whole));
+                return whole;
+            }
             if (expr is IntegerVectorExpressionSyntax vec &&
                 vec.Value.RawText.IndexOfAny(['x', 'X', 'z', 'Z', '?']) >= 0)
             {
@@ -4529,6 +4559,7 @@ public sealed partial class UhdmElaborator
                 container.AddListRef("Variables", elem);
                 owner.AddListRef("Variables", arr);
                 scope.Decls[name] = arr;
+                NoteEscapedName(decl, arr);
                 scope.DeclTypes[name] = ti;
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope &&
                     shape==UhdmVpi.VpiStaticArray && scope.ArrayDims.TryGetValue(name,out var dimensions) &&
@@ -4543,6 +4574,9 @@ public sealed partial class UhdmElaborator
                 else if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope &&
                     ByteLiteral(arr,decl.Initializer?.Expr,scope,arr,sm) is { } bytes)
                     arr.SetRef("Expr",bytes);
+                else if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package &&
+                    IsFixedArray(arr) && decl.Initializer?.Expr is { } fixedValue && fixedValue is not InvocationExpressionSyntax)
+                    BindArrayValue(arr,fixedValue,scope,sm);
                 // Static declarations initialize once. Automatic block maps are
                 // reconstructed by the reader on every entry into their scope.
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Begin or UhdmObjectType.NamedBegin &&
@@ -4657,6 +4691,10 @@ public sealed partial class UhdmElaborator
                     else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
                 }
                 if (isNet) MarkNetArray(arr);
+                // No declaration may lose its initial value.
+                if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package &&
+                    IsSequence(arr) && arr.GetFieldRef("Expr")==null && decl.Initializer?.Expr is { } remaining && remaining is not InvocationExpressionSyntax)
+                    BindArrayValue(arr,remaining,scope,sm);
                 return arr;
             }
 
@@ -4746,6 +4784,7 @@ public sealed partial class UhdmElaborator
                 sig.AddListRef("Attributes", toff);
             }
             scope.Decls[name] = sig;
+            NoteEscapedName(decl, sig);
             scope.DeclTypes[name] = ti;
             return sig;
         }
@@ -4882,6 +4921,8 @@ public sealed partial class UhdmElaborator
             if ((shape.Dims.Length==1 || options.FlattenMultidimArrays) &&
                 Visit(init,0) && pattern.GetFieldList("Operands").Count==shape.TotalDepth)
                 array.SetRef("Expr",pattern);
+            else if (FixedArrayPattern(array,init,scope,array,sm) is { } values)
+                array.SetRef("Expr",values);
             else
                 AddError($"VFE_UNSUPPORTED_ARRAY_INITIALIZER {pattern.File}:{pattern.LineNo} expected a complete positional, repeated or default pattern of constants for {array.Name}");
         }
@@ -5109,12 +5150,12 @@ public sealed partial class UhdmElaborator
             {
                 if (boundExpr[i] is { } actualExpr)
                 {
-                    call.AddListRef("Tf_call_args", customActual != null ? customActual(actualExpr) : LowerTyped(actualExpr, ioDecls[i].GetFieldRef("Typespec"), scope, call, sm));
+                    call.AddListRef("Tf_call_args", LowerActual(actualExpr, ioDecls[i], scope, call, sm, customActual));
                 }
                 else if (formalDefaultAst.TryGetValue(ioDecls[i], out var def))
                 {
-                    var loweredDefault = sequenceFormals.Contains(ioDecls[i]) && def.Expr is ConcatenationExpressionSyntax values
-                        ? QueueValues(values, def.DefScope, call, def.Sm)
+                    var loweredDefault = sequenceFormals.Contains(ioDecls[i])
+                        ? SequenceValue(def.Expr, RecordOf(ioDecls[i].GetFieldRef("Typespec")), def.DefScope, call, def.Sm)
                         : LowerTyped(def.Expr, ioDecls[i].GetFieldRef("Typespec"), def.DefScope, call, def.Sm);
                     call.AddListRef("Tf_call_args", loweredDefault);
                 }

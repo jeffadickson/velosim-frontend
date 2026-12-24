@@ -1044,6 +1044,8 @@ public sealed class Preprocessor
 
     // --- Macro Expansion ---
 
+    private SourceLocation _outerUsage = SourceLocation.NoLocation;
+
     private void HandleMacroUsage(Token directive)
     {
         var loc = directive.Location;
@@ -1058,26 +1060,31 @@ public sealed class Preprocessor
             return;
         }
 
+        // The current input line (22.13) is where the source uses the outermost macro,
+        // not the line that defines its text.
+        bool nested = _activeMacros.Count > 0;
         if (def.IsIntrinsic)
         {
+            var inputLoc = nested ? _outerUsage : loc;
             PushDirectiveTrivia(new MacroUsageSyntax(directive, null));
             var expBuf = _sourceManager.CreateExpansionSource(loc, new SourceRange(loc, loc.Add(name.Length + 1)), name, false);
             var expLoc = new SourceLocation(expBuf, 0);
             Token tok;
             if (name == "__FILE__")
             {
-                string fname = _sourceManager.GetFileName(loc);
+                string fname = _sourceManager.GetFileName(inputLoc);
                 tok = new Token(TokenKind.StringLiteral, $"\"{fname}\"", expLoc, [], value: new TextTokenValue(fname));
             }
             else
             {
-                int line = _sourceManager.GetLineNumber(loc);
+                int line = _sourceManager.GetLineNumber(inputLoc);
                 tok = new Token(TokenKind.IntegerLiteral, line.ToString(), expLoc, [], value: new IntTokenValue(SVInt.FromUInt64(32, (ulong)line, true)));
             }
             _expansionStack.Push(new ExpansionFrame(name, [tok]));
             return;
         }
 
+        if (!nested) _outerUsage = loc;
         if (_activeMacros.Contains(name))
         {
             _diagnostics.Add(DiagCode.RecursiveMacro, loc).AddArg(name);

@@ -190,6 +190,7 @@ public sealed partial class UhdmElaborator
                     bool fixedLayout=su.TaggedOrSoft.IsEmpty && (!isUnion || !su.Packed.IsEmpty);
                     long totalWidth = 0;
                     bool anyFour = false;
+                    openRecords.Push(new(StringComparer.Ordinal));
                     foreach (var mem in su.Members.Items)
                     {
                         if (isTagged && mem.Type.Kind == SyntaxKind.VoidType) continue;
@@ -281,8 +282,9 @@ public sealed partial class UhdmElaborator
                                             elemCount = elemCount > 65536L / axisLen ? 65536L : elemCount * axisLen;
                                         }
                                         tm.SetRef("Typespec", WrapRefTypespec(curTs, tm));
-                                        if (dimRanges.Count > 1 && mti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar or UhdmObjectType.IntVar or
-                                                UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar)
+                                        if (mti.VarKind is UhdmObjectType.LogicVar or UhdmObjectType.BitVar or UhdmObjectType.IntVar or
+                                                UhdmObjectType.IntegerVar or UhdmObjectType.ByteVar or UhdmObjectType.ShortIntVar or UhdmObjectType.LongIntVar or
+                                                UhdmObjectType.EnumVar || IsFlatRecord(mti.Typespec))
                                         {
                                             if (elemCount * mti.Width > 65536)
                                                 AddError($"VFE_RECORD_ARRAY {tm.File}:{tm.LineNo} field {tm.Name} exceeds 65536 bits");
@@ -313,9 +315,11 @@ public sealed partial class UhdmElaborator
                                 }
                             }
                             ts.AddListRef("Members", tm);
+                            if (decl.Dimensions.Count == 0 && mti.AliasKind is null) openRecords.Peek()[decl.Name.ValueText] = mti.Width;
                             totalWidth = isUnion ? Math.Max(totalWidth, mti.Width) : totalWidth + mti.Width;
                         }
                     }
+                    openRecords.Pop();
                     if (isTagged) totalWidth = AddPackedTag(su, ts, totalWidth, !anyFour, sm);
                     info.Typespec = ts;
                     if (strings && names is {Count:>0}) stringRecords.Add(ts);
@@ -1218,6 +1222,25 @@ public sealed partial class UhdmElaborator
                 }
                 return anyXZ && sb.Length > 0 ? (sb.ToString(), true, false, false) : null;
             }
+
+            if (expr is MultipleConcatenationExpressionSyntax repeated)
+            {
+                if (EvalConst(repeated.Expression, scope) is not (long count and > 0) || TryEvalFourStatePart(repeated.Concatenation, scope, null) is not { } unit ||
+                    count > 65536 / unit.Bin.Length) return null;
+                return (string.Concat(Enumerable.Repeat(unit.Bin, (int)count)), true, false, false);
+            }
+
+            if (expr is IdentifierNameSyntax id && scope.LookupDecl(id.Identifier.ValueText) is { ObjectType: UhdmObjectType.Parameter } parameter &&
+                parameter.GetFieldRef("Expr") is { ObjectType: UhdmObjectType.Constant } value && value.GetFieldString("VpiValue") is { } text &&
+                text.StartsWith("BIN:", StringComparison.Ordinal) && text.AsSpan(4).IndexOfAny('x', 'z') >= 0 && text.Length - 4 == value.GetFieldInt("VpiSize"))
+                return (text[4..], true, parameter.GetFieldBool("VpiSigned"), false);
+
+            // A four-state function that never assigns its result returns X.
+            if (expr is InvocationExpressionSyntax { Left: IdentifierNameSyntax callee } &&
+                scope.LookupFuncDecl(callee.Identifier.ValueText) is { Items.Items.Length: 0 } function &&
+                ResolveDataType(function.Prototype.ReturnType, scope, null, new SourceManager()) is
+                    { IsTwoState: false, AliasKind: null, Width: > 0 and <= 65536, Typespec: { } returned } result && IsIntegralTypespec(returned))
+                return (new string('x', (int)result.Width), true, result.IsSigned, false);
 
             return null;
         }

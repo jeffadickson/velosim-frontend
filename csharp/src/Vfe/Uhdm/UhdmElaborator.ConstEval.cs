@@ -520,6 +520,8 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
+        private readonly Stack<Dictionary<string, long>> openRecords = [];
+
         private long? EvalBitsOfExpr(ExpressionSyntax? expr, ScopeContext scope)
         {
             if (expr is null) return null;
@@ -542,6 +544,9 @@ public sealed partial class UhdmElaborator
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
+                // An earlier member of the structure that is being declared.
+                if (openRecords.TryPeek(out var earlier) && earlier.TryGetValue(nm, out long memberWidth) &&
+                    scope.LookupDecl(nm) is null && scope.LookupTypedef(nm) is null && EvalConst(id, scope) is null) return memberWidth;
                 if (scope.LookupDecl(nm) is { } dn)
                 {
                     if (dn.ObjectType == UhdmObjectType.StringVar) return null;
@@ -2002,7 +2007,7 @@ public sealed partial class UhdmElaborator
                     {
                         // A default reaches every element below it, whatever the rank.
                         if (slots[i] is { } value
-                            ? !FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact)
+                            ? !FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope, exact, frame, depth)
                             : fallback is null || !Broadcast(fallback, dimIdx + 1, baseOff + i * stride)) return false;
                     }
                     return true;
@@ -2013,7 +2018,7 @@ public sealed partial class UhdmElaborator
             bool Broadcast(ExpressionSyntax value, int level, int offset)
             {
                 if (level >= dims.Length || value is AssignmentPatternExpressionSyntax)
-                    return FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, level, offset, elems, scope, exact);
+                    return FillConstArrayPattern(value, elemW, elemS, elemStructTs, dims, level, offset, elems, scope, exact, frame, depth);
                 for (int i = 0; i < dims[level].Length; i++)
                     if (!Broadcast(value, level + 1, offset + i * (int)dims[level].Stride)) return false;
                 return true;
@@ -4392,6 +4397,9 @@ public sealed partial class UhdmElaborator
                         next.CopyTo(array.Elems,0);
                         return true;
                     }
+                    if (ek==SyntaxKind.AssignmentExpression && bin.Left is IdentifierNameSyntax whole &&
+                        frame.Arrays.TryGetValue(whole.Identifier.ValueText,out var cells) && cells.ElemStructTs==null)
+                        return FillLocalArray(bin.Right,cells,fscope,frame,depth);
                     if (bin.Left is IdentifierNameSyntax dest && frame.Strings?.ContainsKey(dest.Identifier.ValueText)==true)
                     {
                         if (ek!=SyntaxKind.AssignmentExpression ||
@@ -4751,7 +4759,14 @@ public sealed partial class UhdmElaborator
                         var dd = Unsafe.As<DataDeclarationSyntax>(item);
                         // A runtime call with persistent state cannot be folded
                         // by evaluating its body with a fresh constant frame.
-                        if (arrayCall==null && runtimeOpportunisticFold > 0 && dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword))
+                        // Locals of a static subroutine are static unless declared
+                        // automatic, so their initial value is not stored again.
+                        if (arrayCall==null && runtimeOpportunisticFold > 0 &&
+                            (dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.StaticKeyword) ||
+                             dd.Declarators.Nodes.Any(d=>d.Initializer!=null) &&
+                             fd.Prototype.Lifetime.IsEmpty && !outerScope.AutomaticLocals &&
+                             outerScope.ScopeNode?.ObjectType!=UhdmObjectType.ClassDefn &&
+                             !dd.Modifiers.Tokens.Any(m=>m.Kind==TokenKind.AutomaticKeyword)))
                             return ConstFlow.Abort;
                         if (IsRealDataType(dd.Type, fscope)) { aborted = true; return ConstFlow.Abort; }
                         var (vw, vs) = ResolveTypeWidthConst(dd.Type, fscope);
@@ -4779,16 +4794,20 @@ public sealed partial class UhdmElaborator
                                 var elems = new ConstBits[stride];
                                 Array.Fill(elems, ConstBits.Zero(vw, vs));
                                 var record=ResolveStructTypespecNode(dd.Type,fscope);
-                                // A zeroed array would silently replace an initializer
-                                // that has no constant value here.
-                                if (d.Initializer!=null && (record!=null || !FillConstArrayPattern(d.Initializer.Expr,
-                                    vw,vs,null,dims,0,0,elems,fscope,exact:true,frame,depth+1))) return ConstFlow.Abort;
                                 if (record!=null)
                                 {
                                     BindLocalType(vname,dd.Type);
                                     fscope.ArrayDims[vname]=new ArrayDimInfo(dims,stride);
                                 }
-                                frame.Arrays[vname] = new LocalConstArray(vw, vs, dims, elems,record);
+                                var cells = new LocalConstArray(vw, vs, dims, elems,record);
+                                // Losing an initial value would fold the call to a wrong result.
+                                if (d.Initializer?.Expr is { } initial && !(record==null ? FillLocalArray(initial,cells,fscope,frame,depth) :
+                                        FillConstArrayPattern(initial,vw,vs,record,dims,0,0,elems,fscope,exact:true,frame,depth+1)))
+                                {
+                                    aborted = true;
+                                    return ConstFlow.Abort;
+                                }
+                                frame.Arrays[vname] = cells;
                                 (localTypes??=new(StringComparer.Ordinal))[vname]=dd.Type;
                             }
                             else
