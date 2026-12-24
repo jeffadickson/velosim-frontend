@@ -3864,6 +3864,11 @@ public sealed partial class UhdmElaborator
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2 || scope.LookupDecl(path[0])!=null) return null;
+            // A signal of an interface port is declared in this scope under its dotted name.
+            string member=string.Join('.',path);
+            if (scope.LookupDecl(member) is { } signal && !escapedDotNames.Contains(signal))
+                return signal.ObjectType!=UhdmObjectType.ArrayVar && scope.LookupArrayDims(member)==null &&
+                    scope.LookupDeclType(member) is {PackedDims.Length:>=2} own ? own : null;
             var child=scope.LookupChildScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
@@ -3914,6 +3919,12 @@ public sealed partial class UhdmElaborator
             if (ClassArraySelect(receiver, sels, location, scope, parent, sm) is { } property) return property;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2) return null;
+            // An array of an interface port is declared in this scope under its dotted name.
+            string member=string.Join('.',path);
+            if (scope.LookupDecl(path[0])==null && scope.LookupDecl(member) is {ObjectType:UhdmObjectType.ArrayVar} own &&
+                !escapedDotNames.Contains(own) && scope.LookupArrayDims(member) is { } ownShape && sels.Count>=ownShape.Dims.Length &&
+                sels.Take(ownShape.Dims.Length).All(s=>s.Selector is BitSelectSyntax))
+                return LowerSelectorsOnDecl(member,own,sels,location,scope,parent,sm,resolvedShape:ownShape);
             var child=scope.LookupChildScope(path[0]);
             for (int i=1;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);

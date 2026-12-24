@@ -17192,6 +17192,42 @@ RunTest("constant_conditions_stay_apart_when_saved", () =>
     AssertEq(conditions.Distinct(ReferenceEqualityComparer.Instance).Count(), 12);
 });
 
+RunTest("interface_port_selects_whole_elements", () =>
+{
+    // The parameter of the interface is a record, and every select names one element or byte.
+    var tree = ParseOk("""
+        typedef struct packed { bit [7:0] N; bit [7:0] W; } size_t;
+        interface bus #(parameter size_t SIZE = '{N: 2, W: 3}) ();
+          logic [SIZE.N-1:0][SIZE.W-1:0] lanes;
+          logic [3:0][11:0] rows [0:2];
+          modport source(output lanes, rows);
+        endinterface
+        module leaf #(parameter size_t SIZE = '{N: 2, W: 3}) (bus.source m, input logic [11:0] v, input logic [1:0] s);
+          for (genvar i = 0; i < SIZE.N; i++) begin : g
+            always_comb m.lanes[i] = v;
+          end
+          always_comb begin m.rows[1][s] = v; m.rows[2][3] = v; end
+        endmodule
+        module t(input logic [11:0] v, input logic [1:0] s);
+          localparam size_t SIZE = '{N: 4, W: 12};
+          bus #(.SIZE(SIZE)) link();
+          leaf #(.SIZE(SIZE)) l(.m(link), .v, .s);
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions { TopModule = "t" }).Database;
+    var targets = db.GetFactory(UhdmObjectType.Assignment).Select(a => a.GetFieldRef("Lhs")!).ToList();
+    AssertEq(targets.Count, 6);
+    static long Constant(UhdmNode? node) => long.Parse(node!.GetFieldString("VpiValue").Split(':')[1], System.Globalization.CultureInfo.InvariantCulture);
+    foreach (var target in targets)
+    {
+        long width = target.ObjectType == UhdmObjectType.PartSelect
+            ? Constant(target.GetFieldRef("Left_range")) - Constant(target.GetFieldRef("Right_range")) + 1
+            : target.ObjectType == UhdmObjectType.IndexedPartSelect ? Constant(target.GetFieldRef("Width_expr")) : 1;
+        AssertEq(width, 12L);
+    }
+    AssertEq(targets.Count(t => t.ObjectType == UhdmObjectType.IndexedPartSelect), 1);
+});
+
 RunTest("size_limits_follow_the_file_but_stop_damaged_ones", () =>
 {
     // A graph over the old fixed limit of 128 MB, mostly text.
