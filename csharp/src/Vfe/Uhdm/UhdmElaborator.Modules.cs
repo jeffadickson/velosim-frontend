@@ -1301,7 +1301,9 @@ public sealed partial class UhdmElaborator
                 ifaceInstParamsByHier[hierPath] = iparams;
             }
             if (callerScope!=null) callerScope.ChildScopes[instName]=scope;
+            else topScopes[instName]=scope;
 
+            DeclareRemainingParameters(scope, inst, def.Syntax.Members.Items, def.Syntax.Header.Parameters, sm);
             if (mod.Kind == SyntaxKind.InterfaceDeclaration) CheckModportNames(mod, scope, sm);
             return inst;
         }
@@ -2030,6 +2032,7 @@ public sealed partial class UhdmElaborator
                     fnScope.DeclTypes[pname] = pti;
                 }
             }
+            MarkFormatFormal(prototype, tf, fname);
             return fnScope;
         }
 
@@ -2880,6 +2883,7 @@ public sealed partial class UhdmElaborator
             parent.ChildScopes[bname]=child;
             PrepareGenerateDefParams(parentNode, bname, gb, child, gs, sm);
             ElaborateGenerateMember(gb, child, gs, sm, depth + 1);
+            DeclareRemainingParameters(child, gs, gb.Members.Items, null, sm);
             // Verilator exposes the named loop in a bare, unnamed wrapper.
             // Preserve the actual generated scope. Only add a lookup alias
             // for an otherwise unambiguous single-loop wrapper.
@@ -2946,7 +2950,10 @@ public sealed partial class UhdmElaborator
 
                 PrepareGenerateDefParams(parentNode, scName, lg.Block, iterScope, gs, sm);
                 if (lg.Block is not null)
+                {
                     ElaborateGenerateMember(lg.Block, iterScope, gs, sm, depth + 1);
+                    if (lg.Block is GenerateBlockSyntax body) DeclareRemainingParameters(iterScope, gs, body.Members.Items, null, sm);
+                }
 
                 long? next = lg.IterationExpr switch
                 {
@@ -4729,6 +4736,7 @@ public sealed partial class UhdmElaborator
                     }
                     else AddError($"VFE_UNSUPPORTED_STRING_INITIALIZER {arr.File}:{arr.LineNo} expected string literals");
                 }
+                if (isNet) MarkNetArray(arr);
                 // No declaration may lose its initial value.
                 if (!isPort && !isNet && owner.ObjectType is UhdmObjectType.ModuleInst or UhdmObjectType.GenScope or UhdmObjectType.Package &&
                     IsSequence(arr) && arr.GetFieldRef("Expr")==null && decl.Initializer?.Expr is { } remaining && remaining is not InvocationExpressionSyntax)
@@ -5111,6 +5119,7 @@ public sealed partial class UhdmElaborator
             var boundExpr = new ExpressionSyntax?[formalCount];
             var boundAssigned = new bool[formalCount];
             var explicitDefault = new bool[formalCount];
+            List<ExpressionSyntax>? formatValues = formalCount > 0 && formatFormals.Contains(ioDecls[^1]) ? [] : null;
             if (arguments is not null)
             {
                 int posIdx = 0;
@@ -5124,6 +5133,11 @@ public sealed partial class UhdmElaborator
                             {
                                 AddError($"VFE_INVALID_CALL_ARGUMENT {call.File}:{call.LineNo} positional argument after named argument");
                                 return;
+                            }
+                            if (posIdx >= formalCount && formatValues is not null && UnwrapPropExpr(oa.Expr) is { } formatValue)
+                            {
+                                formatValues.Add(formatValue);
+                                break;
                             }
                             if (posIdx >= formalCount)
                             {
@@ -5186,7 +5200,11 @@ public sealed partial class UhdmElaborator
             }
             for (int i = 0; i < formalCount; i++)
             {
-                if (boundExpr[i] is { } actualExpr)
+                if (formatValues is not null && i == formalCount - 1 && boundExpr[i] is { } format)
+                {
+                    call.AddListRef("Tf_call_args", FormatActual(format, formatValues, scope, call, sm));
+                }
+                else if (boundExpr[i] is { } actualExpr)
                 {
                     call.AddListRef("Tf_call_args", LowerActual(actualExpr, ioDecls[i], scope, call, sm, customActual));
                 }

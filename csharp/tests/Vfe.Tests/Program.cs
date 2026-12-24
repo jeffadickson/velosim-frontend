@@ -17117,6 +17117,96 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
 });
 
+RunTest("verilator_public_comments_and_systemc_blocks_are_collected", () =>
+{
+    var found = new VerilatorMetacomments();
+    var tree = SyntaxTree.FromText("""
+        `define RW /*verilator public_flat_rw*/
+        `systemc_header
+        extern "C" int check(); // `RW stays text
+        `verilog
+        module t(input a /*verilator public_flat_rd*/);
+          logic [3:0] b `RW, c;
+          wire \d.e  /*verilator public_flat_rw*/ /*verilator forceable*/;
+        endmodule
+        module u; /*verilator public_module*/
+        endmodule
+        """, "marks.sv", new ParseOptions { Preprocessor = new PreprocessorOptions { Metacomments = found } });
+    AssertTrue(tree.Diagnostics.Count == 0, "the block is not parsed as SystemVerilog");
+    AssertEq(string.Join(" ", found.Marks.Select(m => $"{m.Kind}:{m.Line}:{m.Name}")),
+        "flat_rd:5:a flat_rw:6:b flat_rw:7:d.e forceable:7:d.e module:9:u");
+    AssertEq(string.Join("|", found.Blocks.Select(b => $"{b.Section}={b.Text.Trim()}")), "header=extern \"C\" int check(); // `RW stays text");
+});
+
+RunTest("macros_expand_inside_a_timescale_directive", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `define UNIT 1us
+        `define PRECISION 10 ns
+        `timescale `UNIT / `PRECISION
+        module t; localparam real R = 1.23456us; endmodule
+        """, "scale.sv");
+    static string Value(SyntaxTree tree, bool unrounded)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", UnroundedTimeLiterals = unrounded });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return elaborated.Database.GetFactory(UhdmObjectType.Constant).Select(c => c.GetFieldString("VpiValue")).First(v => v.StartsWith("REAL:"));
+    }
+    // IEEE 1800-2023 5.8 rounds to the time precision. Verilator keeps every digit.
+    AssertEq(Value(tree, false), "REAL:1.23");
+    AssertEq(Value(tree, true), "REAL:1.23456");
+});
+
+RunTest("all_parameters_and_packages_are_declared_on_request", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        package unused; parameter int DEPTH = 5; endpackage
+        module t(input wire [1:0] nets [1:0]); parameter string NAME = "vpi"; endmodule
+        """, "all.sv");
+    static string Names(SyntaxTree tree, bool all)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", DeclareAllParameters = all });
+        AssertTrue(elaborated.Ok, "elaborates");
+        return string.Join(" ", elaborated.Database.GetFactory(UhdmObjectType.Parameter).Select(p => p.Name).Distinct().Order(StringComparer.Ordinal))
+            + (elaborated.Database.GetFactory(UhdmObjectType.Attribute).Any(a => a.Name == "vfe.net.1") ? " net" : "");
+    }
+    AssertEq(Names(tree, true), "DEPTH NAME net");
+    AssertTrue(!Names(tree, false).Contains("DEPTH") && !Names(tree, false).Contains("net"), "nothing is added unless asked for");
+});
+
+RunTest("last_argument_takes_a_format_and_its_values", () =>
+{
+    const string marked = "/*verilator sformat*/";
+    static SyntaxTree Source(string mark, string call) => SyntaxTree.FromText($$"""
+        import "DPI-C" context function void note(input int level, input string text {{mark}});
+        module t; int a; initial {{call}}; endmodule
+        """, "format.sv");
+    static string Text(SyntaxTree tree, params (string, string)[] asked)
+    {
+        var elaborated = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t", FormatArguments = asked.ToHashSet() });
+        if (!elaborated.Ok) return string.Join("|", elaborated.Errors);
+        var call = elaborated.Database.GetFactory(UhdmObjectType.TaskCall).Concat(elaborated.Database.GetFactory(UhdmObjectType.FuncCall)).Single();
+        var last = call.GetFieldList("Tf_call_args")[^1];
+        return $"{call.GetFieldList("Tf_call_args").Count}:{last.Name}:{last.GetFieldList("Tf_call_args").Count}";
+    }
+    AssertEq(Text(Source(marked, "note(1, \"%d %m %x\", a, a)")), "2:$sformatf:3");
+    AssertEq(Text(Source(marked, "note(1, \"%m\")")), "2:$sformatf:1");
+    AssertEq(Text(Source("", "note(1, \"%m\")"), ("note", "text")), "2:$sformatf:1");
+    AssertEq(Text(Source("", "note(1, \"%m\")"), ("note", "level")), "2::0");
+    AssertTrue(Text(Source("/* sformat */", "note(1, \"%d\", a)")).Contains("too many arguments"), "only the marked formal takes more");
+});
+
+RunTest("begin_keywords_accepts_verilog_ams", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        `begin_keywords "1800+VAMS"
+        module t(in, out); input in; wreal in; output out; wreal out; assign out = in + 0.5; endmodule
+        `end_keywords
+        """, "ams.sv");
+    AssertTrue(tree.Diagnostics.Count == 0, "no diagnostics");
+    AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+});
+
 RunTest("shortreal_as_real_is_opt_in", () =>
 {
     static UhdmObjectType VariableType(bool asReal)
@@ -17212,6 +17302,31 @@ RunTest("tristate_net_array_is_a_vector_when_only_elements_are_used", () =>
     AssertTrue(!Packed("tri n[3:0]", "int s = $size(n); p x(n[1]);"), "whole array used");
     AssertTrue(!Packed("tri n[3:0]", "wire m[1:0]; assign m = n[1:0];"), "slice used");
     AssertTrue(!Packed("wire n[3:0]", "p x(n[1]);"), "plain wire");
+});
+
+RunTest("force_with_a_variable_select_is_refused", () =>
+{
+    static string[] Errors(string body) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(
+        $"module t #(parameter P = 1) (input int port); int i; logic a[4]; logic [7:0] v, w; for (genvar g = 0; g < 2; g++) initial force w[g] = 1;\ninitial begin {body} end endmodule\n", "force.sv"),
+        new ElaborationOptions { TopModule = "t" }).Errors];
+    foreach (string bad in (string[])["force v[i] = 1;", "release v[i];", "force v[i+:2] = 1;", "force a[i] = 1;", "force {v[0], v[i]} = 1;", "force v[$random] = 1;", "force v[port] = 1;"])
+    {
+        string error = Errors(bad).Single();
+        AssertTrue(error.StartsWith("VFE_FORCE_SELECT force.sv:2 ", StringComparison.Ordinal), bad + ": " + error);
+    }
+    AssertEq(Errors("force v[P] = i; force v[P+:2] = 1; force a[P] = 1; force {v[0], v[P+1]} = 1; release v[7:4];").Length, 0, "constant selects");
+});
+
+RunTest("disable_reaches_blocks_that_are_elaborated_later", () =>
+{
+    const string design = "task stop; disable t.init.pair; endtask module t; for (genvar g = 0; g < 2; g++) begin : gen initial begin : run #5; end end\n" +
+        "initial begin : init fork : pair stop(); join disable t.gen[1].run; disable gen[0].run; end endmodule\n";
+    var rt = ElabOk(design, "disable.sv");
+    var targets = rt.GetFactory(UhdmObjectType.Disable).Select(x => x.GetFieldRef("VpiExpr")?.GetFieldRef("Actual_group")).ToArray();
+    AssertEq(targets.Length, 3);
+    AssertTrue(targets.All(x => x is not null) && targets.Distinct().Count() == 3, "each disable names its own block");
+    AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText(design.Replace("gen[1]", "gen[2]"), "disable.sv"), new ElaborationOptions { TopModule = "t" })
+        .Errors.Single().StartsWith("VFE_UNRESOLVED_DISABLE disable.sv:2 ", StringComparison.Ordinal), "an iteration that does not exist");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
