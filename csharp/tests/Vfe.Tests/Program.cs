@@ -17778,6 +17778,26 @@ RunTest("process_handles_are_map_keys", () =>
         """, "processes.sv");
 });
 
+RunTest("queue_ends_and_inherited_names_in_objects", () =>
+{
+    ElabOk("""
+        package p; virtual class base; typedef enum {NONE, THROW, CAUGHT} action_e; pure virtual function action_e f(int n); endclass endpackage
+        package u; import p::*; class d extends base; virtual function action_e f(int n); return n ? CAUGHT : THROW; endfunction endclass endpackage
+        module t; import u::*;
+          class item; int q[$]; string names[$]; string text; int fixed[4]; int open[]; endclass
+          class box; item items[$]; item one; item named[string]; endclass
+          box b; int n; string s; d e;
+          initial begin
+            b = new; e = new; n = b.one.q[$] + b.items[$].q[$-1] + b.named["a"].q[$]; b.items = b.items[1:$]; s = b.items[0].names[$];
+            foreach (b.one.text[i]) n = b.one.text[i];
+          end
+        endmodule
+        """, "ends.sv");
+    foreach (var member in new[] { "fixed", "open" })
+        AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText($"module t; class c; int fixed[4]; int open[]; endclass c a[2]; int n; initial n = a[1].{member}[$]; endmodule", "bad.sv"),
+            new ElaborationOptions { TopModule = "t" }).Errors.Any(), "only a queue has a last element: " + member);
+});
+
 RunTest("illegal_library_calls_stay_refused", () =>
 {
     static bool Refused(string text) => UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "bad.sv"), new ElaborationOptions { TopModule = "t" }).Errors.Any();
