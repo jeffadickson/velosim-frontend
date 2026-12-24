@@ -3896,7 +3896,7 @@ public sealed partial class UhdmElaborator
             string member=string.Join('.',path);
             if (scope.LookupDecl(member) is { } signal && !escapedDotNames.Contains(signal))
                 return signal.ObjectType!=UhdmObjectType.ArrayVar && scope.LookupArrayDims(member)==null &&
-                    scope.LookupDeclType(member) is {PackedDims.Length:>=2} own ? own : null;
+                    scope.LookupDeclType(member) is { } own ? own : null;
             var child=scope.LookupChildScope(path[0]);
             int first=1;
             if (child==null)
