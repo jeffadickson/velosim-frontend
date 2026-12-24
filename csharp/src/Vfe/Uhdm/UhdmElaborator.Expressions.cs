@@ -2392,6 +2392,8 @@ public sealed partial class UhdmElaborator
                 }
                 case AssignmentPatternExpressionSyntax ape:
                 {
+                    if (OrderedPattern(ape,scope,sm) is AssignmentPatternExpressionSyntax orderedItems && orderedItems!=ape)
+                        return LowerExpr(orderedItems,scope,parent,sm);
                     // A typed unpacked pattern has per-field context. Treating
                     // its unsized literals as a concatenation changes the layout.
                     if (ape.Type!=null && ResolveStructTypespecNode(ape.Type,scope) is { } layout &&
@@ -3759,6 +3761,14 @@ public sealed partial class UhdmElaborator
                     ? carr.Elems[fi]
                     : ConstBits.Zero(carr.ElemWidth, carr.IsSigned);
                 int consumed = nd;
+                if (carr.ElemDims is not null && selectors.Count > nd)
+                {
+                    var element = MakeBitsConst(in val);
+                    element.Parent = parent;
+                    SetLoc(element, locSyn, sm);
+                    return LowerSelectorsOnDecl(string.Empty, element, [.. selectors.Skip(nd)], locSyn, scope, parent, sm,
+                        basePdims: carr.ElemDims, elementRange: true);
+                }
                 while (consumed < selectors.Count)
                 {
                     if (selectors[consumed].Selector is BitSelectSyntax bse && EvalConst(bse.Expr, scope) is long bi)
@@ -3851,7 +3861,8 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == nd) return curNode;
             var remTail = new ElementSelectSyntax[selectors.Count - nd];
             for (int k = nd; k < selectors.Count; k++) remTail[k - nd] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm);
+            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm,
+                basePdims: carr.ElemDims, elementRange: carr.ElemDims is not null);
         }
 
         // The declared type of a packed array in a child instance, such as
@@ -3931,7 +3942,7 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
             UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
-            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null)
+            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null, bool elementRange = false)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -4023,11 +4034,11 @@ public sealed partial class UhdmElaborator
             var declType = baseName.Length > 0 ? scope.LookupDeclType(baseName) : null;
             var multiPdims = declType?.PackedDims is { Length: >= 2 } dtPdims
                 ? dtPdims
-                : (basePdims is { Length: >= 2 } ? basePdims : null);
+                : (basePdims is { Length: >= 2 } || elementRange ? basePdims : null);
             bool[]? packedLevelSigned = declType?.PackedLevelSigned ??
                 (baseMemberTs is not null ? packedSignsByTs.GetValueOrDefault(baseMemberTs) : baseSigns);
             bool isTwoState = declType?.IsTwoState ?? baseMemberTs?.ObjectType == UhdmObjectType.BitTypespec;
-            if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
+            if (idx == unpackedNd && multiPdims is { Length: >= 1 } pdims)
             {
                     int pdimIdx = 0;
                     while (pdimIdx < pdims.Length && idx < sels.Count &&

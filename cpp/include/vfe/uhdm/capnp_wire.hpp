@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,10 +12,21 @@ namespace vfe::uhdm {
 
 /// Zero-dependency Cap'n Proto packed stream codec matching UHDM Serializer::Save/Restore.
 struct CapnpPackedStream {
-    static constexpr size_t DefaultMaxUnpackedBytes = 128u * 1024u * 1024u;
+    /// Size that every message may unpack to, however small it is packed.
+    static constexpr uint64_t DefaultMaxUnpackedBytes = 128u * 1024u * 1024u;
+    /// Pointers reach 2^29 words, so no single-segment message is longer.
+    static constexpr uint64_t MaxUnpackedBytes = 4096ull * 1024u * 1024u + 8u;
 
+    /// The limit used when the caller names none. Two packed bytes can stand for 2 KB of zeros, so a small damaged file
+    /// could ask for any amount of memory. A real graph unpacks to between 2 and 8 times its packed size.
+    static constexpr uint64_t max_unpacked_bytes_for(uint64_t packed_bytes) {
+        return packed_bytes >= MaxUnpackedBytes / 32 ? MaxUnpackedBytes
+             : packed_bytes * 32 > DefaultMaxUnpackedBytes ? packed_bytes * 32 : DefaultMaxUnpackedBytes;
+    }
+
+    /// Checks the whole stream and its size before it allocates anything.
     static std::vector<uint8_t> unpack(std::span<const uint8_t> packed,
-                                       size_t max_unpacked_bytes = DefaultMaxUnpackedBytes);
+                                       std::optional<uint64_t> max_unpacked_bytes = {});
     static std::vector<uint8_t> pack(std::span<const uint8_t> unpacked);
 };
 
@@ -62,16 +74,17 @@ struct CapnpList {
 /// Multi-segment Cap'n Proto binary message reader with far-pointer resolution and strict limits.
 class CapnpMessageReader {
 public:
+    /// Words that may be read from any message. A larger message may be read twice over.
     static constexpr int64_t DefaultTraversalLimitWords = 64LL * 1024LL * 1024LL;
     static constexpr int32_t DefaultNestingLimit = 128;
 
     static CapnpMessageReader from_packed(std::span<const uint8_t> packed,
-                                          size_t max_unpacked_bytes = CapnpPackedStream::DefaultMaxUnpackedBytes,
-                                          int64_t traversal_limit_words = DefaultTraversalLimitWords,
+                                          std::optional<uint64_t> max_unpacked_bytes = {},
+                                          std::optional<int64_t> traversal_limit_words = {},
                                           int32_t nesting_limit = DefaultNestingLimit);
 
     static CapnpMessageReader from_unpacked(std::vector<uint8_t> unpacked,
-                                            int64_t traversal_limit_words = DefaultTraversalLimitWords,
+                                            std::optional<int64_t> traversal_limit_words = {},
                                             int32_t nesting_limit = DefaultNestingLimit);
 
     CapnpStruct get_root_struct() const;
@@ -82,7 +95,7 @@ public:
     CapnpList read_list_at_pointer(int32_t segment, int32_t pointer_word_index, int32_t depth) const;
 
 private:
-    CapnpMessageReader(std::vector<uint8_t> buf, std::vector<int32_t> seg_offsets,
+    CapnpMessageReader(std::vector<uint8_t> buf, std::vector<size_t> seg_offsets,
                        std::vector<int32_t> seg_word_lengths, int64_t traversal_limit,
                        int32_t nesting_limit)
         : buffer_(std::move(buf)), segment_offsets_(std::move(seg_offsets)),
@@ -98,7 +111,7 @@ private:
     ResolvedPointer resolve_far(int32_t segment, int32_t pointer_word_index) const;
 
     std::vector<uint8_t> buffer_;
-    std::vector<int32_t> segment_offsets_;
+    std::vector<size_t> segment_offsets_;
     std::vector<int32_t> segment_word_lengths_;
     mutable int64_t remaining_words_ = 0;
     int32_t nesting_limit_ = DefaultNestingLimit;

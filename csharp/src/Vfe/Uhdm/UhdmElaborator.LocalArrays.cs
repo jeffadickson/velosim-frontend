@@ -55,6 +55,7 @@ public sealed partial class UhdmElaborator
         private void BindArrayValue(UhdmNode variable,ExpressionSyntax value,ScopeContext scope,SourceManager sm)
         {
             UhdmNode initial;
+            value=OrderedPattern(value,scope,sm);
             if (sequenceAxes.ContainsKey(variable))
             {
                 if (StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} rows)

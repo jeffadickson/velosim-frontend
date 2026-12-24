@@ -1317,6 +1317,59 @@ endmodule
         assert_true(unpacked == raw, "packed/unpacked bytes mismatch");
     });
 
+    run_test("uhdm_size_limits_follow_the_file_but_stop_damaged_ones", [] {
+        const auto refused = [](auto&& read) {
+            try { read(); } catch (const std::runtime_error&) { return true; }
+            return false;
+        };
+        // A message over the old fixed limit of 128 MB.
+        CapnpMessageWriter writer;
+        const auto root = writer.allocate_struct(0, 0, 1);
+        const auto list = writer.allocate_pointer_list(root, 40);
+        const std::string text(4'000'000, 'x');
+        for (int32_t i = 0; i < 40; ++i) writer.write_text(list + i, text);
+        const auto reader = CapnpMessageReader::from_packed(writer.to_packed_bytes());
+        assert_true(reader.get_root_struct().read_list(0).read_text(39) == text, "the last text differs");
+
+        // 200 KB of zero runs stand for 200 MB.
+        std::vector<uint8_t> zeros(200'000, 0);
+        for (size_t i = 1; i < zeros.size(); i += 2) zeros[i] = 0xFF;
+        assert_true(refused([&] { (void)CapnpPackedStream::unpack(zeros); }), "expected the size limit");
+        assert_true(refused([] { (void)CapnpPackedStream::unpack(std::vector<uint8_t>{0x00, 0x01, 0xFF, 1, 2, 3}); }), "expected a truncated word");
+
+        // Lists of half a billion elements without any words.
+        for (const uint64_t pointer : {1ull | 7ull << 32, 1ull | 0x1FFFFFFFull << 35}) {
+            std::vector<uint8_t> raw(8 + 3 * 8, 0);
+            const uint64_t words[] = {3ull << 32, 1ull << 48, pointer, 0x1FFFFFFFull << 2};
+            for (size_t w = 0; w < 4; ++w)
+                for (size_t b = 0; b < 8; ++b) raw[w * 8 + b] = static_cast<uint8_t>(words[w] >> (b * 8));
+            const auto hollow = CapnpMessageReader::from_unpacked(raw);
+            assert_true(refused([&] { (void)hollow.get_root_struct().read_list(0); }), "expected the word budget to stop a hollow list");
+        }
+    });
+
+    run_test("uhdm_nodes_keep_only_the_fields_that_are_set", [] {
+        UhdmDatabase db;
+        auto* op = db.create(UhdmObjectType::Operation);
+        auto* a = db.create(UhdmObjectType::Constant);
+        auto* b = db.create(UhdmObjectType::Constant);
+        a->set_string("VpiValue", "UINT:1")->set_int("VpiSize", 32)->set_string("VpiDecompile", "1");
+        a->file = "a.sv";
+        op->add_list_ref("Operands", a)->set_int("VpiOpType", 5)->add_list_ref("Operands", a);
+        assert_eq(op->slots().size(), size_t{2}, "slots");
+        assert_true(op->replace_list_ref("Operands", 1, b), "replace");
+        assert_true(!op->replace_list_ref("Operands", 2, b), "no third operand");
+        assert_true(op->get_field_list("Operands")[0] == a && op->get_field_list("Operands")[1] == b, "operands");
+
+        const UhdmNode copy(*a);
+        a->set_string("VpiValue", "UINT:2");
+        assert_eq_str(copy.get_field_string("VpiValue"), "UINT:1");
+        assert_eq(copy.get_field_int("VpiSize"), int64_t{32}, "size");
+        assert_true(copy.file == a->file && copy.file == "a.sv", "file");
+        a->set_ref("Typespec", nullptr);
+        assert_true(a->get_field_ref("Typespec") == nullptr && a->get_field_string("VpiName").empty(), "unset fields");
+    });
+
     run_test("uhdm_counter_elaboration_and_roundtrip", [] {
         auto tree = parse_ok(R"SV(module counter #(parameter int WIDTH = 8) (
     input  logic clk,

@@ -204,8 +204,8 @@ public sealed partial class UhdmElaborator
             if (cas.Label is not null && !cas.Label.Name.IsEmpty)
                 node.SetString("VpiName", cas.Label.Name.ValueText);
             if (outerAttrs is { } oa)
-                AttachAttributes(node, oa, scope, sm, out _, out _);
-            AttachAttributes(node, cas.Attributes, scope, sm, out _, out _);
+                AttachAttributes(node, oa, scope, sm);
+            AttachAttributes(node, cas.Attributes, scope, sm);
             if (cas.PropertySpec is not null)
             {
                 var pspec = LowerPropertySpec(cas.PropertySpec, scope, node, sm);
@@ -317,7 +317,7 @@ public sealed partial class UhdmElaborator
             string pname = pd.Name.ValueText;
             pdecl.SetString("VpiName", pname);
             pdecl.SetString("VpiFullName", pname);
-            AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+            AttachAttributes(pdecl, pd.Attributes, scope, sm);
             var localScope = LowerSvaLocalVars(pd.Variables, scope, pdecl, sm);
             if (pd.PropertySpec is not null)
                 pdecl.SetRef("Property_spec", LowerPropertySpec(pd.PropertySpec, localScope, pdecl, sm));
