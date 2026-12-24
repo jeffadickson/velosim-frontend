@@ -370,6 +370,16 @@ public sealed partial class UhdmElaborator
             // Seed class identities before resolving aliases and data declarations.
             // Bind class bodies once the module's storage identities exist.
             var scopedClasses=DeclareScopedClasses(flatMembers,scope,inst,sm);
+            bool OutsideBody(FunctionDeclarationSyntax fd) =>
+                fd.Prototype.Name is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon } path &&
+                ExternalOwner(path.Left) is { } owner && scopedClasses.ContainsKey(owner);
+            foreach (var method in flatMembers.OfType<FunctionDeclarationSyntax>())
+                if (OutsideBody(method) && method.Prototype.Name is ScopedNameSyntax methodPath)
+                    RegisterExternal(scope.HierPath + "::", methodPath, method, sm);
+            // A variable below can specialize one of these classes. Its methods wait until
+            // the classes it derives from have their members.
+            bool holdsBodies = unitBound && scopedClasses.Count != 0;
+            if (holdsBodies) unitBound = false;
             bool hasTaskFuncs = false;
             var moduleFuncDecls = new List<FunctionDeclarationSyntax>();
             var moduleDpiExports = new List<DPIExportSyntax>();
@@ -392,7 +402,7 @@ public sealed partial class UhdmElaborator
                     continue;
                 }
                 // The body of an interface method is bound once the ports are known.
-                if (m is not FunctionDeclarationSyntax fd || IsExportedMethod(fd)) continue;
+                if (m is not FunctionDeclarationSyntax fd || IsExportedMethod(fd) || OutsideBody(fd)) continue;
                 string fname = ExtractNameText(fd.Prototype.Name);
                 bool isTask = fd.Kind == SyntaxKind.TaskDeclaration;
                 var tf = db.Create(isTask ? UhdmObjectType.Task : UhdmObjectType.Function);
@@ -1204,6 +1214,7 @@ public sealed partial class UhdmElaborator
             foreach (var dpi in flatMembers.OfType<DPIImportSyntax>())
                 EnsureFunctionSignature(scope.Functions.GetValueOrDefault(ExtractNameText(dpi.Method.Name)));
 
+            if (holdsBodies) unitBound = true;
             if (scopedClasses.Count!=0) PopulateClasses(scope,scopedClasses);
             if (nonAnsiPortNames.Count > 0)
             {

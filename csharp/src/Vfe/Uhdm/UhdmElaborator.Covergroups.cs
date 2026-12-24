@@ -9,7 +9,7 @@ namespace Vfe.Uhdm;
 /// <summary>
 /// Functional coverage (IEEE 1800-2023 clause 19). A covergroup is rewritten into ordinary classes and functions before
 /// elaboration, so that every backend counts its bins. One that uses something not listed in <c>CovergroupWriter</c>
-/// stays a class whose methods do nothing, and a warning says so.
+/// keeps methods that do nothing, and a warning says so.
 /// </summary>
 public sealed partial class UhdmElaborator
 {
@@ -20,28 +20,43 @@ public sealed partial class UhdmElaborator
 
         private sealed class UncountedException(string reason) : Exception(reason);
 
+        /// <summary>The start of the name of the type of a covergroup that is declared in a class.</summary>
+        private const string EmbeddedPrefix = "vfe_covergroup_";
+
         /// <summary>Replaces the covergroups of a module, interface, program or package that VeloSim can count.</summary>
-        private ModuleDeclarationSyntax LowerCovergroups(ModuleDeclarationSyntax module, SourceManager sm)
+        private ModuleDeclarationSyntax LowerCovergroups(ModuleDeclarationSyntax module, SourceManager sm) =>
+            LowerCovergroups(module.Members.Items, module.Kind == SyntaxKind.PackageDeclaration, sm) is { } members
+                ? new ModuleDeclarationSyntax(module.Kind, module.Attributes, module.Header, new SyntaxList<MemberSyntax>(members), module.Endmodule, module.BlockName)
+                : module;
+
+        private static bool HasCovergroup(ClassDeclarationSyntax type) =>
+            type.Items.Items.Any(m => m is CovergroupDeclarationSyntax || m is ClassDeclarationSyntax nested && HasCovergroup(nested));
+
+        /// <summary>The members of one scope with ordinary classes in place of its covergroups, or null when it has none.</summary>
+        private List<MemberSyntax>? LowerCovergroups(IReadOnlyCollection<MemberSyntax> source, bool package, SourceManager sm)
         {
-            if (!module.Members.Items.Any(m => m is CovergroupDeclarationSyntax)) return module;
+            if (!source.Any(m => m is CovergroupDeclarationSyntax || m is ClassDeclarationSyntax type && HasCovergroup(type))) return null;
             string prefix = "vfe_cov" + (covergroupScopes++).ToString(CultureInfo.InvariantCulture);
             bool runtime = false;
             var members = new List<MemberSyntax>();
-            foreach (var member in module.Members.Items)
+            foreach (var member in source)
             {
-                if (member is not CovergroupDeclarationSyntax cg || cg.Name.ValueText.Length == 0 ||
-                    // A method inside a covergroup is illegal and is reported where the declaration stays.
-                    cg.Members.Items.Any(m => m is FunctionDeclarationSyntax or ClassMethodDeclarationSyntax or ClassMethodPrototypeSyntax))
+                if (member is ClassDeclarationSyntax type && HasCovergroup(type))
+                {
+                    AddRuntime(type.ClassKeyword.Location);
+                    members.Add(LowerCovergroups(type, prefix, sm));
+                    continue;
+                }
+                if (member is not CovergroupDeclarationSyntax cg || cg.Name.ValueText.Length == 0 || HasMethod(cg))
                 {
                     members.Add(member);
                     continue;
                 }
                 try
                 {
-                    string text = new CovergroupWriter(cg, prefix, module.Kind == SyntaxKind.PackageDeclaration).Write();
-                    if (!runtime) members.AddRange(ParseGenerated(CoverageRuntime.Replace("RT_", prefix + "_", StringComparison.Ordinal), cg, sm));
-                    runtime = true;
-                    members.AddRange(ParseGenerated(text, cg, sm));
+                    string text = new CovergroupWriter(cg, prefix, package, null).Write();
+                    AddRuntime(cg.Covergroup.Location);
+                    members.AddRange(ParseGenerated(text, cg.Covergroup.Location, sm));
                 }
                 catch (UncountedException e)
                 {
@@ -49,12 +64,67 @@ public sealed partial class UhdmElaborator
                     members.Add(member);
                 }
             }
-            return new ModuleDeclarationSyntax(module.Kind, module.Attributes, module.Header, new SyntaxList<MemberSyntax>(members), module.Endmodule, module.BlockName);
+            return members;
+
+            void AddRuntime(SourceLocation at)
+            {
+                if (!runtime) members.AddRange(ParseGenerated(CoverageRuntime.Replace("RT_", prefix + "_", StringComparison.Ordinal), at, sm));
+                runtime = true;
+            }
         }
 
-        private IEnumerable<MemberSyntax> ParseGenerated(string text, CovergroupDeclarationSyntax cg, SourceManager sm)
+        // A method inside a covergroup is illegal and is reported where the declaration stays.
+        private static bool HasMethod(CovergroupDeclarationSyntax cg) =>
+            cg.Members.Items.Any(m => m is FunctionDeclarationSyntax or ClassMethodDeclarationSyntax or ClassMethodPrototypeSyntax);
+
+        // A covergroup in a class declares a variable of a type without a name (19.4). The type becomes a nested class that keeps
+        // the object it belongs to, and methods of that object read the values, so that they see its members.
+        private ClassDeclarationSyntax LowerCovergroups(ClassDeclarationSyntax type, string prefix, SourceManager sm)
         {
-            var at = cg.Covergroup.Location;
+            var members = new List<MemberSyntax>();
+            foreach (var member in type.Items.Items)
+            {
+                if (member is ClassDeclarationSyntax nested && HasCovergroup(nested)) members.Add(LowerCovergroups(nested, prefix, sm));
+                else if (member is CovergroupDeclarationSyntax cg && cg.Name.ValueText.Length > 0 && !HasMethod(cg))
+                {
+                    var at = cg.Covergroup.Location;
+                    string text;
+                    try
+                    {
+                        text = new CovergroupWriter(cg, prefix, false, type).Write();
+                        members.AddRange(ParseEmbedded(text, at));
+                    }
+                    catch (UncountedException e)
+                    {
+                        uncountedCovergroups[cg.Name.Location] = e.Message;
+                        WarnUncounted(cg, sm);
+                        try { members.AddRange(ParseEmbedded(new CovergroupWriter(cg, prefix, false, type).WriteUncounted(), at)); }
+                        catch (UncountedException) { members.Add(member); }
+                    }
+                }
+                else members.Add(member);
+            }
+            return new ClassDeclarationSyntax(type.Attributes, type.VirtualOrInterface, type.ClassKeyword, type.FinalSpecifier, type.Name, type.Parameters,
+                type.ExtendsClause, type.ImplementsClause, type.Semi, new SyntaxList<MemberSyntax>(members), type.EndClass, type.EndBlockName);
+
+            // Class members need a class around them to be parsed as such.
+            IEnumerable<MemberSyntax> ParseEmbedded(string text, SourceLocation at) =>
+                ParseGenerated($"class vfe_members ; {text}\nendclass", at, sm).OfType<ClassDeclarationSyntax>().Single().Items.Items;
+        }
+
+        private readonly Dictionary<CompilationUnitSyntax, List<MemberSyntax>> unitMembers = [];
+
+        // An anonymous program (IEEE 1800-2023 24.7) declares its items in the
+        // enclosing compilation unit, without a scope of its own.
+        private List<MemberSyntax> UnitMembers(CompilationUnitSyntax unit, SourceManager sm)
+        {
+            if (unitMembers.TryGetValue(unit, out var known)) return known;
+            var members = unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]).ToList();
+            return unitMembers[unit] = LowerCovergroups(members, true, sm) ?? members;
+        }
+
+        private IEnumerable<MemberSyntax> ParseGenerated(string text, SourceLocation at, SourceManager sm)
+        {
             // The name keeps the generated lines out of code coverage reports of the user's file.
             string name = $"<covergroup {sm.GetFileName(at)}>";
             var buffer = sm.AssignTextWithName(name, "\n" + text + "\n");
@@ -65,10 +135,25 @@ public sealed partial class UhdmElaborator
             return unit.Members.Items;
         }
 
+        // A covergroup of a class is created by the class's own constructor (19.4) and gets the object that it covers.
+        private static ArgumentListSyntax? WithCoveredObject(NewClassExpressionSyntax create, UhdmNode? type)
+        {
+            if (type?.Name.Contains("::" + EmbeddedPrefix, StringComparison.Ordinal) != true) return create.ArgList;
+            var at = create.FirstToken()!.Location;
+            var self = new KeywordNameSyntax(SyntaxKind.ThisHandle, MakeToken(TokenKind.ThisKeyword, "this", at));
+            List<SyntaxElement<ArgumentSyntax>> items = [new OrderedArgumentSyntax(new SimplePropertyExprSyntax(new SimpleSequenceExprSyntax(self, null)))];
+            foreach (var argument in create.ArgList?.Parameters.Nodes ?? [])
+            {
+                items.Add(MakeToken(TokenKind.Comma, ",", at));
+                items.Add(argument);
+            }
+            return new ArgumentListSyntax(MakeToken(TokenKind.OpenParenthesis, "(", at), new SeparatedSyntaxList<ArgumentSyntax>(items.ToArray()), MakeToken(TokenKind.CloseParenthesis, ")", at));
+        }
+
         private void WarnUncounted(CovergroupDeclarationSyntax cg, SourceManager sm)
         {
             var at = cg.Name.Location;
-            string reason = uncountedCovergroups.TryGetValue(at, out var known) ? known : "it is declared in a class or a generate block";
+            string reason = uncountedCovergroups.TryGetValue(at, out var known) ? known : "it is declared in a generate block";
             string message = $"Warning: {sm.GetFileName(at)}:{sm.GetLineNumber(at)}: VFE_COVERGROUP_NOT_COUNTED covergroup " +
                 $"'{cg.Name.ValueText}' is not counted: {reason}";
             if (!db.SeverityMessages.Contains(message)) db.SeverityMessages.Add(message);
@@ -125,10 +210,11 @@ public sealed partial class UhdmElaborator
         /// transition bins, bin arrays, <c>with</c> filters, <c>iff</c>, options, crosses without bins of their own, arguments,
         /// <c>with function sample</c> and a clocking event.
         /// </summary>
-        private sealed class CovergroupWriter(CovergroupDeclarationSyntax cg, string prefix, bool package)
+        private sealed class CovergroupWriter(CovergroupDeclarationSyntax cg, string prefix, bool package, ClassDeclarationSyntax? owner)
         {
             private readonly StringBuilder classes = new(), fields = new(), create = new(), setup = new(), finish = new(), sample = new();
             private readonly string name = cg.Name.ValueText;
+            private readonly string type = (owner is null ? "" : EmbeddedPrefix) + cg.Name.ValueText;
             private readonly Dictionary<string, string> points = [];
             private int unnamed;
 
@@ -181,7 +267,8 @@ public sealed partial class UhdmElaborator
                         bool usesFormal = false;
                         SyntaxPrinter.VisitTokens(cg.Event, token => usesFormal |= formals.Any(f => f.Name == token.RawText));
                         if (usesFormal) throw new UncountedException("its clocking event depends on an argument");
-                        always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {name} :: vfe_all [ vfe_i ] . sample ( ) ;\n";
+                        if (owner is not null) finish.Append(CultureInfo.InvariantCulture, $"fork forever begin {Text(cg.Event)} ; vfe_self . sample ( ) ; end join_none\n");
+                        else always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {name} :: vfe_all [ vfe_i ] . sample ( ) ;\n";
                         break;
                 }
                 // Options may stand after the coverpoints that take their defaults from them.
@@ -201,18 +288,19 @@ public sealed partial class UhdmElaborator
                 string unset = string.Concat(sampled.Where(s => formals.All(f => f.Name != s.Name)).Select(f => $"automatic {f.Type} {f.Name} ;\n"));
                 string header = string.Join(" , ", formals.Select(f => $"input {f.Type} {f.Name} {f.Default}"));
                 string arguments = string.Join(" , ", sampled.Select(f => $"input {f.Type} {f.Name} {f.Default}"));
+                string function = owner is null ? "function automatic void" : "function void";
                 return $$"""
                     {{classes}}
-                    class {{name}} extends {{prefix}}_group ;
-                    static {{name}} vfe_all [ $ ] ;
-                    {{fields}}{{stored}}
-                    function new ( {{header}} ) ;
+                    class {{type}} extends {{prefix}}_group ;
+                    static {{type}} vfe_all [ $ ] ;
+                    {{fields}}{{stored}}{{Owner("vfe_owner ;")}}
+                    function new ( {{ConstructorPorts(header)}} ) ;
                     super . new ( ) ;
                     {{create}}{{store}}vfe_all . push_back ( this ) ;
-                    {{prefix}}_setup_{{name}} ( this{{Pass(formals)}} ) ;
+                    {{(owner is null ? "" : "vfe_owner = vfe_object ; vfe_owner . ")}}{{prefix}}_setup_{{name}} ( this{{Pass(formals)}} ) ;
                     endfunction
                     function void sample ( {{arguments}} ) ;
-                    if ( vfe_on ) {{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
+                    if ( vfe_on ) {{(owner is null ? "" : "vfe_owner . ")}}{{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
                     endfunction
                     static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
                     real sum = 0.0 ; int weight = 0 ;
@@ -226,22 +314,66 @@ public sealed partial class UhdmElaborator
                     return weight == 0 ? 0.0 : sum / weight ;
                     endfunction
                     endclass
-                    function automatic void {{prefix}}_setup_{{name}} ( {{name}} vfe_self{{Declare(formals)}} ) ;
+                    {{function}} {{prefix}}_setup_{{name}} ( {{type}} vfe_self{{Declare(formals)}} ) ;
                     {{unset}}{{setup}}{{finish}}endfunction
-                    function automatic void {{prefix}}_sample_{{name}} ( {{name}} vfe_self{{Declare(sampled)}} ) ;
+                    {{function}} {{prefix}}_sample_{{name}} ( {{type}} vfe_self{{Declare(sampled)}} ) ;
                     {{load}}{{sample}}endfunction
-                    {{always}}
+                    {{always}}{{(owner is null ? "" : $"{type} {name} ;")}}
+                    """;
+            }
+
+            // The object that holds a covergroup of a class, declared under the given name.
+            private string Owner(string declared)
+            {
+                if (owner is null) return "";
+                // Inside a parameterized class its plain name can mean the default one, so every parameter is passed on.
+                var parameters = owner.Parameters?.Declarations.Nodes.Where(p => p.Keyword.Kind != TokenKind.LocalParamKeyword).SelectMany(p => p switch
+                {
+                    ParameterDeclarationSyntax value => value.Declarators.Nodes.Select(d => d.Name.RawText),
+                    TypeParameterDeclarationSyntax types => types.Declarators.Nodes.Select(d => d.Name.RawText),
+                    _ => [],
+                }).ToArray() ?? [];
+                return $"{owner.Name.RawText} {(parameters.Length == 0 ? "" : $"# ( {string.Join(" , ", parameters)} )")} {declared}";
+            }
+
+            private string ConstructorPorts(string ports) =>
+                owner is null ? ports : $"input {Owner("vfe_object")}{(ports.Length == 0 ? "" : " , " + ports)}";
+
+            /// <summary>A covergroup of a class that has every method and coverpoint, but no bins.</summary>
+            public string WriteUncounted()
+            {
+                string Ports(FunctionPortListSyntax? list) => list is null ? "" : string.Join(" , ", list.Ports.Nodes.Select(Text));
+                var names = cg.Members.Items.Select(m => m switch
+                {
+                    CoverpointSyntax { Label: { } label } => label.Name.RawText,
+                    CoverpointSyntax { Expr: IdentifierNameSyntax id } => id.Identifier.RawText,
+                    CoverCrossSyntax { Label: { } label } => label.Name.RawText,
+                    _ => "",
+                }).Where(n => n.Length > 0 && !Reserved.Contains(n)).Distinct().ToArray();
+                return $$"""
+                    class {{type}} extends {{prefix}}_group ;
+                    {{string.Concat(names.Select(n => $"{prefix}_point {n} ;\n"))}}
+                    function new ( {{ConstructorPorts(Ports(cg.PortList))}} ) ;
+                    super . new ( ) ; vfe_counted = 0 ;
+                    {{string.Concat(names.Select(n => $"this . {n} = new ( ) ; this . {n} . vfe_counted = 0 ;\n"))}}
+                    endfunction
+                    function void sample ( {{Ports((cg.Event as WithFunctionSampleSyntax)?.PortList)}} ) ; endfunction
+                    static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
+                    covered = 0 ; total = 0 ; return 0.0 ;
+                    endfunction
+                    endclass
+                    {{type}} {{name}} ;
                     """;
             }
 
             private string Item(string label, string kind)
             {
-                string type = $"{prefix}_{name}_{label}";
+                string itemType = $"{prefix}_{name}_{label}";
                 if (Reserved.Contains(label) || label == name) throw new UncountedException($"a member is named {label}");
                 if (!points.TryAdd(label, kind)) throw new UncountedException($"two members are named {label}");
                 classes.Append(CultureInfo.InvariantCulture, $$"""
-                    class {{type}} extends {{prefix}}_{{kind}} ;
-                    static {{type}} vfe_all [ $ ] ;
+                    class {{itemType}} extends {{prefix}}_{{kind}} ;
+                    static {{itemType}} vfe_all [ $ ] ;
                     function new ( ) ; super . new ( ) ; vfe_all . push_back ( this ) ; endfunction
                     static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
                     real sum = 0.0 ;
@@ -256,7 +388,7 @@ public sealed partial class UhdmElaborator
                     endclass
 
                     """);
-                fields.Append(CultureInfo.InvariantCulture, $"{type} {label} ;\n");
+                fields.Append(CultureInfo.InvariantCulture, $"{itemType} {label} ;\n");
                 create.Append(CultureInfo.InvariantCulture, $"this . {label} = new ( ) ; this . vfe_items . push_back ( this . {label} ) ;\n");
                 string self = "vfe_self . " + label;
                 setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_name = \"{name}.{label}\" ;\n");
@@ -612,7 +744,7 @@ public sealed partial class UhdmElaborator
               endfunction
             endclass
             class RT_group;
-              RT_option option; RT_option type_option; RT_item vfe_items[$]; bit vfe_on = 1; static int vfe_unused;
+              RT_option option; RT_option type_option; RT_item vfe_items[$]; bit vfe_on = 1; bit vfe_counted = 1; static int vfe_unused;
               function new(); option = new; type_option = new; endfunction
               function void start(); vfe_on = 1; endfunction
               function void stop(); vfe_on = 0; endfunction
@@ -623,7 +755,7 @@ public sealed partial class UhdmElaborator
                   sum += vfe_items[i].option.weight * vfe_items[i].get_inst_coverage(); weight += vfe_items[i].option.weight;
                 end
                 // A group without bins has nothing left to cover.
-                return vfe_all_bins() == 0 ? 100.0 : weight == 0 ? 0.0 : sum / weight;
+                return !vfe_counted ? 0.0 : vfe_all_bins() == 0 ? 100.0 : weight == 0 ? 0.0 : sum / weight;
               endfunction
               function int vfe_hit_bins(); int n = 0; foreach (vfe_items[i]) n += vfe_items[i].vfe_hit_bins(); return n; endfunction
               function int vfe_all_bins(); int n = 0; foreach (vfe_items[i]) n += vfe_items[i].vfe_all_bins(); return n; endfunction
