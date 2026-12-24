@@ -228,12 +228,20 @@ public static class CapnpPackedStream
     public static byte[] Pack(ReadOnlySpan<byte> unpacked) =>
         TryPack(unpacked).OrThrow(static err => new ArgumentException(err.Message, nameof(unpacked)));
 
+    /// <summary>Measures first, so the result is the only buffer: a large graph packs to many megabytes.</summary>
     internal static byte[] PackSingleSegmentWords(ReadOnlySpan<ulong> words)
+    {
+        byte[] packed = GC.AllocateUninitializedArray<byte>(PackWords(words, [], write: false));
+        PackWords(words, packed, write: true);
+        return packed;
+    }
+
+    /// <summary>Packs into <paramref name="output"/>, or only counts the bytes. Returns the packed length.</summary>
+    private static int PackWords(ReadOnlySpan<ulong> words, Span<byte> output, bool write)
     {
         int totalWords = 1 + words.Length;
         ulong headerWord = (ulong)(uint)words.Length << 32;
 
-        byte[] output = new byte[Math.Max(totalWords * 4 + 64, 64)];
         int outLen = 0;
         int w = 0;
 
@@ -245,8 +253,8 @@ public static class CapnpPackedStream
         {
             ulong cur = GetWord(headerWord, words, w);
             byte tag = ComputeTagWord(cur);
-            EnsureCapacity(ref output, outLen + 10);
-            output[outLen++] = tag;
+            if (write) output[outLen] = tag;
+            outLen = checked(outLen + 1);
 
             if (tag == 0x00)
             {
@@ -257,11 +265,12 @@ public static class CapnpPackedStream
                     run++;
                     w++;
                 }
-                output[outLen++] = (byte)run;
+                if (write) output[outLen] = (byte)run;
+                outLen++;
             }
             else if (tag == 0xFF)
             {
-                BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(outLen, 8), cur);
+                if (write) BinaryPrimitives.WriteUInt64LittleEndian(output.Slice(outLen, 8), cur);
                 outLen += 8;
                 w++;
                 int start = w;
@@ -271,45 +280,29 @@ public static class CapnpPackedStream
                     run++;
                     w++;
                 }
-                output[outLen++] = (byte)run;
-                if (run > 0)
-                {
-                    int runBytes = run << 3;
-                    EnsureCapacity(ref output, outLen + runBytes);
-                    if (BitConverter.IsLittleEndian && start > 0)
-                    {
-                        MemoryMarshal.AsBytes(words.Slice(start - 1, run)).CopyTo(output.AsSpan(outLen, runBytes));
-                        outLen += runBytes;
-                    }
-                    else
-                    {
-                        for (int k = 0; k < run; k++)
-                        {
-                            BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(outLen, 8), GetWord(headerWord, words, start + k));
-                            outLen += 8;
-                        }
-                    }
-                }
+                if (write) output[outLen] = (byte)run;
+                outLen++;
+                if (write && BitConverter.IsLittleEndian)
+                    MemoryMarshal.AsBytes(words.Slice(start - 1, run)).CopyTo(output[outLen..]);
+                else if (write)
+                    for (int k = 0; k < run; k++)
+                        BinaryPrimitives.WriteUInt64LittleEndian(output.Slice(outLen + (k << 3), 8), words[start - 1 + k]);
+                outLen = checked(outLen + (run << 3));
             }
             else
             {
-                BinaryPrimitives.WriteUInt64LittleEndian(scratch, cur);
-                uint m = tag;
-                while (m != 0)
+                if (write)
                 {
-                    int b = BitOperations.TrailingZeroCount(m);
-                    output[outLen++] = scratch[b];
-                    m &= m - 1;
+                    BinaryPrimitives.WriteUInt64LittleEndian(scratch, cur);
+                    int at = outLen;
+                    for (uint m = tag; m != 0; m &= m - 1) output[at++] = scratch[BitOperations.TrailingZeroCount(m)];
                 }
+                outLen += BitOperations.PopCount(tag);
                 w++;
             }
         }
 
-        if (outLen == output.Length)
-            return output;
-        byte[] result = GC.AllocateUninitializedArray<byte>(outLen);
-        output.AsSpan(0, outLen).CopyTo(result);
-        return result;
+        return outLen;
     }
 }
 
@@ -689,6 +682,16 @@ public sealed class CapnpMessageWriter
     {
         words = [with(capacity: Math.Max(initialWordCapacity, 16)), 0UL];
     }
+
+    /// <summary>Makes room for this many more words, so that writing them does not resize the buffer.</summary>
+    public void Reserve(long more)
+    {
+        long needed = Math.Min(words.Count + more, Array.MaxLength);
+        if (needed > words.Capacity) words.Capacity = (int)needed;
+    }
+
+    /// <summary>Words that <see cref="WriteText"/> uses for this text, with its terminating zero.</summary>
+    public static int TextWords(ReadOnlySpan<char> text) => (checked(Encoding.UTF8.GetByteCount(text) + 1) + 7) >> 3;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocZeroWords(int count)

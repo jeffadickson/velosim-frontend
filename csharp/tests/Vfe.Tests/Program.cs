@@ -16762,6 +16762,177 @@ RunTest("illegal_code_is_refused", () =>
     Accepted("module t(input clk, input [3:0] d, output logic [3:0] q); int k; mailbox #(int) m = new; always @(posedge clk) q <= #1 d; always_ff @(posedge clk) fork k <= 1; join initial begin #1 k = 2; void'(m.try_put(1)); end\n// verilator timing_off\ninitial begin @(posedge clk); wait (k == 1); end\n// verilator timing_on\nendmodule", noTiming: true);
 });
 
+RunTest("wide_constant_loop_frees_intermediate_values", () =>
+{
+    // Each iteration makes two 8,192-byte values. An evaluator that keeps them all holds 80 MB.
+    const string src = """
+        module t;
+          function automatic logic [65535:0] f(int n);
+            logic [65535:0] s = 1;
+            for (int i = 0; i < n; i++) s = (s << 1) ^ s;
+            return s;
+          endfunction
+          localparam logic [65535:0] P = f(5000);
+          localparam int LOW = P[0];
+        endmodule
+        """;
+    long peak = 0;
+    using var stop = new ManualResetEventSlim();
+    long start = GC.GetTotalMemory(forceFullCollection: true);
+    var sampler = new Thread(() =>
+    {
+        while (!stop.Wait(20)) peak = Math.Max(peak, GC.GetTotalMemory(forceFullCollection: true) - start);
+    });
+    sampler.Start();
+    try { AssertParams(src, "wide_loop.sv", ("LOW", "INT:1/32")); }
+    finally { stop.Set(); sampler.Join(); }
+    AssertTrue(peak < 40_000_000, $"{peak / 1_000_000} MB stayed live during elaboration");
+});
+
+RunTest("finished_design_is_not_kept_alive", () =>
+{
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static (WeakReference Tree, WeakReference Graph) Build()
+    {
+        var tree = SyntaxTree.FromText("module t; logic [7:0] a; endmodule", "released.sv");
+        return (new(tree), new(UhdmElaborator.Elaborate(tree).Database));
+    }
+    var (tree, graph) = Build();
+    GC.Collect();
+    GC.WaitForPendingFinalizers();
+    GC.Collect();
+    AssertTrue(!tree.IsAlive, "the syntax tree is still reachable");
+    AssertTrue(!graph.IsAlive, "the UHDM database is still reachable");
+});
+
+RunTest("package_qualified_names_resolve_without_an_import", () =>
+{
+    AssertParams("""
+        package base; typedef logic [2:0] b_t; endpackage
+        package p;
+          import base::*;
+          typedef logic [6:0] w_t;
+          localparam int K = 5;
+          function automatic int add(int a); return a + K; endfunction
+          function automatic real half(int a); return a / 2.0; endfunction
+        endpackage
+        module t;
+          localparam p::w_t A = 100;
+          localparam int B = p::add(2), C = $bits(p::w_t), D = $bits(p::b_t);
+          localparam int E = int'(p::half(9) * 2.0);
+          p::w_t [1:0] pair;
+          localparam int F = $bits(pair);
+        endmodule
+        """, "qualified.sv", ("B", "INT:7/32"), ("C", "INT:7/32"), ("E", "INT:9/32"), ("F", "INT:14/32"));
+});
+
+RunTest("shared_package_imports_keep_scopes_separate", () =>
+{
+    // Both packages are large enough to be shared rather than copied.
+    string Items(string prefix, int from) => string.Join(" ", Enumerable.Range(0, 20).Select(i => $"localparam int {prefix}{i} = {from + i};"));
+    var (values, errors) = ElabParams($$"""
+        package p; {{Items("A", 100)}} endpackage
+        package q; import p::*; {{Items("B", 200)}} localparam int LAST = A19 + B19; endpackage
+        module sub #(parameter int K = 0); import p::*; localparam int A3 = K; localparam int S = A3 + A4; endmodule
+        module t;
+          import p::*; import q::*;
+          localparam int A5 = 7;
+          localparam int T = A3 + A5 + B1 + LAST;
+          sub #(1) one(); sub #(2) two();
+        endmodule
+        """, "shared_imports.sv");
+    AssertEq(errors, string.Empty);
+    AssertEq(values["T"], $"INT:{103 + 7 + 201 + 338}/32");
+    var rt = ElabOk($$"""
+        package p; {{Items("A", 100)}} endpackage
+        module sub #(parameter int K = 0); import p::*; localparam int A3 = K; localparam int S = A3 + A4; endmodule
+        module t; sub #(1) one(); sub #(2) two(); endmodule
+        """, "shared_imports_instances.sv");
+    AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.Parameter).Where(x => x.Name == "S").Select(x => x.GetFieldString("VpiValue")).Order().Distinct()), "INT:105,INT:106");
+});
+
+RunTest("wildcard_import_does_not_copy_the_package_per_instance", () =>
+{
+    static long Allocated(int instances)
+    {
+        string items = string.Join(" ", Enumerable.Range(0, 1000).Select(i => $"localparam int C{i} = {i};"));
+        var tree = SyntaxTree.FromText($"package p; {items} endpackage module sub; import p::*; localparam int L = C7; endmodule " +
+            $"module t; {string.Join(" ", Enumerable.Range(0, instances).Select(i => $"sub s{i}();"))} endmodule", "import_cost.sv");
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+        return GC.GetTotalAllocatedBytes(precise: true) - before;
+    }
+    Allocated(1);
+    long each = (Allocated(60) - Allocated(10)) / 50;
+    // Copying the 1,000 parameters costs more than 100 KB for each instance.
+    AssertTrue(each < 40_000, $"{each} bytes for each instance");
+});
+
+RunTest("node_fields_set_in_any_order_survive_a_save", () =>
+{
+    string[] ints = ["VpiSize", "VpiDirection", "VpiConstType", "VpiOpType", "VpiArrayType"];
+    string[] texts = ["VpiValue", "VpiFullName", "VpiDefName", "VpiName", "VpiDecompile"];
+    // A class only has some of these fields, and setting one it lacks throws.
+    static bool Set(Action set)
+    {
+        try { set(); return true; }
+        catch (ArgumentException) { return false; }
+    }
+    var db = new UhdmDatabase();
+    var expected = new List<(UhdmNode Node, string Field, string Value)>();
+    foreach (var type in Enum.GetValues<UhdmObjectType>())
+    {
+        UhdmNode? node = null;
+        if (!Set(() => node = db.Create(type)) || node is null) continue;
+        foreach (bool last in (bool[])[false, true])
+        {
+            for (int i = 0; i < ints.Length; i++)
+                if (Set(() => node.SetInt(ints[i], last ? i + 1 : 100)) && last) expected.Add((node, ints[i], $"{i + 1}"));
+            for (int i = 0; i < texts.Length; i++)
+                if (Set(() => node.SetString(texts[i], last ? $"{type}_{i}" : "old")) && last) expected.Add((node, texts[i], $"{type}_{i}"));
+        }
+    }
+    AssertTrue(expected.Count > 300, $"only {expected.Count} fields");
+    var loaded = UhdmDatabase.Load(db.ToPackedBytes());
+    foreach (var (node, field, value) in expected)
+    {
+        bool number = char.IsAsciiDigit(value[0]);
+        foreach (var n in (UhdmNode[])[node, loaded.GetFactory(node.ObjectType).Single()])
+            AssertEq(number ? n.GetFieldInt(field).ToString() : n.GetFieldString(field), value, $"{node.ObjectType}.{field}");
+    }
+});
+
+RunTest("nested_macro_arguments_paste_and_stringify", () =>
+{
+    AssertParams("""
+        `define ADD(a, b) ((a) + (b))
+        `define NAME(p, s) p``_``s
+        `define SHOW(x) `"x and a``x`"
+        `define PLAIN 40
+        `define DEF(a = 3, b = `ADD(1, 1)) `ADD(a, b)
+        module t;
+          localparam int `NAME(sum, 1) = `ADD(`ADD(1, `ADD(2, 3)), `ADD(`PLAIN, 5));
+          localparam int `NAME(sum, 2) = `DEF() + `DEF(10) + `DEF(, 20);
+          localparam int SAME = `SHOW(5) == "5 and a5";
+        endmodule
+        """, "macro_nesting.sv", ("sum_1", "INT:51/32"), ("sum_2", "INT:40/32"), ("SAME", "INT:1/32"));
+});
+
+RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
+{
+    static long Allocated(int classes)
+    {
+        string chain = string.Join(" ", Enumerable.Range(1, classes).Select(i => $"class c{i} extends c{i - 1}; int m{i}; endclass"));
+        var tree = SyntaxTree.FromText($"package p; class c0; int m0; endclass {chain} endpackage module t; import p::*; c{classes} h; endmodule", "chain.sv");
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        AssertTrue(UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" }).Ok, "elaborates");
+        return GC.GetTotalAllocatedBytes(precise: true) - before;
+    }
+    Allocated(5);
+    long small = Allocated(50), large = Allocated(200);
+    AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

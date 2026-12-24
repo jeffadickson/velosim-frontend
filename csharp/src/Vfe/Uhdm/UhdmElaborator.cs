@@ -69,28 +69,11 @@ public sealed record ElaborationResult(UhdmDatabase Database, IReadOnlyList<stri
 /// </summary>
 public sealed partial class UhdmElaborator
 {
-    [ThreadStatic]
-    private static List<ulong[]>? t_widePool;
-
     public static ElaborationResult Elaborate(SyntaxTree tree, ElaborationOptions? options = null) =>
         Elaborate([tree], options);
 
     public static ElaborationResult Elaborate(IReadOnlyList<SyntaxTree> trees, ElaborationOptions? options = null) =>
-        DeepStack.Run(() => ElaborateCore(trees, options ?? new ElaborationOptions()));
-
-    private static ElaborationResult ElaborateCore(IReadOnlyList<SyntaxTree> trees, ElaborationOptions options)
-    {
-        var prevPool = t_widePool;
-        t_widePool = [with(capacity: 64)];
-        try
-        {
-            return new Impl(trees, options).RunGuarded();
-        }
-        finally
-        {
-            t_widePool = prevPool;
-        }
-    }
+        DeepStack.Run(() => new Impl(trees, options ?? new ElaborationOptions()).RunGuarded());
 
     /// <summary>Elaborates a single syntax tree directly into a RailwayForge <see cref="Result{T, TError}"/>.</summary>
     public static Result<UhdmDatabase, VfeError> ElaborateResult(SyntaxTree tree, ElaborationOptions? options = null) =>
@@ -218,47 +201,68 @@ public sealed partial class UhdmElaborator
             if (unitExp is int ue) TimeUnitExp = ue;
             if (precExp is int pe) TimePrecExp = pe;
         }
-        // Default null comparer uses devirtualized ordinal string.GetHashCode/Equals in .NET (zero RhpInterfaceDispatch).
-        public Dictionary<string, long> Params = [];
-        public Dictionary<string, ConstBits> WideParams = [];
-        public HashSet<string> UnboundedParams = [];
-        public Dictionary<string, string> StringParams = [];
-        public HashSet<string> DynamicTextParameters = [];
+        // Tables are created on first use: most scopes need only a few of them.
+        private ScopeMap<long>? _params;
+        public ScopeMap<long> Params => _params ??= new();
+        private ScopeMap<ConstBits>? _wideParams;
+        public ScopeMap<ConstBits> WideParams => _wideParams ??= new();
+        private HashSet<string>? _unboundedParams;
+        public HashSet<string> UnboundedParams => _unboundedParams ??= new(StringComparer.Ordinal);
+        private ScopeMap<string>? _stringParams;
+        public ScopeMap<string> StringParams => _stringParams ??= new();
+        private HashSet<string>? _dynamicTextParameters;
+        public HashSet<string> DynamicTextParameters => _dynamicTextParameters ??= new(StringComparer.Ordinal);
 
         // Stop at the nearest binding, even when an untyped parameter
         // shadows an explicitly declared string in an enclosing scope.
-        public bool IsPackedTextParameter(string name) => StringParams.ContainsKey(name)
-            ? !DynamicTextParameters.Contains(name) : Parent?.IsPackedTextParameter(name) ?? false;
+        public bool IsPackedTextParameter(string name) => _stringParams.Has(name)
+            ? _dynamicTextParameters?.Contains(name) != true : Parent?.IsPackedTextParameter(name) ?? false;
 
         public long? TextParameterWidth(string name) =>
-            StringParams.TryGetValue(name,out var text)
-                ? 8L*(DynamicTextParameters.Contains(name) ? text.Length : Math.Max(1,text.Length))
+            _stringParams.Find(name,out var text)
+                ? 8L*(_dynamicTextParameters?.Contains(name) == true ? text.Length : Math.Max(1,text.Length))
                 : Parent?.TextParameterWidth(name);
-        public Dictionary<string, LocalConstArray> ConstArrays = [];
-        public Dictionary<string, string> FormatParams = [];
+        private ScopeMap<LocalConstArray>? _constArrays;
+        public ScopeMap<LocalConstArray> ConstArrays => _constArrays ??= new();
+        private ScopeMap<string>? _formatParams;
+        public ScopeMap<string> FormatParams => _formatParams ??= new();
         public string? LookupFormatParam(string name) =>
-            FormatParams.TryGetValue(name, out var s) ? s :
-            Decls.ContainsKey(name) || ConstArrays.ContainsKey(name) || Params.ContainsKey(name) ? null :
+            _formatParams.Find(name, out var s) ? s :
+            _decls.Has(name) || _constArrays.Has(name) || _params.Has(name) ? null :
             Parent?.LookupFormatParam(name);
-        public Dictionary<string,TextArray> TextArrays = [];
+        private ScopeMap<TextArray>? _textArrays;
+        public ScopeMap<TextArray> TextArrays => _textArrays ??= new();
         public TextArray? LookupTextArray(string name) =>
-            TextArrays.TryGetValue(name,out var value) ? value :
-            Decls.ContainsKey(name) || ConstArrays.ContainsKey(name) || Params.ContainsKey(name) ? null : Parent?.LookupTextArray(name);
-        public Dictionary<string, (long Left, long Right)[]> ParamPackedDims = [];
-        public Dictionary<string, UhdmNode> Decls = [];
-        public Dictionary<string, TypeInfo> DeclTypes = [];
-        public Dictionary<string, TypeInfo> Typedefs = [];
-        public Dictionary<string, EnumConstInfo> Enums = [];
-        public Dictionary<string, UhdmNode> Functions = [];
-        public Dictionary<string, FunctionDeclarationSyntax> FuncDecls = [];
-        public Dictionary<string, PropertyDeclarationSyntax> PropDecls = [];
-        public Dictionary<string, SequenceDeclarationSyntax> SeqDecls = [];
-        public Dictionary<string, LetDeclarationSyntax> LetDecls = [];
-        public Dictionary<string, ArrayDimInfo> ArrayDims = [];
+            _textArrays.Find(name,out var value) ? value :
+            _decls.Has(name) || _constArrays.Has(name) || _params.Has(name) ? null : Parent?.LookupTextArray(name);
+        private ScopeMap<(long Left, long Right)[]>? _paramPackedDims;
+        public ScopeMap<(long Left, long Right)[]> ParamPackedDims => _paramPackedDims ??= new();
+        private ScopeMap<UhdmNode>? _decls;
+        public ScopeMap<UhdmNode> Decls => _decls ??= new();
+        private ScopeMap<TypeInfo>? _declTypes;
+        public ScopeMap<TypeInfo> DeclTypes => _declTypes ??= new();
+        private ScopeMap<TypeInfo>? _typedefs;
+        public ScopeMap<TypeInfo> Typedefs => _typedefs ??= new();
+        private ScopeMap<EnumConstInfo>? _enums;
+        public ScopeMap<EnumConstInfo> Enums => _enums ??= new();
+        private ScopeMap<UhdmNode>? _functions;
+        public ScopeMap<UhdmNode> Functions => _functions ??= new();
+        private ScopeMap<FunctionDeclarationSyntax>? _funcDecls;
+        public ScopeMap<FunctionDeclarationSyntax> FuncDecls => _funcDecls ??= new();
+        private ScopeMap<PropertyDeclarationSyntax>? _propDecls;
+        public ScopeMap<PropertyDeclarationSyntax> PropDecls => _propDecls ??= new();
+        private ScopeMap<SequenceDeclarationSyntax>? _seqDecls;
+        public ScopeMap<SequenceDeclarationSyntax> SeqDecls => _seqDecls ??= new();
+        private ScopeMap<LetDeclarationSyntax>? _letDecls;
+        public ScopeMap<LetDeclarationSyntax> LetDecls => _letDecls ??= new();
+        private ScopeMap<ArrayDimInfo>? _arrayDims;
+        public ScopeMap<ArrayDimInfo> ArrayDims => _arrayDims ??= new();
         // The first component obeys lexical lookup. After entering an
         // instance, only direct children of that instance are visible.
-        public Dictionary<string,ScopeContext> ChildScopes = [];
-        public HashSet<string> ModuleArrays = new(StringComparer.Ordinal);
+        private ScopeMap<ScopeContext>? _childScopes;
+        public ScopeMap<ScopeContext> ChildScopes => _childScopes ??= new();
+        private HashSet<string>? _moduleArrays;
+        public HashSet<string> ModuleArrays => _moduleArrays ??= new(StringComparer.Ordinal);
         public ulong GenBlockCounter;
         public bool TracingOff;
         public bool TimingOff;
@@ -268,30 +272,35 @@ public sealed partial class UhdmElaborator
         public Dictionary<string,ScopeContext?>? WrappedLoops;
         public ScopeContext? ArrayChild(string part)
         {
-            if (ChildScopes.TryGetValue(part,out var child)) return child;
+            if (_childScopes.Find(part,out var child)) return child;
             int bracket=part.IndexOf('[');
             if (bracket<=0 || WrappedLoops==null) return null;
             string name=part[..bracket];
-            if (ModuleArrays.Contains(name) || IfaceArrays.ContainsKey(name) ||
-                Decls.ContainsKey(name) || ChildScopes.ContainsKey(name)) return null;
+            if (_moduleArrays?.Contains(name) == true || _ifaceArrays.Has(name) ||
+                _decls.Has(name) || _childScopes.Has(name)) return null;
             return WrappedLoops.GetValueOrDefault(name)?.ChildScopes.GetValueOrDefault(part);
         }
         public bool HasModuleArray(string name) =>
-            ModuleArrays.Contains(name) || (!Decls.ContainsKey(name) && Parent?.HasModuleArray(name)==true);
+            _moduleArrays?.Contains(name) == true || (!_decls.Has(name) && Parent?.HasModuleArray(name)==true);
         public ScopeContext? LookupChildScope(string name) =>
-            ChildScopes.TryGetValue(name,out var child) ? child :
-                Decls.ContainsKey(name) ? null : Parent?.LookupChildScope(name);
-        public HashSet<string> Checkers = [];
-        public Dictionary<string, (string IfaceName, InterfaceShape Shape)> IfaceArrays = [];
-        public Dictionary<string, HashSet<string>> IfacePortMpMembers = [];
+            _childScopes.Find(name,out var child) ? child :
+                _decls.Has(name) ? null : Parent?.LookupChildScope(name);
+        private HashSet<string>? _checkers;
+        public HashSet<string> Checkers => _checkers ??= new(StringComparer.Ordinal);
+        private ScopeMap<(string IfaceName, InterfaceShape Shape)>? _ifaceArrays;
+        public ScopeMap<(string IfaceName, InterfaceShape Shape)> IfaceArrays => _ifaceArrays ??= new();
+        private ScopeMap<HashSet<string>>? _ifacePortMpMembers;
+        public ScopeMap<HashSet<string>> IfacePortMpMembers => _ifacePortMpMembers ??= new();
         // Concrete definitions belong to instances, including forwarded formals.
-        public Dictionary<string,InterfaceBinding> IfaceBindings = [];
+        private ScopeMap<InterfaceBinding>? _ifaceBindings;
+        public ScopeMap<InterfaceBinding> IfaceBindings => _ifaceBindings ??= new();
         // A syntax node can recur in different parameter specializations.
         public HashSet<HierarchyInstantiationSyntax>? EarlyInterfaces;
         public InterfaceBinding? LookupBinding(string name) =>
-            IfaceBindings.TryGetValue(name,out var binding) ? binding :
-                Decls.ContainsKey(name) ? null : Parent?.LookupBinding(name);
-        public Dictionary<string, Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams = [];
+            _ifaceBindings.Find(name,out var binding) ? binding :
+                _decls.Has(name) ? null : Parent?.LookupBinding(name);
+        private ScopeMap<Dictionary<string, (long Val, ConstBits? Bits)>>? _ifaceInstParams;
+        public ScopeMap<Dictionary<string, (long Val, ConstBits? Bits)>> IfaceInstParams => _ifaceInstParams ??= new();
         public SyntaxNode? DefaultClockingEvent;
         public ExpressionSyntax? DefaultDisableExpr;
         public ScopeContext? DefaultDisableScope;
@@ -307,16 +316,16 @@ public sealed partial class UhdmElaborator
 
         public long? LookupParam(string name)
         {
-            if (Params.TryGetValue(name, out long v)) return v;
-            if (Enums.TryGetValue(name, out var ec)) return ec.Value;
+            if (_params.Find(name, out long v)) return v;
+            if (_enums.Find(name, out var ec)) return ec.Value;
             return Parent?.LookupParam(name);
         }
 
         public bool TryLookupWideParam(string name, out ConstBits val)
         {
-            if (WideParams.TryGetValue(name, out val)) return true;
-            if (Enums.TryGetValue(name, out var ec)) { val = ec.Bits; return true; }
-            if (Params.TryGetValue(name, out long v)) { val = ConstBits.FromI64(v, 32, true); return true; }
+            if (_wideParams.Find(name, out val)) return true;
+            if (_enums.Find(name, out var ec)) { val = ec.Bits; return true; }
+            if (_params.Find(name, out long v)) { val = ConstBits.FromI64(v, 32, true); return true; }
             if (Parent is not null) return Parent.TryLookupWideParam(name, out val);
             val = default;
             return false;
@@ -325,28 +334,30 @@ public sealed partial class UhdmElaborator
         public ConstBits? LookupWideParam(string name) => TryLookupWideParam(name, out var v) ? v : null;
 
         public string? LookupStringParam(string name) =>
-            StringParams.TryGetValue(name, out var s) ? s : Parent?.LookupStringParam(name);
+            _stringParams.Find(name, out var s) ? s : Parent?.LookupStringParam(name);
 
         public LocalConstArray? LookupConstArray(string name) =>
-            ConstArrays.TryGetValue(name, out var a) ? a : Parent?.LookupConstArray(name);
+            _constArrays.Find(name, out var a) ? a : Parent?.LookupConstArray(name);
 
         public (long Left, long Right)[]? LookupParamPackedDims(string name) =>
-            ParamPackedDims.TryGetValue(name, out var d) ? d : Parent?.LookupParamPackedDims(name);
+            _paramPackedDims.Find(name, out var d) ? d : Parent?.LookupParamPackedDims(name);
 
-        public Dictionary<string, ScopeContext> NamedBlockScopes = [];
-        public Dictionary<string, UhdmNode> NamedBlocks = [];
+        private ScopeMap<ScopeContext>? _namedBlockScopes;
+        public ScopeMap<ScopeContext> NamedBlockScopes => _namedBlockScopes ??= new();
+        private ScopeMap<UhdmNode>? _namedBlocks;
+        public ScopeMap<UhdmNode> NamedBlocks => _namedBlocks ??= new();
 
         public UhdmNode? LookupDecl(string name) =>
-            Decls.TryGetValue(name, out var d) ? d : Parent?.LookupDecl(name);
+            _decls.Find(name, out var d) ? d : Parent?.LookupDecl(name);
 
         public TypeInfo? LookupDeclType(string name) =>
-            DeclTypes.TryGetValue(name, out var t) ? t : Parent?.LookupDeclType(name);
+            _declTypes.Find(name, out var t) ? t : Parent?.LookupDeclType(name);
 
         public ScopeContext? LookupNamedBlockScope(string name) =>
-            NamedBlockScopes.TryGetValue(name, out var s) ? s : Parent?.LookupNamedBlockScope(name);
+            _namedBlockScopes.Find(name, out var s) ? s : Parent?.LookupNamedBlockScope(name);
 
         public UhdmNode? LookupNamedBlock(string name) =>
-            NamedBlocks.TryGetValue(name, out var b) ? b : Parent?.LookupNamedBlock(name);
+            _namedBlocks.Find(name, out var b) ? b : Parent?.LookupNamedBlock(name);
 
         private (ScopeContext? Scope, bool EnteredNamedBlock) ResolveNamedScopeRoot(string first)
         {
@@ -369,7 +380,7 @@ public sealed partial class UhdmElaborator
             if (cur is null) return null;
             for (int i = 1; i + 1 < parts.Count; i++)
             {
-                if (cur.NamedBlockScopes.TryGetValue(parts[i], out var nextNb))
+                if (cur._namedBlockScopes.Find(parts[i], out var nextNb))
                 {
                     cur = nextNb;
                     enteredNamedBlock = true;
@@ -385,7 +396,7 @@ public sealed partial class UhdmElaborator
                 }
             }
             if (!enteredNamedBlock) return null;
-            return cur.Decls.TryGetValue(parts[^1], out var decl) ? decl : null;
+            return cur._decls.Find(parts[^1], out var decl) ? decl : null;
         }
 
         public UhdmNode? LookupNamedBlockPath(IReadOnlyList<string> parts)
@@ -396,7 +407,7 @@ public sealed partial class UhdmElaborator
             if (cur is null) return null;
             for (int i = 1; i + 1 < parts.Count; i++)
             {
-                if (cur.NamedBlockScopes.TryGetValue(parts[i], out var nextNb))
+                if (cur._namedBlockScopes.Find(parts[i], out var nextNb))
                     cur = nextNb;
                 else if ((cur.ArrayChild(parts[i]) ?? cur.ChildScopes.GetValueOrDefault(parts[i])) is { } nextChild &&
                          nextChild.ScopeNode?.ObjectType is UhdmObjectType.GenScope or UhdmObjectType.ModuleInst or UhdmObjectType.InterfaceInst)
@@ -405,62 +416,62 @@ public sealed partial class UhdmElaborator
                     return null;
             }
             string leaf = parts[^1];
-            if (cur.NamedBlocks.TryGetValue(leaf, out var nb)) return nb;
-            return cur.Functions.TryGetValue(leaf, out var fn) ? fn : null;
+            if (cur._namedBlocks.Find(leaf, out var nb)) return nb;
+            return cur._functions.Find(leaf, out var fn) ? fn : null;
         }
 
         // Compilation-unit wildcard conflicts are errors only when the
         // identifier is used and a nearer declaration did not win.
         public Func<string,TypeInfo?>? UnitType;
         public TypeInfo? LookupTypedef(string name) =>
-            Typedefs.TryGetValue(name, out var t) ? t : UnitType?.Invoke(name) ?? Parent?.LookupTypedef(name);
+            _typedefs.Find(name, out var t) ? t : UnitType?.Invoke(name) ?? Parent?.LookupTypedef(name);
 
         public EnumConstInfo? LookupEnum(string name) =>
-            Enums.TryGetValue(name, out var e) ? e : Parent?.LookupEnum(name);
+            _enums.Find(name, out var e) ? e : Parent?.LookupEnum(name);
 
         public UhdmNode? LookupFunction(string name) =>
-            Functions.TryGetValue(name, out var f) ? f : Parent?.LookupFunction(name);
+            _functions.Find(name, out var f) ? f : Parent?.LookupFunction(name);
 
         public FunctionDeclarationSyntax? LookupFuncDecl(string name) =>
-            FuncDecls.TryGetValue(name, out var f) ? f : Parent?.LookupFuncDecl(name);
+            _funcDecls.Find(name, out var f) ? f : Parent?.LookupFuncDecl(name);
 
         public PropertyDeclarationSyntax? LookupPropDecl(string name) =>
-            PropDecls.TryGetValue(name, out var p) ? p : Parent?.LookupPropDecl(name);
+            _propDecls.Find(name, out var p) ? p : Parent?.LookupPropDecl(name);
 
         public SequenceDeclarationSyntax? LookupSeqDecl(string name) =>
-            SeqDecls.TryGetValue(name, out var s) ? s : Parent?.LookupSeqDecl(name);
+            _seqDecls.Find(name, out var s) ? s : Parent?.LookupSeqDecl(name);
 
         public LetDeclarationSyntax? LookupLetDecl(string name) =>
-            LetDecls.TryGetValue(name, out var l) ? l : Parent?.LookupLetDecl(name);
+            _letDecls.Find(name, out var l) ? l : Parent?.LookupLetDecl(name);
 
         public ArrayDimInfo? LookupArrayDims(string name) =>
-            ArrayDims.TryGetValue(name, out var a) ? a : Parent?.LookupArrayDims(name);
+            _arrayDims.Find(name, out var a) ? a : Parent?.LookupArrayDims(name);
 
         public bool HasChecker(string name) =>
-            Checkers.Contains(name) || (Parent?.HasChecker(name) ?? false);
+            _checkers?.Contains(name) == true || (Parent?.HasChecker(name) ?? false);
 
         public (string IfaceName, InterfaceShape Shape)? LookupIfaceArray(string name) =>
-            IfaceArrays.TryGetValue(name, out var a) ? a : Parent?.LookupIfaceArray(name);
+            _ifaceArrays.Find(name, out var a) ? a : Parent?.LookupIfaceArray(name);
 
         public HashSet<string>? LookupIfacePortMpMembers(string name) =>
-            IfacePortMpMembers.TryGetValue(name, out var m) ? m : Parent?.LookupIfacePortMpMembers(name);
+            _ifacePortMpMembers.Find(name, out var m) ? m : Parent?.LookupIfacePortMpMembers(name);
 
         public Dictionary<string, (long Val, ConstBits? Bits)>? LookupIfaceInstParams(string name) =>
-            IfaceInstParams.TryGetValue(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
+            _ifaceInstParams.Find(name, out var p) ? p : Parent?.LookupIfaceInstParams(name);
 
         public readonly Dictionary<string, double> RealParams = [];
 
         public double? LookupRealParam(string name)
         {
             if (RealParams.TryGetValue(name, out var rv)) return rv;
-            if (Params.ContainsKey(name) || WideParams.ContainsKey(name) || StringParams.ContainsKey(name) || Decls.ContainsKey(name))
+            if (_params.Has(name) || _wideParams.Has(name) || _stringParams.Has(name) || _decls.Has(name))
                 return null;
             return Parent?.LookupRealParam(name);
         }
 
         public bool LookupUnboundedParam(string name) =>
-            UnboundedParams.Contains(name) ||
-            (!Params.ContainsKey(name) && !WideParams.ContainsKey(name) && !Decls.ContainsKey(name) &&
+            _unboundedParams?.Contains(name) == true ||
+            (!_params.Has(name) && !_wideParams.Has(name) && !_decls.Has(name) &&
              (Parent?.LookupUnboundedParam(name) ?? false));
     }
 
@@ -538,23 +549,26 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, SourceManager> configSources = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
-        private readonly Dictionary<string, Dictionary<string, long>> pkgParams = [];
-        private readonly Dictionary<string, Dictionary<string, ConstBits>> pkgWideParams = [];
-        private readonly Dictionary<string, Dictionary<string, string>> pkgStringParams = [];
-        private readonly Dictionary<string, Dictionary<string, (long Left, long Right)[]>> pkgParamPackedDims = [];
-        private readonly Dictionary<string, Dictionary<string, LocalConstArray>> pkgConstArrays = [];
-        private readonly Dictionary<string, Dictionary<string, TypeInfo>> pkgTypedefs = [];
-        private readonly Dictionary<string, Dictionary<string, UhdmNode>> pkgDecls = [];
-        private readonly Dictionary<string, Dictionary<string, TypeInfo>> pkgDeclTypes = [];
-        private readonly Dictionary<string, Dictionary<string, ArrayDimInfo>> pkgArrayDims = [];
+        // Type names each package declares itself, filled on the first qualified lookup.
+        private readonly Dictionary<string, HashSet<string>> packageTypeNames = [];
+        private readonly Dictionary<PackageImportDeclarationSyntax[], Dictionary<string, (string Package, bool Explicit, bool Ambiguous)>> unitImportCandidates = [];
+        private readonly Dictionary<string, ScopeMap<long>> pkgParams = [];
+        private readonly Dictionary<string, ScopeMap<ConstBits>> pkgWideParams = [];
+        private readonly Dictionary<string, ScopeMap<string>> pkgStringParams = [];
+        private readonly Dictionary<string, ScopeMap<(long Left, long Right)[]>> pkgParamPackedDims = [];
+        private readonly Dictionary<string, ScopeMap<LocalConstArray>> pkgConstArrays = [];
+        private readonly Dictionary<string, ScopeMap<TypeInfo>> pkgTypedefs = [];
+        private readonly Dictionary<string, ScopeMap<UhdmNode>> pkgDecls = [];
+        private readonly Dictionary<string, ScopeMap<TypeInfo>> pkgDeclTypes = [];
+        private readonly Dictionary<string, ScopeMap<ArrayDimInfo>> pkgArrayDims = [];
         private readonly Dictionary<string, (UdpDeclarationSyntax Syntax, SourceManager Sm)> udps = [];
         private readonly Dictionary<string, UhdmNode> udpDefnNodes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Dictionary<string, EnumConstInfo>> pkgEnums = [];
-        private readonly Dictionary<string, Dictionary<string, FunctionDeclarationSyntax>> pkgFuncDecls = [];
-        private readonly Dictionary<string, Dictionary<string, UhdmNode>> pkgFunctions = [];
-        private readonly Dictionary<string, Dictionary<string, PropertyDeclarationSyntax>> pkgPropDecls = [];
-        private readonly Dictionary<string, Dictionary<string, SequenceDeclarationSyntax>> pkgSeqDecls = [];
-        private readonly Dictionary<string, Dictionary<string, LetDeclarationSyntax>> pkgLetDecls = [];
+        private readonly Dictionary<string, ScopeMap<EnumConstInfo>> pkgEnums = [];
+        private readonly Dictionary<string, ScopeMap<FunctionDeclarationSyntax>> pkgFuncDecls = [];
+        private readonly Dictionary<string, ScopeMap<UhdmNode>> pkgFunctions = [];
+        private readonly Dictionary<string, ScopeMap<PropertyDeclarationSyntax>> pkgPropDecls = [];
+        private readonly Dictionary<string, ScopeMap<SequenceDeclarationSyntax>> pkgSeqDecls = [];
+        private readonly Dictionary<string, ScopeMap<LetDeclarationSyntax>> pkgLetDecls = [];
         private readonly Dictionary<string, HashSet<string>> pkgCheckers = [];
         private readonly Dictionary<string, HashSet<string>> pkgUnboundedParams = [];
         private readonly List<Dictionary<string, SyntaxNode>> letArgFrames = [];
