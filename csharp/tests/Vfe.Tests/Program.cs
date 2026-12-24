@@ -17102,6 +17102,40 @@ RunTest("nested_macro_arguments_paste_and_stringify", () =>
         """, "macro_nesting.sv", ("sum_1", "INT:51/32"), ("sum_2", "INT:40/32"), ("SAME", "INT:1/32"));
 });
 
+RunTest("packed_array_of_structs_in_a_child_instance_selects_the_member", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        typedef struct packed { logic valid; logic [3:0] tag; logic [7:0] data; } item_t;
+        module lanes #(parameter int N = 2); item_t [N-1:0] down; endmodule
+        module middle; lanes #(3) one(); endmodule
+        module t; middle m(); wire [3:0] a = m.one.down[2].tag; endmodule
+        """, "remote_packed.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, "elaborates");
+    var bounds = result.Database.GetFactory(UhdmObjectType.PartSelect)
+        .Select(n => (n.GetFieldBool("VpiStructMember"), n.GetFieldRef("Left_range")!.GetFieldString("VpiValue"),
+            n.GetFieldRef("Right_range")!.GetFieldString("VpiValue"))).ToArray();
+    AssertTrue(bounds.Any(b => b.Item1 && b.Item2.EndsWith(":11") && b.Item3.EndsWith(":8")), "tag member");
+    AssertTrue(bounds.Any(b => !b.Item1 && b.Item2.EndsWith(":38") && b.Item3.EndsWith(":26")), "third element");
+});
+
+RunTest("call_with_unknown_constant_argument_is_not_folded", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+          typedef enum logic [1:0] {ZERO, ONE, XXX = 2'bxx} num_t;
+          function automatic logic f(input num_t n = XXX); return n == ONE; endfunction
+          logic a, b, c, d;
+          initial begin a = f(ONE); b = f(XXX); c = f(); d = f(num_t'(2'b0x)); end
+        endmodule
+        """, "unknown_argument.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, "elaborates");
+    var values = result.Database.GetFactory(UhdmObjectType.Assignment)
+        .Select(n => n.GetFieldRef("Rhs")!.ObjectType).ToArray();
+    AssertTrue(values is [UhdmObjectType.Constant, UhdmObjectType.FuncCall, UhdmObjectType.FuncCall, UhdmObjectType.FuncCall], string.Join(" ", values));
+});
+
 RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
 {
     static long Allocated(int classes)
