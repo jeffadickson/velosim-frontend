@@ -2546,6 +2546,13 @@ public sealed partial class UhdmElaborator
                             {
                                 ifaceScope.Params[k] = ov.Val;
                                 ifaceScope.WideParams[k] = ov.Bits ?? ConstBits.FromI64(ov.Val, 32, true);
+                                // The members of a record parameter are separate values, such as cfg.WIDTH.
+                                foreach (var (member, value) in portParamOv)
+                                {
+                                    if (!member.StartsWith(k, StringComparison.Ordinal) || member.Length <= k.Length || member[k.Length] != '.') continue;
+                                    ifaceScope.Params[member] = value.Val;
+                                    ifaceScope.WideParams[member] = value.Bits ?? ConstBits.FromI64(value.Val, 32, true);
+                                }
                                 overridden = true;
                             }
                             else if (orderedStrOv is not null && paramPos < orderedStrOv.Count && orderedStrOv[paramPos] is string osv)

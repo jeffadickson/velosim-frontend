@@ -9,7 +9,8 @@ namespace Vfe.Uhdm;
 /// Elaboration makes a new type, range and constant for every use, so most nodes of a large design are copies: NVDLA has
 /// a million types and three million constants. Copies that are equal in everything but their parent are saved once.
 /// Nodes that nothing refers to any more are left out. Both apply only to the kinds listed here, whose parent and
-/// identity mean nothing to a reader.
+/// identity mean nothing to a reader. The exception is a constant that is a condition, as in <c>if (0)</c>: readers keep
+/// what they know about a branch, such as its coverage counters, under its condition, so each one stays a node of its own.
 /// </remarks>
 internal static class UhdmSharing
 {
@@ -41,11 +42,12 @@ internal static class UhdmSharing
     {
         foreach (var (_, list) in factories)
             foreach (var node in list) node.SaveIndex = Unreached;
-        MarkReached(factories);
+        var conditions = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+        MarkReached(factories, conditions);
 
         var counts = new Dictionary<uint, int>(factories.Count);
         foreach (var type in Shareable)
-            if (factories.TryGetValue((uint)type, out var list)) counts[(uint)type] = NumberShared(list);
+            if (factories.TryGetValue((uint)type, out var list)) counts[(uint)type] = NumberShared(list, conditions);
         foreach (var (type, list) in factories)
         {
             if (counts.ContainsKey(type)) continue;
@@ -62,7 +64,7 @@ internal static class UhdmSharing
             foreach (var node in list) node.SaveIndex = 0;
     }
 
-    private static void MarkReached(Dictionary<uint, List<UhdmNode>> factories)
+    private static void MarkReached(Dictionary<uint, List<UhdmNode>> factories, HashSet<UhdmNode> conditions)
     {
         var pending = new Stack<UhdmNode>();
         // Unreached also says that the node belongs to this graph.
@@ -84,6 +86,7 @@ internal static class UhdmSharing
                 while (pending.TryPop(out var node))
                 {
                     Reach(node.Parent);
+                    if (Condition(node) is { ObjectType: UhdmObjectType.Constant } condition) conditions.Add(condition);
                     foreach (ref readonly var slot in node.SetSlots)
                     {
                         if (slot.Ref is UhdmNode one) Reach(one);
@@ -95,7 +98,14 @@ internal static class UhdmSharing
         }
     }
 
-    private static int NumberShared(List<UhdmNode> list)
+    /// <summary>What a statement or a conditional operator decides on.</summary>
+    private static UhdmNode? Condition(UhdmNode node)
+    {
+        if (node.ObjectType != UhdmObjectType.Operation) return node.GetFieldRef("VpiCondition");
+        return node.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp && node.GetFieldList("Operands") is [var first, ..] ? first : null;
+    }
+
+    private static int NumberShared(List<UhdmNode> list, HashSet<UhdmNode> conditions)
     {
         int count = 0;
         var saved = new Dictionary<UhdmNode, uint>(SameContent.Instance);
@@ -107,7 +117,8 @@ internal static class UhdmSharing
                 continue;
             }
             // A named type belongs to the scope that declares it.
-            if (node.ObjectType != UhdmObjectType.Constant && node.Name.Length > 0) node.SaveIndex = (uint)++count;
+            bool single = node.ObjectType == UhdmObjectType.Constant ? conditions.Contains(node) : node.Name.Length > 0;
+            if (single) node.SaveIndex = (uint)++count;
             else if (saved.TryGetValue(node, out uint index)) node.SaveIndex = index | Copy;
             else
             {
