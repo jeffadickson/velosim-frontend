@@ -320,7 +320,7 @@ public sealed partial class UhdmElaborator
                                     EmitParameter(scope, inst, effType, decl, pname, 0, isLocal, overridden, sm, null, unassigned);
                                     continue;
                                 }
-                                if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
+                                if (EvalParamBits(ie, scope, explicitTypeInfo, pd.Type) is ConstBits bv)
                                 {
                                     var cb = CoerceParamBits(ie, bv, explicitWs);
                                     EmitParameter(scope, inst, effType, decl, pname, cb.ToI64(), isLocal, overridden, sm, cb);
@@ -799,7 +799,7 @@ public sealed partial class UhdmElaborator
                     // manager only during parameter evaluation.
                     ConstBits? evaluated;
                     scope.ParameterSource=sm;
-                    try { evaluated=EvalParamBits(ie, scope, explicitTypeInfo); }
+                    try { evaluated=EvalParamBits(ie, scope, explicitTypeInfo, pd.Type); }
                     finally { scope.ParameterSource=null; }
                     if (evaluated is ConstBits bv)
                     {
@@ -1258,7 +1258,7 @@ public sealed partial class UhdmElaborator
                 CopyDriveStrength(pni.NetNode, ca);
                 SetLoc(ca, pni.RhsExpr, pni.Sm);
                 ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
-                ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, scope, ca, pni.Sm));
+                ca.SetRef("Rhs", NetValue(pni.RhsExpr, pni.NetNode, scope, ca, pni.Sm));
                 inst.AddListRef("Cont_assigns", ca);
             }
             pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, inst));
@@ -1730,7 +1730,11 @@ public sealed partial class UhdmElaborator
                                         contRhs = mc;
                                     }
                                 }
-                                contRhs ??= LowerExpr(bin.Right, scope, ca, sm);
+                                if (contRhs is null && StripParens(bin.Right) is AssignmentPatternExpressionSyntax { Type: null })
+                                    contRhs = target.ObjectType == UhdmObjectType.RefObj && target.GetFieldRef("Actual_group") is { } whole
+                                        ? FixedArrayPattern(whole, bin.Right, scope, ca, sm)
+                                        : FixedArrayRow(bin.Left, scope) is var (row, rowAxes) ? FixedArrayPattern(row, bin.Right, scope, ca, sm, rowAxes) : null;
+                                contRhs ??= NeedsShape(bin.Right) ? LowerAssigned(bin.Right, bin.Left, scope, ca, sm) : LowerExpr(bin.Right, scope, ca, sm);
                                 ca.SetRef("Rhs", contRhs);
                                 scopeNode.AddListRef("Cont_assigns", ca);
                             }
@@ -2538,7 +2542,7 @@ public sealed partial class UhdmElaborator
                         scope.WideParams[key] = bits;
                     }
                 }
-                else if (EvalParamBits(value, scope, explicitTypeInfo) is ConstBits bits)
+                else if (EvalParamBits(value, scope, explicitTypeInfo, pd.Type) is ConstBits bits)
                 {
                     var typed = CoerceParamBits(value, bits, explicitWs);
                     scope.Params[name] = typed.ToI64();
@@ -2618,14 +2622,21 @@ public sealed partial class UhdmElaborator
                         }
                         continue;
                     }
-                    if (EvalParamBits(ie, scope, explicitTypeInfo) is ConstBits bv)
+                    if (EvalParamBits(ie, scope, explicitTypeInfo, pd.Type) is ConstBits bv)
                     {
                         var cb = CoerceParamBits(ie, bv, explicitWs);
                         EmitParameter(scope, owner, pd.Type, d, pname, cb.ToI64(), isLocal, false, sm, cb);
                         continue;
                     }
                 }
-                long val = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) ?? ReportUnresolvedParameter(d, pname, sm) : 0;
+                long? known = d.Initializer?.Expr is { } ie2 ? EvalConst(ie2, scope) : null;
+                if (known is null && d.Initializer?.Expr is { } wildcard &&
+                    TryLowerFourStateParamConst(wildcard, scope, owner, explicitWs, sm) is { } raw)
+                {
+                    EmitParameter(scope, owner, pd.Type, d, pname, 0, isLocal, false, sm, null, raw);
+                    continue;
+                }
+                long val = known ?? (d.Initializer?.Expr is null ? 0 : ReportUnresolvedParameter(d, pname, sm));
                 ConstBits? fbOpt = explicitWs is (uint ew, bool es) ? ConstBits.FromI64(val, ew, es)
                     : explicitWs is (null, bool es2) ? ConstBits.FromI64(val, 32, es2) : null;
                 EmitParameter(scope, owner, pd.Type, d, pname, val, isLocal, false, sm, fbOpt);
@@ -2752,7 +2763,7 @@ public sealed partial class UhdmElaborator
                                     ca.SetBool("VpiNetDeclAssign", true);
                                     CopyDriveStrength(net, ca);
                                     ca.SetRef("Lhs", MakeRefObj(n, net, ca));
-                                    ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
+                                    ca.SetRef("Rhs", NetValue(ie, net, scope, ca, sm));
                                     gs.AddListRef("Cont_assigns", ca);
                                 }
                                 else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
@@ -2811,7 +2822,7 @@ public sealed partial class UhdmElaborator
                         ca.SetBool("VpiNetDeclAssign", true);
                         CopyDriveStrength(net, ca);
                         ca.SetRef("Lhs", MakeRefObj(n, net, ca));
-                        ca.SetRef("Rhs", LowerExpr(ie, scope, ca, sm));
+                        ca.SetRef("Rhs", NetValue(ie, net, scope, ca, sm));
                         gs.AddListRef("Cont_assigns", ca);
                     }
                     else if (netType is UhdmVpi.VpiSupply0 or UhdmVpi.VpiSupply1 && d.Dimensions.Count == 0 && ti.FixedRow == null)
@@ -3408,7 +3419,7 @@ public sealed partial class UhdmElaborator
                             {
                                 match.Port.SetBool("VpiConnByName", true);
                                 if (UnwrapPropExpr(npc.Expr) is { } e)
-                                    match.Port.SetRef("High_conn", LowerExpr(e, parent, match.Port, sm));
+                                    match.Port.SetRef("High_conn", PortValue(e, parent, match.Port, sm));
                                 else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
                                     match.Port.SetRef("High_conn", MakeRefObj(pname, d, match.Port));
                                 chkWired.Add(pname);
@@ -3419,7 +3430,7 @@ public sealed partial class UhdmElaborator
                             if (chkOrdIdx < chkPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
                             {
                                 var cp = chkPorts[chkOrdIdx];
-                                cp.Port.SetRef("High_conn", LowerExpr(e, parent, cp.Port, sm));
+                                cp.Port.SetRef("High_conn", PortValue(e, parent, cp.Port, sm));
                                 chkWired.Add(cp.Name);
                             }
                             chkOrdIdx++;
@@ -3443,7 +3454,7 @@ public sealed partial class UhdmElaborator
                         if (!chkWired.Contains(cp.Name) && cp.DefaultValue?.Expr is { } de &&
                             UnwrapPropExpr(de) is { } defExpr)
                         {
-                            cp.Port.SetRef("High_conn", LowerExpr(defExpr, chkScope, cp.Port, csm));
+                            cp.Port.SetRef("High_conn", PortValue(defExpr, chkScope, cp.Port, csm));
                         }
                     }
                     foreach (var fd in chkFuncs)
@@ -3832,7 +3843,7 @@ public sealed partial class UhdmElaborator
                     else if (childPortMap.TryGetValue(pname, out var port))
                     {
                         port.SetBool("VpiConnByName", true);
-                        if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", LowerExpr(e, parent, port, sm));
+                        if (UnwrapPropExpr(npc.Expr) is { } e) port.SetRef("High_conn", PortValue(e, parent, port, sm));
                         else if (npc.OpenParen.IsEmpty && parent.LookupDecl(pname) is { } d)
                             port.SetRef("High_conn", MakeRefObj(pname, d, port));
                     }
@@ -3847,7 +3858,7 @@ public sealed partial class UhdmElaborator
                             if (lp.ScalarPort is { } sp)
                             {
                                 if (UnwrapPropExpr(opc.Expr) is { } e)
-                                    sp.SetRef("High_conn", LowerExpr(e, parent, sp, sm));
+                                    sp.SetRef("High_conn", PortValue(e, parent, sp, sm));
                             }
                             else if (lp.InterfaceName is { } ifName && subIfacePorts is not null && subIfacePorts.TryGetValue(ifName, out var ifEntry))
                             {
@@ -3858,7 +3869,7 @@ public sealed partial class UhdmElaborator
                     else if (ordIdx < childPorts.Count && UnwrapPropExpr(opc.Expr) is { } e)
                     {
                         var p2 = childPorts[ordIdx];
-                        p2.SetRef("High_conn", LowerExpr(e, parent, p2, sm));
+                        p2.SetRef("High_conn", PortValue(e, parent, p2, sm));
                     }
                     ordIdx++;
                 }
@@ -3893,7 +3904,7 @@ public sealed partial class UhdmElaborator
                     BindInstanceLane(p2,actual,parent,position,count);
                 if (p2.One(UhdmVpi.VpiHighConn) is null && portDefaults.TryGetValue(p2, out var defInfo))
                 {
-                    p2.SetRef("High_conn", LowerExpr(defInfo.Expr, parent, p2, defInfo.Sm));
+                    p2.SetRef("High_conn", PortValue(defInfo.Expr, parent, p2, defInfo.Sm));
                 }
                 else if (p2.One(UhdmVpi.VpiHighConn) is null &&
                     p2.GetFieldInt("VpiDirection") == UhdmVpi.VpiInput &&

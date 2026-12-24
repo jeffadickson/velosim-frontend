@@ -43,7 +43,8 @@ public sealed partial class UhdmElaborator
             target = StripParens(target);
             string? name = (target as IdentifierNameSyntax)?.Identifier.ValueText ?? (target as IdentifierSelectNameSyntax)?.Identifier.ValueText;
             if (PackedElementRecord(target, scope) is { } packedElement) return packedElement;
-            if (name is null) return ResolveMemberTypespec(target, scope) ?? ClassFieldRecord(target, scope) ?? MemberTarget(target, scope, 0);
+            if (name is null) return ResolveMemberTypespec(target, scope) ?? ClassFieldRecord(target, scope) ?? MemberTarget(target, scope, 0) ??
+                RecordOf(HierarchicalType(target, scope)?.Typespec);
             if (scope.LookupDeclType(name) is not { } type) return null;
             var variable = scope.LookupDecl(name);
             bool array = variable?.ObjectType == UhdmObjectType.ArrayVar;
@@ -168,13 +169,18 @@ public sealed partial class UhdmElaborator
             if (owner is not null && type is { ObjectType: UhdmObjectType.ArrayTypespec } && StripParens(value) is AssignmentPatternExpressionSyntax pattern &&
                 RecordTarget(owner, scope) is { ObjectType: UhdmObjectType.StructTypespec } record && !IsFlatRecord(record) &&
                 MixedArrayPattern(pattern, type, 0, scope, parent, sm) is { } elements) return elements;
-            return LowerTyped(value, type, scope, parent, sm);
+            var shape = NeedsShape(value) ? ShapeOfTarget(target, scope) ?? (HasSelect(target) ? null : ShapeOf(type)) : null;
+            return LowerTyped(value, type, shape, scope, parent, sm);
         }
 
-        private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
+            LowerTyped(value, type, NeedsShape(value) ? ShapeOf(type) : null, scope, parent, sm);
+
+        private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, PackedShape? shape, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed)
                 return typed;
+            ShapePatterns(value, shape);
             var target = UnwrapRefTypespec(type);
             if (target is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0, sm);
             return target is { ObjectType: UhdmObjectType.ArrayTypespec } && target.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray
@@ -289,7 +295,7 @@ public sealed partial class UhdmElaborator
                     result.AddListRef("Operands", LowerExpr(value, scope, result, sm));
                     continue;
                 }
-                if ((leaf is null || IsIntegralTypespec(leaf)) && EvalConstBits(value, scope, null, 0, (uint)width) is { } bits)
+                if (!NeedsShape(value) && (leaf is null || IsIntegralTypespec(leaf)) && EvalConstBits(value, scope, null, 0, (uint)width) is { } bits)
                 {
                     var constant = MakeBitsConst(CoerceParamBits(value, bits, ((uint)width, leaf is not null && leaf.GetFieldBool("VpiSigned"))));
                     constant.Parent = result;
@@ -405,14 +411,14 @@ public sealed partial class UhdmElaborator
             var pattern = StripParens(value) as AssignmentPatternExpressionSyntax;
             if (!isStruct && !isArray || pattern is null && !isDefault)
             {
-                if (pattern is { Type: null } && packedDimsByTs.TryGetValue(type, out var axes))
+                if (pattern is { Type: null } && ShapeOf(type) is { } shape)
                 {
-                    var record = elemStructTsByTs.GetValueOrDefault(type);
-                    long width = TypespecWidth(type);
-                    return PlaceLanes(pattern, axes, 0, record is null ? 0 : PackedRecordAxes(new TypeInfo { ElemStructTs = record, PackedDims = axes, Width = width }),
-                        width, record, scope, leaves);
+                    if (leaves.Count >= maxLeaves) return false;
+                    patternShapes[pattern] = shape;
+                    leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
+                    return true;
                 }
-                // A pattern for a plain vector, or a whole array, has its own lowering.
+                // A whole array has its own lowering.
                 if (pattern is not null || isArray || leaves.Count >= maxLeaves) return false;
                 leaves.Add(new PatternLeaf(value, type, TypespecWidth(type)));
                 return true;
@@ -488,60 +494,6 @@ public sealed partial class UhdmElaborator
         private static bool IsTypeKey(ExpressionSyntax key, UhdmNode record, ScopeContext scope) => key is IntegerTypeSyntax ||
             key is IdentifierNameSyntax name && !record.GetFieldList("Members").Any(m => m.Name == name.Identifier.ValueText) &&
             scope.LookupTypedef(name.Identifier.ValueText) is not null;
-
-        // Places the items of a pattern over the dimensions of a packed array. When the
-        // elements are structs, recordAxes dimensions enclose them.
-        private bool PlaceLanes(AssignmentPatternExpressionSyntax pattern, (long Left, long Right)[] axes, int depth, int recordAxes, long width,
-            UhdmNode? record, ScopeContext scope, List<PatternLeaf> leaves)
-        {
-            const int maxLanes = 4096;
-            if (record is not null && depth == recordAxes) return PlaceItems(pattern, record, false, scope, leaves);
-            if (depth >= axes.Length) return false;
-            var (left, right) = axes[depth];
-            long count = Math.Abs(left - right) + 1;
-            if (count > maxLanes || width % count != 0) return false;
-            var slots = new ExpressionSyntax?[count];
-            ExpressionSyntax? fallback = null;
-            switch (pattern.Pattern)
-            {
-                case SimpleAssignmentPatternSyntax simple:
-                {
-                    List<ExpressionSyntax> items = [];
-                    if (!ExpandPatternItems(simple.Items.Nodes, scope, items, count) || items.Count != count) return false;
-                    items.CopyTo(slots!);
-                    break;
-                }
-                case ReplicatedAssignmentPatternSyntax repeated:
-                {
-                    var items = repeated.Items.Nodes.ToArray();
-                    if (items.Length == 0 || EvalConst(repeated.CountExpr, scope) is not long times || times < 1 || times > count || times * items.Length != count) return false;
-                    for (int i = 0; i < slots.Length; i++) slots[i] = items[i % items.Length];
-                    break;
-                }
-                case StructuredAssignmentPatternSyntax keyed:
-                    foreach (var item in keyed.Items.Nodes)
-                    {
-                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression) fallback = item.Expr;
-                        else if (EvalConst(item.Key, scope) is long key && key >= Math.Min(left, right) && key <= Math.Max(left, right))
-                            slots[Math.Abs(key - left)] = item.Expr;
-                        else return false;
-                    }
-                    break;
-                default:
-                    return false;
-            }
-            foreach (var slot in slots)
-            {
-                if ((slot ?? fallback) is not { } value) return false;
-                if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } nested)
-                {
-                    if (!PlaceLanes(nested, axes, depth + 1, recordAxes, width / count, record, scope, leaves)) return false;
-                }
-                else if (leaves.Count >= maxLanes) return false;
-                else leaves.Add(new PatternLeaf(value, record is not null && depth + 1 == recordAxes ? record : null, width / count));
-            }
-            return true;
-        }
 
         private static (long Left, long Right)? RangeOf(UhdmNode array)
         {

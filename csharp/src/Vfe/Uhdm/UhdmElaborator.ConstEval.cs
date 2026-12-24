@@ -15,9 +15,13 @@ public sealed partial class UhdmElaborator
 {
     private sealed partial class Impl
     {
+        // Macros that build on each other nest a parenthesis or an operator per step, so
+        // register and field positions can be a hundred levels deep.
+        private const int MaxConstExprDepth = 512;
+
         private long? EvalConst(ExpressionSyntax? expr, ScopeContext scope)
         {
-            if (expr is null || evalConstDepth > 32) return null;
+            if (expr is null || evalConstDepth > MaxConstExprDepth) return null;
             evalConstDepth++;
             try
             {
@@ -28,6 +32,17 @@ public sealed partial class UhdmElaborator
                 evalConstDepth--;
             }
         }
+
+        // Inverted bits depend on the width of the whole expression, which the 64-bit
+        // evaluator doesn't know: 4'h6 == ~4'h9 is true.
+        private static bool InvertsBits(ExpressionSyntax? expr) => expr switch
+        {
+            ParenthesizedExpressionSyntax paren => InvertsBits(paren.Expression),
+            PrefixUnaryExpressionSyntax unary => unary.Kind == SyntaxKind.UnaryBitwiseNotExpression || InvertsBits(unary.Operand),
+            BinaryExpressionSyntax binary => binary.Kind == SyntaxKind.BinaryXnorExpression || InvertsBits(binary.Left) || InvertsBits(binary.Right),
+            ConditionalExpressionSyntax conditional => InvertsBits(conditional.Left) || InvertsBits(conditional.Right),
+            _ => false,
+        };
 
         private long? EvalConstInner(ExpressionSyntax expr, ScopeContext scope)
         {
@@ -96,6 +111,7 @@ public sealed partial class UhdmElaborator
                     // A reduction depends on the operand's width, which only the bit evaluator keeps.
                     return EvalConstBits(expr, scope, null, 0) is ConstBits reduced ? reduced.ToI64() : null;
                 case PrefixUnaryExpressionSyntax un:
+                    if (InvertsBits(un) && EvalConstBits(un, scope, null, 0) is ConstBits inverted) return inverted.ToI64();
                     if (EvalConst(un.Operand, scope) is not long uv) return null;
                     return un.Kind switch
                     {
@@ -148,6 +164,7 @@ public sealed partial class UhdmElaborator
                             return null;
                         }
                     }
+                    if (InvertsBits(b) && EvalConstBits(b, scope, null, 0) is ConstBits sized) return sized.ToI64();
                     if (EvalConst(b.Left, scope) is not long l) return null;
                     if (b.Kind == SyntaxKind.LogicalAndExpression && l == 0) return 0L;
                     if (b.Kind == SyntaxKind.LogicalOrExpression && l != 0) return 1L;
@@ -182,6 +199,7 @@ public sealed partial class UhdmElaborator
                         _ => null,
                     };
                 case ConditionalExpressionSyntax cond:
+                    if (InvertsBits(cond) && EvalConstBits(cond, scope, null, 0) is ConstBits chosen) return chosen.ToI64();
                     var c0 = cond.Predicate.Conditions.FirstNode;
                     if (c0 is not { MatchesClause: null } || cond.Predicate.Conditions.Count != 1 || EvalConst(c0.Expr, scope) is not long cv) return null;
                     return cv != 0 ? EvalConst(cond.Left, scope) : EvalConst(cond.Right, scope);
@@ -330,6 +348,8 @@ public sealed partial class UhdmElaborator
                         return TryFoldConstCall(inv, scope, null, 0)?.ToI64();
                     return null;
                 }
+                case ConcatenationExpressionSyntax or MultipleConcatenationExpressionSyntax:
+                    return EvalConstBits(expr, scope, null, 0) is ConstBits { Width: <= 64 } joined ? joined.ToI64() : null;
                 default:
                     return null;
             }
@@ -446,6 +466,21 @@ public sealed partial class UhdmElaborator
                 }
                 return true;
             }
+            static bool AddType(TypeInfo ti, List<(long Left, long Right)> unpacked, List<(long Left, long Right)> packed)
+            {
+                if (ti.VarKind == UhdmObjectType.StringVar) return false;
+                if (ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray)
+                    return false;
+                if (ti.AliasKind == UhdmVpi.VpiStaticArray)
+                {
+                    if (ti.AliasDims is { Length: > 0 } adims) unpacked.AddRange(adims);
+                    else if (ti.AliasRange is { } ar) unpacked.Add(ar);
+                }
+                if (ti.PackedDims is { Length: > 0 } pds) packed.AddRange(pds);
+                else if (ti.HasExplicitRange) packed.Add((ti.Left, ti.Right));
+                else if (ti.Width > 1) packed.Add((ti.Width - 1, 0));
+                return unpacked.Count > 0 || packed.Count > 0 || ti.Width == 1;
+            }
             if (expr is IdentifierNameSyntax id)
             {
                 string nm = id.Identifier.ValueText;
@@ -472,23 +507,15 @@ public sealed partial class UhdmElaborator
                     }
                     return true;
                 }
-                if ((scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo ti)
-                {
-                    if (ti.VarKind == UhdmObjectType.StringVar) return false;
-                    if (ti.AliasKind is UhdmVpi.VpiQueueArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiAssocArray)
-                        return false;
-                    if (ti.AliasKind == UhdmVpi.VpiStaticArray)
-                    {
-                        if (ti.AliasDims is { Length: > 0 } adims) unpackedAxes.AddRange(adims);
-                        else if (ti.AliasRange is { } ar) unpackedAxes.Add(ar);
-                    }
-                    if (ti.PackedDims is { Length: > 0 } pds) packedAxes.AddRange(pds);
-                    else if (ti.HasExplicitRange) packedAxes.Add((ti.Left, ti.Right));
-                    else if (ti.Width > 1) packedAxes.Add((ti.Width - 1, 0));
-                    leafBits = 1;
-                    return unpackedAxes.Count > 0 || packedAxes.Count > 0 || ti.Width == 1;
-                }
-                return false;
+                return (scope.LookupDeclType(nm) ?? scope.LookupTypedef(nm)) is TypeInfo named && AddType(named, unpackedAxes, packedAxes);
+            }
+            if (expr is ScopedNameSyntax { Separator.Kind: TokenKind.DoubleColon, Left: IdentifierNameSyntax package, Right: IdentifierNameSyntax item })
+            {
+                string owner = package.Identifier.ValueText, name = item.Identifier.ValueText;
+                var type = PackageTypedef(owner, name) ??
+                    (pkgDeclTypes.TryGetValue(owner, out var items) && items.TryGetValue(name, out var declared) ? declared : null);
+                return type is TypeInfo known && !(pkgConstArrays.TryGetValue(owner, out var arrays) && arrays.ContainsKey(name)) &&
+                    AddType(known, unpackedAxes, packedAxes);
             }
             if (expr is MemberAccessExpressionSyntax ma &&
                 ResolveExprStructTypespec(ma.Left, scope) is { } sts &&
@@ -943,6 +970,33 @@ public sealed partial class UhdmElaborator
         // need the nominal type, including across a chain of navigation calls.
         private readonly record struct EnumResult(ConstBits Value, TypeInfo? Domain, string? Text=null);
 
+        // An enumeration method whose receiver is a parameter has a constant result.
+        private EnumResult? ParameterEnum(ExpressionSyntax expr,ScopeContext scope)
+        {
+            var root=expr;
+            int methods=0;
+            while (true)
+            {
+                if (root is ParenthesizedExpressionSyntax paren) root=paren.Expression;
+                else if ((root is InvocationExpressionSyntax call ? call.Left : root) is MemberAccessExpressionSyntax
+                    {Name.ValueText:"first" or "last" or "num" or "name" or "next" or "prev"} member)
+                {
+                    root=member.Left;
+                    methods++;
+                }
+                else break;
+            }
+            if (methods==0 || root is not IdentifierNameSyntax id ||
+                scope.LookupDecl(id.Identifier.ValueText) is not {ObjectType:UhdmObjectType.Parameter} parameter ||
+                UnwrapRefTypespec(parameter.GetFieldRef("Typespec")) is not {ObjectType:UhdmObjectType.EnumTypespec} type ||
+                EvalConstBits(id,scope,null,0) is not { } value) return null;
+            var domain=new TypeInfo {Typespec=type,VarKind=UhdmObjectType.EnumVar,Width=value.Width,IsSigned=value.IsSigned,
+                IsTwoState=true};
+            var frame=new ConstEvalFrame {EnumTypes=new(StringComparer.Ordinal) {[id.Identifier.ValueText]=domain}};
+            frame.Vars[id.Identifier.ValueText]=value;
+            return FrameEnum(expr,scope,frame,0);
+        }
+
         private EnumResult? FrameEnum(ExpressionSyntax expr,ScopeContext scope,ConstEvalFrame frame,int depth)
         {
             if (depth>64 || frame.EnumTypes==null) return null;
@@ -1108,7 +1162,7 @@ public sealed partial class UhdmElaborator
                     return sb.ToString();
                 }
                 default:
-                    return frame?.EnumTypes!=null ? FrameEnum(expr,scope,frame,depth+1)?.Text : null;
+                    return (frame?.EnumTypes!=null ? FrameEnum(expr,scope,frame,depth+1) : ParameterEnum(expr,scope))?.Text;
             }
         }
 
@@ -1795,6 +1849,35 @@ public sealed partial class UhdmElaborator
             _ => (32u, false),
         };
 
+        // Null when a select on the value counts bits from zero, as in [n-1:0].
+        private (long Left, long Right)[]? SelectAxes(DataTypeSyntax type, ScopeContext scope) =>
+            SimpleAxes(type, scope) is { } axes && (axes.Length > 1 || axes[0].Right != 0) ? axes : null;
+
+        // The packed dimensions of a vector or integer type, outermost first. Null for other types.
+        private (long Left, long Right)[]? SimpleAxes(DataTypeSyntax type, ScopeContext scope)
+        {
+            var written = type switch
+            {
+                IntegerTypeSyntax integer => integer.Dimensions,
+                ImplicitTypeSyntax bare => bare.Dimensions,
+                _ => default
+            };
+            if (type is IntegerTypeSyntax or ImplicitTypeSyntax && written.Count > 0)
+            {
+                var axes = new (long Left, long Right)[written.Count];
+                for (int i = 0; i < axes.Length; i++)
+                {
+                    if (EvalDimRange(written[i], scope, false) is not { } range) return null;
+                    axes[i] = range;
+                }
+                return axes;
+            }
+            if (type is NamedTypeSyntax && ResolveDataType(type, scope, null, null) is { AliasKind: null, AliasRange: null, ElemStructTs: null, HasExplicitRange: true } alias)
+                return alias.PackedDims ?? [(alias.Left, alias.Right)];
+            var (width, _) = ResolveTypeWidthConst(type, scope);
+            return type is IntegerTypeSyntax && width > 0 ? [(width - 1L, 0)] : null;
+        }
+
         private (uint Width, bool IsSigned) ResolveStructUnionWidthConst(StructUnionTypeSyntax su, ScopeContext scope)
         {
             bool isUnion = su.Kind == SyntaxKind.UnionType;
@@ -2133,7 +2216,8 @@ public sealed partial class UhdmElaborator
             var frame=new ConstEvalFrame {ResultWritten=new bool[result.Elems.Length]};
             string name=ExtractNameText(function.Prototype.Name);
             frame.Arrays[name]=new LocalConstArray(result.ElemWidth,result.IsSigned,
-                [new ArrayDim(bounds.L,bounds.R,Math.Min(bounds.L,bounds.R),result.Elems.Length,1)],result.Elems);
+                [new ArrayDim(bounds.L,bounds.R,Math.Min(bounds.L,bounds.R),result.Elems.Length,1)],result.Elems)
+                { ElemDims=result.ElemDims };
             int i=0;
             foreach (var port in ports)
             {
@@ -2265,6 +2349,7 @@ public sealed partial class UhdmElaborator
             SourceManager? source=null, DataTypeSyntax? overrideType=null)
         {
             if (decl.Initializer?.Expr is not { } initExpr) return null;
+            if (decl.Dimensions.Count > 0) initExpr = SelectedArm(initExpr, scope);
             var effType = overrideType ?? pd.Type;
             uint ew;
             bool es;
@@ -2318,25 +2403,27 @@ public sealed partial class UhdmElaborator
             var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs)
             {
                 IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType},
-                ElemDims=elemStructTs==null && decl.Dimensions.Items.Length>0 &&
-                    ResolveExplicitParamType(effType,scope)?.PackedDims is {Length:>=1} axes &&
-                    (axes.Length>1 || axes[0].Right!=0 || axes[0].Left<0) ? axes : null
+                ElemDims=elemStructTs==null ? SelectAxes(effType,scope) : null
             };
-            if (dims.Length==1 && PatternSource(initExpr,scope,out var slice) is { } input && slice!=null)
+            var input = PatternSource(initExpr, scope, out var slice);
+            if (input is not null && slice is null && decl.Dimensions.Count > 0)
+            {
+                if (CopyWholeArray(input, dims, ew, es, elemStructTs) is not { } copied) return null;
+                copied.CopyTo(elems, 0);
+                return arr;
+            }
+            if (dims.Length==1 && input is not null && slice!=null)
             {
                 if (CopyArraySlice(input,slice,scope,ew,es,elemStructTs,elems)) return arr;
                 long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
                 AddError($"VFE_CONST_ARRAY_SLICE {scope.ScopeNode?.File}:{line} {decl.Name.ValueText}: incompatible slice bounds, extent or element type");
                 return null;
             }
-            if (initExpr is InvocationExpressionSyntax {Left:IdentifierNameSyntax id} call &&
-                scope.LookupFuncDecl(id.Identifier.ValueText) is { } function &&
-                function.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax alias} &&
-                scope.LookupTypedef(alias.Identifier.ValueText) is {AliasRange:not null} result)
+            if (ArrayFunction(initExpr,scope) is var (call,function,result))
             {
                 if (FoldArrayCall(call,function,result,arr,scope)) return arr;
                 long? line=source==null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location);
-                AddError($"VFE_CONST_ARRAY_CALL {scope.ScopeNode?.File}:{line} cannot evaluate {id.Identifier.ValueText} for {decl.Name.ValueText}");
+                AddError($"VFE_CONST_ARRAY_CALL {scope.ScopeNode?.File}:{line} cannot evaluate {ExtractNameText(function.Prototype.Name)} for {decl.Name.ValueText}");
                 return null;
             }
             // Keep ordinary positional patterns on the existing evaluator.
@@ -2360,6 +2447,36 @@ public sealed partial class UhdmElaborator
                 if (FillConstArrayPattern(initExpr,ew,es,null,dims,0,0,arr.Elems,scope,exact:true)) return arr;
                 AddError($"VFE_CONST_ARRAY_PATTERN {source?.GetFileName(decl.Name.Location)}:{source?.GetLineNumber(decl.Name.Location)} {decl.Name.ValueText}: expected {stride} constant elements");
                 return null;
+            }
+            // {last, ..., first} for a packed array that is wider than one constant can be.
+            if (decl.Dimensions.Count == 0 && dims.Length == 1 && stride * ew > 65536 &&
+                initExpr is ConcatenationExpressionSyntax or MultipleConcatenationExpressionSyntax)
+            {
+                int next = 0;
+                if (Join(initExpr))
+                {
+                    // A shorter value is extended with zeros on the left.
+                    Array.Copy(elems, 0, elems, elems.Length - next, next);
+                    Array.Fill(elems, ConstBits.Zero(ew, es), 0, elems.Length - next);
+                    return arr;
+                }
+                AddError($"VFE_CONST_ARRAY_PATTERN {scope.ScopeNode?.File}:{(source is null ? scope.ScopeNode?.LineNo : source.GetLineNumber(decl.Name.Location))} {decl.Name.ValueText}: expected at most {stride} constant elements of {ew} bits");
+                return arr;
+
+                bool Join(ExpressionSyntax value)
+                {
+                    if (value is ConcatenationExpressionSyntax list) return list.Expressions.Nodes.All(Join);
+                    if (value is MultipleConcatenationExpressionSyntax repeated)
+                    {
+                        if (EvalConst(repeated.Expression, scope) is not (long count and > 0) || count > elems.Length) return false;
+                        while (count-- > 0)
+                            if (!Join(repeated.Concatenation)) return false;
+                        return true;
+                    }
+                    if (next == elems.Length || EvalConstBits(value, scope, null, 0) is not ConstBits part || part.Width != ew) return false;
+                    elems[next++] = part.Resize(ew, es);
+                    return true;
+                }
             }
             return FillConstArrayPattern(initExpr, ew, es, elemStructTs, dims, 0, 0, arr.Elems, scope) ? arr : null;
         }
@@ -2423,7 +2540,9 @@ public sealed partial class UhdmElaborator
                     }
                     if (td is not TypeInfo t) return null;
                     uint w = (uint)Math.Clamp(t.Width, 1L, 65536L);
-                    return (w, t.IsSigned, t.PackedDims ?? (t.HasExplicitRange ? [(t.Left, t.Right)] : []));
+                    // The range matters to a select unless it is [n-1:0].
+                    bool shifted = t is { AliasKind: null, AliasRange: null, ElemStructTs: null, HasExplicitRange: true } && t.Right != 0;
+                    return (w, t.IsSigned, t.PackedDims ?? (shifted ? [(t.Left, t.Right)] : []));
                 }
                 default:
                     return null;
@@ -2679,7 +2798,9 @@ public sealed partial class UhdmElaborator
                     else if (idx < posList.Count) exprOpt = posList[idx];
                     else exprOpt = defExpr;
 
-                    var subTs = UnwrapToStructTypespec(mts);
+                    // A packed array of structures is indexed first. Its elements have the fields.
+                    var elementTs = mts is not null && packedDimsByTs.ContainsKey(mts) ? elemStructTsByTs.GetValueOrDefault(mts) : null;
+                    var subTs = elementTs is null ? UnwrapToStructTypespec(mts) : null;
                     ConstBits mbits;
                     if (subTs is not null && exprOpt is not null && EvalConstStructByTs(subTs, exprOpt, scope, depth + 1,exact) is { } subRes)
                     {
@@ -2687,18 +2808,14 @@ public sealed partial class UhdmElaborator
                             if (mname.Length > 0) fields.Add(($"{mname}.{sf}", sfb));
                         mbits = subRes.Full.Resize(mw, msg);
                     }
-                    else if (exprOpt is AssignmentPatternExpressionSyntax &&
+                    else if (exprOpt is not null && StripParens(exprOpt) is AssignmentPatternExpressionSyntax { Type: null } lanes &&
                         packedFieldAxes.TryGetValue(members[idx],out var axes) && axes.Length>=2)
                     {
                         // Each item fills one outer packed lane, with the first
                         // item occupying the most significant slice.
-                        long count=Math.Abs(axes[0].Left-axes[0].Right)+1;
-                        if (count>mw || mw%count!=0) return null;
-                        var lanes=new ConstBits[count];
-                        var axis=new ArrayDim(axes[0].Left,axes[0].Right,Math.Min(axes[0].Left,axes[0].Right),count,1);
-                        if (!FillConstArrayPattern(exprOpt,mw/(uint)count,false,null,[axis],0,0,lanes,scope,exact:true))
-                            return null;
-                        mbits=ConstBits.Concat(lanes);
+                        int recordAxes = elementTs is null ? 0 : PackedRecordAxes(new TypeInfo { ElemStructTs = elementTs, PackedDims = axes, Width = mw });
+                        if (!TryEvalPackedPattern(lanes, mw, axes, 0, scope, null, 0, out mbits, elementTs, recordAxes)) return null;
+                        mbits = mbits.Resize(mw, msg);
                     }
                     else if (mts!=null && recordAxes.TryGetValue(mts,out var shape))
                     {
@@ -2856,8 +2973,8 @@ public sealed partial class UhdmElaborator
                     int? lin = arr.LinearIndex(idxs);
                     if (lin is null) { val = ConstBits.Zero(arr.ElemWidth, arr.IsSigned); return true; }
                     val = arr.Elems[lin.Value];
+                    packedDimsForBase = arr.ElemDims;
                     selIdx = nd;
-                    packedDimsForBase = scope.LookupDeclType(bname)?.PackedDims;
                 }
                 else if (scope.LookupConstArray(bname) is { } carr)
                 {
@@ -2873,8 +2990,8 @@ public sealed partial class UhdmElaborator
                     int? lin = carr.LinearIndex(idxs);
                     if (lin is null) return false;
                     val = carr.Elems[lin.Value];
-                    selIdx = nd;
                     packedDimsForBase = carr.ElemDims;
+                    selIdx = nd;
                 }
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
@@ -2907,7 +3024,14 @@ public sealed partial class UhdmElaborator
                     packedDimsForBase = rpd;
                 if (!TryEvalConstBits(baseExpr, scope, frame, depth + 1, out val)) return false;
             }
+            return TrySelectBits(ref val, packedDimsForBase, sels[selIdx..], scope, frame, depth);
+        }
 
+        // Applies selects to a packed value with the given dimensions.
+        private bool TrySelectBits(ref ConstBits val, (long Left, long Right)[]? packedDimsForBase, ReadOnlySpan<ElementSelectSyntax> sels,
+            ScopeContext scope, ConstEvalFrame? frame, int depth)
+        {
+            int selIdx = 0;
             // Slice multi-dimensional packed parameters (e.g. `localparam logic [1:0][7:0] P; P[k]`)
             if (packedDimsForBase is { Length: >= 2 } pdims)
             {
@@ -3014,9 +3138,9 @@ public sealed partial class UhdmElaborator
                 return true;
             }
             if (frame==null && expr is MemberAccessExpressionSyntax or InvocationExpressionSyntax &&
-                EnumOrder(expr,scope) is { } order)
+                (EnumOrder(expr,scope)?.Value ?? (ParameterEnum(expr,scope) is {Text:null} step ? step.Value : null)) is { } order)
             {
-                result=order.Value;
+                result=order;
                 return true;
             }
             switch (expr.Kind)
@@ -3795,7 +3919,8 @@ public sealed partial class UhdmElaborator
                             for (int k = 0; k < srcArr.Elems.Length; k++)
                                 copied[k] = srcArr.Elems[k].Resize(fw, fs);
                             (arrayArgs ??= new(StringComparer.Ordinal))[formals[i].Name] = new LocalConstArray(
-                                fw, fs, [new ArrayDim(fLeft, fRight, Math.Min(fLeft, fRight), copied.Length, 1)], copied);
+                                fw, fs, [new ArrayDim(fLeft, fRight, Math.Min(fLeft, fRight), copied.Length, 1)], copied)
+                                { ElemDims = SelectAxes(fDt, fnOuter) };
                             args.Add(ConstBits.Zero(1, false));
                             continue;
                         }
@@ -4053,6 +4178,18 @@ public sealed partial class UhdmElaborator
                         return;
                     }
                 }
+                // Selects on bits need the declared range unless it is [n-1:0]. A name that an
+                // outer declaration also uses must not take the outer range.
+                if (SimpleAxes(dt, fscope) is { } axes && (axes.Length > 1 || axes[0].Right != 0 || fscope.LookupDeclType(nm) is not null))
+                {
+                    if (!hasChildScope)
+                    {
+                        fscope = new ScopeContext { Parent = outerScope };
+                        hasChildScope = true;
+                    }
+                    fscope.DeclTypes[nm] = new TypeInfo { PackedDims = axes };
+                    return;
+                }
                 if (ResolveStructTypespecNode(dt, fscope) is { } ts)
                 {
                     if (!hasChildScope)
@@ -4224,6 +4361,13 @@ public sealed partial class UhdmElaborator
                     ReferenceEquals(frame.Arrays[fname],array)) written[index]=true;
             }
 
+            bool StoreArray(ExpressionSyntax value,LocalConstArray array,string name)
+            {
+                if (!FillLocalArray(value,array,fscope,frame,depth)) return false;
+                if (frame.ResultWritten is { } written && name==fname) Array.Fill(written,true);
+                return true;
+            }
+
             static ConstBits DivideAssign(in ConstBits lv, in ConstBits rv, bool remainder)
             {
                 uint w = Math.Max(lv.Width, rv.Width);
@@ -4275,8 +4419,8 @@ public sealed partial class UhdmElaborator
                     targetArrIdx = lin.Value;
                     targetVal = arr.Elems[targetArrIdx];
                     curWidth = targetVal.Width;
+                    packedDims = arr.ElemDims;
                     selIdx = nd;
-                    packedDims = fscope.LookupDeclType(bname)?.PackedDims;
                 }
                 else
                 {
@@ -4291,6 +4435,8 @@ public sealed partial class UhdmElaborator
                         else if (localDt.Typespec is { } lts && packedDimsByTs.TryGetValue(lts, out var tpd) && tpd.Length >= 1)
                             packedDims = tpd;
                     }
+                }
+                {
                     if (packedDims is { Length: >= 2 } pdims)
                     {
                         int dimI = 0;
@@ -4318,7 +4464,7 @@ public sealed partial class UhdmElaborator
 
                 if (selIdx == sels.Length)
                 {
-                    if (targetArr is not null)
+                    if (targetArr is not null && curWidth == targetVal.Width)
                     {
                         var nv = opKind == SyntaxKind.AssignmentExpression ? rv : ApplyCompound(opKind, targetVal, rv);
                         targetVal = nv.Resize(targetVal.Width, targetVal.IsSigned);
@@ -4411,8 +4557,12 @@ public sealed partial class UhdmElaborator
                 return true;
             }
 
+            (long Left, long Right)[]? pendingAxes = null;
+            UhdmNode? pendingRecord = null;
             bool ResolveConstStructLhs(ExpressionSyntax? expr, out string bname, out uint lo, out uint mw, out bool ms, out UhdmNode? tsOut)
             {
+                pendingAxes = null;
+                pendingRecord = null;
                 bname = string.Empty;
                 lo = 0;
                 mw = 1;
@@ -4448,55 +4598,58 @@ public sealed partial class UhdmElaborator
                 }
                 bool ApplyConstStructSelector(ElementSelectSyntax elSel, ref uint curLo, ref uint curW, ref bool curS, ref UhdmNode? curTs)
                 {
+                    // A select on a value with several packed dimensions uses up the first one.
+                    var axes = pendingAxes;
+                    UhdmNode? record = pendingRecord;
+                    if (axes is null && UnwrapRefTypespec(curTs) is { } type)
+                    {
+                        axes = packedDimsByTs.GetValueOrDefault(type) ?? shiftedAxisByTs.GetValueOrDefault(type);
+                        elemStructTsByTs.TryGetValue(type, out record);
+                    }
+                    pendingAxes = null;
+                    pendingRecord = null;
+                    if (axes is not { Length: > 0 }) axes = [(curW - 1L, 0L)];
+                    // The recorded dimensions can end with the structure's own bits.
+                    if (record is not null && PackedRecordAxes(new TypeInfo { ElemStructTs = record, PackedDims = axes, Width = curW }) is > 0 and var outer) axes = axes[..outer];
+                    var (dl, dr) = axes[0];
+                    long elemW = record is not null ? Math.Max(1L, TypespecWidth(record)) : 1;
+                    for (int di = 1; di < axes.Length; di++) elemW *= Math.Abs(axes[di].Left - axes[di].Right) + 1;
+                    long first, last;
                     var sel = elSel.Selector;
                     if (sel is BitSelectSyntax bs)
                     {
                         if (!TryEvalConstBits(bs.Expr, fscope, frame, depth + 1, out var iv)) return false;
-                        long idx = iv.ToI64();
-                        if (curTs is not null && packedDimsByTs.TryGetValue(curTs, out var pdims) && pdims.Length > 0)
+                        first = last = iv.ToI64();
+                        if (axes.Length > 1)
                         {
-                            var (dl, dr) = pdims[0];
-                            uint elemW = 1;
-                            elemStructTsByTs.TryGetValue(curTs, out var nextTs);
-                            if (pdims.Length > 1)
-                            {
-                                long w = 1;
-                                for (int di = 1; di < pdims.Length; di++) w *= Math.Abs(pdims[di].Left - pdims[di].Right) + 1;
-                                elemW = (uint)Math.Max(1L, w);
-                            }
-                            else if (nextTs is not null)
-                            {
-                                elemW = (uint)Math.Max(1L, TypespecWidth(nextTs));
-                            }
-                            long off = dl >= dr ? (idx - dr) : (dr - idx);
-                            long cnt = Math.Max(1L, Math.Abs(dl - dr) + 1);
-                            if (off < 0 || off >= cnt) return false;
-                            curLo += (uint)off * elemW;
-                            curW = elemW;
-                            curS = false;
-                            curTs = nextTs;
-                            return true;
+                            pendingAxes = axes[1..];
+                            pendingRecord = record;
                         }
-                        if (idx < 0 || (uint)idx >= curW) return false;
-                        curLo += (uint)idx;
-                        curW = 1;
-                        return true;
+                        curTs = axes.Length == 1 ? record : null;
                     }
-                    if (sel is RangeSelectSyntax rs)
+                    else if (sel is RangeSelectSyntax rs)
                     {
                         if (!TryEvalConstBits(rs.Left, fscope, frame, depth + 1, out var lv) ||
                             !TryEvalConstBits(rs.Right, fscope, frame, depth + 1, out var rrv)) return false;
                         long l = lv.ToI64(), r = rrv.ToI64();
-                        long rhi, rlo;
-                        if (rs.Kind == SyntaxKind.SimpleRangeSelect) { rhi = Math.Max(l, r); rlo = Math.Min(l, r); }
-                        else if (rs.Kind == SyntaxKind.AscendingRangeSelect) { rlo = l; rhi = l + r - 1; }
-                        else { rhi = l; rlo = l - r + 1; }
-                        if (rlo < 0 || rhi < rlo || (uint)rhi >= curW) return false;
-                        curLo += (uint)rlo;
-                        curW = (uint)(rhi - rlo + 1);
-                        return true;
+                        (first, last) = rs.Kind switch
+                        {
+                            SyntaxKind.SimpleRangeSelect => (l, r),
+                            SyntaxKind.AscendingRangeSelect => (l, l + r - 1),
+                            _ => (l - r + 1, l)
+                        };
+                        if (rs.Kind != SyntaxKind.SimpleRangeSelect && r <= 0) return false;
+                        curTs = null;
                     }
-                    return false;
+                    else return false;
+                    if (dl >= dr) (first, last) = (first - dr, last - dr);
+                    else (first, last) = (dr - first, dr - last);
+                    long low = Math.Min(first, last) * elemW, high = (Math.Max(first, last) + 1) * elemW - 1;
+                    if (low < 0 || high >= curW) return false;
+                    curLo += (uint)low;
+                    curW = (uint)(high - low + 1);
+                    curS = false;
+                    return true;
                 }
                 if (expr is IdentifierSelectNameSyntax isn)
                 {
@@ -4634,7 +4787,19 @@ public sealed partial class UhdmElaborator
                     }
                     if (ek==SyntaxKind.AssignmentExpression && bin.Left is IdentifierNameSyntax whole &&
                         frame.Arrays.TryGetValue(whole.Identifier.ValueText,out var cells) && cells.ElemStructTs==null)
-                        return FillLocalArray(bin.Right,cells,fscope,frame,depth);
+                        return StoreArray(bin.Right,cells,whole.Identifier.ValueText);
+                    if (ek==SyntaxKind.AssignmentExpression && bin.Left is IdentifierNameSyntax vector &&
+                        StripParens(bin.Right) is AssignmentPatternExpressionSyntax {Type:null} lanes &&
+                        frame.Vars.TryGetValue(vector.Identifier.ValueText,out var previous) &&
+                        frame.EnumTypes?.ContainsKey(vector.Identifier.ValueText)!=true &&
+                        // A local variable without a recorded type is declared [n-1:0].
+                        (fscope.LookupDeclType(vector.Identifier.ValueText) is { } vectorType ? ShapeOf(vectorType) :
+                            new PackedShape([(previous.Width-1L,0L)],null)) is {Record:null} shape)
+                    {
+                        if (!TryEvalPackedPattern(lanes,previous.Width,shape.Axes,0,fscope,frame,depth+1,out var filled)) return false;
+                        frame.Vars[vector.Identifier.ValueText]=filled.Resize(previous.Width,previous.IsSigned);
+                        return true;
+                    }
                     if (bin.Left is IdentifierNameSyntax dest && frame.Strings?.ContainsKey(dest.Identifier.ValueText)==true)
                     {
                         if (ek!=SyntaxKind.AssignmentExpression ||
@@ -5005,17 +5170,21 @@ public sealed partial class UhdmElaborator
                             return ConstFlow.Abort;
                         if (IsRealDataType(dd.Type, fscope)) { aborted = true; return ConstFlow.Abort; }
                         var (vw, vs) = ResolveTypeWidthConst(dd.Type, fscope);
+                        (long L,long R)? aliasAxis=dd.Type is NamedTypeSyntax {Name:IdentifierNameSyntax local} &&
+                            fscope.LookupTypedef(local.Identifier.ValueText) is {AliasRange:{ } bounds,ElemStructTs:null} arrayType &&
+                            arrayType.VarKind is UhdmObjectType.IntVar or UhdmObjectType.BitVar or UhdmObjectType.LogicVar ? bounds : null;
                         foreach (var d in dd.Declarators.Nodes)
                         {
                             string vname = d.Name.ValueText;
-                            if (d.Dimensions.Items.Length > 0)
+                            if (d.Dimensions.Items.Length > 0 || aliasAxis!=null)
                             {
-                                List<(long L, long R)> rngs = [with(capacity: d.Dimensions.Items.Length)];
+                                List<(long L, long R)> rngs = [with(capacity: d.Dimensions.Items.Length + 1)];
                                 foreach (var dim in d.Dimensions.Items)
                                 {
                                     if (EvalDimRange(dim, fscope) is (long l, long r)) rngs.Add((l, r));
                                     else { aborted = true; return ConstFlow.Abort; }
                                 }
+                                if (aliasAxis is { } axis) rngs.Add(axis);
                                 var dims = new ArrayDim[rngs.Count];
                                 long stride = 1;
                                 for (int i = rngs.Count - 1; i >= 0; i--)
@@ -5034,7 +5203,7 @@ public sealed partial class UhdmElaborator
                                     BindLocalType(vname,dd.Type);
                                     fscope.ArrayDims[vname]=new ArrayDimInfo(dims,stride);
                                 }
-                                var cells = new LocalConstArray(vw, vs, dims, elems,record);
+                                var cells = new LocalConstArray(vw, vs, dims, elems,record) { ElemDims = record==null ? SelectAxes(dd.Type,fscope) : null };
                                 // Losing an initial value would fold the call to a wrong result.
                                 if (d.Initializer?.Expr is { } initial && !(record==null ? FillLocalArray(initial,cells,fscope,frame,depth) :
                                         FillConstArrayPattern(initial,vw,vs,record,dims,0,0,elems,fscope,exact:true,frame,depth+1)))
@@ -5120,10 +5289,12 @@ public sealed partial class UhdmElaborator
                                 frame.Strings![fname]=text;
                                 return ConstFlow.Return;
                             }
+                            if (arrayCall!=null)
+                                return StoreArray(rs.ReturnValue,frame.Arrays[fname],fname) ? ConstFlow.Return : ConstFlow.Abort;
                             if (EvalConstBits(rs.ReturnValue, fscope, frame, depth + 1, retW) is not ConstBits rv) { aborted = true; return ConstFlow.Abort; }
                             retVal = rv.Resize(retW, retS);
                         }
-                        else if (capture==null) retVal = frame.Vars[fname];
+                        else if (capture==null && arrayCall==null) retVal = frame.Vars[fname];
                         return ConstFlow.Return;
                     }
                     case SyntaxKind.CaseStatement:
