@@ -16980,6 +16980,23 @@ RunTest("nested_macro_arguments_paste_and_stringify", () =>
         """, "macro_nesting.sv", ("sum_1", "INT:51/32"), ("sum_2", "INT:40/32"), ("SAME", "INT:1/32"));
 });
 
+RunTest("packed_array_of_structs_in_a_child_instance_selects_the_member", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        typedef struct packed { logic valid; logic [3:0] tag; logic [7:0] data; } item_t;
+        module lanes #(parameter int N = 2); item_t [N-1:0] down; endmodule
+        module middle; lanes #(3) one(); endmodule
+        module t; middle m(); wire [3:0] a = m.one.down[2].tag; endmodule
+        """, "remote_packed.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, "elaborates");
+    var bounds = result.Database.GetFactory(UhdmObjectType.PartSelect)
+        .Select(n => (n.GetFieldBool("VpiStructMember"), n.GetFieldRef("Left_range")!.GetFieldString("VpiValue"),
+            n.GetFieldRef("Right_range")!.GetFieldString("VpiValue"))).ToArray();
+    AssertTrue(bounds.Any(b => b.Item1 && b.Item2.EndsWith(":11") && b.Item3.EndsWith(":8")), "tag member");
+    AssertTrue(bounds.Any(b => !b.Item1 && b.Item2.EndsWith(":38") && b.Item3.EndsWith(":26")), "third element");
+});
+
 RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
 {
     static long Allocated(int classes)

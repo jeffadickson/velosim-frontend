@@ -1696,6 +1696,11 @@ public sealed partial class UhdmElaborator
                     var baseMemberTs = baseName.Length == 0 ? ResolveMemberTypespec(cur, scope) : null;
                     var basePdims = baseMemberTs is not null ? packedDimsByTs.GetValueOrDefault(baseMemberTs) : null;
                     bool[]? baseSigns = null;
+                    if (baseName.Length==0 && HierarchicalPackedType(cur,scope) is { } remote)
+                    {
+                        basePdims = remote.PackedDims;
+                        baseSigns = remote.PackedLevelSigned;
+                    }
                     if (baseName.Length==0 && RecordFieldMatrix(cur,scope,out bool packedRecord) is { } matrix)
                     {
                         for (int i=0;i<sels.Count && i<matrix.Axes.Length;i++)
@@ -3447,7 +3452,8 @@ public sealed partial class UhdmElaborator
                 return null;
             }
             if (expr is ElementSelectExpressionSyntax ese)
-                return ResolveExprStructTypespec(ese.Left, scope);
+                return HierarchicalPackedType(ese.Left, scope) is { } remote
+                    ? UnwrapToStructTypespec(remote.ElemStructTs) : ResolveExprStructTypespec(ese.Left, scope);
             if (expr is MemberAccessExpressionSyntax mae)
             {
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
@@ -3727,6 +3733,22 @@ public sealed partial class UhdmElaborator
             var remTail = new ElementSelectSyntax[selectors.Count - nd];
             for (int k = nd; k < selectors.Count; k++) remTail[k - nd] = selectors[k];
             return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm);
+        }
+
+        // The declared type of a packed array in a child instance, such as
+        // `inst.lanes` in `inst.lanes[0].valid`. Its axes and record type are
+        // known only in the child's scope.
+        private TypeInfo? HierarchicalPackedType(ExpressionSyntax? receiver,ScopeContext scope)
+        {
+            if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
+            var path=new List<string>();
+            if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2 || scope.LookupDecl(path[0])!=null) return null;
+            var child=scope.LookupChildScope(path[0]);
+            for (int i=1;child!=null && i<path.Count-1;i++)
+                child=child.ArrayChild(path[i]);
+            return child!=null && child.Decls.TryGetValue(path[^1],out var decl) &&
+                decl.ObjectType!=UhdmObjectType.ArrayVar && !child.ArrayDims.ContainsKey(path[^1]) &&
+                child.DeclTypes.TryGetValue(path[^1],out var type) && type.PackedDims is {Length:>=2} ? type : null;
         }
 
         // Resolve only the array declaration in the child. Select expressions
