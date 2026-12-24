@@ -3860,8 +3860,8 @@ module t; Derived obj; endmodule
             assert_true(calls.size() == 1 && calls.front()->get_field_ref("Prefix"), "inline object receiver");
             auto* with = calls.front()->get_field_ref("With");
             if (std::string_view(call).find("randomize(x)")!=std::string_view::npos)
-                assert_true(calls.front()->get_field_list("Tf_call_args").at(0)->name()=="x" &&
-                            with && with->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1",
+                assert_true(calls.front()->get_field_list("Tf_call_args")[0]->name()=="x" &&
+                            with && with->get_field_list("Attributes")[0]->name()=="vfe.object.field.1",
                             "an explicit activation list must survive reload");
             assert_true(with && with->object_type() == UhdmObjectType::Constraint && with->line_no &&
                         with->get_field_list("Constraint_items").size() == 1 &&
@@ -4114,14 +4114,14 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"implicit receiver with input formals");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0);
+        auto* call=graph.get_factory(UhdmObjectType::MethodFuncCall)[0];
         auto* block=call->get_field_ref("With");
         assert_true(call->get_field_ref("Prefix")->name()=="this" && block &&
-            block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.9","implicit receiver");
+            block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.9","implicit receiver");
         auto ops=block->get_field_list("Constraint_items");
         assert_true(ops.size()==2,"both equalities");
         for (size_t i=0;i<ops.size();++i) {
-            auto* io=ops[i]->get_field_list("Operands").at(1)->get_field_ref("Actual_group");
+            auto* io=ops[i]->get_field_list("Operands")[1]->get_field_ref("Actual_group");
             assert_true(io && io->object_type()==UhdmObjectType::IoDecl &&
                 io->name()==(i ? "b" : "a") && io->get_field_int("VpiSize")==8,"bound formal");
         }
@@ -4136,13 +4136,13 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"explicit field");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.object.field.1","typed comparisons");
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.object.field.1","typed comparisons");
         auto ops=block->get_field_list("Constraint_items");
-        auto pair=ops.at(0)->get_field_list("Operands");
+        auto pair=ops[0]->get_field_list("Operands");
         assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
             pair[1]->get_field_string("VpiValue")=="INT:3" && pair[1]->get_field_int("VpiSize")==32 &&
-            ops[1]->get_field_list("Operands").at(0)->name()=="x","explicit target and signed bound");
+            ops[1]->get_field_list("Operands")[0]->name()=="x","explicit target and signed bound");
     });
 
     run_test("class_bound_specialization", [&]() {
@@ -4153,10 +4153,10 @@ endclass
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
         std::set<std::string> bounds;
         for (auto* cd:graph.get_factory(UhdmObjectType::ClassDefn)) {
-            auto* block=cd->get_field_list("Constraints").at(0);
-            assert_true(block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4",
+            auto* block=cd->get_field_list("Constraints")[0];
+            assert_true(block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.4",
                         "bound must be a typed comparison");
-            auto* rhs=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands").at(1);
+            auto* rhs=block->get_field_list("Constraint_items")[0]->get_field_list("Operands")[1];
             assert_true(rhs->get_field_int("VpiSize")==32,"parameter width");
             bounds.emplace(rhs->get_field_string("VpiValue"));
         }
@@ -4170,13 +4170,13 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"decimal exclusion");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.4","typed comparisons");
         auto ops=block->get_field_list("Constraint_items");
-        auto pair=ops.at(0)->get_field_list("Operands");
+        auto pair=ops[0]->get_field_list("Operands");
         assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
             pair[1]->get_field_string("VpiValue")=="INT:1000" && pair[1]->get_field_int("VpiSize")==32 &&
-            ops[1]->get_field_list("Operands").at(0)->name()=="x","receiver operands");
+            ops[1]->get_field_list("Operands")[0]->name()=="x","receiver operands");
     });
 
     run_test("field_order", [&]() {
@@ -4186,13 +4186,13 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"field order");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.field_order.1","typed comparisons");
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.field_order.1","typed comparisons");
         auto ops=block->get_field_list("Constraint_items");
-        auto pair=ops.at(0)->get_field_list("Operands");
+        auto pair=ops[0]->get_field_list("Operands");
         assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
             pair[1]->name()=="y" && !pair[1]->get_field_ref("Actual_group") &&
-            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver operands");
+            ops[1]->get_field_list("Operands")[0]->name()=="y","receiver operands");
     });
 
     run_test("receiver_bounds", [&]() {
@@ -4202,13 +4202,13 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"receiver bounds");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.4","typed comparisons");
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.4","typed comparisons");
         auto ops=block->get_field_list("Constraint_items");
-        auto pair=ops.at(0)->get_field_list("Operands");
+        auto pair=ops[0]->get_field_list("Operands");
         assert_true(ops.size()==2 && pair[0]->name()=="x" && !pair[0]->get_field_ref("Actual_group") &&
             pair[1]->get_field_string("VpiValue")=="UINT:3" && pair[1]->get_field_int("VpiSize")==8 &&
-            ops[1]->get_field_list("Operands").at(0)->name()=="y","receiver and unsigned bound");
+            ops[1]->get_field_list("Operands")[0]->name()=="y","receiver and unsigned bound");
     });
 
     run_test("handle_slot", [&]() {
@@ -4218,13 +4218,13 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"selected child");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_slot.1","foreach contract");
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.handle_slot.1","foreach contract");
         auto ops=block->get_field_list("Constraint_items");
-        auto lhs=ops.at(0)->get_field_list("Operands").at(0)->get_field_list("Path_elems");
+        auto lhs=ops[0]->get_field_list("Operands")[0]->get_field_list("Path_elems");
         assert_true(ops.size()==2 && lhs.size()==2 && lhs[0]->name()=="items" &&
             lhs[0]->get_field_ref("VpiIndex")->get_field_string("VpiValue")=="INT:1" &&
-            lhs[1]->name()=="x" && ops[0]->get_field_list("Operands").at(1)->get_field_int("VpiSize")==8,
+            lhs[1]->name()=="x" && ops[0]->get_field_list("Operands")[1]->get_field_int("VpiSize")==8,
             "selected path and bound width");
     });
 
@@ -4235,14 +4235,14 @@ endclass
         auto result=UhdmElaborator::elaborate(tree);
         assert_true(result.ok(),"member foreach");
         auto graph=UhdmDatabase::load(result.database.to_packed_bytes());
-        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall).at(0)->get_field_ref("With");
-        assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.handle_foreach.1","foreach contract");
-        auto* loop=block->get_field_list("Constraint_items").at(0);
+        auto* block=graph.get_factory(UhdmObjectType::MethodFuncCall)[0]->get_field_ref("With");
+        assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.handle_foreach.1","foreach contract");
+        auto* loop=block->get_field_list("Constraint_items")[0];
         assert_true(loop->object_type()==UhdmObjectType::ConstrForeach &&
-            loop->get_field_ref("Variable")->name()=="items" && loop->get_field_list("VpiLoopVars").at(0)->name()=="i","loop binding");
+            loop->get_field_ref("Variable")->name()=="items" && loop->get_field_list("VpiLoopVars")[0]->name()=="i","loop binding");
         auto ops=loop->get_field_list("Constraint_exprs");
-        assert_true(ops.size()==2 && ops[0]->get_field_list("Operands").at(0)->name()=="x" &&
-            ops[1]->get_field_list("Operands").at(1)->get_field_string("VpiValue")=="INT:22","projected fields");
+        assert_true(ops.size()==2 && ops[0]->get_field_list("Operands")[0]->name()=="x" &&
+            ops[1]->get_field_list("Operands")[1]->get_field_string("VpiValue")=="INT:22","projected fields");
     });
 
     run_test("object_path_inputs", [&]() {
@@ -4256,14 +4256,14 @@ endclass
         assert_true(calls.size()==6,"ordinary and guarded object relations");
         for (size_t i=3;i<6;i++) {
             auto* block=calls[i]->get_field_ref("With");
-            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.8","guard contract");
+            assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.8","guard contract");
             auto items=block->get_field_list("Constraint_items");
             assert_true(items.size()==2,"ordered guard and consequent");
             auto guard=items[0]->get_field_list("Operands");
-            auto rhs=items[1]->get_field_list("Operands").at(1);
+            auto rhs=items[1]->get_field_list("Operands")[1];
             if (i==3) {
                 auto path=guard[0]->get_field_list("Path_elems");
-                auto root=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems").at(0);
+                auto root=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems")[0];
                 assert_true(path.size()==3 && path[2]->name()=="sel" && path[0]->get_field_ref("Actual_group") &&
                     path[0]->get_field_ref("Actual_group")==root->get_field_ref("Actual_group"),"guard root");
             } else assert_true(guard[0]->name()==(i==4 ? "sel" : "wanted"),"relative guard");
@@ -4271,8 +4271,8 @@ endclass
         }
         for (size_t i=0;i<3;i++) {
             auto* block=calls[i]->get_field_ref("With");
-            assert_true(block && block->get_field_list("Attributes").at(0)->name()=="vfe.hard_intervals.7","path contract");
-            auto operands=block->get_field_list("Constraint_items").at(0)->get_field_list("Operands");
+            assert_true(block && block->get_field_list("Attributes")[0]->name()=="vfe.hard_intervals.7","path contract");
+            auto operands=block->get_field_list("Constraint_items")[0]->get_field_list("Operands");
             auto prefix=calls[i]->get_field_ref("Prefix")->get_field_list("Path_elems");
             assert_true(prefix.size()==2 && prefix[1]->name()=="b","child receiver");
             if (!i) {
@@ -4299,14 +4299,14 @@ endclass
                     args.front()->get_field_int("VpiOpType")==UhdmVpi::VpiGtOp && terms.size()==2 &&
                     terms[0]->get_field_int("VpiOpType")==UhdmVpi::VpiLogAndOp &&
                     terms[1]->get_field_int("VpiOpType")==UhdmVpi::VpiNeqOp,"retain guard, range and exclusion");
-        auto* member=args.front()->get_field_list("Operands").at(0);
+        auto* member=args.front()->get_field_list("Operands")[0];
         auto path=member->get_field_list("Path_elems");
         assert_true(path.size()==2 && path[1]->name()=="n" &&
                     path[0]->object_type()==UhdmObjectType::BitSelect,"indexed receiver");
         auto* idx=path[0]->get_field_ref("VpiIndex");
         auto* base=path[0]->get_field_ref("Actual_group");
         assert_true(idx && idx->name()=="i" && idx->get_field_ref("Actual_group") && base &&
-                    base->get_field_list("Path_elems").at(1)->name()=="q","retain queue and bound iterator");
+                    base->get_field_list("Path_elems")[1]->name()=="q","retain queue and bound iterator");
     });
 
     run_test("joint_scope_draws", [&]() {
