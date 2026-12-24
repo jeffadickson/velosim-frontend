@@ -92,6 +92,9 @@ public sealed class UhdmNode
 
     private const int MaxFields = 128;
 
+    /// <summary>Bit i says that field i has been set.</summary>
+    internal UInt128 Present => present;
+
     /// <summary>The fields that have been set, in field order.</summary>
     internal ReadOnlySpan<UhdmSlot> SetSlots => slots.AsSpan(0, (int)UInt128.PopCount(present));
 
@@ -128,6 +131,9 @@ public sealed class UhdmNode
     public uint EndLineNo { get; set; }
     public ushort ColumnNo { get; set; }
     public ushort EndColumnNo { get; set; }
+
+    /// <summary>The node's number in the file being written. See <see cref="UhdmSharing"/>.</summary>
+    internal uint SaveIndex;
 
     public string Name => GetString(UhdmVpi.VpiName);
     public string DefName => GetString(UhdmVpi.VpiDefName);
@@ -442,8 +448,8 @@ public sealed class UhdmDatabase
     /// <summary>
     /// Loads a Cap'n Proto packed UHDM database from disk as a RailwayForge <see cref="Result{T, TError}"/>.
     /// </summary>
-    public static Result<UhdmDatabase, VfeError> TryLoad(string path, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
+    public static Result<UhdmDatabase, VfeError> TryLoad(string path, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
         Result.Try(
             () => File.ReadAllBytes(path),
             ex => (VfeError)new VfeError.SourceRead(path, ex.Message, ex.GetType().Name))
@@ -453,8 +459,8 @@ public sealed class UhdmDatabase
     /// <summary>
     /// Loads a Cap'n Proto packed UHDM database from bytes as a RailwayForge <see cref="Result{T, TError}"/>.
     /// </summary>
-    public static Result<UhdmDatabase, VfeError> TryLoad(ReadOnlySpan<byte> packedBytes, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit)
+    public static Result<UhdmDatabase, VfeError> TryLoad(ReadOnlySpan<byte> packedBytes, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = CapnpMessageReader.DefaultNestingLimit)
     {
         var readerRes = CapnpMessageReader.TryFromPacked(packedBytes, maxUnpackedBytes, traversalLimitWords, nestingLimit);
         if (!readerRes.TryGetValue(out var reader, out var readErr))
@@ -467,12 +473,12 @@ public sealed class UhdmDatabase
                 : new VfeError.UhdmFormat(ex.Message));
     }
 
-    public static UhdmDatabase Load(string path, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
+    public static UhdmDatabase Load(string path, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
         Load(File.ReadAllBytes(path), maxUnpackedBytes, traversalLimitWords, nestingLimit);
 
-    public static UhdmDatabase Load(ReadOnlySpan<byte> packedBytes, int maxUnpackedBytes = CapnpPackedStream.DefaultMaxUnpackedBytes,
-        long traversalLimitWords = CapnpMessageReader.DefaultTraversalLimitWords, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
+    public static UhdmDatabase Load(ReadOnlySpan<byte> packedBytes, long? maxUnpackedBytes = null,
+        long? traversalLimitWords = null, int nestingLimit = CapnpMessageReader.DefaultNestingLimit) =>
         LoadFromReader(CapnpMessageReader.FromPacked(packedBytes, maxUnpackedBytes, traversalLimitWords, nestingLimit));
 
     private static UhdmDatabase LoadFromReader(CapnpMessageReader reader)
@@ -645,7 +651,9 @@ public sealed class UhdmDatabase
     {
         if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } dir)
             Directory.CreateDirectory(dir);
-        File.WriteAllBytes(path, ToPackedBytes());
+        var writer = Serialize(null);
+        using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0);
+        writer.WritePacked(output);
     }
 
     /// <summary>
@@ -674,16 +682,28 @@ public sealed class UhdmDatabase
             finally { if (staged) File.Delete(temporary); }
         },ex=>(VfeError)new VfeError.IoWrite(path,ex.Message,ex.GetType().Name));
 
-    public byte[] ToPackedBytes() => Serialize(null);
+    public byte[] ToPackedBytes() => Serialize(null).ToPackedBytes();
 
     /// <summary>
     /// Export a scalar-class graph under keyed identifiers without modifying
     /// the source database. Literal program output is deliberately preserved.
     /// Unsupported symbol payloads fail before a result is produced.
     /// </summary>
-    public byte[] ToIdentifierProtectedBytes(string key) => Serialize(new ProtectedNames(key));
+    public byte[] ToIdentifierProtectedBytes(string key) => Serialize(new ProtectedNames(key)).ToPackedBytes();
 
-    private byte[] Serialize(ProtectedNames? protection)
+    private CapnpMessageWriter Serialize(ProtectedNames? protection)
+    {
+        try
+        {
+            return Serialize(protection, UhdmSharing.Number(factories));
+        }
+        finally
+        {
+            UhdmSharing.Clear(factories);
+        }
+    }
+
+    private CapnpMessageWriter Serialize(ProtectedNames? protection, Dictionary<uint, int> counts)
     {
         var symbolMap = new Dictionary<string, ulong>(256, StringComparer.Ordinal) { [BadSymbol] = 0 };
         List<string> symbolList = [with(capacity: 256), BadSymbol];
@@ -697,15 +717,9 @@ public sealed class UhdmDatabase
             return id;
         }
 
-        int totalNodes = 0;
-        foreach (var (_, list) in factories) totalNodes += list.Count;
-        var nodeIndex = new Dictionary<UhdmNode, ulong>(totalNodes, ReferenceEqualityComparer.Instance);
-        foreach (var (_, list) in factories)
-            for (int i = 0; i < list.Count; i++) nodeIndex[list[i]] = (ulong)(i + 1);
-
         // One delegate for the whole graph, not one per node.
         Func<string?, ulong> intern = Intern;
-        var writer = new CapnpMessageWriter(EstimateWords());
+        var writer = new CapnpMessageWriter();
         int rootStart = writer.AllocateStruct(0, UhdmSchema.RootDataWords, UhdmSchema.RootPointerCount);
         writer.SetUInt32(rootStart, 0, Version);
         writer.SetUInt32(rootStart, 4, (uint)nextObjectId);
@@ -717,77 +731,82 @@ public sealed class UhdmDatabase
             int dElemStart = writer.AllocateCompositeStructList(dPtrWord, designList.Count,
                 UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
             for (int i = 0; i < designList.Count; i++)
-            {
-                var d = designList[i];
-                int w = dElemStart + i * UhdmSchema.ObjIndexDataWords;
-                writer.SetUInt64(w, UhdmSchema.ObjIndexByteOffset, (ulong)(i + 1));
-                writer.SetUInt32(w, UhdmSchema.ObjTypeByteOffset, d.Spec.UhdmType);
-            }
+                WriteObjIndex(writer, dElemStart + i * UhdmSchema.ObjIndexDataWords, designList[i]);
         }
 
         foreach (var spec in UhdmSchema.ConcreteClasses)
         {
             if (spec.RootFactoryPointerSlot < 0) continue;
-            if (!factories.TryGetValue(spec.UhdmType, out var list) || list.Count == 0) continue;
+            if (!factories.TryGetValue(spec.UhdmType, out var list) || counts[spec.UhdmType] == 0) continue;
+
+            // The elements of a list all have the size that the fullest of them needs.
+            UInt128 present = UInt128.Zero;
+            foreach (var node in list)
+                if (IsWritten(node)) present |= node.Present;
+            var (dataWords, pointerCount) = LevelSize(spec, 0, present);
 
             int listPtrWord = rootStart + UhdmSchema.RootDataWords + spec.RootFactoryPointerSlot;
-            int firstElemWord = writer.AllocateCompositeStructList(listPtrWord, list.Count, spec.DataWords, spec.PointerCount);
-            int stride = spec.DataWords + spec.PointerCount;
-            for (int i = 0; i < list.Count; i++)
-                WriteNodeChain(writer, list[i], firstElemWord + i * stride, intern, nodeIndex, protection);
+            int elemWord = writer.AllocateCompositeStructList(listPtrWord, counts[spec.UhdmType], dataWords, pointerCount);
+            foreach (var node in list)
+            {
+                if (!IsWritten(node)) continue;
+                WriteNodeChain(writer, node, elemWord, dataWords, intern, protection);
+                elemWord += dataWords + pointerCount;
+            }
         }
 
-        long textWords = symbolList.Count;
-        foreach (string text in symbolList) textWords += CapnpMessageWriter.TextWords(text);
-        writer.Reserve(textWords);
         int symPtrWord = rootStart + UhdmSchema.RootDataWords + UhdmSchema.RootSymbolsPointerSlot;
         int symListStart = writer.AllocatePointerList(symPtrWord, symbolList.Count);
         for (int i = 0; i < symbolList.Count; i++) writer.WriteText(symListStart + i, symbolList[i]);
 
-        return writer.ToPackedBytes();
+        return writer;
+    }
+
+    private static bool IsWritten(UhdmNode node) => node.SaveIndex is not 0 and < UhdmSharing.Copy;
+
+    /// <summary>The number under which a reader finds this node, or 0 when it is not in the file.</summary>
+    private static ulong FileIndex(UhdmNode node) => node.SaveIndex & ~UhdmSharing.Copy;
+
+    private static void WriteObjIndex(CapnpMessageWriter writer, int word, UhdmNode target)
+    {
+        writer.SetUInt64(word, UhdmSchema.ObjIndexByteOffset, FileIndex(target));
+        writer.SetUInt32(word, UhdmSchema.ObjTypeByteOffset, target.Spec.UhdmType);
     }
 
     /// <summary>
-    /// Words the message will need, so the writer's buffer does not double (and copy) its way up.
-    /// The margin is often enough for the text too. If not, its exact size is reserved once every
-    /// name is interned. A low estimate costs a resize, never correctness.
+    /// The words and pointers that one level of a node needs for the fields that are set. Cap'n Proto readers take
+    /// whatever lies past the end of a struct as zero, so the rest is not stored.
     /// </summary>
-    private int EstimateWords()
+    private static (int DataWords, int PointerCount) LevelSize(UhdmClassSpec node, int level, UInt128 present)
     {
-        long words = 1024;
-        foreach (var (_, list) in factories)
+        var fields = node.Chain[level].Fields;
+        int dataWords = 0;
+        int pointerCount = 1; // Pointer 0 leads to the next level.
+        ulong set = (ulong)(present >> node.ChainFieldBases[level]);
+        if (fields.Length < 64) set &= (1UL << fields.Length) - 1;
+        for (; set != 0; set &= set - 1)
         {
-            if (list.Count == 0) continue;
-            // Every node ends its chain with the common base, which points at the parent object.
-            int perNode = UhdmSchema.AnyDataWords + UhdmSchema.AnyPointerCount + UhdmSchema.ObjIndexDataWords;
-            foreach (var level in list[0].Spec.Chain) perNode += level.DataWords + level.PointerCount;
-            words += (long)perNode * list.Count;
-            foreach (var node in list)
-            {
-                foreach (ref readonly var slot in node.SetSlots)
-                {
-                    if (slot.Ref is UhdmNode) words += UhdmSchema.ObjIndexDataWords;
-                    else if (slot.Ref is List<UhdmNode> refs) words += 1 + (long)UhdmSchema.ObjIndexDataWords * refs.Count;
-                }
-            }
+            var field = fields[System.Numerics.BitOperations.TrailingZeroCount(set)];
+            if (field.Kind is UhdmFieldKind.ObjRef or UhdmFieldKind.ObjList or UhdmFieldKind.FactoryList)
+                pointerCount = Math.Max(pointerCount, field.Offset + 1);
+            else
+                dataWords = Math.Max(dataWords, (field.Kind == UhdmFieldKind.Bool ? field.Offset >> 6 : field.Offset >> 3) + 1);
         }
-        return (int)Math.Min(words + words / 16, int.MaxValue / 16);
+        return (dataWords, pointerCount);
     }
 
-    private static void WriteNodeChain(CapnpMessageWriter writer, UhdmNode node, int structStartWord,
-        Func<string?, ulong> intern, Dictionary<UhdmNode, ulong> nodeIndex, ProtectedNames? protection)
+    private static void WriteNodeChain(CapnpMessageWriter writer, UhdmNode node, int curStart, int dataWords,
+        Func<string?, ulong> intern, ProtectedNames? protection)
     {
-        int curStart = structStartWord;
         var chain = node.Spec.Chain;
         var bases = node.Spec.ChainFieldBases;
         Span<ulong> stackIndices = stackalloc ulong[64];
 
         for (int level = 0; level < chain.Length; level++)
         {
-            var spec = chain[level];
             int slotBase = bases[level];
-            int ptrBase = curStart + spec.DataWords;
-            var fields = spec.Fields;
+            int ptrBase = curStart + dataWords;
+            var fields = chain[level].Fields;
 
             for (int f = 0; f < fields.Length; f++)
             {
@@ -817,20 +836,17 @@ public sealed class UhdmDatabase
                         break;
                     case UhdmFieldKind.ObjRef:
                     {
-                        if (slot.Ref is UhdmNode target && nodeIndex.TryGetValue(target, out ulong idx))
-                        {
-                            int objIdxWord = writer.AllocateStruct(ptrBase + field.Offset, UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
-                            writer.SetUInt64(objIdxWord, UhdmSchema.ObjIndexByteOffset, idx);
-                            writer.SetUInt32(objIdxWord, UhdmSchema.ObjTypeByteOffset, target.Spec.UhdmType);
-                        }
+                        if (slot.Ref is UhdmNode target && FileIndex(target) != 0)
+                            WriteObjIndex(writer, writer.AllocateStruct(ptrBase + field.Offset, UhdmSchema.ObjIndexDataWords,
+                                UhdmSchema.ObjIndexPointerCount), target);
                         break;
                     }
                     case UhdmFieldKind.FactoryRef:
                     {
-                        if (slot.Ref is UhdmNode target && nodeIndex.TryGetValue(target, out ulong idx))
+                        if (slot.Ref is UhdmNode target && FileIndex(target) is not 0 and var index)
                         {
                             RequireFactory(node, field, target);
-                            writer.SetUInt64(curStart, field.Offset, idx);
+                            writer.SetUInt64(curStart, field.Offset, index);
                         }
                         break;
                     }
@@ -840,15 +856,7 @@ public sealed class UhdmDatabase
                         {
                             int elemStart = writer.AllocateCompositeStructList(ptrBase + field.Offset, items.Count, UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
                             for (int k = 0; k < items.Count; k++)
-                            {
-                                var target = items[k];
-                                if (nodeIndex.TryGetValue(target, out ulong idx))
-                                {
-                                    int w = elemStart + k * UhdmSchema.ObjIndexDataWords;
-                                    writer.SetUInt64(w, UhdmSchema.ObjIndexByteOffset, idx);
-                                    writer.SetUInt32(w, UhdmSchema.ObjTypeByteOffset, target.Spec.UhdmType);
-                                }
-                            }
+                                if (FileIndex(items[k]) != 0) WriteObjIndex(writer, elemStart + k * UhdmSchema.ObjIndexDataWords, items[k]);
                         }
                         break;
                     }
@@ -861,7 +869,7 @@ public sealed class UhdmDatabase
                                 : new ulong[items.Count];
                             for (int k = 0; k < items.Count; k++)
                             {
-                                raw[k] = nodeIndex.TryGetValue(items[k], out ulong idx) ? idx : 0UL;
+                                raw[k] = FileIndex(items[k]);
                                 if (raw[k] != 0) RequireFactory(node, field, items[k]);
                             }
                             writer.AllocateUInt64List(ptrBase + field.Offset, raw);
@@ -873,26 +881,20 @@ public sealed class UhdmDatabase
 
             if (level + 1 < chain.Length)
             {
-                var nextSpec = chain[level + 1];
-                curStart = writer.AllocateStruct(ptrBase, nextSpec.DataWords, nextSpec.PointerCount);
+                (dataWords, int pointerCount) = LevelSize(node.Spec, level + 1, node.Present);
+                curStart = writer.AllocateStruct(ptrBase, dataWords, pointerCount);
+                continue;
             }
-            else
-            {
-                int anyStart = writer.AllocateStruct(ptrBase, UhdmSchema.AnyDataWords, UhdmSchema.AnyPointerCount);
-                writer.SetUInt64(anyStart, UhdmSchema.AnyUhdmIdByteOffset, node.UhdmId);
-                writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(protection?.Name(node.File) ?? node.File));
-                writer.SetUInt32(anyStart, UhdmSchema.AnyVpiLineNoByteOffset, node.LineNo);
-                writer.SetUInt32(anyStart, UhdmSchema.AnyVpiEndLineNoByteOffset, node.EndLineNo);
-                writer.SetUInt16(anyStart, UhdmSchema.AnyVpiColumnNoByteOffset, node.ColumnNo);
-                writer.SetUInt16(anyStart, UhdmSchema.AnyVpiEndColumnNoByteOffset, node.EndColumnNo);
-                if (node.Parent is not null && nodeIndex.TryGetValue(node.Parent, out ulong parentIdx))
-                {
-                    int parentObjWord = writer.AllocateStruct(anyStart + UhdmSchema.AnyDataWords + UhdmSchema.AnyVpiParentPtrSlot,
-                        UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount);
-                    writer.SetUInt64(parentObjWord, UhdmSchema.ObjIndexByteOffset, parentIdx);
-                    writer.SetUInt32(parentObjWord, UhdmSchema.ObjTypeByteOffset, node.Parent.Spec.UhdmType);
-                }
-            }
+            int anyStart = writer.AllocateStruct(ptrBase, UhdmSchema.AnyDataWords, UhdmSchema.AnyPointerCount);
+            writer.SetUInt64(anyStart, UhdmSchema.AnyUhdmIdByteOffset, node.UhdmId);
+            writer.SetUInt64(anyStart, UhdmSchema.AnyVpiFileByteOffset, intern(protection?.Name(node.File) ?? node.File));
+            writer.SetUInt32(anyStart, UhdmSchema.AnyVpiLineNoByteOffset, node.LineNo);
+            writer.SetUInt32(anyStart, UhdmSchema.AnyVpiEndLineNoByteOffset, node.EndLineNo);
+            writer.SetUInt16(anyStart, UhdmSchema.AnyVpiColumnNoByteOffset, node.ColumnNo);
+            writer.SetUInt16(anyStart, UhdmSchema.AnyVpiEndColumnNoByteOffset, node.EndColumnNo);
+            if (node.Parent is { } parent && FileIndex(parent) != 0)
+                WriteObjIndex(writer, writer.AllocateStruct(anyStart + UhdmSchema.AnyDataWords + UhdmSchema.AnyVpiParentPtrSlot,
+                    UhdmSchema.ObjIndexDataWords, UhdmSchema.ObjIndexPointerCount), parent);
         }
     }
 

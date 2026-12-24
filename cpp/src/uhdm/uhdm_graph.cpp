@@ -9,25 +9,64 @@
 
 namespace vfe::uhdm {
 
-namespace {
-
-int64_t field_value_to_int(const UhdmFieldValue& v) noexcept {
-    if (auto* b = std::get_if<bool>(&v)) return *b ? 1 : 0;
-    if (auto* i = std::get_if<int64_t>(&v)) return *i;
-    if (auto* u = std::get_if<uint64_t>(&v)) return static_cast<int64_t>(*u);
-    if (auto* u32 = std::get_if<uint32_t>(&v)) return static_cast<int64_t>(*u32);
-    if (auto* u16 = std::get_if<uint16_t>(&v)) return static_cast<int64_t>(*u16);
-    return 0;
-}
-
-} // namespace
-
 // ============================================================================
 // UhdmNode
 // ============================================================================
 
 UhdmNode::UhdmNode(const UhdmClassSpec* spec, [[maybe_unused]] uint64_t id)
-    : uhdm_id(id), spec_(spec), values_(spec->total_field_count) {}
+    : uhdm_id(id), spec_(spec) {
+    if (spec->total_field_count > 255) throw std::logic_error("UHDM class has too many fields.");
+}
+
+UhdmNode::UhdmNode(const UhdmNode& other)
+    : uhdm_id(other.uhdm_id), parent(other.parent), file(other.file), line_no(other.line_no),
+      end_line_no(other.end_line_no), column_no(other.column_no), end_column_no(other.end_column_no),
+      spec_(other.spec_) {
+    for (const auto& from : other.slots()) {
+        auto value = from.value_;
+        if (from.kind_ == UhdmSlot::Kind::OwnText) value.text = new std::string(*value.text);
+        else if (from.kind_ == UhdmSlot::Kind::List) value.list = new std::vector<UhdmNode*>(*value.list);
+        auto& slot = reset_slot(from.field_);
+        slot.value_ = value;
+        slot.kind_ = from.kind_;
+    }
+}
+
+UhdmNode::~UhdmNode() {
+    for (size_t i = 0; i < slot_count_; ++i) slots_[i].clear();
+}
+
+UhdmSlot& UhdmNode::reset_slot(size_t field) {
+    size_t at = 0;
+    while (at < slot_count_ && slots_[at].field_ < field) ++at;
+    if (at < slot_count_ && slots_[at].field_ == field) {
+        slots_[at].clear();
+        return slots_[at];
+    }
+    if (slot_count_ == slot_capacity_) {
+        // Most nodes have few fields, and loading adds them in order.
+        const size_t capacity = slot_capacity_ < 4 ? slot_capacity_ + 2u : std::min<size_t>(slot_capacity_ * 2u, 255);
+        auto larger = std::make_unique<UhdmSlot[]>(capacity);
+        std::copy_n(slots_.get(), slot_count_, larger.get());
+        slots_ = std::move(larger);
+        slot_capacity_ = static_cast<uint8_t>(capacity);
+    }
+    std::copy_backward(slots_.get() + at, slots_.get() + slot_count_, slots_.get() + slot_count_ + 1);
+    ++slot_count_;
+    slots_[at] = UhdmSlot{};
+    slots_[at].field_ = static_cast<uint8_t>(field);
+    return slots_[at];
+}
+
+int32_t UhdmNode::field_position(std::string_view field_name) const {
+    auto cids = spec_->chain_ids;
+    auto bases = spec_->chain_field_bases;
+    for (size_t i = 0; i < cids.size(); ++i) {
+        const int32_t idx = UhdmSchema::by_class_id(cids[i])->find_field_index(field_name);
+        if (idx >= 0) return static_cast<int32_t>(bases[i]) + idx;
+    }
+    return -1;
+}
 
 UhdmNode* UhdmNode::one(int32_t vpi_relation) const {
     if (vpi_relation == UhdmVpi::VpiParent) return parent;
@@ -36,8 +75,8 @@ UhdmNode* UhdmNode::one(int32_t vpi_relation) const {
     for (size_t i = 0; i < cids.size(); ++i) {
         const auto* c = UhdmSchema::by_class_id(cids[i]);
         if (const auto* rel = c->find_vpi_rel(vpi_relation); rel && rel->single_field_index >= 0) {
-            if (auto* ptr = std::get_if<UhdmNode*>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(rel->single_field_index)]))
-                return *ptr;
+            const auto* slot = find_slot(static_cast<size_t>(bases[i]) + static_cast<size_t>(rel->single_field_index));
+            if (slot && slot->node()) return slot->node();
         }
     }
     return nullptr;
@@ -49,8 +88,8 @@ std::span<UhdmNode* const> UhdmNode::many(int32_t vpi_relation) const {
     for (size_t i = 0; i < cids.size(); ++i) {
         const auto* c = UhdmSchema::by_class_id(cids[i]);
         if (const auto* rel = c->find_vpi_rel(vpi_relation); rel && rel->vector_field_index >= 0) {
-            if (auto* vec = std::get_if<std::vector<UhdmNode*>>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(rel->vector_field_index)]))
-                return *vec;
+            const auto* slot = find_slot(static_cast<size_t>(bases[i]) + static_cast<size_t>(rel->vector_field_index));
+            if (slot && slot->kind_ == UhdmSlot::Kind::List) return *slot->value_.list;
         }
     }
     return {};
@@ -70,7 +109,9 @@ int64_t UhdmNode::get_int(int32_t vpi_property) const {
     for (size_t i = 0; i < cids.size(); ++i) {
         const auto* c = UhdmSchema::by_class_id(cids[i]);
         int32_t idx = c->find_vpi_prop_field(vpi_property);
-        if (idx >= 0) return field_value_to_int(values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]);
+        if (idx < 0) continue;
+        const auto* slot = find_slot(static_cast<size_t>(bases[i]) + static_cast<size_t>(idx));
+        return slot ? slot->number() : 0;
     }
     return 0;
 }
@@ -84,8 +125,8 @@ std::string UhdmNode::get_string(int32_t vpi_property) const {
         int32_t idx = c->find_vpi_prop_field(vpi_property);
         if (idx >= 0) {
             std::string value;
-            if (auto* s = std::get_if<std::string>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]))
-                value = *s;
+            const auto* slot = find_slot(static_cast<size_t>(bases[i]) + static_cast<size_t>(idx));
+            if (const auto* text = slot ? slot->text() : nullptr) value = *text;
             if (vpi_property == UhdmVpi::VpiFullName) {
                 if (value.empty()) value = compute_full_name();
                 std::string local = get_string(UhdmVpi::VpiName);
@@ -98,74 +139,41 @@ std::string UhdmNode::get_string(int32_t vpi_property) const {
 }
 
 std::string UhdmNode::get_field_string(std::string_view field_name) const {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            if (auto* s = std::get_if<std::string>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]))
-                return *s;
-            return {};
-        }
-    }
-    return {};
+    const int32_t at = field_position(field_name);
+    const auto* slot = at < 0 ? nullptr : find_slot(static_cast<size_t>(at));
+    const auto* text = slot ? slot->text() : nullptr;
+    return text ? *text : std::string{};
 }
 
 int64_t UhdmNode::get_field_int(std::string_view field_name) const {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) return field_value_to_int(values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]);
-    }
-    return 0;
+    const int32_t at = field_position(field_name);
+    const auto* slot = at < 0 ? nullptr : find_slot(static_cast<size_t>(at));
+    return slot ? slot->number() : 0;
 }
 
 UhdmNode* UhdmNode::get_field_ref(std::string_view field_name) const {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            if (auto* p = std::get_if<UhdmNode*>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]))
-                return *p;
-            return nullptr;
-        }
-    }
-    return nullptr;
+    const int32_t at = field_position(field_name);
+    const auto* slot = at < 0 ? nullptr : find_slot(static_cast<size_t>(at));
+    return slot ? slot->node() : nullptr;
 }
 
 std::span<UhdmNode* const> UhdmNode::get_field_list(std::string_view field_name) const {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            if (auto* vec = std::get_if<std::vector<UhdmNode*>>(&values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)]))
-                return *vec;
-            return {};
-        }
-    }
-    return {};
+    const int32_t at = field_position(field_name);
+    const auto* slot = at < 0 ? nullptr : find_slot(static_cast<size_t>(at));
+    if (!slot || slot->kind_ != UhdmSlot::Kind::List) return {};
+    return *slot->value_.list;
 }
 
 UhdmNode* UhdmNode::set_string(std::string_view field_name, std::string value) {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)] = std::move(value);
-            return this;
-        }
-    }
-    throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
-                                "' has no string field '" + std::string(field_name) + "'.");
+    const int32_t at = field_position(field_name);
+    if (at < 0)
+        throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
+                                    "' has no string field '" + std::string(field_name) + "'.");
+    auto text = std::make_unique<const std::string>(std::move(value));
+    auto& slot = reset_slot(static_cast<size_t>(at));
+    slot.value_.text = text.release();
+    slot.kind_ = UhdmSlot::Kind::OwnText;
+    return this;
 }
 
 UhdmNode* UhdmNode::set_int(std::string_view field_name, int64_t value) {
@@ -174,59 +182,56 @@ UhdmNode* UhdmNode::set_int(std::string_view field_name, int64_t value) {
     for (size_t i = 0; i < cids.size(); ++i) {
         const auto* c = UhdmSchema::by_class_id(cids[i]);
         int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            size_t slot = static_cast<size_t>(bases[i]) + static_cast<size_t>(idx);
-            auto kind = c->fields[static_cast<size_t>(idx)].kind;
-            switch (kind) {
-                case UhdmFieldKind::Bool:   values_[slot] = (value != 0); break;
-                case UhdmFieldKind::UInt64: values_[slot] = static_cast<uint64_t>(value); break;
-                case UhdmFieldKind::UInt32: values_[slot] = static_cast<uint32_t>(value); break;
-                case UhdmFieldKind::UInt16: values_[slot] = static_cast<uint16_t>(value); break;
-                default:                    values_[slot] = value; break;
-            }
-            return this;
+        if (idx < 0) continue;
+        switch (c->fields[static_cast<size_t>(idx)].kind) {
+            case UhdmFieldKind::Bool:   value = value != 0; break;
+            case UhdmFieldKind::UInt32: value = static_cast<uint32_t>(value); break;
+            case UhdmFieldKind::UInt16: value = static_cast<uint16_t>(value); break;
+            default: break;
         }
+        reset_slot(static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)).value_.number = value;
+        return this;
     }
     throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
                                 "' has no integer field '" + std::string(field_name) + "'.");
 }
 
 UhdmNode* UhdmNode::set_ref(std::string_view field_name, UhdmNode* target) {
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            size_t slot = static_cast<size_t>(bases[i]) + static_cast<size_t>(idx);
-            if (target)
-                values_[slot] = target;
-            else
-                values_[slot] = std::monostate{};
-            return this;
-        }
+    const int32_t at = field_position(field_name);
+    if (at < 0)
+        throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
+                                    "' has no reference field '" + std::string(field_name) + "'.");
+    auto& slot = reset_slot(static_cast<size_t>(at));
+    if (target) {
+        slot.value_.node = target;
+        slot.kind_ = UhdmSlot::Kind::Node;
     }
-    throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
-                                "' has no reference field '" + std::string(field_name) + "'.");
+    return this;
 }
 
 UhdmNode* UhdmNode::add_list_ref(std::string_view field_name, UhdmNode* target) {
     if (!target) throw std::invalid_argument("Cannot add null UhdmNode to list field.");
-    auto cids = spec_->chain_ids;
-    auto bases = spec_->chain_field_bases;
-    for (size_t i = 0; i < cids.size(); ++i) {
-        const auto* c = UhdmSchema::by_class_id(cids[i]);
-        int32_t idx = c->find_field_index(field_name);
-        if (idx >= 0) {
-            auto& slot = values_[static_cast<size_t>(bases[i]) + static_cast<size_t>(idx)];
-            if (!std::holds_alternative<std::vector<UhdmNode*>>(slot))
-                slot = std::vector<UhdmNode*>{};
-            std::get<std::vector<UhdmNode*>>(slot).push_back(target);
-            return this;
-        }
+    const int32_t at = field_position(field_name);
+    if (at < 0)
+        throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
+                                    "' has no list reference field '" + std::string(field_name) + "'.");
+    if (const auto* slot = find_slot(static_cast<size_t>(at)); slot && slot->kind_ == UhdmSlot::Kind::List) {
+        slot->value_.list->push_back(target);
+        return this;
     }
-    throw std::invalid_argument("UHDM class '" + std::string(class_name()) +
-                                "' has no list reference field '" + std::string(field_name) + "'.");
+    auto list = std::make_unique<std::vector<UhdmNode*>>(1, target);
+    auto& slot = reset_slot(static_cast<size_t>(at));
+    slot.value_.list = list.release();
+    slot.kind_ = UhdmSlot::Kind::List;
+    return this;
+}
+
+bool UhdmNode::replace_list_ref(std::string_view field_name, size_t index, UhdmNode* target) {
+    const int32_t at = field_position(field_name);
+    const auto* slot = at < 0 ? nullptr : find_slot(static_cast<size_t>(at));
+    if (!slot || slot->kind_ != UhdmSlot::Kind::List || index >= slot->value_.list->size()) return false;
+    (*slot->value_.list)[index] = target;
+    return true;
 }
 
 std::string UhdmNode::compute_full_name() const {
@@ -284,8 +289,8 @@ std::span<UhdmNode* const> UhdmDatabase::get_factory(UhdmObjectType type) const 
     return it->second;
 }
 
-UhdmDatabase UhdmDatabase::load(const std::string& path, size_t max_unpacked_bytes,
-                                int64_t traversal_limit_words, int32_t nesting_limit) {
+UhdmDatabase UhdmDatabase::load(const std::string& path, std::optional<uint64_t> max_unpacked_bytes,
+                                std::optional<int64_t> traversal_limit_words, int32_t nesting_limit) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) throw std::runtime_error("Could not open UHDM file: " + path);
     auto sz = in.tellg();
@@ -295,8 +300,8 @@ UhdmDatabase UhdmDatabase::load(const std::string& path, size_t max_unpacked_byt
     return load(bytes, max_unpacked_bytes, traversal_limit_words, nesting_limit);
 }
 
-UhdmDatabase UhdmDatabase::load(std::span<const uint8_t> packed_bytes, size_t max_unpacked_bytes,
-                                int64_t traversal_limit_words, int32_t nesting_limit) {
+UhdmDatabase UhdmDatabase::load(std::span<const uint8_t> packed_bytes, std::optional<uint64_t> max_unpacked_bytes,
+                                std::optional<int64_t> traversal_limit_words, int32_t nesting_limit) {
     auto reader = CapnpMessageReader::from_packed(packed_bytes, max_unpacked_bytes,
                                                   traversal_limit_words, nesting_limit);
     auto root = reader.get_root_struct();
@@ -311,9 +316,10 @@ UhdmDatabase UhdmDatabase::load(std::span<const uint8_t> packed_bytes, size_t ma
     db.next_object_id_ = root.read_u32(4);
 
     auto sym_list = root.read_list(UhdmSchema::RootSymbolsPointerSlot);
-    std::vector<std::string> symbols(static_cast<size_t>(sym_list.count));
+    db.symbols_ = std::make_unique<std::vector<std::string>>(static_cast<size_t>(sym_list.count));
     for (int32_t i = 0; i < sym_list.count; ++i)
-        symbols[static_cast<size_t>(i)] = sym_list.read_text(i);
+        (*db.symbols_)[static_cast<size_t>(i)] = sym_list.read_text(i);
+    std::vector<UhdmFileName> files(db.symbols_->size()); // By symbol, filled as they are used
 
     std::vector<std::pair<uint32_t, CapnpList>> factory_lists;
     for (int32_t cid : UhdmSchema::concrete_class_ids()) {
@@ -333,51 +339,65 @@ UhdmDatabase UhdmDatabase::load(std::span<const uint8_t> packed_bytes, size_t ma
     for (const auto& [uhdm_type, cap_list] : factory_lists) {
         auto& nodes = db.factories_[uhdm_type];
         for (int32_t i = 0; i < cap_list.count; ++i) {
-            populate_chain(db, symbols, nodes[static_cast<size_t>(i)], cap_list.read_struct(i));
+            populate_chain(db, files, nodes[static_cast<size_t>(i)], cap_list.read_struct(i));
         }
     }
     return db;
 }
 
-void UhdmDatabase::populate_chain(UhdmDatabase& db, const std::vector<std::string>& symbols,
+void UhdmDatabase::populate_chain(UhdmDatabase& db, std::vector<UhdmFileName>& files,
                                   UhdmNode* node, const CapnpStruct& top_struct) {
     CapnpStruct cur = top_struct;
     auto cids = node->spec()->chain_ids;
     auto bases = node->spec()->chain_field_bases;
-    auto& values = node->flat_values();
+    using Kind = UhdmSlot::Kind;
 
     for (size_t level = 0; level < cids.size(); ++level) {
         const auto* spec = UhdmSchema::by_class_id(cids[level]);
         size_t base = bases[level];
+        const auto store = [&](size_t f, Kind kind, UhdmSlot::Value value) {
+            auto& slot = node->reset_slot(base + f);
+            slot.value_ = value;
+            slot.kind_ = kind;
+        };
+        // A field that is not set reads as zero, so zeros take no slot.
+        const auto store_number = [&](size_t f, int64_t number) {
+            if (number != 0) store(f, Kind::Number, {.number = number});
+        };
+        const auto store_list = [&](size_t f, std::vector<UhdmNode*>&& nodes) {
+            auto list = std::make_unique<std::vector<UhdmNode*>>(std::move(nodes));
+            auto& slot = node->reset_slot(base + f);
+            slot.value_.list = list.release();
+            slot.kind_ = Kind::List;
+        };
         for (size_t f = 0; f < spec->fields.size(); ++f) {
             const auto& field = spec->fields[f];
-            size_t slot = base + f;
             switch (field.kind) {
                 case UhdmFieldKind::Symbol:
-                    values[slot] = resolve_symbol(symbols, cur.read_u64(field.offset));
+                    if (const auto* text = db.resolve_symbol(cur.read_u64(field.offset))) store(f, Kind::SharedText, {.text = text});
                     break;
                 case UhdmFieldKind::Bool:
-                    values[slot] = cur.read_bool(field.offset);
+                    store_number(f, cur.read_bool(field.offset));
                     break;
                 case UhdmFieldKind::Int64:
-                    values[slot] = cur.read_i64(field.offset);
+                    store_number(f, cur.read_i64(field.offset));
                     break;
                 case UhdmFieldKind::UInt64:
-                    values[slot] = cur.read_u64(field.offset);
+                    store_number(f, static_cast<int64_t>(cur.read_u64(field.offset)));
                     break;
                 case UhdmFieldKind::UInt32:
-                    values[slot] = cur.read_u32(field.offset);
+                    store_number(f, cur.read_u32(field.offset));
                     break;
                 case UhdmFieldKind::UInt16:
-                    values[slot] = cur.read_u16(field.offset);
+                    store_number(f, cur.read_u16(field.offset));
                     break;
                 case UhdmFieldKind::ObjRef:
                     if (auto* target = resolve_obj_index(db, cur.read_struct(field.offset)))
-                        values[slot] = target;
+                        store(f, Kind::Node, {.node = target});
                     break;
                 case UhdmFieldKind::FactoryRef:
                     if (auto* target = resolve_factory_index(db, field.target_uhdm_type, cur.read_u64(field.offset)))
-                        values[slot] = target;
+                        store(f, Kind::Node, {.node = target});
                     break;
                 case UhdmFieldKind::ObjList: {
                     auto list = cur.read_list(field.offset);
@@ -388,7 +408,7 @@ void UhdmDatabase::populate_chain(UhdmDatabase& db, const std::vector<std::strin
                             if (auto* target = resolve_obj_index(db, list.read_struct(k)))
                                 result.push_back(target);
                         }
-                        values[slot] = std::move(result);
+                        store_list(f, std::move(result));
                     }
                     break;
                 }
@@ -401,7 +421,7 @@ void UhdmDatabase::populate_chain(UhdmDatabase& db, const std::vector<std::strin
                             if (auto* target = resolve_factory_index(db, field.target_uhdm_type, list.read_u64(k)))
                                 result.push_back(target);
                         }
-                        values[slot] = std::move(result);
+                        store_list(f, std::move(result));
                     }
                     break;
                 }
@@ -413,7 +433,12 @@ void UhdmDatabase::populate_chain(UhdmDatabase& db, const std::vector<std::strin
     if (!cur.is_null()) {
         node->uhdm_id = cur.read_u64(UhdmSchema::AnyUhdmIdByteOffset);
         node->parent = resolve_obj_index(db, cur.read_struct(UhdmSchema::AnyVpiParentPtrSlot));
-        node->file = resolve_symbol(symbols, cur.read_u64(UhdmSchema::AnyVpiFileByteOffset));
+        const uint64_t file = cur.read_u64(UhdmSchema::AnyVpiFileByteOffset);
+        if (const auto* name = db.resolve_symbol(file)) {
+            auto& shared = files[static_cast<size_t>(file)];
+            if (shared.empty()) shared = *name;
+            node->file = shared;
+        }
         node->line_no = cur.read_u32(UhdmSchema::AnyVpiLineNoByteOffset);
         node->end_line_no = cur.read_u32(UhdmSchema::AnyVpiEndLineNoByteOffset);
         node->column_no = cur.read_u16(UhdmSchema::AnyVpiColumnNoByteOffset);
@@ -421,10 +446,10 @@ void UhdmDatabase::populate_chain(UhdmDatabase& db, const std::vector<std::strin
     }
 }
 
-std::string UhdmDatabase::resolve_symbol(const std::vector<std::string>& symbols, uint64_t raw_id) {
-    if (raw_id == 0 || raw_id >= symbols.size()) return {};
-    const auto& s = symbols[static_cast<size_t>(raw_id)];
-    return s == BadSymbol ? std::string{} : s;
+const std::string* UhdmDatabase::resolve_symbol(uint64_t raw_id) const {
+    if (raw_id == 0 || raw_id >= symbols_->size()) return nullptr;
+    const auto& s = (*symbols_)[static_cast<size_t>(raw_id)];
+    return s.empty() || s == BadSymbol ? nullptr : &s;
 }
 
 UhdmNode* UhdmDatabase::resolve_obj_index(UhdmDatabase& db, const CapnpStruct& obj_index) {
@@ -502,7 +527,6 @@ std::vector<uint8_t> UhdmDatabase::to_packed_bytes() const {
         int32_t cur_start = struct_start_word;
         auto cids = node->spec()->chain_ids;
         auto bases = node->spec()->chain_field_bases;
-        const auto& values = node->flat_values();
 
         for (size_t level = 0; level < cids.size(); ++level) {
             const auto* spec = UhdmSchema::by_class_id(cids[level]);
@@ -511,30 +535,30 @@ std::vector<uint8_t> UhdmDatabase::to_packed_bytes() const {
 
             for (size_t f = 0; f < spec->fields.size(); ++f) {
                 const auto& field = spec->fields[f];
-                const auto& val = values[base + f];
-                if (std::holds_alternative<std::monostate>(val)) continue;
+                const auto* slot = node->find_slot(base + f);
+                if (!slot) continue;
 
                 switch (field.kind) {
                     case UhdmFieldKind::Symbol:
-                        writer.set_u64(cur_start, field.offset, intern(std::get<std::string>(val)));
+                        writer.set_u64(cur_start, field.offset, intern(slot->text() ? *slot->text() : std::string{}));
                         break;
                     case UhdmFieldKind::Bool:
-                        writer.set_bool(cur_start, field.offset, std::get<bool>(val));
+                        writer.set_bool(cur_start, field.offset, slot->number() != 0);
                         break;
                     case UhdmFieldKind::Int64:
-                        writer.set_i64(cur_start, field.offset, std::get<int64_t>(val));
+                        writer.set_i64(cur_start, field.offset, slot->number());
                         break;
                     case UhdmFieldKind::UInt64:
-                        writer.set_u64(cur_start, field.offset, std::get<uint64_t>(val));
+                        writer.set_u64(cur_start, field.offset, static_cast<uint64_t>(slot->number()));
                         break;
                     case UhdmFieldKind::UInt32:
-                        writer.set_u32(cur_start, field.offset, std::get<uint32_t>(val));
+                        writer.set_u32(cur_start, field.offset, static_cast<uint32_t>(slot->number()));
                         break;
                     case UhdmFieldKind::UInt16:
-                        writer.set_u16(cur_start, field.offset, std::get<uint16_t>(val));
+                        writer.set_u16(cur_start, field.offset, static_cast<uint16_t>(slot->number()));
                         break;
                     case UhdmFieldKind::ObjRef: {
-                        auto* target = std::get<UhdmNode*>(val);
+                        auto* target = slot->node();
                         if (auto it = node_index.find(target); it != node_index.end()) {
                             int32_t obj_word = writer.allocate_struct(
                                 ptr_base + field.offset, UhdmSchema::ObjIndexDataWords, UhdmSchema::ObjIndexPointerCount);
@@ -544,13 +568,13 @@ std::vector<uint8_t> UhdmDatabase::to_packed_bytes() const {
                         break;
                     }
                     case UhdmFieldKind::FactoryRef: {
-                        auto* target = std::get<UhdmNode*>(val);
+                        auto* target = slot->node();
                         if (auto it = node_index.find(target); it != node_index.end())
                             writer.set_u64(cur_start, field.offset, it->second);
                         break;
                     }
                     case UhdmFieldKind::ObjList: {
-                        const auto& items = std::get<std::vector<UhdmNode*>>(val);
+                        const auto items = slot->links();
                         if (!items.empty()) {
                             int32_t elem_start = writer.allocate_composite_struct_list(
                                 ptr_base + field.offset, static_cast<int32_t>(items.size()),
@@ -567,7 +591,7 @@ std::vector<uint8_t> UhdmDatabase::to_packed_bytes() const {
                         break;
                     }
                     case UhdmFieldKind::FactoryList: {
-                        const auto& items = std::get<std::vector<UhdmNode*>>(val);
+                        const auto items = slot->links();
                         if (!items.empty()) {
                             if (items.size() <= 64) {
                                 for (size_t k = 0; k < items.size(); ++k) {
