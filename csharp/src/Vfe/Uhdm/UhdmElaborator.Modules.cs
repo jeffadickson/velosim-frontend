@@ -1316,12 +1316,11 @@ public sealed partial class UhdmElaborator
                 attr.SetString("VpiName", "vfe.net_delay.1");
                 attr.SetString("VpiValue", delayText);
                 owner.AddListRef("Attributes", attr);
-                return;
             }
             var control = db.Create(UhdmObjectType.DelayControl);
             control.Parent = owner;
             SetLoc(control, delay, sm);
-            if (net && owner.ObjectType != UhdmObjectType.LogicNet)
+            if (net && owner.ObjectType is not (UhdmObjectType.LogicNet or UhdmObjectType.ArrayVar))
             {
                 AddError($"VFE_UNSUPPORTED_NET_DELAY {control.File}:{control.LineNo} requires a packed logic net");
                 return;
@@ -1342,7 +1341,9 @@ public sealed partial class UhdmElaborator
                     list.AddListRef("Operands", LowerExpr(d3.Delay3, scope, list, sm));
                 control.SetRef("Delay", list);
             }
-            if (net) owner.AddListRef("Exprs", control);
+            // An array net is stored as an array variable, which has no Exprs.
+            // Its declaration delay applies to every driver of its elements.
+            if (net) owner.AddListRef(owner.ObjectType == UhdmObjectType.ArrayVar ? "Variable_drivers" : "Exprs", control);
             else owner.SetRef("Delay", control);
         }
 
@@ -2377,6 +2378,7 @@ public sealed partial class UhdmElaborator
                         if (activation && (local.ObjectType!=UhdmObjectType.ArrayVar ||
                             sequence || HasMapDomain(local) || sequenceAxes.ContainsKey(local) ||
                             tf.Parent?.ObjectType==UhdmObjectType.ClassDefn ||
+                            FixedPattern(local,decl)!=null ||
                             dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword)))
                             local.SetBool("VpiAutomatic",true);
                         else if (!member && local.ObjectType!=UhdmObjectType.ArrayVar &&
@@ -2390,6 +2392,8 @@ public sealed partial class UhdmElaborator
                             storage.SetString("VpiName","vfe.static_local.1");
                             local.AddListRef("Attributes",storage);
                         }
+                        if (activation && local.GetFieldRef("Expr") is null && FixedPattern(local,decl) is { Type:null } pattern)
+                            bodyBlk.AddListRef("Stmts",AssignPattern(decl,pattern,fnScope,bodyBlk,sm));
                         if (local.ObjectType == UhdmObjectType.NamedEvent && decl.Initializer?.Expr is { } evInit)
                         {
                             var assign = db.Create(UhdmObjectType.Assignment);
