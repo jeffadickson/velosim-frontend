@@ -189,6 +189,8 @@ public sealed partial class UhdmElaborator
         public bool AutomaticLocals;
         // Set on the scope of a module, interface, program or package declared automatic.
         public bool AutomaticUnit;
+        // Methods an interface declares as extern. A connected module gives the bodies.
+        public Dictionary<string, UhdmNode>? ExternMethods;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;
@@ -1049,7 +1051,7 @@ public sealed partial class UhdmElaborator
                     {
                         if (mod.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration)
                         {
-                            var mdef = new ModuleDef(mod, sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
+                            var mdef = new ModuleDef(PackNetArrays(mod), sm, prefix ??= imports.ToArray(), cuUnitExp, cuPrecExp, dirUnitExp, dirPrecExp, dirUnconnectedDrive, cuLib);
                             if (!modules.ContainsKey(name)) moduleOrder.Add(name);
                             modulesByLib[(cuLib, name)] = mdef;
                             if (cuLib == "work" || !modules.ContainsKey(name)) modules[name] = mdef;

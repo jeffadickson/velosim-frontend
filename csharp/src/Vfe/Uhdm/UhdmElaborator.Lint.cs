@@ -36,7 +36,7 @@ public sealed partial class UhdmElaborator
                     !data.Modifiers.Tokens.Any(x => x.Kind is TokenKind.StaticKeyword or TokenKind.AutomaticKeyword or TokenKind.ConstKeyword))
                     foreach (var variable in data.Declarators.Nodes)
                         if (variable.Initializer != null)
-                            AddLint("IMPLICITSTATIC", instance ? fd.Prototype.Name.FirstToken() : variable.Name, sm,
+                            AddLint("IMPLICITSTATIC", instance ? fd.Prototype.Name.FirstToken()! : variable.Name, sm,
                                 $"Lifetime of '{variable.Name.ValueText}' is implicitly set to static, so its initial value is only set once (IEEE 1800-2023 6.21)");
         }
 
