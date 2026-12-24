@@ -155,6 +155,8 @@ public sealed partial class UhdmElaborator
         // Only compare known two-state int leaves. Width alone cannot
         // distinguish a four-state vector from an int parameter.
         public bool IntElements { get; init; }
+        // Declared packed bounds of an element, when its bits don't simply count down to 0.
+        public (long Left, long Right)[]? ElemDims { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
         public readonly long Dim0Left;
