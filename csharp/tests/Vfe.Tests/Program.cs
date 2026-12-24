@@ -17467,6 +17467,48 @@ RunTest("disable_reaches_blocks_that_are_elaborated_later", () =>
         .Errors.Single().StartsWith("VFE_UNRESOLVED_DISABLE disable.sv:2 ", StringComparison.Ordinal), "an iteration that does not exist");
 });
 
+RunTest("one_file_compiled_into_several_libraries", () =>
+{
+    const string cells = "module m; endmodule";
+    var res = UhdmElaborator.ElaborateResult(
+        [SyntaxTree.FromText(cells, "cells.sv"), SyntaxTree.FromText(cells, "cells.sv"), SyntaxTree.FromText(cells, "cells.sv"),
+         SyntaxTree.FromText("module t; m a(); m b(); endmodule config c; design t; default liblist liba libb; instance t.b liblist libc; endconfig", "top.sv")],
+        new ElaborationOptions { TopModule = "c", UnitLibraries = ["libb", "liba", "libc", null] });
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "libraries");
+    AssertEq(string.Join(' ', db!.GetFactory(UhdmObjectType.ModuleInst).Where(x => x.Name is "a" or "b").Select(x => x.DefName).Distinct()), "liba@m libc@m");
+});
+
+RunTest("severity_tasks_outside_procedures_are_reported", () =>
+{
+    const string design = "module p #(parameter int A = 3); $info(\"%m a=%0d\", A);\nif (A > 3) $warning(\"big\"); initial $info(\"run\"); endmodule\n" +
+        "module t; p u(); p #(4) v(); endmodule";
+    var db = UhdmElaborator.Elaborate(SyntaxTree.FromText(design, "info.sv"), new ElaborationOptions { TopModule = "t" }).ToResult();
+    AssertTrue(db.TryGetValue(out var graph, out var err), err?.Message ?? "severity");
+    AssertEq(string.Join('\n', graph!.ElaborationMessages), "-Info: info.sv:1: t.u: t.u a=3\n-Info: info.sv:1: t.v: t.v a=4\n%Warning: info.sv:2: t.v.genblk1: big");
+});
+
+RunTest("inline_constraint_of_literals_restricts_nothing", () =>
+{
+    static string[] Errors(string with) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(
+        $"class c; rand int x; function int own(); return randomize() with {{1;}}; endfunction endclass module t; c o; int ok; initial begin ok = o.randomize() with {{{with}}}; void'(o.randomize() with {{{with}}}); end endmodule", "with.sv"),
+        new ElaborationOptions { TopModule = "t" }).Errors];
+    foreach (string good in (string[])["", "1 == 1;", "1; x > 3;", "2 > 1; x == 5;"])
+        AssertEq(string.Join(' ', Errors(good)), "", good);
+});
+
+RunTest("constant_real_functions_and_casts_in_dimensions", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          localparam int A = int'($log10(1000)), B = int'($pow(2, 3)), C = $rtoi(8.9), D = int'(7.6), E = int'($hypot(3, 4)), F = int'($atan2(0, 1));
+          logic [int'($pow(2, 3))-1:0] v;
+        endmodule
+        """, "real.sv");
+    foreach (var (name, value) in new[] { ("A", 3L), ("B", 8L), ("C", 8L), ("D", 8L), ("E", 5L), ("F", 0L) })
+        AssertEq(rt.GetFactory(UhdmObjectType.Parameter).Single(p => p.Name == name).GetFieldString("VpiValue"), "INT:" + value, name);
+    AssertEq(rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "v").GetFieldInt("VpiSize"), 8);
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
