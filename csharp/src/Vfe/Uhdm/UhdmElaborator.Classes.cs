@@ -463,7 +463,7 @@ public sealed partial class UhdmElaborator
                 }
                 else if (port.IsString)
                 {
-                    if (EvalConstString(arg, site) is not string strVal) return null;
+                    if (EvalParamText(arg, site, rootScope.ScopeNode!, source) is not string strVal) return null;
                     values[i]=new(null,null,supplied!=null,strVal);
                     keys[i]="\"" + strVal + "\"";
                     local.StringParams.Add(port.Name,strVal);
@@ -534,6 +534,7 @@ public sealed partial class UhdmElaborator
                     if (body.Params.TryGetValue(name,out var number)) return ConstBits.FromI64(number,32,true);
                     if (body.Enums.TryGetValue(name,out var label))
                         return label.Bits;
+                    if (QualifiedText(path,caller,sm) is { } text) return StringToConstBits(text);
                 }
                 else if ((call.Arguments?.Parameters.Count ?? 0)==0 &&
                     body.Functions.TryGetValue(name,out var method) &&
@@ -802,12 +803,31 @@ public sealed partial class UhdmElaborator
                     var bits=label.Bits;
                     return MakeWideOrIntConst(in bits,path,parent,sm);
                 }
+                if (env.StringParams.ContainsKey(name))
+                    return LowerExpr(new IdentifierNameSyntax(path is ScopedNameSyntax {Right:IdentifierNameSyntax text} ? text.Identifier :
+                        ((MemberAccessExpressionSyntax)path).Name),env,parent,sm);
                 if (env.Decls.ContainsKey(name) || env.Functions.ContainsKey(name) ||
                     env.Typedefs.ContainsKey(name) || env.Params.ContainsKey(name)) return null;
                 owner=owner.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?
                     .GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
             }
             return null;
+        }
+
+        // The value of a string constant that a class or package names, as in `Class::NAME`.
+        private string? QualifiedText(ScopedNameSyntax path,ScopeContext scope,SourceManager? sm)
+        {
+            if (path is not {Separator.Kind:TokenKind.DoubleColon,Right:IdentifierNameSyntax field}) return null;
+            string name=field.Identifier.ValueText;
+            for (var owner=sm==null ? null : ClassReceiver(path,scope,sm);owner!=null && classEnvironments.TryGetValue(owner,out var env);
+                 owner=owner.GetFieldRef("Extends")?.GetFieldRef("Class_typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn"))
+            {
+                if (env.StringParams.TryGetValue(name,out var text)) return text;
+                if (env.Decls.ContainsKey(name) || env.Functions.ContainsKey(name) || env.Typedefs.ContainsKey(name) || env.Params.ContainsKey(name)) return null;
+            }
+            if (path.Left is not IdentifierNameSyntax package) return null;
+            EnsurePackageElaborated(package.Identifier.ValueText);
+            return pkgStringParams.TryGetValue(package.Identifier.ValueText,out var texts) ? texts.GetValueOrDefault(name) : null;
         }
 
         private TypeInfo? ClassMemberType(ScopedNameSyntax path,ScopeContext scope,SourceManager sm,bool emitError=true)

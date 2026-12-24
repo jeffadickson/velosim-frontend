@@ -1567,6 +1567,8 @@ public sealed partial class UhdmElaborator
                         if (pkgStringParams.TryGetValue(pn, out var psp) && psp.ContainsKey(sn))
                             return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
                     }
+                    if (QualifiedText(sc, scope, sm) is not null)
+                        return new TypeInfo { Typespec = CreateStringTs(owner), Width = 64, IsTwoState = true, VarKind = UhdmObjectType.StringVar };
                     if (TryEvalConstBits(sc, scope, null, 0, out var scb) && scb.Width > 0)
                         return MakeVecType(scb.Width, scb.IsSigned, true, owner);
                     return null;

@@ -1058,7 +1058,10 @@ public sealed partial class UhdmElaborator
             if (call is InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$typename" } } query)
                 return query.Arguments?.Parameters is { Count: 1 } args && args.FirstNode is OrderedArgumentSyntax arg
                     ? ResolveTypenameString(UnwrapPropExpr(arg.Expr), scope, owner, sm) : null;
-            return EvalConstString(expr, scope);
+            var saved = scope.ParameterSource;
+            scope.ParameterSource = sm;
+            try { return EvalConstString(expr, scope); }
+            finally { scope.ParameterSource = saved; }
         }
 
         private string? EvalConstString(ExpressionSyntax? expr,ScopeContext scope,ConstEvalFrame? frame=null,int depth=0)
@@ -1076,6 +1079,8 @@ public sealed partial class UhdmElaborator
                     string key=id.Identifier.ValueText;
                     if (frame?.Vars.ContainsKey(key)==true) return null;
                     return frame?.Strings?.GetValueOrDefault(key) ?? scope.LookupStringParam(key);
+                case ScopedNameSyntax path:
+                    return QualifiedText(path,scope,scope.ParameterSource);
                 case ConditionalExpressionSyntax cond when cond.Predicate.Conditions.FirstNode is { } predicate:
                     if (frame==null && EvalConst(predicate.Expr,scope) is long value)
                         return EvalConstString(value!=0 ? cond.Left : cond.Right,scope,null,depth+1);
