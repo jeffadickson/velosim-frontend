@@ -5285,7 +5285,8 @@ public sealed partial class UhdmElaborator
                         loweredDefault.Parent = call;
                         loweredDefault.SetString("VpiName", "vfe.default_argument.1");
                     }
-                    call.AddListRef("Tf_call_args", loweredDefault);
+                    if (AddNamedFormals(call, ioDecls, i, boundExpr, loweredDefault, scope, sm, customActual) is not { } boundDefault) return;
+                    call.AddListRef("Tf_call_args", boundDefault);
                 }
                 else if (builtinFormalDefaults.TryGetValue(ioDecls[i], out long defVal))
                 {
@@ -5302,6 +5303,67 @@ public sealed partial class UhdmElaborator
                 {
                     break;
                 }
+            }
+        }
+
+        // A default argument may name formals before its own, as UVM's uvm_report does. The caller has
+        // no such names, so the marker carries each of those formals followed by its value in this call.
+        private UhdmNode? AddNamedFormals(UhdmNode call, IReadOnlyList<UhdmNode> formals, int index, ExpressionSyntax?[] actuals,
+            UhdmNode lowered, ScopeContext scope, SourceManager sm, Func<ExpressionSyntax, UhdmNode>? customActual)
+        {
+            var named = new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance);
+            // The marker for a default that reads the object no longer holds its expression, and the
+            // declaration's own copy cannot see a formal declared after it.
+            foreach (var expression in new[] { formals[index].GetFieldRef("Expr"), lowered })
+                FindFormals(expression, formals, named, new HashSet<UhdmNode>(ReferenceEqualityComparer.Instance));
+            if (named.Count == 0) return lowered;
+            var marker = lowered;
+            if (marker is not { ObjectType: UhdmObjectType.SysFuncCall, Name: "vfe.default_argument.1" })
+            {
+                marker = db.Create(UhdmObjectType.SysFuncCall);
+                marker.Parent = call;
+                marker.SetString("VpiName", "vfe.default_argument.1");
+            }
+            for (int k = 0; k < formals.Count; k++)
+            {
+                if (!named.Contains(formals[k])) continue;
+                string where = $"{call.File}:{call.LineNo} default of argument '{formals[index].Name}'";
+                if (k >= index)
+                {
+                    AddError($"VFE_INVALID_CALL_ARGUMENT {where} needs '{formals[k].Name}', which does not come before it");
+                    return null;
+                }
+                UhdmNode value;
+                if (actuals[k] is { } actual)
+                {
+                    // The value is computed for the formal and again for the default.
+                    if (!IsPureReadExpr(actual))
+                    {
+                        AddError($"VFE_UNSUPPORTED_DEFAULT_ARGUMENT {where} needs '{formals[k].Name}', whose actual calls a function or has side effects. Store it in a variable first");
+                        return null;
+                    }
+                    value = LowerActual(actual, formals[k], scope, call, sm, customActual);
+                }
+                else value = call.GetFieldList("Tf_call_args")[k];
+                marker.AddListRef("Tf_call_args", MakeRefObj(formals[k].Name, formals[k], marker));
+                marker.AddListRef("Tf_call_args", value);
+            }
+            return marker;
+        }
+
+        private static void FindFormals(UhdmNode? node, IReadOnlyList<UhdmNode> formals, HashSet<UhdmNode> named, HashSet<UhdmNode> seen)
+        {
+            if (node is null || !seen.Add(node)) return;
+            foreach (ref readonly var slot in node.SetSlots)
+            {
+                if (slot.Ref is UhdmNode target) Follow(target);
+                else if (slot.Ref is IEnumerable<UhdmNode> targets)
+                    foreach (var item in targets) Follow(item);
+            }
+            void Follow(UhdmNode target)
+            {
+                if (formals.Contains(target)) named.Add(target);
+                else if (target.Parent == node) FindFormals(target, formals, named, seen);
             }
         }
 
