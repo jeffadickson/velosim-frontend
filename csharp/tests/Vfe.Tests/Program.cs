@@ -16995,6 +16995,36 @@ RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
     AssertTrue(large < small * 6, $"4 times the classes allocated {(double)large / small:F1} times as much");
 });
 
+RunTest("anonymous_program_and_modport_instance_array", () =>
+{
+    var rt = ElabOk("program; function int f(int i); return i + 1; endfunction class c; static int n = 10; endclass endprogram\nmodule t; int a; initial begin a = f(2); a = c::n; end endmodule", "anonymous.sv");
+    AssertTrue(rt.GetFactory(UhdmObjectType.Function).Any(x => x.Name == "f"), "f is declared in the unit");
+    ElabOk("""
+        interface b; logic [7:0] w; endinterface
+        interface c; b ch[2](); modport m(input .w0(ch[0].w), input .w1(ch[1].w)); endinterface
+        module u(c.m p, output logic [7:0] q); assign q = p.w0 + p.w1; endmodule
+        module t; c i(); logic [7:0] q; u x(i, q); endmodule
+        """, "modport_array.sv");
+});
+
+RunTest("lint_reports_verilator_warning_codes", () =>
+{
+    static string Lint(string src, bool noTiming = false) => string.Join("\n",
+        UhdmElaborator.Elaborate([SyntaxTree.FromText(src, "l.sv")], new ElaborationOptions { TopModule = "t", Lint = true, NoTiming = noTiming })
+            .Errors.Select(x => x[..x.IndexOf(": ", x.IndexOf("l.sv", StringComparison.Ordinal), StringComparison.Ordinal)]));
+    AssertEq(Lint("function int f; int n = 0; return n; endfunction\nmodule t;\nfunction int g(); \nint n = 0; return n; endfunction\nendmodule"),
+        "%Warning-IMPLICITSTATIC: l.sv:1\n%Warning-IMPLICITSTATIC: l.sv:3");
+    AssertEq(Lint("module automatic t; function int f(); int n = 0; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t; function automatic int f(); int n = 0; return n; endfunction\nfunction int g(); static int n = 0; int m; return n; endfunction endmodule"), "");
+    AssertEq(Lint("module t(input a);\nwire [1:0] x = {x[0], a};\nendmodule"), "%Warning-UNOPTFLAT: l.sv:2");
+    AssertEq(Lint("module u(input i, output o); assign o = !i; endmodule\nmodule t;\nwire a, b;\nu x(a, b); u y(b, a); endmodule"), "%Warning-UNOPTFLAT: l.sv:3");
+    AssertEq(Lint("module t(input a); wire x = a, y = x; assign #1 z = !z; wire z; endmodule"), "");
+    AssertEq(Lint("module t(input a);\n// verilator lint_off UNOPTFLAT\nwire x = !x;\n// verilator lint_on UNOPTFLAT\nwire y = !y; endmodule"), "%Warning-UNOPTFLAT: l.sv:5");
+    const string delays = "module t; logic a;\ninitial #1 a = 1;\nwire b;\nassign #2 b = a;\ninitial a = #1 0;\nendmodule";
+    AssertEq(Lint(delays), "");
+    AssertEq(Lint(delays, noTiming: true), "%Warning-STMTDLY: l.sv:2\n%Warning-ASSIGNDLY: l.sv:4\n%Warning-ASSIGNDLY: l.sv:5");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 

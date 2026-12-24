@@ -1309,6 +1309,7 @@ public sealed partial class UhdmElaborator
                                        ScopeContext scope, SourceManager sm, bool net)
         {
             if (delay is null) return;
+            LintIgnoredDelay(net ? "STMTDLY" : "ASSIGNDLY", delay.FirstToken(), sm);
             string delayText = new SyntaxPrinter().Print(delay).ToString().TrimStart();
             if (net && owner.ObjectType == UhdmObjectType.ArrayVar)
             {
@@ -2287,6 +2288,7 @@ public sealed partial class UhdmElaborator
                 fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
             if (!member) tf.SetBool("VpiAutomatic", fnScope.AutomaticLocals);
             CheckReferenceLifetime(fd, member, parentScope, sm);
+            LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
             var implicitFormals = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in fd.Items.Items)
             {
@@ -2328,6 +2330,7 @@ public sealed partial class UhdmElaborator
                     fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
                 if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
                 CheckReferenceLifetime(fd,member,parentScope,sm);
+                LintImplicitStatic(fd, fnScope.AutomaticLocals, parentScope, sm);
                 foreach (var item in fd.Items.Items)
                     if (item is PortDeclarationSyntax pdPre)
                         AddFunctionNonAnsiPorts(pdPre, fnScope, tf, sm, implicitFormals);
