@@ -42,10 +42,20 @@ public sealed partial class UhdmElaborator
             if (name is null) return ResolveMemberTypespec(target, scope);
             if (scope.LookupDeclType(name) is not { } type) return null;
             bool array = scope.LookupDecl(name)?.ObjectType == UhdmObjectType.ArrayVar;
+            if (target is IdentifierSelectNameSyntax { Selectors: { Count: 1 } only } && only.Items[0].Selector is BitSelectSyntax &&
+                ElementRecord(new IdentifierNameSyntax(((IdentifierSelectNameSyntax)target).Identifier), scope) is { } record) return record;
             bool element = target is IdentifierSelectNameSyntax select && scope.LookupArrayDims(name) is { } shape &&
                 select.Selectors.Count == shape.Dims.Length && select.Selectors.Items.All(s => s.Selector is BitSelectSyntax);
             return array == element && (element || type.AliasKind is null) ? UnwrapRefTypespec(type.Typespec) : null;
         }
+
+        // The record held by each element of a dynamic array, queue or associative array.
+        private UhdmNode? ElementRecord(ExpressionSyntax container, ScopeContext scope) =>
+            StripParens(container) is IdentifierNameSyntax { Identifier.ValueText: var name } &&
+            scope.LookupDecl(name) is { ObjectType: UhdmObjectType.ArrayVar } variable && scope.LookupArrayDims(name) is null &&
+            variable.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray or UhdmVpi.VpiAssocArray &&
+            !sequenceAxes.ContainsKey(variable)
+                ? ResolveExprStructTypespec(container, scope) : null;
 
         private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm) =>
             StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed

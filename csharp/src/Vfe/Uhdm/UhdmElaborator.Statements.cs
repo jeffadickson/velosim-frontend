@@ -683,6 +683,8 @@ public sealed partial class UhdmElaborator
                             if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
                             foreach (var tr in tok.TriviaList)
                             {
+                                // A comment before a compiler directive belongs to the directive.
+                                if (tr.Payload is SyntaxTrivia directive) SyntaxPrinter.VisitTokens(directive.Node, ScanCasePragma);
                                 if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
                                 if (tr.Payload is not RawTextTrivia rt) continue;
                                 string txt = rt.Text;
@@ -709,6 +711,17 @@ public sealed partial class UhdmElaborator
                                 ScanCasePragma(tok);
                             });
                         }
+                    }
+                    if (options.CaseDirectives is { } directives)
+                    {
+                        string file = sm.GetFileName(cs.CaseKeyword.Location);
+                        int line = sm.GetLineNumber(cs.CaseKeyword.Location);
+                        foreach (var directive in directives)
+                            if (directive.Covers(file, line))
+                            {
+                                fullPragma |= directive.Full;
+                                parallelPragma |= !directive.Full;
+                            }
                     }
                     sawFullCase |= fullPragma;
                     sawParallelCase |= parallelPragma;

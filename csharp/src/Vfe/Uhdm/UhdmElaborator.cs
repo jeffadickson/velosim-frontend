@@ -30,6 +30,8 @@ public sealed record ElaborationOptions
     public string TopModule { get; init; } = string.Empty;
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
+    /// <summary>Case statements to check as if they carried a synthesis pragma (.vlt full_case and parallel_case).</summary>
+    public IReadOnlyList<CaseDirective>? CaseDirectives { get; init; }
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
