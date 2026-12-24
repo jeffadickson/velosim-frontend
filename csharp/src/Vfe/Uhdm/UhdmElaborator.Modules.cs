@@ -1606,12 +1606,12 @@ public sealed partial class UhdmElaborator
                 {
                     // Scan only the procedural header keyword trivia so inner timing_off/timing_on
                     // toggles inside the statement body are handled sequentially by LowerStmt.
-                    ScanTimingPragmasFromToken(pbScan.Keyword, ref curBehaviorTimingOff);
+                    ScanTimingPragmasFromToken(pbScan.Keyword, sm, ref curBehaviorTimingOff);
                     scope.TimingOff = curBehaviorTimingOff;
                 }
                 else
                 {
-                    ScanTimingPragmas(m, ref curBehaviorTimingOff);
+                    ScanTimingPragmas(m, sm, ref curBehaviorTimingOff);
                     scope.TimingOff = curBehaviorTimingOff;
                 }
                 switch (m)
@@ -2859,10 +2859,41 @@ public sealed partial class UhdmElaborator
                 RegisterDefParams([dp], child, gs, sm);
         }
 
+        // Whether the block declares a name its parent already uses, so that both can only
+        // exist when the block keeps a scope of its own.
+        private static bool HidesNames(GenerateBlockSyntax gb, ScopeContext parent)
+        {
+            bool Used(string name) => name.Length > 0 && (parent.Decls.ContainsKey(name) || parent.Params.ContainsKey(name) ||
+                parent.Functions.ContainsKey(name) || parent.Typedefs.ContainsKey(name) || parent.ModuleArrays.Contains(name) ||
+                parent.ChildScopes.ContainsKey(name));
+            return gb.Members.Items.Any(m => m switch
+            {
+                NetDeclarationSyntax nd => nd.Declarators.Nodes.Any(d => Used(d.Name.ValueText)),
+                DataDeclarationSyntax dd => dd.Declarators.Nodes.Any(d => Used(d.Name.ValueText)),
+                ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax pd } => pd.Declarators.Nodes.Any(d => Used(d.Name.ValueText)),
+                TypedefDeclarationSyntax td => Used(td.Name.ValueText),
+                ClassDeclarationSyntax cd => Used(cd.Name.ValueText),
+                FunctionDeclarationSyntax fd => Used(ExtractNameText(fd.Prototype.Name)),
+                HierarchyInstantiationSyntax hi => hi.Instances.Nodes.Any(i => i.Decl is { } decl && Used(decl.Name.ValueText)),
+                LoopGenerateSyntax lg => Used(GetGenBlockName(lg.Block, string.Empty)),
+                IfGenerateSyntax ig => Used(GetGenBlockName(ig.Block, string.Empty)),
+                GenerateBlockSyntax inner => Used(GetGenBlockName(inner, string.Empty)) || GetGenBlockName(inner, string.Empty).Length == 0 && HidesNames(inner, parent),
+                _ => false,
+            });
+        }
+
         private void ElaborateGenerateBlock(GenerateBlockSyntax gb, ScopeContext parent, UhdmNode parentNode,
             string explicitName, long? index, SourceManager sm, int depth)
         {
             string named = explicitName.Length > 0 ? explicitName : GetGenBlockName(gb, string.Empty);
+            // A bare, unnamed begin...end only groups its items, as in Verilator: it adds no
+            // scope and does not advance the genblk numbering of its parent.
+            if (named.Length == 0 && index is null && !HidesNames(gb, parent))
+            {
+                RegisterDefParams(gb.Members.Items, parent, parentNode, sm);
+                ElaborateGenerateMember(gb, parent, parentNode, sm, depth);
+                return;
+            }
             string bname = named.Length > 0 ? named : "genblk" + (++parent.GenBlockCounter);
             var gsa = db.Create(UhdmObjectType.GenScopeArray);
             gsa.Parent = parentNode;

@@ -10,9 +10,11 @@ public sealed partial class UhdmElaborator
         // Resolve type keys before evaluating any expression. Keep them
         // separate from explicit names so a later type key cannot override
         // an explicit field. Equal bit counts alone do not imply a match.
+        // For a nested record that its parent's pattern reaches through type keys
+        // or a default, the member names of that pattern do not apply.
         private bool BindAtomKeys(StructuredAssignmentPatternSyntax pattern,UhdmNode layout,
             ScopeContext scope,Dictionary<string,ExpressionSyntax> fields,out ExpressionSyntax? fallback,
-            out string? error)
+            out string? error,bool nested=false)
         {
             fallback=null;
             error=null;
@@ -26,11 +28,12 @@ public sealed partial class UhdmElaborator
                     fallback=item.Expr;
                     continue;
                 }
-                if (item.Key is IdentifierNameSyntax key && members.Any(m=>m.Name==key.Identifier.ValueText))
+                if (!nested && item.Key is IdentifierNameSyntax key && members.Any(m=>m.Name==key.Identifier.ValueText))
                 {
                     if (!fields.TryAdd(key.Identifier.ValueText,item.Expr)) { error="duplicate field"; return false; }
                     continue;
                 }
+                if (nested && item.Key is IdentifierNameSyntax outer && scope.LookupTypedef(outer.Identifier.ValueText) is null) continue;
                 var type=item.Key switch
                 {
                     IntegerTypeSyntax atom when atom.Dimensions.Count==0 =>
