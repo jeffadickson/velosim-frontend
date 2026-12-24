@@ -2317,7 +2317,10 @@ public sealed partial class UhdmElaborator
             Array.Fill(elems, ConstBits.Zero(ew, es));
             var arr = new LocalConstArray(ew, es, dims, elems, elemStructTs)
             {
-                IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType}
+                IntElements=effType is IntegerTypeSyntax {Kind:SyntaxKind.IntType},
+                ElemDims=elemStructTs==null && decl.Dimensions.Items.Length>0 &&
+                    ResolveExplicitParamType(effType,scope)?.PackedDims is {Length:>=1} axes &&
+                    (axes.Length>1 || axes[0].Right!=0 || axes[0].Left<0) ? axes : null
             };
             if (dims.Length==1 && PatternSource(initExpr,scope,out var slice) is { } input && slice!=null)
             {
@@ -2414,12 +2417,13 @@ public sealed partial class UhdmElaborator
                         }
                         if (total is < 1 or > 65536) return null;
                         if (element.PackedDims is { Length: > 0 } inner) outer.AddRange(inner);
+                        else if (element.HasExplicitRange) outer.Add((element.Left, element.Right));
                         else if (element.Width > 1) outer.Add((element.Width - 1, 0));
                         return ((uint)total, false, [.. outer]);
                     }
                     if (td is not TypeInfo t) return null;
                     uint w = (uint)Math.Clamp(t.Width, 1L, 65536L);
-                    return (w, t.IsSigned, t.PackedDims ?? []);
+                    return (w, t.IsSigned, t.PackedDims ?? (t.HasExplicitRange ? [(t.Left, t.Right)] : []));
                 }
                 default:
                     return null;
@@ -2853,6 +2857,7 @@ public sealed partial class UhdmElaborator
                     if (lin is null) { val = ConstBits.Zero(arr.ElemWidth, arr.IsSigned); return true; }
                     val = arr.Elems[lin.Value];
                     selIdx = nd;
+                    packedDimsForBase = scope.LookupDeclType(bname)?.PackedDims;
                 }
                 else if (scope.LookupConstArray(bname) is { } carr)
                 {
@@ -2869,6 +2874,7 @@ public sealed partial class UhdmElaborator
                     if (lin is null) return false;
                     val = carr.Elems[lin.Value];
                     selIdx = nd;
+                    packedDimsForBase = carr.ElemDims;
                 }
                 else if (frame is not null && !Unsafe.IsNullRef(ref CollectionsMarshal.GetValueRefOrNullRef(frame.Vars, bname)))
                 {
@@ -3862,12 +3868,141 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // A static function's locals keep their values between calls (13.4.2), so a run-time call that may read or
+        // leave such a value has to happen. Only a local that is assigned as a whole before any other use is safe.
+        private enum LocalUse { None, Stores, Other }
+        private readonly Dictionary<(FunctionDeclarationSyntax, ScopeContext), bool> keepsLocals = [];
+        private bool KeepsLocals(FunctionDeclarationSyntax fd, ScopeContext outer)
+        {
+            if (fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword || fd.Prototype.Lifetime.IsEmpty &&
+                (outer.AutomaticLocals || outer.ScopeNode?.ObjectType == UhdmObjectType.ClassDefn)) return false;
+            if (keepsLocals.TryGetValue((fd, outer), out bool known)) return known;
+            return keepsLocals[(fd, outer)] = KeepsAny(fd.Items.Items);
+
+            static bool Mentions(SyntaxNode? node, string name)
+            {
+                if (node == null) return false;
+                string text = new SyntaxPrinter().Print(node).ToString();
+                for (int at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+                    if ((at == 0 || !IsNameCharacter(text[at - 1])) &&
+                        (at + name.Length == text.Length || !IsNameCharacter(text[at + name.Length]))) return true;
+                return false;
+            }
+
+            static bool IsNameCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '$';
+
+            static bool Assigns(SyntaxNode? node, string name) =>
+                node is BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax target } store &&
+                target.Identifier.ValueText == name && !Mentions(store.Right, name);
+
+            // What the statement does first with the variable: nothing (or not on every path), store a whole new
+            // value, or anything else.
+            LocalUse FirstUse(SyntaxNode? node, string name, (long Left, long Right)? range)
+            {
+                if (!Mentions(node, name)) return LocalUse.None;
+                switch (node)
+                {
+                    case ExpressionStatementSyntax statement when Assigns(statement.Expr, name):
+                        return LocalUse.Stores;
+                    case BlockStatementSyntax block:
+                        return FirstOf(block.Items.Items, name, range);
+                    case ForLoopStatementSyntax loop:
+                        if (loop.Initializers.Nodes.FirstOrDefault(item => Mentions(item, name)) is { } start)
+                            return Assigns(start, name) ? LocalUse.Stores : LocalUse.Other;
+                        if (range is { } elements && StoresEvery(loop, name, elements)) return LocalUse.Stores;
+                        return Mentions(loop.StopExpr, name) || loop.Steps.Nodes.Any(step => Mentions(step, name)) ||
+                            FirstUse(loop.Statement, name, null) == LocalUse.Other ? LocalUse.Other : LocalUse.None;
+                    case ConditionalStatementSyntax choice when !Mentions(choice.Predicate, name):
+                        var (taken, skipped) = (FirstUse(choice.Statement, name, range), FirstUse(choice.ElseClause?.Clause, name, range));
+                        return taken == LocalUse.Other || skipped == LocalUse.Other ? LocalUse.Other :
+                            taken == skipped ? taken : LocalUse.None;
+                    default:
+                        return LocalUse.Other;
+                }
+            }
+
+            // The bounds of a variable with one dimension, packed or unpacked.
+            (long Left, long Right)? OnlyRange(DataTypeSyntax type, DeclaratorSyntax variable)
+            {
+                if (variable.Dimensions.Items.Length > 0)
+                    return variable.Dimensions.Items is [var elements] ? EvalDimRange(elements, outer) : null;
+                return type is IntegerTypeSyntax { Dimensions.Items: [var bits] } ? EvalDimRange(bits, outer) : null;
+            }
+
+            // `for (i = 0; i < N; i = i + 1) begin a[i] = 0; ... end` stores every element of `a` before any use.
+            bool StoresEvery(ForLoopStatementSyntax loop, string name, (long Left, long Right) range)
+            {
+                if (loop.Initializers.Nodes.ToArray() is not [BinaryExpressionSyntax
+                        { Kind: SyntaxKind.AssignmentExpression, Left: IdentifierNameSyntax counter } start] ||
+                    loop.StopExpr is not BinaryExpressionSyntax { Left: IdentifierNameSyntax tested } stop ||
+                    loop.Steps.Nodes.ToArray() is not [var step]) return false;
+                string index = counter.Identifier.ValueText;
+                static string Compact(SyntaxNode node) => string.Concat(new SyntaxPrinter().Print(node).ToString().Where(c => !char.IsWhiteSpace(c)));
+                string change = Compact(step);
+                bool up = change == $"{index}={index}+1" || change == $"{index}++" || change == $"++{index}" || change == $"{index}+=1";
+                bool down = change == $"{index}={index}-1" || change == $"{index}--" || change == $"--{index}" || change == $"{index}-=1";
+                if (tested.Identifier.ValueText != index || EvalConst(start.Right, outer) is not long first ||
+                    EvalConst(stop.Right, outer) is not long bound) return false;
+                var (low, high) = stop.Kind switch
+                {
+                    SyntaxKind.LessThanExpression when up => (first, bound - 1),
+                    SyntaxKind.LessThanEqualExpression when up => (first, bound),
+                    SyntaxKind.GreaterThanExpression when down => (bound + 1, first),
+                    SyntaxKind.GreaterThanEqualExpression when down => (bound, first),
+                    _ => (0L, -1L)
+                };
+                if (low > Math.Min(range.Left, range.Right) || high < Math.Max(range.Left, range.Right)) return false;
+                if (new[] { "break", "continue", "return", "disable" }.Any(word => Mentions(loop.Statement, word))) return false;
+                IReadOnlyList<SyntaxNode> body = loop.Statement is BlockStatementSyntax block ? block.Items.Items : [loop.Statement];
+                if (body.FirstOrDefault(item => Mentions(item, name)) is not ExpressionStatementSyntax
+                        { Expr: BinaryExpressionSyntax { Kind: SyntaxKind.AssignmentExpression } store } ||
+                    Compact(store.Left) != $"{name}[{index}]" || Mentions(store.Right, name)) return false;
+                // Another element may not have a value yet.
+                string text = Compact(loop.Statement);
+                for (int at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+                    if ((at == 0 || !IsNameCharacter(text[at - 1])) && !text.AsSpan(at + name.Length).StartsWith($"[{index}]") &&
+                        (at + name.Length == text.Length || !IsNameCharacter(text[at + name.Length]))) return false;
+                return true;
+            }
+
+            LocalUse FirstOf(IEnumerable<SyntaxNode> items, string name, (long Left, long Right)? range)
+            {
+                foreach (var item in items)
+                    if (FirstUse(item, name, range) is not LocalUse.None and var use) return use;
+                return LocalUse.None;
+            }
+
+            bool KeepsAny(IReadOnlyList<SyntaxNode> items)
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (items[i] is DataDeclarationSyntax declaration)
+                    {
+                        if (declaration.Modifiers.Tokens.Any(m => m.Kind == TokenKind.AutomaticKeyword)) continue;
+                        foreach (var variable in declaration.Declarators.Nodes)
+                            if (FirstOf(items.Skip(i + 1), variable.Name.ValueText, OnlyRange(declaration.Type, variable)) == LocalUse.Other) return true;
+                    }
+                    else if (KeepsInside(items[i])) return true;
+                }
+                return false;
+            }
+
+            bool KeepsInside(SyntaxNode? node) => node switch
+            {
+                BlockStatementSyntax block => KeepsAny(block.Items.Items),
+                ForLoopStatementSyntax loop => KeepsInside(loop.Statement),
+                ConditionalStatementSyntax choice => KeepsInside(choice.Statement) || KeepsInside(choice.ElseClause?.Clause),
+                _ => false
+            };
+        }
+
         private ConstBits? EvalConstFuncBits(FunctionDeclarationSyntax fd, List<ConstBits> args, ScopeContext outerScope, int depth, ConstEvalFrame? arrayCall=null,Action<string>? capture=null,List<int>? displays=null, Dictionary<string, LocalConstArray>? arrayArgs=null)
         {
             if (depth > 256 || evalConstDepth > 64 || constCallDepth > MaxConstCallDepth) return null;
             // Persistent implicit results can depend on earlier invocations.
             // Retain runtime calls instead of replaying a zeroed result slot.
             if (arrayCall==null && runtimeOpportunisticFold > 0 && fd.Prototype.Lifetime.Kind==TokenKind.StaticKeyword) return null;
+            if (arrayCall==null && runtimeOpportunisticFold > 0 && KeepsLocals(fd, outerScope)) return null;
             // An unpacked result cannot be interpreted as a single
             // scalar slot, even when its first element happens to fit.
             if (arrayCall==null && fd.Prototype.ReturnType is NamedTypeSyntax {Name:IdentifierNameSyntax arrayAlias} &&
@@ -3926,7 +4061,49 @@ public sealed partial class UhdmElaborator
                         hasChildScope = true;
                     }
                     fscope.DeclTypes[nm] = new TypeInfo { Typespec = ts };
+                    return;
                 }
+                BindLocalRange(nm, dt);
+            }
+            // Selects of a vector count from its declared bounds, which `logic [7:4] y` or `logic [1:1] y`
+            // doesn't start at 0. The local also hides an outer declaration of the same name.
+            void BindLocalRange(string nm, DataTypeSyntax dt)
+            {
+                List<(long Left, long Right)> axes = [];
+                bool signed = false;
+                if (dt is NamedTypeSyntax named)
+                {
+                    if (NamedType(named, fscope) is not { AliasKind: null, AliasRange: null, AliasDims: null } type) return;
+                    if (type.HasExplicitRange) axes.Add((type.Left, type.Right));
+                    signed = type.IsSigned;
+                }
+                else
+                {
+                    var dimensions = dt switch
+                    {
+                        IntegerTypeSyntax vector => vector.Dimensions,
+                        ImplicitTypeSyntax vector => vector.Dimensions,
+                        _ => default(SyntaxList<VariableDimensionSyntax>?)
+                    };
+                    if (dimensions is not { } listed) return;
+                    foreach (var dimension in listed.Items)
+                        if (EvalDimRange(dimension, fscope) is (long left, long right)) axes.Add((left, right));
+                        else return;
+                }
+                var (width, isSigned) = ResolveTypeWidthConst(dt, fscope);
+                bool fromZero = axes.Count == 0 || axes.Count == 1 && axes[0].Right == 0 && axes[0].Left >= 0;
+                if (fromZero && fscope.LookupDeclType(nm) is null) return;
+                if (axes.Count == 0) axes.Add((width - 1L, 0));
+                if (!hasChildScope)
+                {
+                    fscope = new ScopeContext { Parent = outerScope };
+                    hasChildScope = true;
+                }
+                fscope.DeclTypes[nm] = new TypeInfo
+                {
+                    Width = width, IsSigned = isSigned || signed, VarKind = UhdmObjectType.LogicVar, HasExplicitRange = axes.Count == 1,
+                    Left = axes[0].Left, Right = axes[0].Right, PackedDims = [.. axes]
+                };
             }
             var (retW, retS) = ResolveTypeWidthConst(fd.Prototype.ReturnType, fscope);
             BindLocalType(fname, fd.Prototype.ReturnType);
@@ -4099,6 +4276,7 @@ public sealed partial class UhdmElaborator
                     targetVal = arr.Elems[targetArrIdx];
                     curWidth = targetVal.Width;
                     selIdx = nd;
+                    packedDims = fscope.LookupDeclType(bname)?.PackedDims;
                 }
                 else
                 {
@@ -4158,7 +4336,7 @@ public sealed partial class UhdmElaborator
                 else if (selIdx + 1 == sels.Length)
                 {
                     var sel = sels[selIdx].Selector;
-                    (long Left, long Right)? dim1 = targetArr is null && packedDims is { Length: 1 } d1 ? d1[0] : null;
+                    (long Left, long Right)? dim1 = packedDims is { Length: 1 } d1 ? d1[0] : null;
                     if (sel is BitSelectSyntax bs)
                     {
                         if (EvalConstBits(bs.Expr, fscope, frame, depth + 1) is not ConstBits iv) return false;
