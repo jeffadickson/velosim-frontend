@@ -17161,6 +17161,37 @@ RunTest("equal_types_and_constants_are_saved_once", () =>
     AssertEq(Show(loaded.Designs[0].Many(UhdmVpi.UhdmtopModules)[0], 9), shown);
 });
 
+RunTest("constant_conditions_stay_apart_when_saved", () =>
+{
+    // The reader counts how often each branch of each instance runs under the condition's node.
+    var tree = ParseOk("""
+        module leaf(input logic clk, output logic [7:0] y);
+          always_ff @(posedge clk) begin
+            if (0) y <= 8'd1; else y <= 8'd2;
+            while (0) y <= 8'd3;
+            case (1) 1'b0: y <= 8'd4; default: y <= 1'b1 ? y : 8'd5; endcase
+          end
+        endmodule
+        module t(input logic clk, output logic [7:0] y [0:2]);
+          leaf a(.clk, .y(y[0])), b(.clk, .y(y[1])), c(.clk, .y(y[2]));
+        endmodule
+        """);
+    var db = UhdmElaborator.Elaborate([tree], new ElaborationOptions { TopModule = "t" }).Database;
+    var loaded = UhdmDatabase.Load(db.ToPackedBytes());
+    var conditions = new List<UhdmNode>();
+    foreach (var type in (UhdmObjectType[])[UhdmObjectType.IfElse, UhdmObjectType.WhileStmt, UhdmObjectType.CaseStmt])
+    {
+        var statements = loaded.GetFactory(type);
+        AssertEq(statements.Count, 3);
+        conditions.AddRange(statements.Select(s => s.GetFieldRef("VpiCondition")!));
+    }
+    var choices = loaded.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiConditionOp).ToList();
+    AssertEq(choices.Count, 3);
+    conditions.AddRange(choices.Select(o => o.GetFieldList("Operands")[0]));
+    AssertTrue(conditions.All(c => c.ObjectType == UhdmObjectType.Constant), "expected constant conditions");
+    AssertEq(conditions.Distinct(ReferenceEqualityComparer.Instance).Count(), 12);
+});
+
 RunTest("size_limits_follow_the_file_but_stop_damaged_ones", () =>
 {
     // A graph over the old fixed limit of 128 MB, mostly text.
