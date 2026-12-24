@@ -160,12 +160,14 @@ public sealed partial class UhdmElaborator
                 case ScopedNameSyntax { Separator.Kind: TokenKind.Dot } name:
                     return name.Right switch
                     {
-                        IdentifierNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth),
+                        IdentifierNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth) ??
+                            (HierarchicalType(name, scope) is { } remote ? new MemberType(remote, null) : null),
                         IdentifierSelectNameSyntax member => TypeOfMember(name.Left, member.Identifier.ValueText, scope, depth) is { } array ? new MemberType(array.Type, null) : null,
                         _ => null,
                     };
                 case MemberAccessExpressionSyntax access:
-                    return TypeOfMember(access.Left, access.Name.ValueText, scope, depth);
+                    return TypeOfMember(access.Left, access.Name.ValueText, scope, depth) ??
+                        (HierarchicalType(access, scope) is { } distant ? new MemberType(distant, null) : null);
                 default:
                     return null;
             }

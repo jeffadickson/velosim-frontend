@@ -1576,10 +1576,15 @@ public sealed class Preprocessor
             }
             if (curTok.Kind == TokenKind.MacroPaste)
             {
-                k++;
+                // IEEE 1800-2023 22.5.1: `` adds no white space, but it doesn't remove any
+                // either. Tokens with white space between them stay apart.
+                List<Trivia>? gap = null;
                 while (k < expandedBody.Count &&
                        expandedBody[k].Kind is TokenKind.EmptyMacroArgument or TokenKind.MacroPaste)
+                {
+                    if (expandedBody[k].TriviaList.Length > 0) (gap ??= []).AddRange(expandedBody[k].TriviaList);
                     k++;
+                }
                 if (k < expandedBody.Count)
                 {
                     var right = expandedBody[k++];
@@ -1607,8 +1612,14 @@ public sealed class Preprocessor
                     if (combinedRight is not null)
                         right = new Token(TokenKind.Identifier, combinedRight, right.Location, right.TriviaList);
                     while (pasted.Count > 0 && pasted[^1].Kind == TokenKind.EmptyMacroArgument)
+                    {
+                        if (pasted[^1].TriviaList.Length > 0) (gap ??= []).InsertRange(0, pasted[^1].TriviaList);
                         pasted.RemoveAt(pasted.Count - 1);
-                    if (pasted.Count > 0)
+                    }
+                    if (gap is not null) right = right.WithTrivia([.. gap, .. right.TriviaList]);
+                    if (pasted.Count > 0 && right.TriviaList.Length > 0)
+                        pasted.Add(right);
+                    else if (pasted.Count > 0)
                     {
                         var left = pasted[^1];
                         pasted.RemoveAt(pasted.Count - 1);

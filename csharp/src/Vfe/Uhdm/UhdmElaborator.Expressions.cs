@@ -1082,9 +1082,11 @@ public sealed partial class UhdmElaborator
         {
             if (EnumOrder(expr,scope) is { } query)
                 return MakeWideOrIntConst(query.Value,expr,parent,sm);
+            var constantOrder=ParameterEnum(expr,scope);
+            if (constantOrder is {Text:null}) return MakeWideOrIntConst(constantOrder.Value.Value,expr,parent,sm);
             var target=expr is InvocationExpressionSyntax {Arguments.Parameters.Count:0,Attributes.Count:0} call ? call.Left : expr;
             if (target is not MemberAccessExpressionSyntax {Name.ValueText:"name"} access ||
-                EnumOrder(access.Left,scope)?.Label is not { } name) return null;
+                (constantOrder?.Text ?? EnumOrder(access.Left,scope)?.Label) is not { } name) return null;
             var constant=db.Create(UhdmObjectType.Constant);
             constant.Parent=parent;
             SetLoc(constant,expr,sm);
@@ -1240,6 +1242,21 @@ public sealed partial class UhdmElaborator
                         UhdmNode input;
                         if (source is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern)
                             input=RowPattern(pattern,scope,call,sm);
+                        else if (source is AssignmentPatternExpressionSyntax {Type:null,
+                            Pattern:StructuredAssignmentPatternSyntax {Items.Count:1} filled} &&
+                            filled.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} fill)
+                        {
+                            // The size comes from the allocation, so one value stands for every element.
+                            input=db.Create(UhdmObjectType.Operation);
+                            input.Parent=call;
+                            SetLoc(input,source,sm);
+                            input.SetInt("VpiOpType",UhdmVpi.VpiAssignmentPatternOp);
+                            var tag=db.Create(UhdmObjectType.Attribute);
+                            tag.Parent=input;
+                            tag.SetString("VpiName","vfe.pattern.default.1");
+                            input.AddListRef("Attributes",tag);
+                            input.AddListRef("Operands",LowerExpr(fill.Expr,scope,input,sm));
+                        }
                         else if (source is ConcatenationExpressionSyntax values)
                             input=QueueValues(values,scope,call,sm);
                         else
@@ -1824,7 +1841,10 @@ public sealed partial class UhdmElaborator
                         baseSigns=ElementSigns(1,field.Element);
                         baseMemberTs=null;
                     }
-                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims, baseMemberTs, baseSigns: baseSigns);
+                    return LowerSelectorsOnDecl(baseName, baseActual, sels, ese, scope, parent, sm, basePdims, baseMemberTs, baseSigns: baseSigns,
+                        // A constant carries no range of its own.
+                        valueAxes: baseMemberTs is not null && baseActual?.ObjectType == UhdmObjectType.Constant
+                            ? shiftedAxisByTs.GetValueOrDefault(baseMemberTs) : null);
                 }
                 case MemberAccessExpressionSyntax mae:
                 {
@@ -2393,6 +2413,8 @@ public sealed partial class UhdmElaborator
                     if (ape.Type is null && patternTypes.TryGetValue(ape, out var context) && RecordPattern(ape, context, scope, parent, sm) is { } placed)
                         return placed;
                     if (sequencePatterns.Contains(ape)) return RowPattern(ape, scope, parent, sm);
+                    if ((ape.Type is null ? patternShapes.GetValueOrDefault(ape) : ShapeOf(ResolveDataType(ape.Type, scope, parent, sm))) is { } shape &&
+                        PackedPattern(ape, shape, scope, parent, sm) is { } vector) return vector;
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                     {
                         if (ape.Type is not null && sp.Items.Count == 1 &&
@@ -3497,7 +3519,7 @@ public sealed partial class UhdmElaborator
         }
 
         private (long Left, long Right)[]? ResolveExprPackedDims(ExpressionSyntax? expr, ScopeContext scope) =>
-            ResolveMemberTypespec(expr, scope) is { } mts ? packedDimsByTs.GetValueOrDefault(mts) : null;
+            ResolveMemberTypespec(expr, scope) is { } mts ? packedDimsByTs.GetValueOrDefault(mts) ?? shiftedAxisByTs.GetValueOrDefault(mts) : null;
 
         private UhdmNode? ResolveMemberTypespec(ExpressionSyntax? expr, ScopeContext scope)
         {
@@ -3563,7 +3585,8 @@ public sealed partial class UhdmElaborator
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
                     FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } mts)
                     return UnwrapToStructTypespec(mts);
-                return ClassFieldRecord(mae, scope);
+                return ClassFieldRecord(mae, scope) ?? (HierarchicalType(mae, scope) is { } declared
+                    ? UnwrapToStructTypespec(declared.Typespec) ?? UnwrapToStructTypespec(declared.ElemStructTs) : null);
             }
             return null;
         }
@@ -3623,7 +3646,7 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == 1) return curExpr;
             var rem = new ElementSelectSyntax[selectors.Count - 1];
             for (int k = 1; k < selectors.Count; k++) rem[k - 1] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curExpr, rem, locSyn, scope, parent, sm);
+            return LowerSelectorsOnDecl(string.Empty, curExpr, rem, locSyn, scope, parent, sm, valueAxes: pdims[1..]);
         }
 
         private UhdmNode? TryLowerScopedPackedParamMux(
@@ -3744,7 +3767,17 @@ public sealed partial class UhdmElaborator
                     ? carr.Elems[fi]
                     : ConstBits.Zero(carr.ElemWidth, carr.IsSigned);
                 int consumed = nd;
-                while (consumed < selectors.Count)
+                if (carr.ElemAxes is not null && selectors.Count > nd)
+                {
+                    // Keep the element for the general lowering when an index is not constant.
+                    var whole = val;
+                    if (TrySelectBits(ref whole, carr.ElemAxes, selectors.Skip(nd).ToArray(), scope, null, 0))
+                    {
+                        val = whole;
+                        consumed = selectors.Count;
+                    }
+                }
+                while (carr.ElemAxes is null && consumed < selectors.Count)
                 {
                     if (selectors[consumed].Selector is BitSelectSyntax bse && EvalConst(bse.Expr, scope) is long bi)
                     {
@@ -3772,7 +3805,7 @@ public sealed partial class UhdmElaborator
                 if (consumed == selectors.Count) return c;
                 var rem = new ElementSelectSyntax[selectors.Count - consumed];
                 for (int k = consumed; k < selectors.Count; k++) rem[k - consumed] = selectors[k];
-                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm);
+                return LowerSelectorsOnDecl(string.Empty, c, rem, locSyn, scope, parent, sm, valueAxes: consumed == nd ? carr.ElemAxes : null);
             }
             if (carr.Elems.Length == 0 || carr.Elems.Length > 1024) return null;
             var idxExprs = new UhdmNode[nd];
@@ -3836,23 +3869,36 @@ public sealed partial class UhdmElaborator
             if (selectors.Count == nd) return curNode;
             var remTail = new ElementSelectSyntax[selectors.Count - nd];
             for (int k = nd; k < selectors.Count; k++) remTail[k - nd] = selectors[k];
-            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm);
+            return LowerSelectorsOnDecl(string.Empty, curNode, remTail, locSyn, scope, parent, sm, valueAxes: carr.ElemAxes);
         }
 
         // The declared type of a packed array in a child instance, such as
         // `inst.lanes` in `inst.lanes[0].valid`. Its axes and record type are
         // known only in the child's scope.
-        private TypeInfo? HierarchicalPackedType(ExpressionSyntax? receiver,ScopeContext scope)
+        private TypeInfo? HierarchicalPackedType(ExpressionSyntax? receiver,ScopeContext scope) =>
+            HierarchicalType(receiver,scope) is {PackedDims.Length:>=2} type ? type : null;
+
+        // The type of a variable in another scope, such as port.record or block.instance.vector.
+        private TypeInfo? HierarchicalType(ExpressionSyntax? receiver,ScopeContext scope)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2 || scope.LookupDecl(path[0])!=null) return null;
             var child=scope.LookupChildScope(path[0]);
-            for (int i=1;child!=null && i<path.Count-1;i++)
+            int first=1;
+            if (child==null)
+            {
+                // Every element of an array of interfaces declares the same types.
+                int bracket=path[0].IndexOf('[');
+                if (scope.LookupBinding(bracket<0 ? path[0] : path[0][..bracket]) is not { } binding) return null;
+                child=binding.Instance ?? binding.Elements?.FirstOrDefault();
+                if (path.Count>2 && interfaces.TryGetValue(binding.Type,out var definition) && InterfaceHasModport(definition,path[1])) first=2;
+            }
+            for (int i=first;child!=null && i<path.Count-1;i++)
                 child=child.ArrayChild(path[i]);
             return child!=null && child.Decls.TryGetValue(path[^1],out var decl) &&
                 decl.ObjectType!=UhdmObjectType.ArrayVar && !child.ArrayDims.ContainsKey(path[^1]) &&
-                child.DeclTypes.TryGetValue(path[^1],out var type) && type.PackedDims is {Length:>=2} ? type : null;
+                child.DeclTypes.TryGetValue(path[^1],out var type) ? type : null;
         }
 
         // An element of a class property with several fixed dimensions of strings, reals, handles,
@@ -3916,7 +3962,8 @@ public sealed partial class UhdmElaborator
         private UhdmNode LowerSelectorsOnDecl(string baseName, UhdmNode? baseActual,
             IReadOnlyList<ElementSelectSyntax> sels, SyntaxNode locSyn, ScopeContext scope,
             UhdmNode parent, SourceManager sm, (long Left, long Right)[]? basePdims = null,
-            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null)
+            UhdmNode? baseMemberTs = null, ArrayDimInfo? resolvedShape = null, bool[]? baseSigns = null,
+            (long Left, long Right)[]? valueAxes = null)
         {
             if (baseName.Length > 0 && sels.Count > 0)
             {
@@ -4008,11 +4055,11 @@ public sealed partial class UhdmElaborator
             var declType = baseName.Length > 0 ? scope.LookupDeclType(baseName) : null;
             var multiPdims = declType?.PackedDims is { Length: >= 2 } dtPdims
                 ? dtPdims
-                : (basePdims is { Length: >= 2 } ? basePdims : null);
+                : (basePdims is { Length: >= 2 } ? basePdims : valueAxes);
             bool[]? packedLevelSigned = declType?.PackedLevelSigned ??
                 (baseMemberTs is not null ? packedSignsByTs.GetValueOrDefault(baseMemberTs) : baseSigns);
             bool isTwoState = declType?.IsTwoState ?? baseMemberTs?.ObjectType == UhdmObjectType.BitTypespec;
-            if (idx == unpackedNd && multiPdims is { Length: >= 2 } pdims)
+            if (idx == unpackedNd && multiPdims is { } pdims)
             {
                     int pdimIdx = 0;
                     while (pdimIdx < pdims.Length && idx < sels.Count &&

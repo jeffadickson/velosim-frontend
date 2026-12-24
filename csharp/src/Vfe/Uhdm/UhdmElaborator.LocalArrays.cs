@@ -74,13 +74,16 @@ public sealed partial class UhdmElaborator
         // IEEE 1800-2023 10.9.1. One operand per element of each unpacked dimension,
         // in declared order, with every element lowered in the context of its type.
         // Returns null for shapes the caller has to lower another way.
+        // The first `selected` dimensions already have an index, as in a[i] = '{default: 0}.
         private UhdmNode? FixedArrayPattern(UhdmNode array,ExpressionSyntax value,ScopeContext scope,
-            UhdmNode parent,SourceManager sm)
+            UhdmNode parent,SourceManager sm,int selected=0)
         {
             if (!IsFixedArray(array) || StripParens(value) is not AssignmentPatternExpressionSyntax {Type:null} ||
                 scope.LookupArrayDims(array.Name) is not { TotalDepth: >=1 and <=MaxActivationArray } shape ||
                 scope.LookupDeclType(array.Name) is not { } element) return null;
             bool record=UnwrapRefTypespec(element.Typespec)?.ObjectType==UhdmObjectType.StructTypespec;
+            int count=(int)shape.TotalDepth;
+            for (int i=0;i<selected;i++) count/=(int)shape.Dims[i].Length;
 
             // Select the items before creating any node, so a refusal leaves no trace.
             ExpressionSyntax?[]? Items(AssignmentPatternExpressionSyntax pattern,ArrayDim axis)
@@ -131,7 +134,7 @@ public sealed partial class UhdmElaborator
                 keyed.Items.FirstNode is {Key.Kind:SyntaxKind.DefaultPatternKeyExpression} item ? item.Expr : null;
 
             // One evaluation is enough for a scalar that fills every element.
-            if (!record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
+            if (selected==0 && !record && element.VarKind!=UhdmObjectType.StringVar && OnlyDefault(value) is { } broadcast &&
                 StripParens(broadcast) is not AssignmentPatternExpressionSyntax) return null;
 
             List<ExpressionSyntax> leaves=[];
@@ -148,7 +151,7 @@ public sealed partial class UhdmElaborator
                     if (!Collect(next!,level+1)) return false;
                 return true;
             }
-            if (!Collect(value,0) || leaves.Count!=shape.TotalDepth || leaves.Any(leaf=>!IsKnownName(leaf,scope))) return null;
+            if (!Collect(value,selected) || leaves.Count!=count || leaves.Any(leaf=>!IsKnownName(leaf,scope))) return null;
 
             int position=0;
             UhdmNode Build(int level,UhdmNode owner)
@@ -162,7 +165,30 @@ public sealed partial class UhdmElaborator
                         LowerTyped(leaves[position++],record ? element.Typespec : null,scope,node,sm));
                 return node;
             }
-            return Build(0,parent);
+            return Build(selected,parent);
+        }
+
+        // Finds the fixed array and the number of indexed dimensions of a[i] or a[i][j] when
+        // the rest is still an array.
+        private (UhdmNode Array,int Selected)? FixedArrayRow(ExpressionSyntax target,ScopeContext scope)
+        {
+            int selected=0;
+            target=StripParens(target);
+            while (target is ElementSelectExpressionSyntax {Select.Selector:BitSelectSyntax} element)
+            {
+                selected++;
+                target=StripParens(element.Left);
+            }
+            string name;
+            if (target is IdentifierSelectNameSyntax names && names.Selectors.Items.All<ElementSelectSyntax>(item=>item.Selector is BitSelectSyntax))
+            {
+                selected+=names.Selectors.Count;
+                name=names.Identifier.ValueText;
+            }
+            else if (target is IdentifierNameSyntax id) name=id.Identifier.ValueText;
+            else return null;
+            return selected>0 && scope.LookupDecl(name) is { } array && IsFixedArray(array) &&
+                scope.LookupArrayDims(array.Name) is { } shape && selected<shape.Dims.Length ? (array,selected) : null;
         }
 
         private bool IsKnownName(ExpressionSyntax value,ScopeContext scope) =>
@@ -179,7 +205,7 @@ public sealed partial class UhdmElaborator
             {
                 if (!frame.Arrays.TryGetValue(id.Identifier.ValueText,out var source) ||
                     source.ElemWidth!=target.ElemWidth || source.IsSigned!=target.IsSigned || source.ElemStructTs!=null ||
-                    !source.Dims.AsSpan().SequenceEqual(target.Dims)) return false;
+                    !source.Dims.Select(axis=>axis.Length).SequenceEqual(target.Dims.Select(axis=>axis.Length))) return false;
                 source.Elems.CopyTo(target.Elems,0);
                 return true;
             }

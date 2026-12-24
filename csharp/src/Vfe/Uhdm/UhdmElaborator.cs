@@ -155,6 +155,8 @@ public sealed partial class UhdmElaborator
         // Only compare known two-state int leaves. Width alone cannot
         // distinguish a four-state vector from an int parameter.
         public bool IntElements { get; init; }
+        // Packed dimensions of one element, only when a select on its bits needs them.
+        public (long Left, long Right)[]? ElemAxes { get; init; }
         public readonly ArrayDim[] Dims;
         public readonly ConstBits[] Elems;
         public readonly long Dim0Left;
@@ -613,6 +615,8 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<UhdmNode, (ExpressionSyntax Expr, ScopeContext DefScope, SourceManager Sm)> formalDefaultAst = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<UhdmNode> sequenceFormals = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, UhdmNode> elemStructTsByTs = new(ReferenceEqualityComparer.Instance);
+        // Vectors with one packed dimension that isn't [n-1:0].
+        private readonly Dictionary<UhdmNode, (long Left, long Right)[]> shiftedAxisByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, (long Left, long Right)[]> packedDimsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<UhdmNode, bool[]> packedSignsByTs = new(ReferenceEqualityComparer.Instance);
         private readonly ScopeContext rootScope = new();
@@ -1426,7 +1430,7 @@ public sealed partial class UhdmElaborator
                                         }
                                         continue;
                                     }
-                                    if (EvalParamBits(ie, rootScope, explicitTypeInfo) is ConstBits bv)
+                                    if (EvalParamBits(ie, rootScope, explicitTypeInfo, pd.Type) is ConstBits bv)
                                     {
                                         var cb = CoerceParamBits(ie, bv, explicitWs);
                                         rootScope.Params[pname] = cb.ToI64();
@@ -1551,7 +1555,7 @@ public sealed partial class UhdmElaborator
                         CopyDriveStrength(pni.NetNode, ca);
                         SetLoc(ca, pni.RhsExpr, pni.Sm);
                         ca.SetRef("Lhs", MakeRefObj(pni.Name, pni.NetNode, ca));
-                        ca.SetRef("Rhs", LowerExpr(pni.RhsExpr, rootScope, ca, pni.Sm));
+                        ca.SetRef("Rhs", NetValue(pni.RhsExpr, pni.NetNode, rootScope, ca, pni.Sm));
                         unitPkg.AddListRef("Instance_items", ca);
                     }
                     pendingNetInits.RemoveAll(p => ReferenceEquals(p.ScopeNode, unitPkg));

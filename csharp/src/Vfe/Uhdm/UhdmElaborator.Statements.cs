@@ -1738,7 +1738,9 @@ public sealed partial class UhdmElaborator
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
                     (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
-                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
+                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) :
+                        FixedArrayRow(bin.Left, scope) is var (row, axes) ?
+                        FixedArrayPattern(row, rhsSyn, scope, asgn, sm, axes) : null) ??
                     RecordElements(bin.Left, rhsSyn, scope, asgn, sm) ??
                     LowerAssigned(rhsSyn, bin.Left, scope, asgn, sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
