@@ -17810,6 +17810,24 @@ RunTest("protected_names_keep_numbered_unnamed_blocks", () =>
     finally { File.Delete(path); }
 });
 
+RunTest("protected_names_keep_general_constraints", () =>
+{
+    var res = UhdmElaborator.Elaborate(SyntaxTree.FromText("""
+        class secret_rules; rand int x, y; constraint c { x dist {1 := 1, 5 := 3}; x < y; y < 9; } endclass
+        module top; secret_rules r = new; initial if (!r.randomize() with { y > x + 1; }) $stop; endmodule
+        """, "hidden.sv"), new ElaborationOptions { TopModule = "top" }).ToResult();
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "protected");
+    string path = Path.Combine(Path.GetTempPath(), "vfe_protected_" + Guid.NewGuid().ToString("N") + ".uhdm");
+    try
+    {
+        AssertTrue(!db!.TrySaveProtected(path, "demo-key").IsError, "saved");
+        var names = UhdmDatabase.Load(File.ReadAllBytes(path));
+        AssertTrue(names.GetFactory(UhdmObjectType.Attribute).Any(x => x.Name == "vfe.general_draw.1"), "marker");
+        AssertTrue(names.GetFactory(UhdmObjectType.ClassDefn).All(x => x.Name != "secret_rules"), "names from the source are hidden");
+    }
+    finally { File.Delete(path); }
+});
+
 RunTest("package_export_may_precede_its_function", () =>
 {
     var rt = ElabOk("""
