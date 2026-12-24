@@ -673,6 +673,8 @@ public sealed partial class UhdmElaborator
                             if (tok.IsEmpty || tok.TriviaList.Length == 0) return;
                             foreach (var tr in tok.TriviaList)
                             {
+                                // A comment before a compiler directive belongs to the directive.
+                                if (tr.Payload is SyntaxTrivia directive) SyntaxPrinter.VisitTokens(directive.Node, ScanCasePragma);
                                 if (tr.Kind is not (TriviaKind.LineComment or TriviaKind.BlockComment)) continue;
                                 if (tr.Payload is not RawTextTrivia rt) continue;
                                 string txt = rt.Text;
@@ -699,6 +701,17 @@ public sealed partial class UhdmElaborator
                                 ScanCasePragma(tok);
                             });
                         }
+                    }
+                    if (options.CaseDirectives is { } directives)
+                    {
+                        string file = sm.GetFileName(cs.CaseKeyword.Location);
+                        int line = sm.GetLineNumber(cs.CaseKeyword.Location);
+                        foreach (var directive in directives)
+                            if (directive.Covers(file, line))
+                            {
+                                fullPragma |= directive.Full;
+                                parallelPragma |= !directive.Full;
+                            }
                     }
                     sawFullCase |= fullPragma;
                     sawParallelCase |= parallelPragma;
@@ -1331,14 +1344,7 @@ public sealed partial class UhdmElaborator
                     {
                         node.SetRef("VpiExpr", MakeRefObj(target.Name.Length > 0 ? target.Name : string.Join('.', parts), target, node));
                     }
-                    else
-                    {
-                        AddError($"VFE_UNRESOLVED_DISABLE {sm.GetFileName(ds.Disable.Location)}:{sm.GetLineNumber(ds.Disable.Location)} unresolved disable target '{new SyntaxPrinter { IncludeTrivia = false }.Print(ds.Name)}'");
-                        var nl = db.Create(UhdmObjectType.NullStmt);
-                        nl.Parent = parent;
-                        SetLoc(nl, ds, sm);
-                        return nl;
-                    }
+                    else pendingDisables.Add((node, ds, scope, sm));
                     return node;
                 }
                 case WaitOrderStatementSyntax wo:

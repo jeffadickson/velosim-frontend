@@ -1291,6 +1291,7 @@ public sealed partial class UhdmElaborator
                 ifaceInstParamsByHier[hierPath] = iparams;
             }
             if (callerScope!=null) callerScope.ChildScopes[instName]=scope;
+            else topScopes[instName]=scope;
 
             if (mod.Kind == SyntaxKind.InterfaceDeclaration) CheckModportNames(mod, scope, sm);
             return inst;

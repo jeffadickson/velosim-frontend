@@ -30,6 +30,8 @@ public sealed record ElaborationOptions
     public string TopModule { get; init; } = string.Empty;
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
+    /// <summary>Case statements to check as if they carried a synthesis pragma (.vlt full_case and parallel_case).</summary>
+    public IReadOnlyList<CaseDirective>? CaseDirectives { get; init; }
     /// <summary>Report code that is legal but easily misread, in Verilator's warning codes. A warning fails elaboration.</summary>
     public bool Lint { get; init; }
     public int MaxDepth { get; init; } = 64;
@@ -48,8 +50,8 @@ public sealed record ElaborationOptions
     public IReadOnlyDictionary<string, string>? SourceLibraries { get; init; }
     /// <summary>Optional IEEE 1800 §33 library mapping files (-libmap).</summary>
     public IReadOnlyList<string>? LibMapFiles { get; init; }
-    /// <summary>Verilator control files whose timing_off and timing_on directives apply.</summary>
-    public IReadOnlyList<string>? TimingControlFiles { get; init; }
+    /// <summary>Source lines whose delays are off or on (.vlt timing_off and timing_on).</summary>
+    public IReadOnlyList<TimingDirective>? TimingDirectives { get; init; }
     /// <summary>Library file extensions (+libext+) tried when resolving -y definitions.</summary>
     public IReadOnlyList<string>? LibraryExtensions { get; init; }
     /// <summary>Include search directories (-I) used when parsing on-demand library files.</summary>
@@ -1218,7 +1220,6 @@ public sealed partial class UhdmElaborator
 
         public ElaborationResult Run()
         {
-            LoadTimingControlFiles();
             LoadLibMapFiles();
             LoadLibraryFiles();
             foreach (var tree in trees)
@@ -1711,6 +1712,7 @@ public sealed partial class UhdmElaborator
                         if (!emittedVifProtos.Contains(added)) vifProtoQueue.Enqueue(added);
                 }
             }
+            ResolvePendingDisables();
             ValidatePairedUses();
             ReportLint();
             return new ElaborationResult(db, db.Errors);
