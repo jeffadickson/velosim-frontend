@@ -1806,7 +1806,7 @@ public sealed partial class UhdmElaborator
                             }
                             return MakeWideOrIntConst(in hBits, mae, parent, sm);
                         }
-                        if (scope.LookupDecl(dotted) is { } declId)
+                        if (scope.LookupDecl(dotted) is { } declId && !escapedDotNames.Contains(declId))
                         {
                             var r = MakeRefObj(dotted, declId, parent);
                             SetLoc(r, mae, sm);
@@ -2295,6 +2295,8 @@ public sealed partial class UhdmElaborator
                     if (ape.Type is not null && RecordPattern(new AssignmentPatternExpressionSyntax(null, ape.Pattern),
                             ResolveStructTypespecNode(ape.Type, scope), scope, parent, sm) is { } typed)
                         return typed;
+                    if (ape.Type is null && patternTypes.TryGetValue(ape, out var context) && RecordPattern(ape, context, scope, parent, sm) is { } placed)
+                        return placed;
                     if (ape.Pattern is SimpleAssignmentPatternSyntax sp)
                     {
                         if (ape.Type is not null && sp.Items.Count == 1 &&
@@ -3155,6 +3157,11 @@ public sealed partial class UhdmElaborator
             }
         }
 
+        private bool IsSignedIntegral(ExpressionSyntax expr, ScopeContext scope, SourceManager sm) =>
+            LookupContainer(expr, scope) is null &&
+            (StripParens(expr) is not IdentifierNameSyntax id || scope.LookupDecl(id.Identifier.ValueText)?.ObjectType != UhdmObjectType.ArrayVar) &&
+            TryInferExprType(expr, scope, null, sm) is { IsSigned: true, AliasKind: null, Typespec: { } type } && IsIntegralTypespec(type);
+
         private UhdmNode LowerConcatList(SeparatedSyntaxList<ExpressionSyntax> exprs, SyntaxNode locSyn,
             ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
@@ -3167,7 +3174,10 @@ public sealed partial class UhdmElaborator
                 SetLoc(z, locSyn, sm);
                 return z;
             }
-            if (active.Count == 1)
+            // IEEE 1800-2023 11.8.1: a concatenation is unsigned even when its only operand
+            // is signed, so that operand cannot stand in for it.
+            if (active.Count == 1 && (locSyn is not ConcatenationExpressionSyntax || !IsSignedIntegral(active[0], scope, sm) ||
+                parent.ObjectType == UhdmObjectType.Operation && parent.GetFieldInt("VpiOpType") == UhdmVpi.VpiMultiConcatOp))
                 return LowerExpr(active[0], scope, parent, sm);
             var op = db.Create(UhdmObjectType.Operation);
             op.Parent = parent;
@@ -3440,6 +3450,7 @@ public sealed partial class UhdmElaborator
                 if (ResolveExprStructTypespec(mae.Left, scope) is { } parentTs &&
                     FindStructMemberTypespec(parentTs, mae.Name.ValueText) is { } mts)
                     return UnwrapToStructTypespec(mts);
+                return ClassFieldRecord(mae, scope);
             }
             return null;
         }
@@ -4285,6 +4296,9 @@ public sealed partial class UhdmElaborator
 
         private static bool IsPositionalOptionalSysCall(string fn) =>
             fn is "$fread" or "$readmemh" or "$readmemb" or "$writememh" or "$writememb";
+
+        private static bool IsDisplayTask(string fn) =>
+            fn.TrimEnd('b', 'o', 'h') is "$display" or "$write" or "$fdisplay" or "$fwrite" or "$strobe" or "$fstrobe" or "$monitor" or "$fmonitor" or "$swrite";
 
         private UhdmNode WrapSelfDetermined(UhdmNode expr, UhdmNode parent)
         {

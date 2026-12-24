@@ -3665,12 +3665,13 @@ RunTest("enum_initializer_preserves_values_and_rejects_storage", () =>
     var pattern=graph.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="table_data").GetFieldRef("Expr")!;
     var actual=pattern.GetFieldList("Operands").Select(n=>n.GetFieldString("VpiValue"));
     AssertEq(string.Join(",",actual),"INT:7,INT:8,INT:15,INT:7");
-    foreach (var replacement in new[]{"unknownName","dynamicValue","dynamicValue++"})
-    {
-        var bad=source.Replace("C,A","C,"+replacement);
-        var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),"accepted "+replacement);
-    }
+    var bad=source.Replace("C,A","C,unknownName");
+    var check=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"bad.sv")],new ElaborationOptions {TopModule="t"});
+    AssertTrue(!check.TryGetValue(out _,out var err) && err!.Message.Contains("VFE_UNSUPPORTED_ARRAY_INITIALIZER"),"accepted unknownName");
+    // Another variable is a legal initial value (6.8). It is read when the simulation starts.
+    var live=ElabOk(source.Replace("C,A","C,dynamicValue"),"live.sv");
+    AssertTrue(live.GetFactory(UhdmObjectType.ArrayVar).Single(v=>v.Name=="table_data").GetFieldRef("Expr")!
+        .GetFieldList("Operands").SelectMany(row=>row.GetFieldList("Operands")).Any(n=>n.Name=="dynamicValue"),"lost dynamicValue");
 });
 
 RunTest("hierarchical_array_keeps_child_storage_identity", () =>
@@ -5450,12 +5451,10 @@ RunTest("fixed_return_requires_all_lanes_and_no_external_writes", () =>
     AssertTrue(result.TryGetValue(out var db,out var why),why?.Message ?? "return");
     var graph=UhdmDatabase.Load(db!.ToPackedBytes());
     AssertTrue(graph.GetFactory(UhdmObjectType.Assignment).Any(a=>a.GetFieldRef("Rhs")?.GetFieldList("Operands").Count==3),"three terms");
-    foreach (var bad in new[]{source.Replace("i<3","i<2"),source.Replace("for(int","counter++; for(int"),
+    // Without one fixed result the function has to run.
+    foreach (var live in new[]{source.Replace("i<3","i<2"),source.Replace("for(int","counter++; for(int"),
              source.Replace("i=0","i=counter"),source.Replace("i+2","$urandom")})
-    {
-        var invalid=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(bad,"table.sv")],new ElaborationOptions {TopModule="t"});
-        AssertTrue(!invalid.TryGetValue(out _,out var error) && error!.Message.Contains("VFE_ARRAY_RETURN"),"bad table "+bad);
-    }
+        AssertTrue(ElabOk(live,"table.sv").GetFactory(UhdmObjectType.Assignment).Any(a=>a.GetFieldRef("Rhs") is {ObjectType:UhdmObjectType.FuncCall,Name:"make"}),"folded "+live);
 });
 
 RunTest("array_parameters_preserve_typed_text_and_reject_mismatches", () =>
@@ -5593,9 +5592,9 @@ RunTest("string_record_queue_keeps_pattern_context", () =>
     var formal=graph.GetFactory(UhdmObjectType.IoDecl).Single(n=>n.Name=="item");
     var element=q.GetFieldList("Variables").Single().GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec");
     AssertTrue(ReferenceEquals(element,formal.GetFieldRef("Typespec")!.GetFieldRef("Actual_typespec")),"nominal identity");
-    var tags=graph.GetFactory(UhdmObjectType.Attribute).Where(n=>n.Name=="vfe.pattern.positional.1").ToList();
-    AssertEq(tags.Count,2);
-    AssertTrue(tags.All(tag=>tag.Parent!.GetFieldList("Operands").Count==2),"argument boundaries");
+    var patterns=graph.GetFactory(UhdmObjectType.Operation).Where(n=>n.GetFieldInt("VpiOpType")==UhdmVpi.VpiAssignmentPatternOp).ToList();
+    AssertEq(patterns.Count,2);
+    AssertTrue(patterns.All(pattern=>pattern.GetFieldList("Operands").Count==2),"argument boundaries");
 });
 
 RunTest("fixed_queue_rows_keep_leaf_and_extent", () =>
@@ -16704,6 +16703,69 @@ RunTest("associative_array_with_two_int_keys", () =>
     AssertEq(keys.Count, 2);
     AssertEq(keys.Single(k => k.ObjectType == UhdmObjectType.Constant).GetFieldInt("VpiSize"), 40);
     AssertEq(CastWidths(keys.Single(k => k.ObjectType == UhdmObjectType.Operation)), "32,8");
+});
+
+RunTest("macro_line_is_the_line_that_uses_the_macro", () =>
+{
+    AssertParams("`define TWO \\\n  1 + \\\n  `__LINE__\n`define NEST `TWO\nmodule t;\n  localparam int A = `TWO;\n  localparam int B = `NEST;\nlocalparam int C = `__LINE__;\nendmodule",
+        "macro_line.sv", ("A", "INT:7/32"), ("B", "INT:8/32"), ("C", "INT:8/32"));
+});
+
+RunTest("constant_function_array_locals_keep_initial_values", () =>
+{
+    AssertParams("""
+        module t;
+          function automatic int f(int b);
+            int a[3] = '{b, b + 1, 7};
+            int d[2:0] = '{0: 5, default: b};
+            int m[2][2] = '{'{1, 2}, '{3, b}};
+            a[0] += 10;
+            return a[0] + a[1] + a[2] + d[2] + d[0] * 100 + m[1][1] * 1000 + m[0][1] * 10000;
+          endfunction
+          localparam int P = f(2);
+        endmodule
+        """, "const_locals.sv", ("P", "INT:22524/32"));
+    var (_, errors) = ElabParams("module t; int x; function automatic int f(); int a[2] = '{x, 1}; return a[0]; endfunction localparam int P = f(); endmodule", "live_local.sv");
+    AssertTrue(errors.Contains("VFE_UNRESOLVED_PARAMETER", StringComparison.Ordinal), $"a live initial value was folded: '{errors}'");
+});
+
+RunTest("structure_patterns_follow_the_member_order_of_their_target", () =>
+{
+    var rt = ElabOk("""
+        module t;
+          typedef struct { byte a; logic [3:0] b; logic [7:0] p; } item_t;
+          typedef struct { byte pre; item_t it[2]; } box_t;
+          box_t x; item_t q[$];
+          function automatic void f(item_t v); endfunction
+          initial begin
+            x.it[1] = '{p: 1, a: 2, b: 3};
+            q.push_back('{p: 1, a: 2, b: 3});
+            q = '{'{p: 1, a: 2, b: 3}};
+            f('{p: 1, a: 2, b: 3});
+          end
+        endmodule
+        """, "typed_patterns.sv");
+    var concats = rt.GetFactory(UhdmObjectType.Operation).Where(o => o.GetFieldInt("VpiOpType") == UhdmVpi.VpiConcatOp && o.GetFieldList("Operands").Count == 3).ToList();
+    AssertEq(concats.Count, 4);
+    foreach (var concat in concats) AssertEq(CastWidths(concat), "8,4,8");
+});
+
+RunTest("mixed_structure_pattern_needs_every_member", () =>
+{
+    var (_, errors) = ElabParams("module t; typedef struct { string s; int n; } r_t; r_t q[$]; initial q.push_back('{n: 1}); endmodule", "missing_member.sv");
+    AssertTrue(errors.Contains("VFE_STRUCT_PATTERN", StringComparison.Ordinal), $"expected a missing member error, got '{errors}'");
+});
+
+RunTest("foreach_over_a_structure_member_uses_its_bounds", () =>
+{
+    var rt = ElabOk("module t; typedef struct { byte d[5:3]; } r_t; r_t x; initial foreach (x.d[i]) x.d[i] = 1; endmodule", "member_foreach.sv");
+    AssertEq(rt.GetFactory(UhdmObjectType.ForStmt).Single().GetFieldList("VpiForInitStmts").Single().GetFieldRef("Rhs")!.GetFieldString("VpiValue"), "INT:5");
+});
+
+RunTest("null_display_argument_is_a_space", () =>
+{
+    var rt = ElabOk("module t; int a; initial begin $display(a,,a); $display(); end endmodule", "null_argument.sv");
+    AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.SysTaskCall).Select(c => c.GetFieldList("Tf_call_args").Count).Order()), "0,3");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");

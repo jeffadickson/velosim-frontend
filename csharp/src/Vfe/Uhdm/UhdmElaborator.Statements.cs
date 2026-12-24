@@ -74,6 +74,21 @@ public sealed partial class UhdmElaborator
             return null;
         }
 
+        // The axes of a structure member declared with fixed unpacked dimensions.
+        private (ArrayDim[] Unpacked,(long Left,long Right)[] Packed)? MemberAxes(ExpressionSyntax array,ScopeContext scope)
+        {
+            if (TypeOfOperand(array,scope) is not { Type.AliasKind:null, Declarator:{ Dimensions.Count:>0 } member } field) return null;
+            var axes=new ArrayDim[member.Dimensions.Count];
+            long stride=1;
+            for (int i=axes.Length-1;i>=0;i--)
+            {
+                if (EvalDimRange(member.Dimensions[i],scope,false) is not var (left,right)) return null;
+                axes[i]=new(left,right,Math.Min(left,right),Math.Abs(left-right)+1,stride);
+                stride*=axes[i].Length;
+            }
+            return (axes,field.Type.PackedDims ?? (field.Type.HasExplicitRange ? [(field.Type.Left,field.Type.Right)] : []));
+        }
+
         private readonly Dictionary<(SyntaxNode Syntax, ScopeContext Anchor), (UhdmNode Node, ScopeContext Scope)> precreatedNamedBlocks = [];
 
         private static ScopeContext AnchorScope(ScopeContext scope)
@@ -378,6 +393,7 @@ public sealed partial class UhdmElaborator
                     bool prevBlkTimingOff = blkScope.TimingOff;
                     try
                     {
+                    bool arrayStores=false;
                     foreach (var item in blk.Items.Items.SelectMany(i => SplitTaggedInitializers(i, blkScope.AutomaticLocals)))
                     {
                         bool itemTimingOff = blkScope.TimingOff;
@@ -393,9 +409,15 @@ public sealed partial class UhdmElaborator
                             var ti = ResolveDataType(dd.Type, blkScope, b, sm);
                             bool isExplicitStatic = dd.Modifiers.Tokens.Any(q => q.Kind == TokenKind.StaticKeyword) &&
                                 !dd.Modifiers.Tokens.Any(q => q.Kind == TokenKind.AutomaticKeyword);
-                            foreach (var d in dd.Declarators.Nodes)
+                            bool lasting=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword) ||
+                                !blkScope.AutomaticLocals && !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword);
+                            foreach (var declared in dd.Declarators.Nodes)
                             {
+                                bool deferred=arrayStores && !lasting && declared.Initializer!=null;
+                                var d=deferred ? WithoutInitializer(declared) : declared;
                                 var variable=EmitSignalDecl(blkScope,b,d.Name.ValueText,ti,false,d,false,sm);
+                                if (deferred) InitializeByStatement(declared,blkScope,b,sm);
+                                else if (InitializeArray(variable,d,!lasting,blkScope,b,sm)) arrayStores=true;
                                 MarkConstant(variable,dd);
                                 if (sequenceAxes.ContainsKey(variable) &&
                                     dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword))
@@ -419,46 +441,12 @@ public sealed partial class UhdmElaborator
                                     else if (d.Initializer?.Expr is ConcatenationExpressionSyntax values)
                                         variable.SetRef("Expr",QueueValues(values,blkScope,variable,sm));
                                 }
-                                var fixedPattern=FixedPattern(variable,d);
                                 bool activation=dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.AutomaticKeyword) ||
                                     blkScope.AutomaticLocals && (variable.ObjectType!=UhdmObjectType.ArrayVar ||
-                                    HasMapDomain(variable) || fixedPattern!=null || IsSequence(variable) &&
-                                    (variable.GetFieldInt("VpiArrayType")!=UhdmVpi.VpiStaticArray ||
-                                     variable.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall)) &&
+                                    HasMapDomain(variable) || IsSequence(variable) && HasActivationStorage(variable,blkScope)) &&
                                     !dd.Modifiers.Tokens.Any(q=>q.Kind==TokenKind.StaticKeyword);
                                 if (!activation && IsSequence(variable) && variable.GetFieldRef("Expr")?.ObjectType==UhdmObjectType.FuncCall)
                                     AddError($"VFE_ARRAY_RETURN {variable.File}:{variable.LineNo} static block call initializer for {variable.Name}");
-                                if (activation && !isFork && fixedPattern is {Type:null,Pattern:not SimpleAssignmentPatternSyntax})
-                                    b.AddListRef("Stmts",AssignPattern(d,fixedPattern,blkScope,b,sm));
-                                else if (activation && IsSequence(variable) &&
-                                    d.Initializer?.Expr is { } init &&
-                                    (init is ConcatenationExpressionSyntax or AssignmentPatternExpressionSyntax { Type:null,Pattern:SimpleAssignmentPatternSyntax } ||
-                                     init is NewArrayExpressionSyntax && variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiDynamicArray))
-                                {
-                                    if (isFork)
-                                    {
-                                        // Fork block items initialize sequentially before spawning child branches.
-                                        var initExpr = init is ConcatenationExpressionSyntax values
-                                            ? QueueValues(values, blkScope, variable, sm)
-                                            : init is AssignmentPatternExpressionSyntax { Type: null, Pattern: SimpleAssignmentPatternSyntax } pat
-                                                ? RowPattern(pat, blkScope, variable, sm)
-                                                : LowerExpr(init, blkScope, variable, sm);
-                                        variable.SetRef("Expr", initExpr);
-                                    }
-                                    else
-                                    {
-                                        // Automatic block initializers follow prior
-                                        // handle declarations at each activation.
-                                        var assign=db.Create(UhdmObjectType.Assignment);
-                                        assign.Parent=b;
-                                        SetLoc(assign,d,sm);
-                                        assign.SetBool("VpiBlocking",true);
-                                        assign.SetRef("Lhs",MakeRefObj(variable.Name,variable,assign));
-                                        assign.SetRef("Rhs",init is ConcatenationExpressionSyntax values
-                                            ? QueueValues(values,blkScope,assign,sm) : LowerExpr(init,blkScope,assign,sm));
-                                        b.AddListRef("Stmts",assign);
-                                    }
-                                }
                                 if (activation)
                                     variable.SetBool("VpiAutomatic",true);
                                 if (variable.ObjectType == UhdmObjectType.NamedEvent && d.Initializer?.Expr is { } evInit)
@@ -879,13 +867,15 @@ public sealed partial class UhdmElaborator
                         else unpacked=shapeInfo.Dims[path.Inner.Length..];
                     }
                     if ((fe.LoopList.ArrayName is IdentifierNameSyntax || isThisField) && storage!=null &&
-                        !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) &&
+                        !sequenceAxes.ContainsKey(storage) && !columns.ContainsKey(storage) && !sequenceFormals.Contains(storage) &&
                         storage.GetFieldInt("VpiArrayType") is 0 or UhdmVpi.VpiStaticArray &&
                         scope.LookupDeclType(arrName) is TypeInfo element)
                     {
                         unpacked=scope.LookupArrayDims(arrName)?.Dims ?? [];
                         packed=element.PackedDims ?? (element.HasExplicitRange ? [(element.Left,element.Right)] : []);
                     }
+                    if (unpacked.Length+packed.Length==0 && arrName.Length==0 && MemberAxes(fe.LoopList.ArrayName,scope) is { } memberAxes)
+                        (unpacked,packed)=memberAxes;
                     if (unpacked.Length+packed.Length>0)
                     {
                         invalidSlots=axes.Length>unpacked.Length+packed.Length;
@@ -936,6 +926,7 @@ public sealed partial class UhdmElaborator
                         // A member path needs an evaluated receiver. Never turn
                         // an empty dynamic array into one unconditional iteration.
                         bool runtimeBound=text || ranges==null && arrName.Length==0 ||
+                            storage!=null && sequenceFormals.Contains(storage) ||
                             context.LookupDecl(arrName)?.GetFieldInt("VpiArrayType") is
                                 UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
                         if (ranges!=null)
@@ -1396,18 +1387,6 @@ public sealed partial class UhdmElaborator
             }
         }
 
-        // The pattern that initializes a fixed unpacked array, if any.
-        private AssignmentPatternExpressionSyntax? FixedPattern(UhdmNode variable,DeclaratorSyntax decl) =>
-            variable.ObjectType==UhdmObjectType.ArrayVar && !sequenceAxes.ContainsKey(variable) &&
-            variable.GetFieldInt("VpiArrayType")==UhdmVpi.VpiStaticArray
-                ? decl.Initializer?.Expr as AssignmentPatternExpressionSyntax : null;
-
-        // Initialize at each activation, exactly like the statement "name = pattern".
-        private UhdmNode AssignPattern(DeclaratorSyntax decl,AssignmentPatternExpressionSyntax pattern,
-            ScopeContext scope,UhdmNode block,SourceManager sm) =>
-            LowerExprAsStmt(new BinaryExpressionSyntax(SyntaxKind.AssignmentExpression,new IdentifierNameSyntax(decl.Name),
-                new Token(TokenKind.Equals,"=",decl.Name.Location,[]),new([]),pattern),scope,block,sm);
-
         // A typed map's domain is its keys, not its element sequence.
         private static bool IsSequence(UhdmNode? declaration) =>
             declaration?.ObjectType==UhdmObjectType.ArrayVar &&
@@ -1555,7 +1534,7 @@ public sealed partial class UhdmElaborator
             foreach (var value in ((SimpleAssignmentPatternSyntax)pattern.Pattern).Items.Nodes)
                 op.AddListRef("Operands",target!=null && sequenceAxes.ContainsKey(target) ?
                     SequenceRow(value,target,scope,op,sm,element) :
-                    value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} row ?
+                    value is AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} row && !patternTypes.ContainsKey(row) ?
                         RowPattern(row,scope,op,sm) : LowerExpr(value,scope,op,sm));
             return op;
         }
@@ -1666,6 +1645,10 @@ public sealed partial class UhdmElaborator
                 CheckModportWrite(lhs);
                 // A constructor argument pattern is typed by the destination.
                 asgn.SetRef("Lhs",lhs);
+                var destination=lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} named
+                    ? named : LookupContainer(bin.Left,scope);
+                bool sequential=IsSequence(destination) && !IsFixedArray(destination!) && !sequenceAxes.ContainsKey(destination!);
+                if (sequential) TypePatterns(rhsSyn,ElementRecord(destination),1);
                 var rhs = (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
                     ? ByteLiteral(lhs.GetFieldRef("Actual_group"),rhsSyn,scope,asgn,sm) : null) ??
                     (intraTiming == null ? RecordFieldPattern(bin,scope,asgn,sm) : null) ??
@@ -1682,6 +1665,7 @@ public sealed partial class UhdmElaborator
                     ((lhs.ObjectType is UhdmObjectType.RefObj or UhdmObjectType.PartSelect &&
                       lhs.GetFieldRef("Actual_group") is { ObjectType: UhdmObjectType.ArrayVar } queueTarget &&
                       (queueTarget.GetFieldInt("VpiArrayType")==UhdmVpi.VpiQueueArray || sequenceAxes.ContainsKey(queueTarget))) ||
+                     sequential ||
                      (lhs.ObjectType==UhdmObjectType.BitSelect && lhs.GetFieldRef("Actual_group") is { } rowTarget &&
                       sequenceAxes.ContainsKey(rowTarget)) ||
                      LookupContainer(bin.Left,scope)?.GetFieldList("Variables").FirstOrDefault()?.ObjectType==UhdmObjectType.ArrayVar) ?
@@ -1715,6 +1699,11 @@ public sealed partial class UhdmElaborator
                     HasMapDomain(target) ? EmptyMap(empty,asgn,sm) :
                     bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
                     rhsSyn is AssignmentPatternExpressionSyntax {Type:null} ?
+                    (lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is { } whole ?
+                        FixedArrayPattern(whole, rhsSyn, scope, asgn, sm) : null) ??
+                    LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
+                    bin.Kind is SyntaxKind.AssignmentExpression or SyntaxKind.NonblockingAssignmentExpression &&
+                    StripParens(rhsSyn) is ConditionalExpressionSyntax && !IsSequence(destination) ?
                     LowerTyped(rhsSyn, RecordTarget(bin.Left, scope), scope, asgn, sm) :
                     LowerExpr(rhsSyn, scope, asgn, sm));
                 long compOp = CompoundAssignOp(bin.Kind);
@@ -1888,6 +1877,19 @@ public sealed partial class UhdmElaborator
                                 SetLoc(nullArg, a, sm);
                                 nullArg.SetInt("VpiOpType", UhdmVpi.VpiNullOp);
                                 call.AddListRef("Tf_call_args", nullArg);
+                                continue;
+                            }
+                            // A null argument of a display task prints one space (21.2.1).
+                            if (a is EmptyArgumentSyntax && inv.Arguments.Parameters.Count > 1 && IsDisplayTask(fn))
+                            {
+                                var space = db.Create(UhdmObjectType.Constant);
+                                space.Parent = call;
+                                SetLoc(space, a, sm);
+                                space.SetInt("VpiConstType", UhdmVpi.VpiStringConst);
+                                space.SetString("VpiValue", "STRING: ");
+                                space.SetString("VpiDecompile", " ");
+                                space.SetInt("VpiSize", 8);
+                                call.AddListRef("Tf_call_args", space);
                                 continue;
                             }
                             ExpressionSyntax? e = a switch

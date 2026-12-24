@@ -136,18 +136,18 @@ public sealed partial class UhdmElaborator
             string? name=bin.Left switch
             {
                 IdentifierNameSyntax id=>id.Identifier.ValueText,
-                IdentifierSelectNameSyntax s when s.Selectors.Count==1 && s.Selectors[0].Selector is BitSelectSyntax
+                IdentifierSelectNameSyntax s when s.Selectors.Items.All(x=>x.Selector is BitSelectSyntax)
                     =>s.Identifier.ValueText,
                 _=>null
             };
             if (name==null || scope.LookupDeclType(name) is not TypeInfo type ||
                 type.VarKind is not (UhdmObjectType.LogicVar or UhdmObjectType.BitVar) ||
-                !type.HasExplicitRange || type.Width is <1 or >4096 ||
+                !type.HasExplicitRange && type.PackedDims is not {Length:>0} || type.Width is <1 or >65536 ||
                 type.Typespec?.ObjectType is UhdmObjectType.StructTypespec or UhdmObjectType.UnionTypespec) return null;
             var decl=scope.LookupDecl(name);
             bool unpacked=decl?.ObjectType==UhdmObjectType.ArrayVar;
             (long Left,long Right)[] axes=type.PackedDims ?? [(type.Left,type.Right)];
-            int start=bin.Left is IdentifierSelectNameSyntax ? 1 : 0;
+            int start=bin.Left is IdentifierSelectNameSyntax chosen ? chosen.Selectors.Count : 0;
             long width=type.Width;
             if (unpacked)
             {
@@ -164,8 +164,9 @@ public sealed partial class UhdmElaborator
             else
             {
                 if (start>=axes.Length || axes.Length>32) return null;
-                if (start==1) width/=Math.Abs(axes[0].Left-axes[0].Right)+1;
+                foreach (var (left,right) in axes.AsSpan(0,start)) width/=Math.Abs(left-right)+1;
             }
+            int recordAxes=unpacked ? 0 : PackedRecordAxes(in type);
 
             bool Invalid(string reason)
             {
@@ -175,6 +176,13 @@ public sealed partial class UhdmElaborator
             List<(ExpressionSyntax Value,long Width)> leaves=[];
             bool Visit(AssignmentPatternExpressionSyntax pattern,int depth,long bits)
             {
+                if (recordAxes>0 && depth==recordAxes)
+                {
+                    List<PatternLeaf> fields=[];
+                    if (!PlaceItems(pattern,type.ElemStructTs!,false,scope,fields)) return Invalid("unsupported struct pattern");
+                    foreach (var field in fields) leaves.Add((field.Value,field.Width));
+                    return true;
+                }
                 if (depth>=axes.Length) return Invalid("excess pattern nesting");
                 var (left,right)=axes[depth];
                 long count=Math.Abs(left-right)+1;
@@ -187,11 +195,11 @@ public sealed partial class UhdmElaborator
                     return true;
                 }
 
-                if (pattern.Pattern is StructuredAssignmentPatternSyntax fields)
+                if (pattern.Pattern is StructuredAssignmentPatternSyntax entries)
                 {
                     Dictionary<long,ExpressionSyntax> keyed=[];
                     ExpressionSyntax? fallback=null;
-                    foreach (var item in fields.Items.Nodes)
+                    foreach (var item in entries.Items.Nodes)
                     {
                         if (item.Key.Kind==SyntaxKind.DefaultPatternKeyExpression)
                         {
