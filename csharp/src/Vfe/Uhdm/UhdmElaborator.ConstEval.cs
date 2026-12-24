@@ -1934,7 +1934,7 @@ public sealed partial class UhdmElaborator
         }
 
         private bool FillConstArrayPattern(ExpressionSyntax expr, uint elemW, bool elemS, UhdmNode? elemStructTs, ArrayDim[] dims,
-            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope, bool exact=false)
+            int dimIdx, int baseOff, ConstBits[] elems, ScopeContext scope, bool exact=false, ConstEvalFrame? frame=null, int depth=0)
         {
             while (expr is ParenthesizedExpressionSyntax pe) expr = pe.Expression;
             if (dimIdx >= dims.Length)
@@ -1945,7 +1945,7 @@ public sealed partial class UhdmElaborator
                         elems[baseOff] = stVal.Full.Resize(elemW, elemS);
                     return true;
                 }
-                if (EvalConstBits(expr, scope, null, 0, elemW) is ConstBits bv)
+                if (EvalConstBits(expr, scope, frame, depth, elemW) is ConstBits bv)
                 {
                     if (baseOff >= 0 && baseOff < elems.Length)
                         elems[baseOff] = CoerceParamBits(expr,bv,(elemW,elemS));
@@ -1965,7 +1965,7 @@ public sealed partial class UhdmElaborator
                     foreach (var item in sap.Items.Nodes)
                     {
                         if (i >= dimLen) return !exact && ok;
-                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope,exact))
+                        if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + i * stride, elems, scope,exact,frame,depth))
                             ok = false;
                         i++;
                     }
@@ -1984,7 +1984,7 @@ public sealed partial class UhdmElaborator
                         foreach (var item in items)
                         {
                             if (idx >= dimLen) break;
-                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope,exact))
+                            if (!FillConstArrayPattern(item, elemW, elemS, elemStructTs, dims, dimIdx + 1, baseOff + idx * stride, elems, scope,exact,frame,depth))
                                 ok = false;
                             idx++;
                         }
@@ -3109,10 +3109,22 @@ public sealed partial class UhdmElaborator
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool TryEvalIntLiteralSlow(LiteralExpressionSyntax lit, out ConstBits result)
         {
+            if (TryWideIntLiteral(lit, out result)) return true;
             if (lit.Literal.IntValue?.AsUInt64() is ulong iu) { result = ConstBits.FromI64(unchecked((long)iu), 32, true); return true; }
             if (ParseIntText(lit.Literal.RawText) is long iv) { result = ConstBits.FromI64(iv, 32, true); return true; }
-            result = default;
             return false;
+        }
+
+        // An unsized decimal is at least 32 bits (IEEE 1800-2023 5.7.1).
+        // One that needs more than 64 keeps every bit, plus a clear sign bit.
+        private static bool TryWideIntLiteral(LiteralExpressionSyntax lit, out ConstBits result)
+        {
+            if (lit.Literal.IntValue is not { BitWidth: > 64 and < 65536 } value) { result = default; return false; }
+            var words = new ulong[value.BitWidth / 64 + 1];
+            for (uint i = 0; i < value.BitWidth; i++)
+                if (value.GetBit(i) == Vfe.Numeric.Logic.One) words[i / 64] |= 1UL << (int)(i % 64);
+            result = ConstBits.FromWords(words, value.BitWidth + 1, true);
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4777,6 +4789,10 @@ public sealed partial class UhdmElaborator
                                 var elems = new ConstBits[stride];
                                 Array.Fill(elems, ConstBits.Zero(vw, vs));
                                 var record=ResolveStructTypespecNode(dd.Type,fscope);
+                                // A zeroed array would silently replace an initializer
+                                // that has no constant value here.
+                                if (d.Initializer!=null && (record!=null || !FillConstArrayPattern(d.Initializer.Expr,
+                                    vw,vs,null,dims,0,0,elems,fscope,exact:true,frame,depth+1))) return ConstFlow.Abort;
                                 if (record!=null)
                                 {
                                     BindLocalType(vname,dd.Type);
