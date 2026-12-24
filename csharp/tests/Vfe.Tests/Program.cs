@@ -1486,7 +1486,9 @@ RunTest("uhdm_full_case_parallel_case_and_latch", () =>
     var reloaded = UhdmDatabase.Load(UhdmElaborator.Elaborate([tree]).Database.ToPackedBytes());
     var cases = reloaded.GetFactory(UhdmObjectType.CaseStmt);
     AssertEq(cases.Count, 1);
-    AssertEq(cases[0].GetInt(UhdmVpi.VpiQualifier), (long)UhdmVpi.VpiUniqueQualifier);
+    // Attributes don't change simulation (5.12), so they must not turn into unique/priority checks.
+    AssertTrue(cases[0].GetInt(UhdmVpi.VpiQualifier) is not ((long)UhdmVpi.VpiUniqueQualifier or (long)UhdmVpi.VpiPriorityQualifier),
+        "an attribute adds no qualifier");
     var attrs = cases[0].Many(UhdmVpi.VpiAttribute);
     AssertEq(attrs.Count, 2);
     AssertEq(attrs[0].Name, "full_case");

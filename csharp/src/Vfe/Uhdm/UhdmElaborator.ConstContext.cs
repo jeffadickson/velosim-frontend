@@ -481,7 +481,7 @@ public sealed partial class UhdmElaborator
                 {
                     scope.ConstArrays[name] = new LocalConstArray(elements.ElemWidth, elements.IsSigned,
                         [new ArrayDim(range.L, range.R, Math.Min(range.L, range.R), elements.Elems.Length, 1)],
-                        (ConstBits[])elements.Elems.Clone(), elements.ElemStructTs) { IntElements = elements.IntElements };
+                        (ConstBits[])elements.Elems.Clone(), elements.ElemStructTs) { IntElements = elements.IntElements, ElemDims = elements.ElemDims };
                     return true;
                 }
             }

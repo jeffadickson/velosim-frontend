@@ -505,9 +505,9 @@ public sealed partial class UhdmElaborator
                     string pname = iap.Declarator.Name.ValueText;
                     if (isUntypedBarePort) untypedAnsiPorts.Add(pname);
                     var sig = EmitSignalDecl(scope, inst, pname, curTi, curIsNet, iap.Declarator, isPort: true, sm, netType: curNetType);
-                    AttachAttributes(sig, iap.Attributes, scope, sm, out _, out _);
+                    AttachAttributes(sig, iap.Attributes, scope, sm);
                     var port = CreatePort(inst, pname, curDir, sig, curTi, portIdx++, iap, sm);
-                    AttachAttributes(port, iap.Attributes, scope, sm, out _, out _);
+                    AttachAttributes(port, iap.Attributes, scope, sm);
                     if (iap.Declarator.Initializer?.Expr is { } defExpr)
                     {
                         if (curDir == UhdmVpi.VpiInput)
@@ -1023,7 +1023,7 @@ public sealed partial class UhdmElaborator
                                 scope.DeclTypes.TryGetValue(pname, out var preTi) &&
                                 preSig.ObjectType != UhdmObjectType.Parameter)
                             {
-                                AttachAttributes(preSig, pd.Attributes, scope, sm, out _, out _);
+                                AttachAttributes(preSig, pd.Attributes, scope, sm);
                                 if (portMap.TryGetValue(pname, out var prePort))
                                 {
                                     prePort.SetInt("VpiDirection", dir);
@@ -1031,7 +1031,7 @@ public sealed partial class UhdmElaborator
                                     if (preTi.Typespec is not null)
                                         prePort.SetRef("Typespec", WrapRefTypespec(preTi.Typespec, prePort));
                                     prePort.SetRef("Low_conn", MakeRefObj(pname, preSig, prePort));
-                                    AttachAttributes(prePort, pd.Attributes, scope, sm, out _, out _);
+                                    AttachAttributes(prePort, pd.Attributes, scope, sm);
                                 }
                                 continue;
                             }
@@ -1066,7 +1066,7 @@ public sealed partial class UhdmElaborator
                                     oa.Parent = sig;
                                     sig.AddListRef("Attributes", oa);
                                 }
-                            AttachAttributes(sig, pd.Attributes, scope, sm, out _, out _);
+                            AttachAttributes(sig, pd.Attributes, scope, sm);
                             if (portMap.TryGetValue(pname, out var port))
                             {
                                 port.SetInt("VpiDirection", dir);
@@ -1074,7 +1074,7 @@ public sealed partial class UhdmElaborator
                                 if (ti.Typespec is not null)
                                     port.SetRef("Typespec", WrapRefTypespec(ti.Typespec, port));
                                 port.SetRef("Low_conn", MakeRefObj(pname, sig, port));
-                                AttachAttributes(port, pd.Attributes, scope, sm, out _, out _);
+                                AttachAttributes(port, pd.Attributes, scope, sm);
                             }
                         }
                         break;
@@ -1095,7 +1095,7 @@ public sealed partial class UhdmElaborator
                                 inst.RemoveListRef("Array_vars", prevSig);
                                 var netPort = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: true, sm, netType: netType);
                                 foreach (var oa in oldAttrs) { oa.Parent = netPort; netPort.AddListRef("Attributes", oa); }
-                                AttachAttributes(netPort, nd.Attributes, scope, sm, out _, out _);
+                                AttachAttributes(netPort, nd.Attributes, scope, sm);
                                 existingPort.SetInt("VpiSize", ti.Width);
                                 if (ti.Typespec is not null)
                                     existingPort.SetRef("Typespec", WrapRefTypespec(ti.Typespec, existingPort));
@@ -1107,7 +1107,7 @@ public sealed partial class UhdmElaborator
                                 continue;
                             }
                             var net = EmitSignalDecl(scope, inst, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
-                            AttachAttributes(net, nd.Attributes, scope, sm, out _, out _);
+                            AttachAttributes(net, nd.Attributes, scope, sm);
                             AttachDriverDelay(net, nd.Delay, scope, sm, true);
                             AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
@@ -1159,7 +1159,7 @@ public sealed partial class UhdmElaborator
                                 var pv = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: true, sm, skipScalarInit: wrealContInit);
                                 foreach (var oa in oldAttrs) { oa.Parent = pv; pv.AddListRef("Attributes", oa); }
                                 MarkConstant(pv, dd);
-                                AttachAttributes(pv, dd.Attributes, scope, sm, out _, out _);
+                                AttachAttributes(pv, dd.Attributes, scope, sm);
                                 if (wrealContInit)
                                     pendingNetInits.Add(new PendingNetInit(inst, pv, dname, decl.Initializer!.Expr, sm));
                                 existingPort.SetInt("VpiSize", ti.Width);
@@ -1190,7 +1190,7 @@ public sealed partial class UhdmElaborator
                             }
                             var v = EmitSignalDecl(scope, inst, dname, ti, isNet: false, decl, isPort: false, sm, skipScalarInit: wrealContInit);
                             MarkConstant(v,dd);
-                            AttachAttributes(v, dd.Attributes, scope, sm, out _, out _);
+                            AttachAttributes(v, dd.Attributes, scope, sm);
                             if (wrealContInit)
                                 pendingNetInits.Add(new PendingNetInit(inst, v, dname, decl.Initializer!.Expr, sm));
                         }
@@ -1279,7 +1279,7 @@ public sealed partial class UhdmElaborator
                     ElaborateInstantiation(be.Instantiation, scope, inst, be.Sm, depth + 1);
                 }
             }
-            AttachAttributes(inst, mod.Attributes, scope, sm, out _, out _);
+            AttachAttributes(inst, mod.Attributes, scope, sm);
 
             if (mod.Kind == SyntaxKind.InterfaceDeclaration)
             {
@@ -1560,7 +1560,7 @@ public sealed partial class UhdmElaborator
                         SetLoc(sdecl, sd, sm);
                         sdecl.SetString("VpiName", name);
                         sdecl.SetString("VpiFullName", name);
-                        AttachAttributes(sdecl, sd.Attributes, scope, sm, out _, out _);
+                        AttachAttributes(sdecl, sd.Attributes, scope, sm);
                         var sdScope = sd.Variables.Items.Length > 0
                             ? LowerSvaLocalVars(sd.Variables, scope, sdecl, sm)
                             : scope;
@@ -1585,7 +1585,7 @@ public sealed partial class UhdmElaborator
                         SetLoc(pdecl, pd, sm);
                         pdecl.SetString("VpiName", name);
                         pdecl.SetString("VpiFullName", name);
-                        AttachAttributes(pdecl, pd.Attributes, scope, sm, out _, out _);
+                        AttachAttributes(pdecl, pd.Attributes, scope, sm);
                         var pdScope = pd.Variables.Items.Length > 0
                             ? LowerSvaLocalVars(pd.Variables, scope, pdecl, sm)
                             : scope;
@@ -1881,7 +1881,7 @@ public sealed partial class UhdmElaborator
                         }
                         proc.Parent = scopeNode;
                         SetLoc(proc, pb, sm);
-                        AttachAttributes(proc, pb.Attributes, scope, sm, out _, out _);
+                        AttachAttributes(proc, pb.Attributes, scope, sm);
                         var prevProcClk = currentProcClock;
                         if (proc.ObjectType == UhdmObjectType.Always &&
                             pb.Statement is TimingControlStatementSyntax tcsTop &&
@@ -4950,6 +4950,7 @@ public sealed partial class UhdmElaborator
         private void BindFixedInitializer(UhdmNode array,ExpressionSyntax init,ArrayDimInfo shape,
             ScopeContext scope,SourceManager sm)
         {
+            init=OrderedPattern(init,scope,sm);
             var pattern=db.Create(UhdmObjectType.Operation);
             pattern.Parent=array;
             SetLoc(pattern,init,sm);
