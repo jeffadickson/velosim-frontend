@@ -1053,11 +1053,6 @@ public sealed partial class UhdmElaborator
             return false;
         }
 
-        // An anonymous program (IEEE 1800-2023 24.7) declares its items in the
-        // enclosing compilation unit, without a scope of its own.
-        private static IEnumerable<MemberSyntax> UnitMembers(CompilationUnitSyntax unit) =>
-            unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]);
-
         private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName, string? library = null)
         {
             string cuLib = library ?? ResolveSourceLibrary(sm, sourceName);
@@ -1070,7 +1065,7 @@ public sealed partial class UhdmElaborator
             int? dirUnitExp = null;
             int? dirPrecExp = null;
             TokenKind dirUnconnectedDrive = TokenKind.Unknown;
-            foreach (var member in UnitMembers(cu))
+            foreach (var member in UnitMembers(cu, sm))
             {
                 if (member is TimeUnitsDeclarationSyntax tud)
                 {
@@ -1229,7 +1224,7 @@ public sealed partial class UhdmElaborator
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is CompilationUnitSyntax cu)
                 {
-                    foreach (var m in UnitMembers(cu))
+                    foreach (var m in UnitMembers(cu, libSm))
                     {
                         if (m is ModuleDeclarationSyntax md && md.Kind is SyntaxKind.ModuleDeclaration or SyntaxKind.ProgramDeclaration &&
                             md.Header.Name.ValueText.Length > 0)
@@ -1289,7 +1284,7 @@ public sealed partial class UhdmElaborator
                 rootScope.TimePrecExp = null;
                 try
                 {
-                    foreach (var m in UnitMembers(cu))
+                    foreach (var m in UnitMembers(cu, sm))
                     {
                         if (m is TimeUnitsDeclarationSyntax tud)
                         {

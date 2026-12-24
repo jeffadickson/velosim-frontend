@@ -9,7 +9,7 @@ namespace Vfe.Uhdm;
 /// <summary>
 /// Functional coverage (IEEE 1800-2023 clause 19). A covergroup is rewritten into ordinary classes and functions before
 /// elaboration, so that every backend counts its bins. One that uses something not listed in <c>CovergroupWriter</c>
-/// stays a class whose methods do nothing, and a warning says so.
+/// keeps methods that do nothing, and a warning says so.
 /// </summary>
 public sealed partial class UhdmElaborator
 {
@@ -20,28 +20,48 @@ public sealed partial class UhdmElaborator
 
         private sealed class UncountedException(string reason) : Exception(reason);
 
+        /// <summary>The start of the name of the type of a covergroup that is declared in a class.</summary>
+        private const string EmbeddedPrefix = "vfe_covergroup_";
+
         /// <summary>Replaces the covergroups of a module, interface, program or package that VeloSim can count.</summary>
-        private ModuleDeclarationSyntax LowerCovergroups(ModuleDeclarationSyntax module, SourceManager sm)
+        private ModuleDeclarationSyntax LowerCovergroups(ModuleDeclarationSyntax module, SourceManager sm) =>
+            LowerCovergroups(module.Members.Items, module.Kind == SyntaxKind.PackageDeclaration, sm) is { } members
+                ? new ModuleDeclarationSyntax(module.Kind, module.Attributes, module.Header, new SyntaxList<MemberSyntax>(members), module.Endmodule, module.BlockName)
+                : module;
+
+        private static bool HasCovergroup(ClassDeclarationSyntax type) =>
+            type.Items.Items.Any(m => m is CovergroupDeclarationSyntax || m is ClassDeclarationSyntax nested && HasCovergroup(nested));
+
+        /// <summary>The members of one scope with ordinary classes in place of its covergroups, or null when it has none.</summary>
+        private List<MemberSyntax>? LowerCovergroups(IReadOnlyCollection<MemberSyntax> source, bool package, SourceManager sm)
         {
-            if (!module.Members.Items.Any(m => m is CovergroupDeclarationSyntax)) return module;
+            if (!source.Any(m => m is CovergroupDeclarationSyntax || m is ClassDeclarationSyntax type && HasCovergroup(type) || IsGenerate(m))) return null;
             string prefix = "vfe_cov" + (covergroupScopes++).ToString(CultureInfo.InvariantCulture);
             bool runtime = false;
             var members = new List<MemberSyntax>();
-            foreach (var member in module.Members.Items)
+            foreach (var member in source)
             {
-                if (member is not CovergroupDeclarationSyntax cg || cg.Name.ValueText.Length == 0 ||
-                    // A method inside a covergroup is illegal and is reported where the declaration stays.
-                    cg.Members.Items.Any(m => m is FunctionDeclarationSyntax or ClassMethodDeclarationSyntax or ClassMethodPrototypeSyntax))
+                if (member is ClassDeclarationSyntax type && HasCovergroup(type))
+                {
+                    AddRuntime(type.ClassKeyword.Location);
+                    members.Add(LowerCovergroups(type, prefix, sm));
+                    continue;
+                }
+                if (IsGenerate(member))
+                {
+                    members.Add(LowerGenerate(member, sm));
+                    continue;
+                }
+                if (member is not CovergroupDeclarationSyntax cg || cg.Name.ValueText.Length == 0 || HasMethod(cg))
                 {
                     members.Add(member);
                     continue;
                 }
                 try
                 {
-                    string text = new CovergroupWriter(cg, prefix, module.Kind == SyntaxKind.PackageDeclaration).Write();
-                    if (!runtime) members.AddRange(ParseGenerated(CoverageRuntime.Replace("RT_", prefix + "_", StringComparison.Ordinal), cg, sm));
-                    runtime = true;
-                    members.AddRange(ParseGenerated(text, cg, sm));
+                    string text = new CovergroupWriter(cg, prefix, package, null).Write();
+                    AddRuntime(cg.Covergroup.Location);
+                    members.AddRange(ParseGenerated(text, cg.Covergroup.Location, sm));
                 }
                 catch (UncountedException e)
                 {
@@ -49,12 +69,109 @@ public sealed partial class UhdmElaborator
                     members.Add(member);
                 }
             }
-            return new ModuleDeclarationSyntax(module.Kind, module.Attributes, module.Header, new SyntaxList<MemberSyntax>(members), module.Endmodule, module.BlockName);
+            return members;
+
+            void AddRuntime(SourceLocation at)
+            {
+                if (!runtime) members.AddRange(ParseGenerated(CoverageRuntime.Replace("RT_", prefix + "_", StringComparison.Ordinal), at, sm));
+                runtime = true;
+            }
         }
 
-        private IEnumerable<MemberSyntax> ParseGenerated(string text, CovergroupDeclarationSyntax cg, SourceManager sm)
+        private static bool IsGenerate(MemberSyntax member) =>
+            member is GenerateBlockSyntax or GenerateRegionSyntax or LoopGenerateSyntax or IfGenerateSyntax or CaseGenerateSyntax;
+
+        // Every generate block is a scope of its own. Nodes without a covergroup stay the same objects.
+        private MemberSyntax LowerGenerate(MemberSyntax member, SourceManager sm)
         {
-            var at = cg.Covergroup.Location;
+            switch (member)
+            {
+                case GenerateBlockSyntax block when LowerCovergroups(block.Members.Items, false, sm) is { } members && !Same(members, block.Members.Items):
+                    return new GenerateBlockSyntax(block.Attributes, block.Label, block.Begin, block.BeginName, new SyntaxList<MemberSyntax>(members), block.End, block.EndName);
+                case GenerateRegionSyntax region when LowerCovergroups(region.Members.Items, false, sm) is { } members && !Same(members, region.Members.Items):
+                    return new GenerateRegionSyntax(region.Attributes, region.Keyword, new SyntaxList<MemberSyntax>(members), region.Endgenerate);
+                case LoopGenerateSyntax loop when LowerGenerate(loop.Block, sm) is var body && body != loop.Block:
+                    return new LoopGenerateSyntax(loop.Attributes, loop.Keyword, loop.OpenParen, loop.Genvar, loop.Identifier, loop.EqualsToken, loop.InitialExpr, loop.Semi1,
+                        loop.StopExpr, loop.Semi2, loop.IterationExpr, loop.CloseParen, body);
+                case IfGenerateSyntax choice:
+                {
+                    var taken = LowerGenerate(choice.Block, sm);
+                    var other = choice.ElseClause;
+                    if (other?.Clause is MemberSyntax clause && LowerGenerate(clause, sm) is var lowered && lowered != clause)
+                        other = new ElseClauseSyntax(other.ElseKeyword, lowered);
+                    return taken == choice.Block && other == choice.ElseClause ? choice :
+                        new IfGenerateSyntax(choice.Attributes, choice.Keyword, choice.OpenParen, choice.Condition, choice.CloseParen, taken, other);
+                }
+                case CaseGenerateSyntax choice:
+                {
+                    var items = choice.Items.Items.Select(item => item switch
+                    {
+                        StandardCaseItemSyntax { Clause: MemberSyntax clause } plain when LowerGenerate(clause, sm) is var lowered && lowered != clause =>
+                            new StandardCaseItemSyntax(plain.Expressions, plain.Colon, lowered),
+                        DefaultCaseItemSyntax { Clause: MemberSyntax clause } plain when LowerGenerate(clause, sm) is var lowered && lowered != clause =>
+                            new DefaultCaseItemSyntax(plain.DefaultKeyword, plain.Colon, lowered),
+                        _ => item,
+                    }).ToArray();
+                    return Same(items, choice.Items.Items) ? choice :
+                        new CaseGenerateSyntax(choice.Attributes, choice.Keyword, choice.OpenParen, choice.Condition, choice.CloseParen, new SyntaxList<CaseItemSyntax>(items), choice.EndCase);
+                }
+                default: return member;
+            }
+            static bool Same<T>(IReadOnlyCollection<T> a, IReadOnlyCollection<T> b) where T : class => a.Count == b.Count && a.Zip(b).All(p => ReferenceEquals(p.First, p.Second));
+        }
+
+        // A method inside a covergroup is illegal and is reported where the declaration stays.
+        private static bool HasMethod(CovergroupDeclarationSyntax cg) =>
+            cg.Members.Items.Any(m => m is FunctionDeclarationSyntax or ClassMethodDeclarationSyntax or ClassMethodPrototypeSyntax);
+
+        // A covergroup in a class declares a variable of a type without a name (19.4). The type becomes a nested class that keeps
+        // the object it belongs to, and methods of that object read the values, so that they see its members.
+        private ClassDeclarationSyntax LowerCovergroups(ClassDeclarationSyntax type, string prefix, SourceManager sm)
+        {
+            var members = new List<MemberSyntax>();
+            foreach (var member in type.Items.Items)
+            {
+                if (member is ClassDeclarationSyntax nested && HasCovergroup(nested)) members.Add(LowerCovergroups(nested, prefix, sm));
+                else if (member is CovergroupDeclarationSyntax cg && cg.Name.ValueText.Length > 0 && !HasMethod(cg))
+                {
+                    var at = cg.Covergroup.Location;
+                    string text;
+                    try
+                    {
+                        text = new CovergroupWriter(cg, prefix, false, type).Write();
+                        members.AddRange(ParseEmbedded(text, at));
+                    }
+                    catch (UncountedException e)
+                    {
+                        uncountedCovergroups[cg.Name.Location] = e.Message;
+                        WarnUncounted(cg, sm);
+                        try { members.AddRange(ParseEmbedded(new CovergroupWriter(cg, prefix, false, type).WriteUncounted(), at)); }
+                        catch (UncountedException) { members.Add(member); }
+                    }
+                }
+                else members.Add(member);
+            }
+            return new ClassDeclarationSyntax(type.Attributes, type.VirtualOrInterface, type.ClassKeyword, type.FinalSpecifier, type.Name, type.Parameters,
+                type.ExtendsClause, type.ImplementsClause, type.Semi, new SyntaxList<MemberSyntax>(members), type.EndClass, type.EndBlockName);
+
+            // Class members need a class around them to be parsed as such.
+            IEnumerable<MemberSyntax> ParseEmbedded(string text, SourceLocation at) =>
+                ParseGenerated($"class vfe_members ; {text}\nendclass", at, sm).OfType<ClassDeclarationSyntax>().Single().Items.Items;
+        }
+
+        private readonly Dictionary<CompilationUnitSyntax, List<MemberSyntax>> unitMembers = [];
+
+        // An anonymous program (IEEE 1800-2023 24.7) declares its items in the
+        // enclosing compilation unit, without a scope of its own.
+        private List<MemberSyntax> UnitMembers(CompilationUnitSyntax unit, SourceManager sm)
+        {
+            if (unitMembers.TryGetValue(unit, out var known)) return known;
+            var members = unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]).ToList();
+            return unitMembers[unit] = LowerCovergroups(members, true, sm) ?? members;
+        }
+
+        private IEnumerable<MemberSyntax> ParseGenerated(string text, SourceLocation at, SourceManager sm)
+        {
             // The name keeps the generated lines out of code coverage reports of the user's file.
             string name = $"<covergroup {sm.GetFileName(at)}>";
             var buffer = sm.AssignTextWithName(name, "\n" + text + "\n");
@@ -65,10 +182,25 @@ public sealed partial class UhdmElaborator
             return unit.Members.Items;
         }
 
+        // A covergroup of a class is created by the class's own constructor (19.4) and gets the object that it covers.
+        private static ArgumentListSyntax? WithCoveredObject(NewClassExpressionSyntax create, UhdmNode? type)
+        {
+            if (type?.Name.Contains("::" + EmbeddedPrefix, StringComparison.Ordinal) != true) return create.ArgList;
+            var at = create.FirstToken()!.Location;
+            var self = new KeywordNameSyntax(SyntaxKind.ThisHandle, MakeToken(TokenKind.ThisKeyword, "this", at));
+            List<SyntaxElement<ArgumentSyntax>> items = [new OrderedArgumentSyntax(new SimplePropertyExprSyntax(new SimpleSequenceExprSyntax(self, null)))];
+            foreach (var argument in create.ArgList?.Parameters.Nodes ?? [])
+            {
+                items.Add(MakeToken(TokenKind.Comma, ",", at));
+                items.Add(argument);
+            }
+            return new ArgumentListSyntax(MakeToken(TokenKind.OpenParenthesis, "(", at), new SeparatedSyntaxList<ArgumentSyntax>(items.ToArray()), MakeToken(TokenKind.CloseParenthesis, ")", at));
+        }
+
         private void WarnUncounted(CovergroupDeclarationSyntax cg, SourceManager sm)
         {
             var at = cg.Name.Location;
-            string reason = uncountedCovergroups.TryGetValue(at, out var known) ? known : "it is declared in a class or a generate block";
+            string reason = uncountedCovergroups.TryGetValue(at, out var known) ? known : "it stands where no class can be declared";
             string message = $"Warning: {sm.GetFileName(at)}:{sm.GetLineNumber(at)}: VFE_COVERGROUP_NOT_COUNTED covergroup " +
                 $"'{cg.Name.ValueText}' is not counted: {reason}";
             if (!db.SeverityMessages.Contains(message)) db.SeverityMessages.Add(message);
@@ -122,14 +254,16 @@ public sealed partial class UhdmElaborator
 
         /// <summary>
         /// Writes one covergroup as SystemVerilog. It takes coverpoints with value, range, wildcard, default, ignored, illegal and
-        /// transition bins, bin arrays, <c>with</c> filters, <c>iff</c>, options, crosses without bins of their own, arguments,
+        /// transition bins, bin arrays, <c>with</c> filters, <c>iff</c>, options, crosses and their bins, arguments,
         /// <c>with function sample</c> and a clocking event.
         /// </summary>
-        private sealed class CovergroupWriter(CovergroupDeclarationSyntax cg, string prefix, bool package)
+        private sealed class CovergroupWriter(CovergroupDeclarationSyntax cg, string prefix, bool package, ClassDeclarationSyntax? owner)
         {
             private readonly StringBuilder classes = new(), fields = new(), create = new(), setup = new(), finish = new(), sample = new();
             private readonly string name = cg.Name.ValueText;
-            private readonly Dictionary<string, string> points = [];
+            private readonly string type = (owner is null ? "" : EmbeddedPrefix) + cg.Name.ValueText;
+            private readonly Dictionary<string, string> points = [], implicitPoints = [];
+            private readonly HashSet<string> formalNames = [];
             private int unnamed;
 
             private static readonly HashSet<string> Reserved = ["option", "type_option", "sample", "start", "stop", "get_coverage", "get_inst_coverage", "set_inst_name"];
@@ -170,6 +304,7 @@ public sealed partial class UhdmElaborator
                 if (cg.Extends.Kind == TokenKind.ExtendsKeyword) throw new UncountedException("it extends another covergroup");
                 var formals = Formals(cg.PortList);
                 List<Formal> sampled = [];
+                formalNames.UnionWith(formals.Select(f => f.Name));
                 string always = "";
                 switch (cg.Event)
                 {
@@ -181,12 +316,14 @@ public sealed partial class UhdmElaborator
                         bool usesFormal = false;
                         SyntaxPrinter.VisitTokens(cg.Event, token => usesFormal |= formals.Any(f => f.Name == token.RawText));
                         if (usesFormal) throw new UncountedException("its clocking event depends on an argument");
-                        always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {name} :: vfe_all [ vfe_i ] . sample ( ) ;\n";
+                        if (owner is not null) finish.Append(CultureInfo.InvariantCulture, $"fork forever begin {Text(cg.Event)} ; vfe_self . sample ( ) ; end join_none\n");
+                        else always = $"always {Text(cg.Event)} foreach ( {name} :: vfe_all [ vfe_i ] ) {name} :: vfe_all [ vfe_i ] . sample ( ) ;\n";
                         break;
                 }
                 // Options may stand after the coverpoints that take their defaults from them.
                 foreach (var option in cg.Members.Items.OfType<CoverageOptionSyntax>()) setup.Append("vfe_self . ").Append(Text(option.Expr)).Append(" ;\n");
-                foreach (var member in cg.Members.Items)
+                // A cross samples what its coverpoints have just seen.
+                foreach (var member in cg.Members.Items.OrderBy(m => m is CoverCrossSyntax))
                     switch (member)
                     {
                         case CoverageOptionSyntax or EmptyMemberSyntax: break;
@@ -201,18 +338,19 @@ public sealed partial class UhdmElaborator
                 string unset = string.Concat(sampled.Where(s => formals.All(f => f.Name != s.Name)).Select(f => $"automatic {f.Type} {f.Name} ;\n"));
                 string header = string.Join(" , ", formals.Select(f => $"input {f.Type} {f.Name} {f.Default}"));
                 string arguments = string.Join(" , ", sampled.Select(f => $"input {f.Type} {f.Name} {f.Default}"));
+                string function = owner is null ? "function automatic void" : "function void";
                 return $$"""
                     {{classes}}
-                    class {{name}} extends {{prefix}}_group ;
-                    static {{name}} vfe_all [ $ ] ;
-                    {{fields}}{{stored}}
-                    function new ( {{header}} ) ;
+                    class {{type}} extends {{prefix}}_group ;
+                    static {{type}} vfe_all [ $ ] ;
+                    {{fields}}{{stored}}{{Owner("vfe_owner ;")}}
+                    function new ( {{ConstructorPorts(header)}} ) ;
                     super . new ( ) ;
                     {{create}}{{store}}vfe_all . push_back ( this ) ;
-                    {{prefix}}_setup_{{name}} ( this{{Pass(formals)}} ) ;
+                    {{(owner is null ? "" : "vfe_owner = vfe_object ; vfe_owner . ")}}{{prefix}}_setup_{{name}} ( this{{Pass(formals)}} ) ;
                     endfunction
                     function void sample ( {{arguments}} ) ;
-                    if ( vfe_on ) {{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
+                    if ( vfe_on ) {{(owner is null ? "" : "vfe_owner . ")}}{{prefix}}_sample_{{name}} ( this{{Pass(sampled)}} ) ;
                     endfunction
                     static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
                     real sum = 0.0 ; int weight = 0 ;
@@ -226,22 +364,66 @@ public sealed partial class UhdmElaborator
                     return weight == 0 ? 0.0 : sum / weight ;
                     endfunction
                     endclass
-                    function automatic void {{prefix}}_setup_{{name}} ( {{name}} vfe_self{{Declare(formals)}} ) ;
+                    {{function}} {{prefix}}_setup_{{name}} ( {{type}} vfe_self{{Declare(formals)}} ) ;
                     {{unset}}{{setup}}{{finish}}endfunction
-                    function automatic void {{prefix}}_sample_{{name}} ( {{name}} vfe_self{{Declare(sampled)}} ) ;
+                    {{function}} {{prefix}}_sample_{{name}} ( {{type}} vfe_self{{Declare(sampled)}} ) ;
                     {{load}}{{sample}}endfunction
-                    {{always}}
+                    {{always}}{{(owner is null ? "" : $"{type} {name} ;")}}
                     """;
             }
 
-            private string Item(string label, string kind)
+            // The object that holds a covergroup of a class, declared under the given name.
+            private string Owner(string declared)
             {
-                string type = $"{prefix}_{name}_{label}";
+                if (owner is null) return "";
+                // Inside a parameterized class its plain name can mean the default one, so every parameter is passed on.
+                var parameters = owner.Parameters?.Declarations.Nodes.Where(p => p.Keyword.Kind != TokenKind.LocalParamKeyword).SelectMany(p => p switch
+                {
+                    ParameterDeclarationSyntax value => value.Declarators.Nodes.Select(d => d.Name.RawText),
+                    TypeParameterDeclarationSyntax types => types.Declarators.Nodes.Select(d => d.Name.RawText),
+                    _ => [],
+                }).ToArray() ?? [];
+                return $"{owner.Name.RawText} {(parameters.Length == 0 ? "" : $"# ( {string.Join(" , ", parameters)} )")} {declared}";
+            }
+
+            private string ConstructorPorts(string ports) =>
+                owner is null ? ports : $"input {Owner("vfe_object")}{(ports.Length == 0 ? "" : " , " + ports)}";
+
+            /// <summary>A covergroup of a class that has every method and coverpoint, but no bins.</summary>
+            public string WriteUncounted()
+            {
+                string Ports(FunctionPortListSyntax? list) => list is null ? "" : string.Join(" , ", list.Ports.Nodes.Select(Text));
+                var names = cg.Members.Items.Select(m => m switch
+                {
+                    CoverpointSyntax { Label: { } label } => label.Name.RawText,
+                    CoverpointSyntax { Expr: IdentifierNameSyntax id } => id.Identifier.RawText,
+                    CoverCrossSyntax { Label: { } label } => label.Name.RawText,
+                    _ => "",
+                }).Where(n => n.Length > 0 && !Reserved.Contains(n)).Distinct().ToArray();
+                return $$"""
+                    class {{type}} extends {{prefix}}_group ;
+                    {{string.Concat(names.Select(n => $"{prefix}_point {n} ;\n"))}}
+                    function new ( {{ConstructorPorts(Ports(cg.PortList))}} ) ;
+                    super . new ( ) ; vfe_counted = 0 ;
+                    {{string.Concat(names.Select(n => $"this . {n} = new ( ) ; this . {n} . vfe_counted = 0 ;\n"))}}
+                    endfunction
+                    function void sample ( {{Ports((cg.Event as WithFunctionSampleSyntax)?.PortList)}} ) ; endfunction
+                    static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
+                    covered = 0 ; total = 0 ; return 0.0 ;
+                    endfunction
+                    endclass
+                    {{type}} {{name}} ;
+                    """;
+            }
+
+            private string Item(string label, string kind, string methods = "")
+            {
+                string itemType = $"{prefix}_{name}_{label}";
                 if (Reserved.Contains(label) || label == name) throw new UncountedException($"a member is named {label}");
                 if (!points.TryAdd(label, kind)) throw new UncountedException($"two members are named {label}");
                 classes.Append(CultureInfo.InvariantCulture, $$"""
-                    class {{type}} extends {{prefix}}_{{kind}} ;
-                    static {{type}} vfe_all [ $ ] ;
+                    class {{itemType}} extends {{prefix}}_{{kind}} ;
+                    static {{itemType}} vfe_all [ $ ] ;
                     function new ( ) ; super . new ( ) ; vfe_all . push_back ( this ) ; endfunction
                     static function real get_coverage ( output int covered = vfe_unused , output int total = vfe_unused ) ;
                     real sum = 0.0 ;
@@ -253,10 +435,11 @@ public sealed partial class UhdmElaborator
                     end
                     return vfe_all . size ( ) == 0 ? 0.0 : sum / vfe_all . size ( ) ;
                     endfunction
+                    {{methods}}
                     endclass
 
                     """);
-                fields.Append(CultureInfo.InvariantCulture, $"{type} {label} ;\n");
+                fields.Append(CultureInfo.InvariantCulture, $"{itemType} {label} ;\n");
                 create.Append(CultureInfo.InvariantCulture, $"this . {label} = new ( ) ; this . vfe_items . push_back ( this . {label} ) ;\n");
                 string self = "vfe_self . " + label;
                 setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_name = \"{name}.{label}\" ;\n");
@@ -266,7 +449,11 @@ public sealed partial class UhdmElaborator
 
             private void Point(CoverpointSyntax point)
             {
-                string label = point.Label?.Name.RawText ?? (point.Expr is IdentifierNameSyntax id ? id.Identifier.RawText : $"vfe_p{unnamed++}");
+                Point(point, point.Label?.Name.RawText ?? (point.Expr is IdentifierNameSyntax id ? id.Identifier.RawText : $"vfe_p{unnamed++}"));
+            }
+
+            private void Point(CoverpointSyntax point, string label)
+            {
                 if (label.StartsWith('\\')) throw new UncountedException("a coverpoint has an escaped name");
                 string value = Text(point.Expr);
                 if (Text(point.Type) is { Length: > 0 } type)
@@ -301,103 +488,254 @@ public sealed partial class UhdmElaborator
                 setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_open ( {kind} , {count} , \"{bins.Name.RawText}\" ) ;\n");
                 switch (bins.Initializer)
                 {
-                    case DefaultCoverageBinInitializerSyntax { SequenceKeyword.IsEmpty: false }: throw new UncountedException("a bin counts default sequences");
+                    case DefaultCoverageBinInitializerSyntax { SequenceKeyword.IsEmpty: false }:
+                        setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_default_sequence ( ) ;\n");
+                        return;
                     case DefaultCoverageBinInitializerSyntax:
                         setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_default ( ) ;\n");
                         return;
                     case RangeCoverageBinInitializerSyntax ranges:
-                        foreach (var item in ranges.Ranges.ValueRanges.Nodes) Range(item, self, ranges.WithClause, wildcard, bins.Size is not null);
+                        foreach (var item in ranges.Ranges.ValueRanges.Nodes) Range(item, self, ranges.WithClause?.Expr, wildcard);
                         break;
-                    case TransListCoverageBinInitializerSyntax transitions when !wildcard:
-                        foreach (var set in transitions.Sets.Nodes)
-                        {
-                            var steps = set.Ranges.Nodes.ToArray();
-                            if (steps.Length is < 2 or > 64) throw new UncountedException("a transition has fewer than 2 or more than 64 steps");
-                            setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_transition ( {steps.Length} ) ;\n");
-                            for (int i = 0; i < steps.Length; i++)
-                            {
-                                if (steps[i].Repeat is not null) throw new UncountedException("a transition has a repetition");
-                                var items = steps[i].Items.Nodes.ToArray();
-                                if (bins.Size is not null && (items.Length > 1 || items[0] is ValueRangeExpressionSyntax))
-                                    throw new UncountedException("an array of transition bins has a step with several values");
-                                foreach (var item in items)
-                                {
-                                    var (low, high) = Bounds(item, self);
-                                    setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_step ( {i} , {low} , {high} ) ;\n");
-                                }
-                            }
-                        }
+                    case IdWithExprCoverageBinInitializerSyntax values when self.EndsWith(" " + values.Id.RawText, StringComparison.Ordinal):
+                        setup.Append(CultureInfo.InvariantCulture, $"""
+                            if ( {self} . vfe_members . size ( ) != 0 ) foreach ( {self} . vfe_members [ vfe_i ] ) begin
+                            automatic longint item = {self} . vfe_members [ vfe_i ] ;
+                            if ( {Text(values.WithClause.Expr)} ) {self} . vfe_range ( item , item ) ;
+                            end else
+
+                            """);
+                        Walk($"{self} . vfe_min", $"{self} . vfe_max", self, values.WithClause.Expr);
+                        break;
+                    case ExpressionCoverageBinInitializerSyntax { Expr: IdentifierNameSyntax or ScopedNameSyntax } set:
+                        setup.Append(CultureInfo.InvariantCulture, $"foreach ( {Text(set.Expr)} [ vfe_i ] ) {self} . vfe_range ( {Text(set.Expr)} [ vfe_i ] , {Text(set.Expr)} [ vfe_i ] ) ;\n");
+                        break;
+                    case TransListCoverageBinInitializerSyntax transitions:
+                        foreach (var set in transitions.Sets.Nodes) Transition(set, self, wildcard);
                         break;
                     default: throw new UncountedException("a bin is defined by an expression or by another coverpoint");
                 }
                 setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_close ( ) ;\n");
             }
 
+            // Each length that a repetition allows is a sequence of its own.
+            private void Transition(TransSetSyntax set, string self, bool wildcard)
+            {
+                var steps = set.Ranges.Nodes.ToArray();
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    if (steps[i].Repeat is not { } repeat) continue;
+                    var (low, high) = repeat.Selector switch
+                    {
+                        BitSelectSyntax once => (Text(once.Expr), Text(once.Expr)),
+                        RangeSelectSyntax { Range.Kind: TokenKind.Colon } range => (Text(range.Left), Text(range.Right)),
+                        _ => throw new UncountedException("a transition has a repetition without a number"),
+                    };
+                    setup.Append(CultureInfo.InvariantCulture, $"for ( int vfe_r{i} = {low} ; vfe_r{i} <= {high} ; vfe_r{i} ++ )\n");
+                }
+                setup.Append(CultureInfo.InvariantCulture, $"begin\n{self} . vfe_transition ( ) ;\n");
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    int kind = steps[i].Repeat?.Specifier.Kind switch { TokenKind.MinusArrow => 1, TokenKind.Equals => 2, _ => 0 };
+                    setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_repeat ( {(steps[i].Repeat is null ? "1" : $"vfe_r{i}")} , {kind} ) ;\n");
+                    foreach (var item in steps[i].Items.Nodes)
+                    {
+                        if (wildcard && item is not ValueRangeExpressionSyntax)
+                        {
+                            var (value, mask) = Wildcard(Text(item));
+                            setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_step ( {value} , {value} , {mask} ) ;\n");
+                            continue;
+                        }
+                        var (low, high) = Bounds(item, self);
+                        setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_step ( {low} , {high} , - 64'sd1 ) ;\n");
+                    }
+                }
+                setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_transition_end ( ) ;\nend\n");
+            }
+
             private static (string Low, string High) Bounds(ExpressionSyntax item, string self)
             {
                 if (item is not ValueRangeExpressionSyntax range) return (Text(item), Text(item));
-                if (range.Op.Kind != TokenKind.Colon)
-                    throw new UncountedException("a bin has a tolerance range");
-                return (Bound(range.Left, "vfe_min"), Bound(range.Right, "vfe_max"));
-                string Bound(ExpressionSyntax side, string limit) => Text(side) == "$" ? $"{self} . {limit}" : Text(side);
+                string left = Text(range.Left), right = Text(range.Right);
+                return range.Op.Kind switch
+                {
+                    TokenKind.Colon => (left == "$" ? $"{self} . vfe_min" : left, right == "$" ? $"{self} . vfe_max" : right),
+                    // IEEE 1800-2023 11.4.13: a value and how far around it the range goes, as it is or in percent.
+                    TokenKind.PlusDivMinus => ($"longint ' ( {left} ) - longint ' ( {right} )", $"longint ' ( {left} ) + longint ' ( {right} )"),
+                    TokenKind.PlusModMinus => ($"longint ' ( {left} ) - longint ' ( {left} ) * longint ' ( {right} ) / 100", $"longint ' ( {left} ) + longint ' ( {left} ) * longint ' ( {right} ) / 100"),
+                    _ => throw new UncountedException("a bin has a range of an unknown kind"),
+                };
             }
 
-            private void Range(ExpressionSyntax item, string self, WithClauseSyntax? filter, bool wildcard, bool array)
+            private void Range(ExpressionSyntax item, string self, ExpressionSyntax? filter, bool wildcard)
             {
                 if (wildcard && item is not ValueRangeExpressionSyntax)
                 {
-                    if (array || filter is not null) throw new UncountedException("a wildcard bin is an array or has a filter");
                     var (value, mask) = Wildcard(Text(item));
-                    setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_wild ( {value} , {mask} ) ;\n");
+                    if (filter is null) setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_wild ( {value} , {mask} ) ;\n");
+                    else setup.Append(CultureInfo.InvariantCulture, $"""
+                        begin
+                        longint item = {self} . vfe_wild_first ( {value} , {mask} ) ; longint vfe_first = item ;
+                        forever begin
+                        if ( {Text(filter)} ) {self} . vfe_range ( item , item ) ;
+                        item = {self} . vfe_wild_next ( item , {value} , {mask} ) ;
+                        if ( item == vfe_first ) break ;
+                        end
+                        end
+
+                        """);
                     return;
                 }
                 var (low, high) = Bounds(item, self);
-                if (filter is null)
-                {
-                    setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_range ( {low} , {high} ) ;\n");
-                    return;
-                }
+                if (filter is null) setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_range ( {low} , {high} ) ;\n");
+                else Walk(low, high, self, filter);
+            }
+
+            // Keeps the values from low to high for which the filter holds.
+            private void Walk(string low, string high, string self, ExpressionSyntax filter) =>
                 setup.Append(CultureInfo.InvariantCulture, $$"""
                     begin
                     longint item = {{low}} ; longint vfe_end = {{high}} ;
-                    if ( {{self}} . vfe_le ( item , vfe_end ) ) forever begin
-                    if ( {{Text(filter.Expr)}} ) {{self}} . vfe_range ( item , item ) ;
+                    if ( {{self}} . vfe_walk ( item , vfe_end ) ) forever begin
+                    if ( {{Text(filter)}} ) {{self}} . vfe_range ( item , item ) ;
                     if ( item == vfe_end ) break ;
                     item ++ ;
                     end
                     end
 
                     """);
-            }
 
             // Splits a literal such as 4'b1??0 into its value and the mask of the digits that count.
             private static (string Value, string Mask) Wildcard(string literal)
             {
                 string compact = literal.Replace(" ", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal);
                 int quote = compact.IndexOf('\'');
-                if (!compact.AsSpan().ContainsAny("xXzZ?")) return (literal, "~ 64'd0");
+                if (!compact.AsSpan().ContainsAny("xXzZ?")) return (literal, "- 64'sd1");
                 int digits = quote + 1;
                 if (digits < compact.Length && compact[digits] is 's' or 'S') digits++;
                 char radix = digits < compact.Length ? char.ToLowerInvariant(compact[digits]) : ' ';
                 string text = digits < compact.Length ? compact[(digits + 1)..] : "";
                 char full = radix switch { 'b' => '1', 'o' => '7', 'h' => 'f', _ => ' ' };
+                // The digits that are free, so that the bits above the literal still count as zero.
                 if (full == ' ' || text.Length == 0 || !text.All(c => char.IsAsciiHexDigit(c) || "xXzZ?".Contains(c))) throw new UncountedException("a wildcard bin is not a binary, octal or hexadecimal literal");
                 string Convert(Func<char, char> digit) => compact[..quote] + "'" + radix + string.Concat(text.Select(digit));
-                return (Convert(c => "xXzZ?".Contains(c) ? '0' : c), Convert(c => "xXzZ?".Contains(c) ? '0' : full));
+                return (Convert(c => "xXzZ?".Contains(c) ? '0' : c), $"~ 64 ' ( {Convert(c => "xXzZ?".Contains(c) ? full : '0')} )");
             }
 
             private void Cross(CoverCrossSyntax cross)
             {
-                if (cross.Members.Items.Any(m => m is not (CoverageOptionSyntax or EmptyMemberSyntax))) throw new UncountedException("a cross defines its own bins");
                 string label = cross.Label?.Name.RawText ?? $"vfe_p{unnamed++}";
                 var items = cross.Items.Nodes.Select(Text).ToArray();
-                foreach (var item in items)
-                    if (!points.TryGetValue(item, out string? kind) || kind != "point") throw new UncountedException($"a cross names {item}, which is not a coverpoint above it");
-                string self = Item(label, "cross");
-                foreach (var item in items) setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_points . push_back ( vfe_self . {item} ) ;\n");
+                var sources = new List<string>();
+                foreach (var item in cross.Items.Nodes)
+                {
+                    string source = Text(item);
+                    if (!points.TryGetValue(source, out string? kind))
+                    {
+                        // IEEE 1800-2023 19.6: a variable gets a coverpoint of its own, once.
+                        if (!implicitPoints.TryGetValue(source, out string? made))
+                        {
+                            implicitPoints.Add(source, made = $"vfe_i{implicitPoints.Count}");
+                            var at = item.FirstToken()!.Location;
+                            Point(new CoverpointSyntax(new SyntaxList<AttributeInstanceSyntax>([]), new ImplicitTypeSyntax(Token.Empty, new SyntaxList<VariableDimensionSyntax>([]), Token.Empty), null,
+                                MakeToken(TokenKind.CoverPointKeyword, "coverpoint", at), item, null, Token.Empty, new SyntaxList<MemberSyntax>([]), Token.Empty, Token.Empty), made);
+                        }
+                        source = made;
+                    }
+                    else if (kind != "point") throw new UncountedException($"a cross names {source}, which is not a coverpoint");
+                    sources.Add(source);
+                }
+
+                var select = new StringBuilder();
+                var sets = new StringBuilder();
+                var guards = new StringBuilder();
+                int number = 0, set = 0, filters = 0;
+                var functions = new StringBuilder();
+                foreach (var member in cross.Members.Items)
+                {
+                    if (member is CoverageOptionSyntax or EmptyMemberSyntax) continue;
+                    if (member is not BinsSelectionSyntax bins) throw new UncountedException("a cross has a member of an unknown kind");
+                    if (number == 63) throw new UncountedException("a cross defines more than 63 bins");
+                    int kind = bins.Keyword.Kind switch { TokenKind.IgnoreBinsKeyword => 1, TokenKind.IllegalBinsKeyword => 2, _ => 0 };
+                    select.Append(CultureInfo.InvariantCulture, $"{number} : return {Select(bins.Expr)} ;\n");
+                    sets.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_open ( {kind} , \"{bins.Name.RawText}\" ) ;\n");
+                    if (bins.Iff is { } iff) guards.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_enabled [ {number} ] = ( {Text(iff.Expr)} ) ? 1 : 0 ;\n");
+                    number++;
+                }
+                string self = Item(label, "cross", number == 0 ? "" :
+                    $"{functions}virtual function bit vfe_select ( int vfe_which , int vfe_t [ $ ] ) ;\ncase ( vfe_which )\n{select}default : return 0 ;\nendcase\nendfunction");
+                foreach (var source in sources) setup.Append(CultureInfo.InvariantCulture, $"{self} . vfe_points . push_back ( vfe_self . {source} ) ;\n");
+                setup.Append(sets);
                 foreach (var option in cross.Members.Items.OfType<CoverageOptionSyntax>()) setup.Append(CultureInfo.InvariantCulture, $"{self} . {Text(option.Expr)} ;\n");
                 if (cross.Iff is { } condition) sample.Append(CultureInfo.InvariantCulture, $"if ( {Text(condition.Expr)} ) ");
-                sample.Append(CultureInfo.InvariantCulture, $"{self} . vfe_sample ( ) ;\n");
+                sample.Append(CultureInfo.InvariantCulture, $"begin\n{guards}{self} . vfe_sample ( ) ;\nend\n");
+
+                // Whether a combination of bins is selected (19.6.1), as an expression in the class of the cross.
+                string Select(BinsSelectExpressionSyntax expression)
+                {
+                    switch (expression)
+                    {
+                        // The parser keeps the ! before a parenthesis as skipped text of that token.
+                        case ParenthesizedBinsSelectExprSyntax inner:
+                            return $"{(inner.OpenParen.TriviaList.Any(t => t.SkippedTokens.Any(k => k.Kind == TokenKind.Exclamation)) ? "! " : "")}( {Select(inner.Expr)} )";
+                        case UnaryBinsSelectExprSyntax not: return $"! {Select(not.Expr)}";
+                        case BinaryBinsSelectExprSyntax both: return $"{Select(both.Left)} {both.Op.RawText} {Select(both.Right)}";
+                        // The tree leaves out that && binds more tightly than ||, so the text has no parentheses.
+                        case SimpleBinsSelectExprSyntax { Expr: var name, MatchesClause: null } when Text(name) == label: return "1";
+                        case BinSelectWithFilterExprSyntax filter: return $"( {Select(filter.Expr)} && {Filter(filter.Filter, filter.MatchesClause)} )";
+                        case SimpleBinsSelectExprSyntax { Expr: ArrayOrRandomizeMethodExpressionSyntax { Args.Expressions.Count: 1 } filtered } simple when Text(filtered.Method) == label:
+                            return Filter(filtered.Args.Expressions.FirstNode!, simple.MatchesClause);
+                        case BinsSelectConditionExprSyntax condition:
+                        {
+                            string name = Text(condition.Name);
+                            string? bin = null;
+                            int index = Array.IndexOf(items, name);
+                            if (index < 0 && name.LastIndexOf(" . ", StringComparison.Ordinal) is > 0 and var dot)
+                            {
+                                index = Array.IndexOf(items, name[..dot]);
+                                bin = name[(dot + 3)..];
+                                if (bin.Contains('[')) throw new UncountedException("a cross selects one bin of an array");
+                            }
+                            if (index < 0) throw new UncountedException($"a cross selects bins of {name}, which it does not cross");
+                            var terms = new List<string>();
+                            if (bin is not null) terms.Add($"vfe_points [ {index} ] . vfe_bin_name ( vfe_t [ {index} ] ) == \"{bin}\"");
+                            if (condition.Intersects is { } wanted)
+                            {
+                                foreach (var range in wanted.Ranges.ValueRanges.Nodes)
+                                {
+                                    var (low, high) = Bounds(range, $"vfe_self . {sources[index]}");
+                                    sets.Append(CultureInfo.InvariantCulture, $"vfe_self . {label} . vfe_set ( {set} , {low} , {high} ) ;\n");
+                                }
+                                terms.Add($"vfe_meets ( {index} , vfe_t [ {index} ] , {set++} )");
+                            }
+                            return terms.Count == 0 ? "1" : $"( {string.Join(" && ", terms)} )";
+                        }
+                        default: throw new UncountedException("a cross selects bins with a set of values");
+                    }
+                }
+
+                // Counts the combinations of values for which the filter holds. The names of the coverpoints stand for the values.
+                string Filter(ExpressionSyntax filter, MatchesClauseSyntax? matching)
+                {
+                    HashSet<string> names = [];
+                    SyntaxPrinter.VisitTokens(filter, token => names.Add(token.RawText));
+                    if (formalNames.Overlaps(names)) throw new UncountedException("the filter of a cross bin uses an argument");
+                    bool all = matching is { } every && Text(every.Pattern) == "$";
+                    string wanted = matching is { } matches && !all ? Text(matches.Pattern) : "1";
+                    string call = $"vfe_filter_{filters++}";
+                    var body = new StringBuilder();
+                    var loops = new StringBuilder();
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        if (!names.Contains(items[i])) continue;
+                        body.Append(CultureInfo.InvariantCulture, $"longint vfe_v{i} [ $ ] = vfe_points [ {i} ] . vfe_values ( vfe_t [ {i} ] ) ; longint {items[i]} ;\n");
+                        loops.Append(CultureInfo.InvariantCulture, $"foreach ( vfe_v{i} [ vfe_n{i} ] ) begin {items[i]} = vfe_v{i} [ vfe_n{i} ] ;\n");
+                    }
+                    int depth = items.Count(names.Contains);
+                    string stop = all ? $"if ( ! ( {Text(filter)} ) ) return 0 ;" : $"if ( {Text(filter)} ) begin vfe_n ++ ; if ( vfe_n >= ( {wanted} ) ) return 1 ; end";
+                    functions.Append(CultureInfo.InvariantCulture, $"function bit {call} ( int vfe_t [ $ ] ) ;\n{body}int vfe_n = 0 ;\n{loops}{stop}\n{string.Concat(Enumerable.Repeat("end ", depth))}\nreturn {(all ? 1 : 0)} ;\nendfunction\n");
+                    return $"{call} ( vfe_t )";
+                }
             }
         }
 
@@ -406,7 +744,7 @@ public sealed partial class UhdmElaborator
         private const string CoverageRuntime = """
             class RT_option;
               string name = ""; string comment = ""; int weight = 1; int goal = 100; int at_least = 1; int auto_bin_max = 64;
-              int cross_num_print_missing = 0; bit cross_retain_auto_bins = 0; bit detect_overlap = 0; bit per_instance = 0;
+              int cross_num_print_missing = 0; bit cross_retain_auto_bins = 1; bit detect_overlap = 0; bit per_instance = 0;
               bit get_inst_coverage = 0; bit merge_instances = 0; bit strobe = 0; bit distribute_first = 0; real real_interval = 1.0;
             endclass
             virtual class RT_item;
@@ -426,11 +764,13 @@ public sealed partial class UhdmElaborator
             class RT_point extends RT_item;
               int vfe_width = 64; bit vfe_signed = 0; longint vfe_min; longint vfe_max; longint vfe_members[$];
               int unsigned vfe_hits[$]; bit vfe_live[$]; int vfe_last[$];
-              bit vfe_enabled[$]; string vfe_names[$]; int vfe_kind; int vfe_count; bit vfe_explicit = 0;
+              bit vfe_enabled[$]; string vfe_names[$]; int vfe_kind; int vfe_count; bit vfe_explicit = 0; bit vfe_ordered = 0;
               longint vfe_lo[$]; longint vfe_hi[$]; longint vfe_mask[$]; int vfe_bin[$]; int vfe_group[$];
               longint vfe_new_lo[$]; longint vfe_new_hi[$]; longint vfe_new_mask[$]; int vfe_default_bin = -1; int vfe_default_group = 0; int vfe_default_kind = 0;
               int vfe_seq_bin[$]; int vfe_seq_group[$]; int vfe_seq_length[$]; longint vfe_seq_state[$]; longint vfe_seq_match[$];
-              int vfe_step_seq[$]; int vfe_step_index[$]; longint vfe_step_lo[$]; longint vfe_step_hi[$];
+              longint vfe_seq_next[$]; longint vfe_seq_self[$]; int vfe_bin_group[$]; int vfe_sequence_bin = -1; int vfe_sequence_group = 0;
+              int vfe_step_seq[$]; int vfe_step_index[$]; longint vfe_step_lo[$]; longint vfe_step_hi[$]; longint vfe_step_mask[$];
+              int vfe_t_length; int vfe_t_first; longint vfe_t_next; longint vfe_t_self; int vfe_t_index[$]; longint vfe_t_lo[$]; longint vfe_t_hi[$]; longint vfe_t_mask[$];
               function new(); super.new(); endfunction
               function bit vfe_le(longint a, longint b);
                 return vfe_signed ? a <= b : $unsigned(a) <= $unsigned(b);
@@ -447,7 +787,7 @@ public sealed partial class UhdmElaborator
               endfunction
               function int vfe_add_bin();
                 if (vfe_kind != 0) return -vfe_kind;
-                vfe_hits.push_back(0); vfe_live.push_back(1);
+                vfe_hits.push_back(0); vfe_live.push_back(1); vfe_bin_group.push_back(vfe_names.size() - 1);
                 return vfe_hits.size() - 1;
               endfunction
               function void vfe_put(longint low, longint high, longint mask, int bin);
@@ -458,20 +798,101 @@ public sealed partial class UhdmElaborator
                 vfe_new_lo.push_back(vfe_le(low, vfe_min) ? vfe_min : low); vfe_new_hi.push_back(vfe_le(vfe_max, high) ? vfe_max : high);
                 vfe_new_mask.push_back(-64'sd1);
               endfunction
+              function bit vfe_walk(longint low, longint high);
+                if (!vfe_le(low, high)) return 0;
+                if ($unsigned(high - low) >> 34 != 0) $fatal(1, "the filter of covergroup bins %s.%s would try more than 2**34 values", vfe_name, vfe_names[$]);
+                return 1;
+              endfunction
+              function longint vfe_ones(); return vfe_width == 64 ? -64'sd1 : (64'sd1 <<< vfe_width) - 64'sd1; endfunction
+              function longint vfe_norm(longint value);
+                if (vfe_width == 64) return value;
+                return vfe_signed ? (value <<< (64 - vfe_width)) >>> (64 - vfe_width) : value & vfe_ones();
+              endfunction
+              function longint vfe_wild_first(longint value, longint mask); return vfe_norm(value & mask); endfunction
+              function longint vfe_wild_next(longint item, longint value, longint mask);
+                longint free = ~mask & vfe_ones();
+                return vfe_norm((((item | ~free) + 1) & free) | (value & mask));
+              endfunction
               function void vfe_wild(longint value, longint mask);
-                vfe_new_lo.push_back(value & mask); vfe_new_hi.push_back(value & mask); vfe_new_mask.push_back(mask);
+                longint item; longint first;
+                if ((value & mask & ~vfe_ones()) != 0) return;
+                if ((~mask & vfe_ones()) == 0) begin vfe_range(vfe_norm(value), vfe_norm(value)); return; end
+                if (vfe_count >= 0 && vfe_kind == 0) begin
+                  if ($countones(~mask & vfe_ones()) > 16) $fatal(1, "covergroup bins %s.%s[] would be more than 65536 bins", vfe_name, vfe_names[$]);
+                  first = vfe_wild_first(value, mask); item = first;
+                  do begin vfe_range(item, item); item = vfe_wild_next(item, value, mask); end while (item != first);
+                  return;
+                end
+                vfe_new_lo.push_back(value & mask & vfe_ones()); vfe_new_hi.push_back(value & mask & vfe_ones()); vfe_new_mask.push_back(mask & vfe_ones());
               endfunction
               function void vfe_default();
                 vfe_default_group = vfe_names.size() - 1; vfe_default_kind = vfe_kind; vfe_default_bin = vfe_add_bin();
                 if (vfe_kind == 0) vfe_live[vfe_default_bin] = 0;
               endfunction
-              function void vfe_transition(int length);
-                if (vfe_seq_group.size() == 0 || vfe_seq_group[$] != vfe_names.size() - 1 || vfe_count >= 0) vfe_seq_bin.push_back(vfe_add_bin());
-                else vfe_seq_bin.push_back(vfe_seq_bin[$]);
-                vfe_seq_group.push_back(vfe_names.size() - 1); vfe_seq_length.push_back(length); vfe_seq_state.push_back(0); vfe_seq_match.push_back(0);
+              function void vfe_default_sequence();
+                vfe_sequence_group = vfe_names.size() - 1; vfe_sequence_bin = vfe_add_bin();
+                if (vfe_kind == 0) vfe_live[vfe_sequence_bin] = 0;
               endfunction
-              function void vfe_step(int index, longint low, longint high);
-                vfe_step_seq.push_back(vfe_seq_bin.size() - 1); vfe_step_index.push_back(index); vfe_step_lo.push_back(low); vfe_step_hi.push_back(high);
+              function void vfe_transition();
+                vfe_t_length = 0; vfe_t_first = 0; vfe_t_next = 0; vfe_t_self = 0;
+                vfe_t_index.delete(); vfe_t_lo.delete(); vfe_t_hi.delete(); vfe_t_mask.delete();
+              endfunction
+              // Kind 1 allows other values before each repetition, kind 2 after the last one as well.
+              function void vfe_repeat(int count, int kind);
+                vfe_t_first = vfe_t_length; vfe_t_length += count;
+                if (vfe_t_length > 64) $fatal(1, "a transition of covergroup bins %s.%s has more than 64 steps", vfe_name, vfe_names[$]);
+                if (kind == 0) return;
+                for (int i = vfe_t_first; i < vfe_t_length; i++) if (i > 0) vfe_t_next |= 64'sd1 <<< (i - 1);
+                if (kind == 2) vfe_t_self |= 64'sd1 <<< (vfe_t_length - 1);
+              endfunction
+              function void vfe_step(longint low, longint high, longint mask);
+                for (int i = vfe_t_first; i < vfe_t_length; i++) begin
+                  vfe_t_index.push_back(i); vfe_t_lo.push_back(low & mask); vfe_t_hi.push_back(high & mask); vfe_t_mask.push_back(mask);
+                end
+              endfunction
+              function void vfe_new_sequence(int bin);
+                vfe_seq_bin.push_back(bin); vfe_seq_group.push_back(vfe_names.size() - 1); vfe_seq_length.push_back(vfe_t_length); vfe_seq_state.push_back(0); vfe_seq_match.push_back(0);
+                vfe_seq_next.push_back(vfe_t_next); vfe_seq_self.push_back(vfe_t_self);
+              endfunction
+              function void vfe_new_step(int index, longint low, longint high, longint mask);
+                vfe_step_seq.push_back(vfe_seq_bin.size() - 1); vfe_step_index.push_back(index); vfe_step_lo.push_back(low); vfe_step_hi.push_back(high); vfe_step_mask.push_back(mask);
+              endfunction
+              function void vfe_transition_end();
+                longint choices[$]; int first[$]; int at[$]; int number; int made; longint item; longint start;
+                if (vfe_t_length == 0) return;
+                if (vfe_count < 0) begin
+                  vfe_new_sequence(vfe_seq_group.size() == 0 || vfe_seq_group[$] != vfe_names.size() - 1 ? vfe_add_bin() : vfe_seq_bin[$]);
+                  foreach (vfe_t_index[i]) vfe_new_step(vfe_t_index[i], vfe_t_lo[i], vfe_t_hi[i], vfe_t_mask[i]);
+                  return;
+                end
+                // An array has a bin for each way to choose one value in every step.
+                for (int step = 0; step < vfe_t_length; step++) begin
+                  first.push_back(choices.size()); at.push_back(0);
+                  foreach (vfe_t_index[i]) if (vfe_t_index[i] == step) begin
+                    if (vfe_t_mask[i] != -64'sd1) begin
+                      start = vfe_wild_first(vfe_t_lo[i], vfe_t_mask[i]); item = start;
+                      do begin choices.push_back(item); item = vfe_wild_next(item, vfe_t_lo[i], vfe_t_mask[i]); end while (item != start && choices.size() <= 65536);
+                    end
+                    else if (vfe_le(vfe_t_lo[i], vfe_t_hi[i])) begin
+                      item = vfe_t_lo[i];
+                      forever begin choices.push_back(item); if (item == vfe_t_hi[i] || choices.size() > 65536) break; item++; end
+                    end
+                  end
+                  if (choices.size() == first[$]) return;
+                end
+                first.push_back(choices.size()); made = 0;
+                forever begin
+                  if (made++ >= 65536 || choices.size() > 65536) $fatal(1, "covergroup bins %s.%s[] would be more than 65536 bins", vfe_name, vfe_names[$]);
+                  vfe_new_sequence(vfe_add_bin());
+                  for (int step = 0; step < vfe_t_length; step++) vfe_new_step(step, choices[first[step] + at[step]], choices[first[step] + at[step]], -64'sd1);
+                  number = vfe_t_length - 1;
+                  while (number >= 0) begin
+                    at[number]++;
+                    if (at[number] < first[number + 1] - first[number]) break;
+                    at[number] = 0; number--;
+                  end
+                  if (number < 0) break;
+                end
               endfunction
               function void vfe_close();
                 longint total; longint each_bin; longint used; int made; int bin; longint low; longint room;
@@ -531,6 +952,22 @@ public sealed partial class UhdmElaborator
                   end
                   if (ignored) vfe_live[b] = 0;
                 end
+                vfe_order();
+              endfunction
+              // Whether the ranges are in order without overlap, so that a value belongs to one bin at most.
+              function void vfe_order();
+                vfe_ordered = 1;
+                foreach (vfe_bin[i]) if (vfe_mask[i] != -64'sd1 || (i > 0 && vfe_le(vfe_lo[i], vfe_hi[i - 1]))) begin vfe_ordered = 0; return; end
+              endfunction
+              function int vfe_find(longint v);
+                int first = 0; int last = vfe_bin.size() - 1; int middle;
+                while (first <= last) begin
+                  middle = (first + last) / 2;
+                  if (!vfe_le(vfe_lo[middle], v)) last = middle - 1;
+                  else if (!vfe_le(v, vfe_hi[middle])) first = middle + 1;
+                  else return middle;
+                end
+                return -1;
               endfunction
               function bit vfe_covered_by_ignored(longint low, longint high);
                 longint next = low; bit moved = 1;
@@ -550,17 +987,33 @@ public sealed partial class UhdmElaborator
                 if (vfe_live[bin]) vfe_last.push_back(bin);
               endfunction
               function void vfe_sample(longint value);
-                int seen = -1; bit found = 0; longint v = value;
+                int seen = -1; bit found = 0; bit pending = 0; int last_bin = -1; int last_group = -1; longint v = value; longint moved;
                 if (!vfe_counted || !vfe_on) return;
-                if (vfe_width < 64) v = vfe_signed ? (v <<< (64 - vfe_width)) >>> (64 - vfe_width) : v & vfe_max;
+                v = vfe_norm(v);
                 foreach (vfe_seq_match[s]) vfe_seq_match[s] = 0;
-                foreach (vfe_step_seq[i]) if (vfe_le(vfe_step_lo[i], v) && vfe_le(v, vfe_step_hi[i])) vfe_seq_match[vfe_step_seq[i]] |= 64'sd1 <<< vfe_step_index[i];
+                foreach (vfe_step_seq[i]) if (vfe_step_mask[i] == -64'sd1 ? vfe_le(vfe_step_lo[i], v) && vfe_le(v, vfe_step_hi[i])
+                    : (v & vfe_step_mask[i] & vfe_ones()) == (vfe_step_lo[i] & vfe_ones())) vfe_seq_match[vfe_step_seq[i]] |= 64'sd1 <<< vfe_step_index[i];
                 foreach (vfe_seq_state[s]) begin
-                  vfe_seq_state[s] = ((vfe_seq_state[s] <<< 1) | 64'sd1) & vfe_seq_match[s];
-                  if (vfe_enabled[vfe_seq_group[s]] && ((vfe_seq_state[s] >> (vfe_seq_length[s] - 1)) & 64'sd1) != 0) begin
-                    vfe_count_bin(vfe_seq_bin[s], vfe_seq_group[s]); found = 1;
+                  moved = ((vfe_seq_state[s] <<< 1) | 64'sd1) & vfe_seq_match[s];
+                  // A bin counts once, however many of its sequences end here.
+                  if (vfe_enabled[vfe_seq_group[s]] && ((moved >> (vfe_seq_length[s] - 1)) & 64'sd1) != 0) begin
+                    if (vfe_seq_bin[s] != last_bin || vfe_seq_group[s] != last_group) vfe_count_bin(vfe_seq_bin[s], vfe_seq_group[s]);
+                    last_bin = vfe_seq_bin[s]; last_group = vfe_seq_group[s]; found = 1;
+                  end
+                  // Steps with gaps wait for as long as the repeated value stays away.
+                  vfe_seq_state[s] = moved | (vfe_seq_state[s] & ((vfe_seq_next[s] & ~(vfe_seq_match[s] >> 1)) | (vfe_seq_self[s] & ~vfe_seq_match[s])));
+                  if (vfe_seq_state[s] != 0) pending = 1;
+                end
+                if (vfe_sequence_bin != -1 && !found && !pending && vfe_enabled[vfe_sequence_group]) vfe_count_bin(vfe_sequence_bin, vfe_sequence_group);
+                if (vfe_ordered) begin
+                  seen = vfe_find(v);
+                  if (seen != -1 && vfe_enabled[vfe_group[seen]]) begin
+                    vfe_count_bin(vfe_bin[seen], vfe_group[seen]);
+                    if (vfe_bin[seen] < 0) return;
+                    found = 1;
                   end
                 end
+                else begin
                 foreach (vfe_bin[i]) if (vfe_bin[i] < 0 && vfe_enabled[vfe_group[i]] && vfe_le(vfe_lo[i], v & vfe_mask[i]) && vfe_le(v & vfe_mask[i], vfe_hi[i])) begin
                   vfe_count_bin(vfe_bin[i], vfe_group[i]);
                   return;
@@ -569,7 +1022,41 @@ public sealed partial class UhdmElaborator
                   seen = vfe_bin[i]; found = 1;
                   vfe_count_bin(seen, vfe_group[i]);
                 end
+                end
                 if (!found && vfe_default_bin != -1 && vfe_enabled[vfe_default_group]) vfe_count_bin(vfe_default_bin, vfe_default_group);
+              endfunction
+              function int vfe_next_live(int bin);
+                for (int i = bin + 1; i < vfe_live.size(); i++) if (vfe_live[i]) return i;
+                return -1;
+              endfunction
+              function string vfe_bin_name(int bin); return vfe_names[vfe_bin_group[bin]]; endfunction
+              // Whether a value of the bin is between low and high. A transition ends with its last step.
+              function bit vfe_bin_meets(int bin, longint low, longint high);
+                longint item; longint start;
+                foreach (vfe_bin[i]) if (vfe_bin[i] == bin) begin
+                  if (vfe_mask[i] == -64'sd1) begin if (vfe_le(vfe_lo[i], high) && vfe_le(low, vfe_hi[i])) return 1; end
+                  else begin
+                    start = vfe_wild_first(vfe_lo[i], vfe_mask[i]); item = start;
+                    do begin if (vfe_le(low, item) && vfe_le(item, high)) return 1; item = vfe_wild_next(item, vfe_lo[i], vfe_mask[i]); end while (item != start);
+                  end
+                end
+                foreach (vfe_step_seq[i]) if (vfe_seq_bin[vfe_step_seq[i]] == bin && vfe_step_index[i] == vfe_seq_length[vfe_step_seq[i]] - 1 &&
+                    vfe_le(vfe_step_lo[i], high) && vfe_le(low, vfe_step_hi[i])) return 1;
+                return 0;
+              endfunction
+              typedef longint vfe_list[$];
+              function vfe_list vfe_values(int bin);
+                vfe_list all; longint item; longint start;
+                foreach (vfe_bin[i]) if (vfe_bin[i] == bin) begin
+                  start = vfe_mask[i] == -64'sd1 ? vfe_lo[i] : vfe_wild_first(vfe_lo[i], vfe_mask[i]); item = start;
+                  forever begin
+                    all.push_back(item);
+                    if (all.size() > 65536) $fatal(1, "a filter of a cross would try more than 65536 values of %s.%s", vfe_name, vfe_bin_name(bin));
+                    if (vfe_mask[i] == -64'sd1) begin if (item == vfe_hi[i]) break; item++; end
+                    else begin item = vfe_wild_next(item, vfe_lo[i], vfe_mask[i]); if (item == start) break; end
+                  end
+                end
+                return all;
               endfunction
               virtual function int vfe_hit_bins();
                 int n = 0;
@@ -584,7 +1071,69 @@ public sealed partial class UhdmElaborator
             endclass
             class RT_cross extends RT_item;
               RT_point vfe_points[$]; int unsigned vfe_hits[longint];
+              int vfe_kinds[$]; string vfe_names[$]; bit vfe_enabled[$]; int unsigned vfe_bin_hits[$]; int vfe_sizes[$]; int vfe_automatic = 0; bit vfe_ready = 0;
+              int vfe_set_id[$]; longint vfe_set_lo[$]; longint vfe_set_hi[$]; longint vfe_chosen[longint];
               function new(); super.new(); endfunction
+              virtual function bit vfe_select(int vfe_which, int vfe_t[$]); return 0; endfunction
+              function void vfe_open(int kind, string name);
+                vfe_kinds.push_back(kind); vfe_names.push_back(name); vfe_enabled.push_back(1); vfe_bin_hits.push_back(0); vfe_sizes.push_back(0);
+              endfunction
+              function void vfe_set(int id, longint low, longint high); vfe_set_id.push_back(id); vfe_set_lo.push_back(low); vfe_set_hi.push_back(high); endfunction
+              function bit vfe_meets(int point, int bin, int id);
+                foreach (vfe_set_id[i]) if (vfe_set_id[i] == id && vfe_points[point].vfe_bin_meets(bin, vfe_set_lo[i], vfe_set_hi[i])) return 1;
+                return 0;
+              endfunction
+              // The bins of the cross that hold a combination, one bit each. An illegal one hides an ignored one, which hides the rest.
+              function longint vfe_choose(int t[$]);
+                longint found = 0; int kind = 0;
+                foreach (vfe_kinds[w]) if (vfe_kinds[w] >= kind && vfe_select(w, t)) begin
+                  if (vfe_kinds[w] > kind) begin found = 0; kind = vfe_kinds[w]; end
+                  found |= 64'sd1 <<< w;
+                end
+                return found;
+              endfunction
+              // Finds out once how many combinations each bin of the cross holds, and how many are left over.
+              function void vfe_prepare();
+                int at[$]; int t[$]; int number; longint found;
+                if (vfe_ready || vfe_kinds.size() == 0) return;
+                vfe_ready = 1;
+                foreach (vfe_points[i]) begin
+                  number = vfe_points[i].vfe_next_live(-1);
+                  if (number < 0) return;
+                  t.push_back(number);
+                end
+                forever begin
+                  found = vfe_choose(t);
+                  if (found == 0) vfe_automatic++;
+                  else foreach (vfe_sizes[w]) if (((found >> w) & 64'sd1) != 0) vfe_sizes[w]++;
+                  number = t.size() - 1;
+                  while (number >= 0) begin
+                    t[number] = vfe_points[number].vfe_next_live(t[number]);
+                    if (t[number] >= 0) break;
+                    t[number] = vfe_points[number].vfe_next_live(-1); number--;
+                  end
+                  if (number < 0) break;
+                end
+              endfunction
+              function void vfe_hit(longint key);
+                int t[$]; longint rest = key; longint found = 0;
+                if (vfe_kinds.size() != 0) begin
+                  if (!vfe_chosen.exists(key)) begin
+                    for (int i = vfe_points.size() - 1; i >= 0; i--) begin t.push_front(int'(rest % vfe_points[i].vfe_hits.size())); rest = rest / vfe_points[i].vfe_hits.size(); end
+                    vfe_chosen[key] = vfe_choose(t);
+                  end
+                  found = vfe_chosen[key];
+                  if (found != 0) begin
+                    foreach (vfe_kinds[w]) if (((found >> w) & 64'sd1) != 0 && vfe_enabled[w]) begin
+                      vfe_bin_hits[w]++;
+                      if (vfe_kinds[w] == 2) $error("illegal bin %s.%s was hit", vfe_name, vfe_names[w]);
+                    end
+                    return;
+                  end
+                end
+                if (!vfe_hits.exists(key)) vfe_hits[key] = 0;
+                vfe_hits[key]++;
+              endfunction
               function void vfe_sample();
                 longint keys[$]; longint grown[$]; RT_point p;
                 if (!vfe_on) return;
@@ -595,24 +1144,29 @@ public sealed partial class UhdmElaborator
                   foreach (keys[k]) foreach (p.vfe_last[b]) grown.push_back(keys[k] * p.vfe_hits.size() + p.vfe_last[b]);
                   keys = grown;
                 end
-                foreach (keys[k]) begin
-                  if (!vfe_hits.exists(keys[k])) vfe_hits[keys[k]] = 0;
-                  vfe_hits[keys[k]]++;
-                end
+                foreach (keys[k]) vfe_hit(keys[k]);
               endfunction
               virtual function int vfe_hit_bins();
                 int n = 0;
-                foreach (vfe_hits[k]) if (vfe_hits[k] >= option.at_least) n++;
+                vfe_prepare();
+                if (vfe_kinds.size() == 0 || option.cross_retain_auto_bins) foreach (vfe_hits[k]) if (vfe_hits[k] >= option.at_least) n++;
+                foreach (vfe_kinds[w]) if (vfe_kinds[w] == 0 && vfe_sizes[w] != 0 && vfe_bin_hits[w] >= option.at_least) n++;
                 return n;
               endfunction
               virtual function int vfe_all_bins();
                 int n = 1;
+                if (vfe_kinds.size() != 0) begin
+                  vfe_prepare();
+                  n = option.cross_retain_auto_bins ? vfe_automatic : 0;
+                  foreach (vfe_kinds[w]) if (vfe_kinds[w] == 0 && vfe_sizes[w] != 0) n++;
+                  return n;
+                end
                 foreach (vfe_points[i]) n *= vfe_points[i].vfe_all_bins();
                 return n;
               endfunction
             endclass
             class RT_group;
-              RT_option option; RT_option type_option; RT_item vfe_items[$]; bit vfe_on = 1; static int vfe_unused;
+              RT_option option; RT_option type_option; RT_item vfe_items[$]; bit vfe_on = 1; bit vfe_counted = 1; static int vfe_unused;
               function new(); option = new; type_option = new; endfunction
               function void start(); vfe_on = 1; endfunction
               function void stop(); vfe_on = 0; endfunction
@@ -623,7 +1177,7 @@ public sealed partial class UhdmElaborator
                   sum += vfe_items[i].option.weight * vfe_items[i].get_inst_coverage(); weight += vfe_items[i].option.weight;
                 end
                 // A group without bins has nothing left to cover.
-                return vfe_all_bins() == 0 ? 100.0 : weight == 0 ? 0.0 : sum / weight;
+                return !vfe_counted ? 0.0 : vfe_all_bins() == 0 ? 100.0 : weight == 0 ? 0.0 : sum / weight;
               endfunction
               function int vfe_hit_bins(); int n = 0; foreach (vfe_items[i]) n += vfe_items[i].vfe_hit_bins(); return n; endfunction
               function int vfe_all_bins(); int n = 0; foreach (vfe_items[i]) n += vfe_items[i].vfe_all_bins(); return n; endfunction

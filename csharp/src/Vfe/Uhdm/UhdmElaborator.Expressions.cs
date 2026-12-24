@@ -1295,10 +1295,16 @@ public sealed partial class UhdmElaborator
                     static UhdmNode? HandleClass(UhdmNode? handle)=>
                         handle?.GetFieldRef("Typespec")?.GetFieldRef("Actual_typespec")?.GetFieldRef("Class_defn");
                     var assigned=parent.ObjectType==UhdmObjectType.Assignment ? parent.GetFieldRef("Lhs") : null;
-                    if (create.ArgList!=null && !BindConstructor(ctor,selected ?? HandleClass(parent.ObjectType==UhdmObjectType.ClassVar ? parent :
+                    var constructed=selected ?? HandleClass(parent.ObjectType==UhdmObjectType.ClassVar ? parent :
                         assigned?.ObjectType==UhdmObjectType.HierPath ? assigned.GetFieldList("Path_elems").LastOrDefault()?.GetFieldRef("Actual_group") :
-                        assigned?.GetFieldRef("Actual_group")),create.ArgList,scope,sm))
-                        foreach (var a in create.ArgList.Parameters.Nodes)
+                        assigned?.GetFieldRef("Actual_group"));
+                    // this.cg names a member of the object under construction.
+                    if (constructed==null && assigned?.ObjectType==UhdmObjectType.HierPath &&
+                        assigned.GetFieldList("Path_elems") is [{ Name: "this" },{ } member])
+                        constructed=HandleClass(scope.LookupDecl(member.Name));
+                    var arguments=WithCoveredObject(create,constructed);
+                    if (arguments!=null && !BindConstructor(ctor,constructed,arguments,scope,sm))
+                        foreach (var a in arguments.Parameters.Nodes)
                             if (a is OrderedArgumentSyntax arg && UnwrapPropExpr(arg.Expr) is { } val)
                             {
                                 if (val is AssignmentPatternExpressionSyntax {Type:null,Pattern:StructuredAssignmentPatternSyntax entries})

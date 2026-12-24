@@ -17873,6 +17873,35 @@ RunTest("covergroups_become_classes_that_count", () =>
     }
 });
 
+RunTest("class_covergroups_know_their_object", () =>
+{
+    const string body = "bit x; covergroup g(int top); c: coverpoint x { bins b = {[0:top]}; } endgroup";
+    foreach (var (type, use) in new[] { ($"class k; {body} function new(); g = new(1); endfunction endclass", "k"),
+                                        ($"class k #(type T = int, int N = 2); T t; {body} extern function new(); endclass function k::new(); this.g = new(N); endfunction", "k #(byte, 3)") })
+        foreach (var text in new[] { $"{type} module t; {use} o; initial begin o = new; o.g.sample(); end endmodule", $"module t; {type} {use} o; initial begin o = new; o.g.sample(); end endmodule",
+                                     $"package p; {type} endpackage module t; import p::*; {use} o; initial begin o = new; o.g.sample(); end endmodule" })
+        {
+            var result = UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "group.sv"), new ElaborationOptions { TopModule = "t" });
+            AssertTrue(!result.Errors.Any() && !result.Database.ElaborationMessages.Any(), text + string.Join(' ', result.Errors.Concat(result.Database.ElaborationMessages)));
+            var made = result.Database.GetFactory(UhdmObjectType.Assignment).Where(a => a.GetFieldRef("Rhs") is { Name: "new" } call && call.GetFieldList("Tf_call_args").Count == 2).ToArray();
+            AssertTrue(made.Length > 0 && made.All(a => a.GetFieldRef("Rhs")!.GetFieldList("Tf_call_args")[0].Name == "this"), "the object comes first");
+        }
+    var stub = UhdmElaborator.Elaborate(SyntaxTree.FromText("class k; bit x; covergroup g @@(end work); c: coverpoint x { bins b = {1}; } endgroup function new(); g = new; endfunction task work(); endtask endclass module t; k o; initial begin o = new; o.g.sample(); end endmodule", "group.sv"),
+        new ElaborationOptions { TopModule = "t" });
+    AssertTrue(!stub.Errors.Any() && stub.Database.ElaborationMessages.Single().Contains("VFE_COVERGROUP_NOT_COUNTED"), "an unsupported form warns and still elaborates");
+});
+
+RunTest("nested_classes_extend_by_plain_name", () =>
+{
+    var rt = ElabOk("""
+        package p; class base; int kept; endclass
+          class outer; class inner extends base; function int get(); return kept; endfunction endclass inner i; endclass endpackage
+        module t; import p::*; outer o; initial begin o = new; o.i = new; end endmodule
+        """, "nested.sv");
+    var inner = rt.GetFactory(UhdmObjectType.ClassDefn).Single(c => c.Name == "p::outer::inner");
+    AssertTrue(inner.GetFieldRef("Extends") is not null, "has its base");
+});
+
 RunTest("randsequence_names_the_production", () =>
 {
     foreach (var (body, why) in new[] { ("first: again;", "production again is not defined"), ("first: { ; }; first: { ; };", "production first is defined twice") })
