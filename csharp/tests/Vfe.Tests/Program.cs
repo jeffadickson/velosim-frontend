@@ -3394,6 +3394,19 @@ RunTest("nested_constraint_bindings", () =>
     AssertGeneral("class C; rand int x; endclass class P; rand C c; endclass module t; P p; int ok; initial ok=p.randomize() with { c.x==4; soft c.x==3; }; endmodule");
 });
 
+RunTest("random_unpacked_types",()=>
+{
+    // IEEE 1800-2023 18.4.
+    const string source="typedef union { int a; int b; } U; typedef union packed { int a; int b; } V; typedef struct { int a; } S; "+
+        "class C; MEMBER x; endclass module t; C c; int ok; initial ok=c.randomize(); endmodule";
+    foreach (var (member,legal) in new[] { ("rand U",false),("randc U",false),("randc S",false),("rand S",true),("rand V",true),("U",true) })
+    {
+        var result=UhdmElaborator.ElaborateResult([SyntaxTree.FromText(source.Replace("MEMBER",member),"types.sv")],new ElaborationOptions { TopModule="t" });
+        bool accepted=result.TryGetValue(out _,out var error);
+        AssertTrue(accepted==legal && (legal || error!.Message.Contains("VFE_RANDOM_TYPE types.sv:1")),member);
+    }
+});
+
 RunTest("real_members_and_literals_are_binary64_not_integer_fallbacks", () =>
 {
     const string source="""

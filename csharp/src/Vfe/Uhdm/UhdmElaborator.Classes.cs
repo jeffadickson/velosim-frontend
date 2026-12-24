@@ -2050,6 +2050,14 @@ public sealed partial class UhdmElaborator
                         case TokenKind.ConstKeyword: immutable=true; break;
                     }
                 var type=ResolveDataType(data.Type,scope,cls,sm);
+                // IEEE 1800-2023 18.4.
+                if (UnwrapRefTypespec(type.Typespec) is { } unpacked && !unpacked.GetFieldBool("VpiPacked") &&
+                    (kind!=1 && unpacked.ObjectType==UhdmObjectType.UnionTypespec || kind==3 && unpacked.ObjectType==UhdmObjectType.StructTypespec))
+                {
+                    var at=data.SourceRange.Start;
+                    AddError($"VFE_RANDOM_TYPE {sm.GetFileName(at)}:{sm.GetLineNumber(at)} "+(unpacked.ObjectType==UhdmObjectType.UnionTypespec
+                        ? "an unpacked union cannot be random" : "an unpacked structure cannot be randc"));
+                }
                 foreach (var decl in data.Declarators.Nodes)
                 {
                     if (type.Typespec!=null && matrixLayouts.TryGetValue(type.Typespec,out var matrices))
