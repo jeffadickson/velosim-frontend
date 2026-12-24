@@ -17659,6 +17659,26 @@ RunTest("default_argument_of_another_object_is_marked", () =>
     AssertTrue(!rt.GetFactory(UhdmObjectType.FuncCall).Any(c => c.Name == "f" && Kinds(c).Contains("marker", StringComparison.Ordinal)), "the caller's own object needs no marker");
 });
 
+RunTest("default_argument_carries_the_formals_it_names", () =>
+{
+    var rt = ElabOk("""
+        module t; int x, y; function automatic int f(int a, int b = a + 1, int c = b, int d = 7); return a + b + c + d; endfunction
+          initial begin x = f(4); x = f(y, 2); end endmodule
+        """, "formals.sv");
+    static string[] Errors(string text) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(text, "formals.sv"), new ElaborationOptions { TopModule = "t" }).Errors];
+    static string Show(UhdmNode a) => a.Name == "vfe.default_argument.1" ? $"[{string.Join(' ', a.GetFieldList("Tf_call_args").Select(Show))}]"
+        : a.ObjectType == UhdmObjectType.RefObj ? a.Name : a.ObjectType.ToString();
+    AssertEq(string.Join(" | ", rt.GetFactory(UhdmObjectType.FuncCall).Where(c => c.Name == "f").Select(c => string.Join(' ', c.GetFieldList("Tf_call_args").Select(Show)))),
+        "Constant [a Constant] [b [a Constant]] Constant | y Constant [b Constant] Constant");
+    AssertTrue(Errors("""
+        module t; int x; function int g(); return 1; endfunction function automatic int f(int a, int b = a + 1); return b; endfunction
+          initial x = f(g()); endmodule
+        """).Any(e => e.Contains("VFE_UNSUPPORTED_DEFAULT_ARGUMENT", StringComparison.Ordinal)), "an actual with a call is not evaluated twice");
+    AssertTrue(Errors("""
+        module t; int x; function automatic int f(int a = b, int b = 2); return a + b; endfunction initial x = f(); endmodule
+        """).Any(e => e.Contains("does not come before it", StringComparison.Ordinal)), "a default cannot use a later formal");
+});
+
 RunTest("class_library_forms_elaborate", () =>
 {
     ElabOk("""
