@@ -6630,7 +6630,8 @@ RunTest("word_predicates_preserve_signed_exponents_and_both_branches", () =>
     var branch=graph.GetFactory(UhdmObjectType.ConstrIfElse).Single();
     AssertEq(branch.GetFieldList("Constraint_exprs").Count,1);
     AssertEq(branch.GetFieldList("Else_constraint_exprs").Count,1);
-    var powers=graph.GetFactory(UhdmObjectType.Operation).Where(t=>t.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp).ToArray();
+    var powers=terms.Single(t=>t.Name=="c").GetFieldList("Constraint_items").Select(t=>t.GetFieldList("Operands")[0]).ToArray();
+    AssertTrue(powers.All(t=>t.GetFieldInt("VpiOpType")==UhdmVpi.VpiPowerOp),"powers");
     AssertEq(powers.Length,2);
     var exponents=powers.Select(p=>p.GetFieldList("Operands")[1]).ToArray();
     AssertTrue(exponents.All(e=>e.GetFieldInt("VpiSize")==4 && e.GetFieldString("VpiValue")=="HEX:f"),"same raw bits");

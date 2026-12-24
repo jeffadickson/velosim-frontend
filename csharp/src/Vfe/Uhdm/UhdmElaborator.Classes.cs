@@ -2099,7 +2099,16 @@ public sealed partial class UhdmElaborator
                         else if (shared || !pattern && (arrayKind!=UhdmVpi.VpiQueueArray ||
                             initializer is not ConcatenationExpressionSyntax concat ||
                             concat.Expressions.Nodes.Any(x=>DecimalArgument(x)==null)))
-                            AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                        {
+                            // Anything else is assigned as a statement in the constructor would assign it.
+                            if (shared) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                            else
+                            {
+                                var value=LowerAssigned(initializer,new IdentifierNameSyntax(decl.Name),scope,field,sm);
+                                if (InvalidClause(value,scope,0)) AddError($"VFE_UNSUPPORTED_CLASS_ARRAY_INITIALIZER {field.File}:{field.LineNo} {field.Name}");
+                                field.SetRef("Expr",value);
+                            }
+                        }
                         else field.SetRef("Expr",LowerExpr(initializer,scope,field,sm));
                     }
                     if (kind==2 && !shared && field.ObjectType==UhdmObjectType.ArrayVar &&

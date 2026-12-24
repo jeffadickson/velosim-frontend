@@ -628,7 +628,7 @@ public sealed partial class UhdmElaborator
             var draw = SpecializedDraw(aw, scope, owner, sm, task);
             // Keep the source, in case the class turns out to need the general solver.
             if (draw?.Name == "randomize" && draw.GetFieldRef("With") is { ObjectType: UhdmObjectType.Constraint } block &&
-                aw is { Args: null, Constraints: { } body, Method: InvocationExpressionSyntax { Arguments: null or { Parameters.Count: 0 } } invocation } &&
+                aw is { Args: null, Constraints: { } body, Method: InvocationExpressionSyntax invocation } && ListedVariables(invocation) != null &&
                 block.GetFieldList("Attributes").FirstOrDefault()?.Name != GeneralRuleTag)
                 drawSites.Add(new(draw, (invocation.Left as MemberAccessExpressionSyntax)?.Left, body, scope, sm, false));
             return draw;
@@ -661,7 +661,7 @@ public sealed partial class UhdmElaborator
                         (InputEqualities(aw,body,scope,owner,sm,task) ??
                          ReceiverBounds(null,body,scope,owner,sm,task)) is { } implicitCall) return implicitCall;
                 }
-                if (aw.Args==null && inv.Attributes.Count==0 && inv.Arguments?.Parameters.Count==0 && HasCallerInstance(scope))
+                if (aw.Args==null && inv.Attributes.Count==0 && ListedVariables(inv)!=null && HasCallerInstance(scope))
                     return GeneralDraw(null,aw,body,scope,owner,sm,task);
                 var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent=owner;
@@ -705,19 +705,11 @@ public sealed partial class UhdmElaborator
                 return bad;
             }
             if (aw.Args==null && inv.Attributes.Count==0 &&
-                inv.Left is MemberAccessExpressionSyntax m && m.Name.ValueText=="randomize" &&
-                inv.Arguments?.Parameters.Count==1 && inv.Arguments.Parameters.FirstNode is OrderedArgumentSyntax arg1 &&
-                UnwrapPropExpr(arg1.Expr) is IdentifierNameSyntax id1 &&
-                body.Items.Items.FirstOrDefault() is ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax })
-            {
-                if (ReceiverBounds(m.Left,body,scope,owner,sm,task,id1.Identifier.ValueText) is { } result)
-                    return result;
-                var bad=db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
-                bad.Parent=owner;
-                SetLoc(bad,inv,sm);
-                AddError($"VFE_UNSUPPORTED_INLINE_CONSTRAINT {bad.File}:{bad.LineNo} unsupported explicit field");
-                return bad;
-            }
+                inv.Left is MemberAccessExpressionSyntax m && m.Name.ValueText=="randomize" && ListedVariables(inv) is { Count: >0 } listed &&
+                // A selected handle has a plan of its own below.
+                (listed.Count>1 || m.Left is not IdentifierNameSyntax || body.Items.Items.FirstOrDefault() is ExpressionConstraintSyntax { Expr: BinaryExpressionSyntax }))
+                return (listed is [var single] && single!="null" ? ReceiverBounds(m.Left,body,scope,owner,sm,task,single) : null) ??
+                    GeneralDraw(m.Left,aw,body,scope,owner,sm,task);
             // Keep explicit handle predicates distinct from writable scope draws.
             var receiver = inv.Left is MemberAccessExpressionSyntax { Left: IdentifierNameSyntax idRoot } member &&
                 member.Name.ValueText == "randomize" && inv.Arguments?.Parameters.Count == 1
@@ -726,6 +718,8 @@ public sealed partial class UhdmElaborator
                 ExtractNameText(sc.Left) != "std" || ExtractNameText(sc.Right) != "randomize")) return null;
             UhdmNode Reject()
             {
+                if (receiver != null && aw.Args == null && inv.Attributes.Count == 0 && ListedVariables(inv) != null)
+                    return GeneralDraw(((MemberAccessExpressionSyntax)inv.Left).Left,aw,body,scope,owner,sm,task);
                 var bad = db.Create(task ? UhdmObjectType.UnsupportedStmt : UhdmObjectType.UnsupportedExpr);
                 bad.Parent = owner;
                 SetLoc(bad, inv, sm);

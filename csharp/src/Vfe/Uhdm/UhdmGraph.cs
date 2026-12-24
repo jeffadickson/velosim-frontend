@@ -419,6 +419,8 @@ public sealed class UhdmDatabase
     public IReadOnlyList<string> ElaborationMessages => SeverityMessages;
 
     public void AddElaborationError(string message) => elaborationErrors.Add(message);
+    // For a second form of code that is already lowered. A form that cannot be built is left out.
+    internal void DropElaborationErrors(int count) => elaborationErrors.RemoveRange(count, elaborationErrors.Count - count);
 
     public IReadOnlyList<UhdmNode> Designs =>
         factories.TryGetValue((uint)UhdmObjectType.Design, out var list) ? list : [];

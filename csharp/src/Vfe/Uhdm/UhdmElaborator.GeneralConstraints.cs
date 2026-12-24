@@ -48,6 +48,23 @@ public sealed partial class UhdmElaborator
             return block;
         }
 
+        // The variables a call lists, by name: randomize(a, b), or null alone (18.11).
+        private static List<string>? ListedVariables(InvocationExpressionSyntax call)
+        {
+            List<string> names=[];
+            foreach (var parameter in call.Arguments?.Parameters.Nodes ?? [])
+            {
+                if (parameter is not OrderedArgumentSyntax argument) return null;
+                switch (UnwrapPropExpr(argument.Expr))
+                {
+                    case IdentifierNameSyntax name: names.Add(name.Identifier.ValueText); break;
+                    case LiteralExpressionSyntax {Kind:SyntaxKind.NullLiteralExpression} when call.Arguments!.Parameters.Count==1: names.Add("null"); break;
+                    default: return null;
+                }
+            }
+            return names;
+        }
+
         // An inline constraint that no specialized form covers.
         private UhdmNode GeneralDraw(ExpressionSyntax? receiver,ArrayOrRandomizeMethodExpressionSyntax aw,ConstraintBlockSyntax body,
             ScopeContext scope,UhdmNode owner,SourceManager sm,bool task)
@@ -57,6 +74,14 @@ public sealed partial class UhdmElaborator
             SetLoc(call,aw,sm);
             call.SetString("VpiName","randomize");
             call.SetRef("Prefix",receiver==null ? MakeRefObj("this",null,call) : LowerExpr(receiver,scope,call,sm));
+            foreach (string name in ListedVariables((InvocationExpressionSyntax)aw.Method) ?? [])
+            {
+                if (name!="null") { call.AddListRef("Tf_call_args",MakeRefObj(name,null,call)); continue; }
+                var marker=db.Create(UhdmObjectType.SysFuncCall);
+                marker.Parent=call;
+                marker.SetString("VpiName","vfe.check_only.1");
+                call.AddListRef("Tf_call_args",marker);
+            }
             call.SetRef("With",GeneralPlaceholder(call,aw,sm));
             if (!InPackage(call)) NoteRandomized(DrawnClass(receiver,call,scope));
             drawSites.Add(new(call,receiver,body,scope,sm,true));
@@ -73,14 +98,38 @@ public sealed partial class UhdmElaborator
             foreach (var site in drawSites)
                 if (DrawnClass(site.Receiver,site.Call,site.Scope) is { } drawn) draws.Add((site,drawn));
                 else if (site.Pending) RefuseDraw(site);
-            if (pendingRules.Count==0 && !draws.Any(draw=>draw.Site.Pending)) return;
+            HashSet<UhdmNode> general=new(ReferenceEqualityComparer.Instance);
+            if (pendingRules.Count>0 || draws.Any(draw=>draw.Site.Pending)) ChooseGeneral(general,draws);
+            // The simulator turns to this second form of a constraint when no plan fits the specialized one.
+            foreach (var site in ruleSites)
+                if (!general.Contains(site.Class)) Spare(site.Block,items=>GeneralItems(site.Rule.Block,site.Scope,site.Block,site.Source,items) &&
+                    !items.Any(item=>IllegalRule(item,site.Class,site.Scope,0)) && !CyclicOrder(items));
+            foreach (var (site,cls) in draws)
+                if (!general.Contains(cls) && site.Call.GetFieldRef("With") is { } block) Spare(block,items=>InlineItems(site,cls,block,items));
+        }
+
+        // Keeps the terms apart from the constraint itself. Without them the constraint has only its specialized form.
+        private void Spare(UhdmNode block,Func<List<UhdmNode>,bool> lower)
+        {
+            int errors=db.Errors.Count;
+            List<UhdmNode> items=[];
+            bool lowered=lower(items) && db.Errors.Count==errors;
+            if (db.Errors.Count>errors) db.DropElaborationErrors(errors);
+            if (!lowered) return;
+            var spare=db.Create(UhdmObjectType.SysFuncCall);
+            spare.Parent=block;
+            spare.SetString("VpiName","vfe.c.spare");
+            foreach (var item in items) spare.AddListRef("Tf_call_args",item);
+        }
+
+        private void ChooseGeneral(HashSet<UhdmNode> general,List<(DrawSite Site,UhdmNode Class)> draws)
+        {
 
             static bool Extends(UhdmNode? cls,UhdmNode ancestor)
             {
                 for (int depth=0;cls!=null && depth<256;cls=BaseClass(cls),depth++) if (cls==ancestor) return true;
                 return false;
             }
-            HashSet<UhdmNode> general=new(ReferenceEqualityComparer.Instance);
             var queue=new Queue<UhdmNode>();
             void Family(UhdmNode cls)
             {
@@ -432,6 +481,16 @@ public sealed partial class UhdmElaborator
         // Names in an inline constraint mean members of the receiver first, then the caller's scope.
         private bool InlineRules(DrawSite site,UhdmNode cls)
         {
+            var block=site.Call.GetFieldRef("With") ?? GeneralPlaceholder(site.Call,site.Body,site.Source);
+            List<UhdmNode> items=[];
+            if (!InlineItems(site,cls,block,items)) return false;
+            SetGeneral(block,items);
+            site.Call.SetRef("With",block);
+            return true;
+        }
+
+        private bool InlineItems(DrawSite site,UhdmNode cls,UhdmNode block,List<UhdmNode> items)
+        {
             if (db.NodesOf(UhdmObjectType.ClassTypespec).FirstOrDefault(type=>type.GetFieldRef("Class_defn")==cls) is not { } typespec) return false;
             var inner=new ScopeContext {Parent=site.Scope,HierPath=site.Scope.HierPath,AutomaticLocals=true};
             for (var at=cls;at!=null && classEnvironments.TryGetValue(at,out var members);at=BaseClass(at))
@@ -444,7 +503,7 @@ public sealed partial class UhdmElaborator
                 foreach (var (key,value) in members.Enums) inner.Enums.TryAdd(key,value);
                 foreach (var (key,value) in members.Params) inner.Params.TryAdd(key,value);
             }
-            var block=site.Call.GetFieldRef("With") ?? GeneralPlaceholder(site.Call,site.Body,site.Source);
+            if (site.Call.GetFieldList("Tf_call_args").Any(variable=>variable.ObjectType==UhdmObjectType.RefObj && !HasMember(cls,variable.Name))) return false;
             var receiver=db.Create(UhdmObjectType.ClassVar);
             receiver.Parent=block;
             receiver.SetString("VpiName","_receiver");
@@ -453,7 +512,6 @@ public sealed partial class UhdmElaborator
             SetLoc(receiver,site.Body,site.Source);
             var declared=Term("receiver",block,site.Body,site.Source);
             declared.AddListRef("Tf_call_args",MakeRefObj(receiver.Name,receiver,declared));
-            List<UhdmNode> items=[];
             var saved=drawCaller;
             drawCaller=site.Scope;
             try
@@ -465,8 +523,6 @@ public sealed partial class UhdmElaborator
             foreach (var item in items) BindReceiver(item,receiver,cls,0);
             callerValues.Clear();
             items.Insert(0,declared);
-            SetGeneral(block,items);
-            site.Call.SetRef("With",block);
             return true;
         }
 
