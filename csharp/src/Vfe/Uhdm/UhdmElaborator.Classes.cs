@@ -1687,6 +1687,15 @@ public sealed partial class UhdmElaborator
                     var local=nested.Name.ValueText;
                     if (scope.Typedefs.ContainsKey(local))
                         PopulateClass(nested,rootScope,scope,sm,name+"::"+local,nestedDeclaration:true);
+                    // The name of a covergroup is its variable and, before ::, its type as well.
+                    if (local.StartsWith(EmbeddedPrefix,StringComparison.Ordinal) && scope.Typedefs.TryGetValue(local,out var covered))
+                    {
+                        scope.Typedefs.TryAdd(local[EmbeddedPrefix.Length..],covered);
+                        // So are the names of its coverpoints and crosses.
+                        if (covered.Typespec?.GetFieldRef("Class_defn") is { } groupClass && classEnvironments.TryGetValue(groupClass,out var inside))
+                            foreach (var (item,itemType) in inside.DeclTypes)
+                                if (itemType.Typespec?.ObjectType==UhdmObjectType.ClassTypespec) inside.Typedefs.TryAdd(item,itemType);
+                    }
                     continue;
                 }
                 if (member is ParameterDeclarationStatementSyntax { Parameter: ParameterDeclarationSyntax p } &&

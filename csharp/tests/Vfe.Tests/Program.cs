@@ -17836,7 +17836,7 @@ RunTest("class_covergroups_know_their_object", () =>
             var made = result.Database.GetFactory(UhdmObjectType.Assignment).Where(a => a.GetFieldRef("Rhs") is { Name: "new" } call && call.GetFieldList("Tf_call_args").Count == 2).ToArray();
             AssertTrue(made.Length > 0 && made.All(a => a.GetFieldRef("Rhs")!.GetFieldList("Tf_call_args")[0].Name == "this"), "the object comes first");
         }
-    var stub = UhdmElaborator.Elaborate(SyntaxTree.FromText("class k; bit x; covergroup g; c: coverpoint x { bins b = {1}; } cross c, c { bins z = binsof(c); } endgroup function new(); g = new; endfunction endclass module t; k o; initial begin o = new; o.g.sample(); end endmodule", "group.sv"),
+    var stub = UhdmElaborator.Elaborate(SyntaxTree.FromText("class k; bit x; covergroup g @@(end work); c: coverpoint x { bins b = {1}; } endgroup function new(); g = new; endfunction task work(); endtask endclass module t; k o; initial begin o = new; o.g.sample(); end endmodule", "group.sv"),
         new ElaborationOptions { TopModule = "t" });
     AssertTrue(!stub.Errors.Any() && stub.Database.ElaborationMessages.Single().Contains("VFE_COVERGROUP_NOT_COUNTED"), "an unsupported form warns and still elaborates");
 });

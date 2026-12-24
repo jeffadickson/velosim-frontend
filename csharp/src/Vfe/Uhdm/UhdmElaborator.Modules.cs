@@ -2717,12 +2717,14 @@ public sealed partial class UhdmElaborator
                             gs.AddListRef("Task_funcs", tf);
                             scope.Functions[fname] = tf;
                             genFuncs.Add(fd);
+                            // A class of this block can call it before its signature is read below.
+                            pendingFuncSigs[tf] = (fd, scope, sm);
                         }
                     }
                 }
                 if (genClasses.Count != 0) PopulateClasses(scope, genClasses);
                 foreach (var fd in genFuncs)
-                    PreElaborateFunctionSignature(fd, scope, sm);
+                    EnsureFunctionSignature(scope.Functions[ExtractNameText(fd.Prototype.Name)]);
                 foreach (var dpiExp in gb.Members.Items.OfType<DPIExportSyntax>())
                     ApplyDpiExport(dpiExp, scope, sm);
                 bool prevGbTracingOff = scope.TracingOff;
