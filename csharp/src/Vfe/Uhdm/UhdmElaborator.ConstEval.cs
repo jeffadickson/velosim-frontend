@@ -1589,7 +1589,8 @@ public sealed partial class UhdmElaborator
             return FormatConstText(operands,scope,frame,depth);
         }
 
-        private string? FormatConstText(List<ExpressionSyntax> operands,ScopeContext scope,ConstEvalFrame? frame,int depth)
+        private string? FormatConstText(List<ExpressionSyntax> operands,ScopeContext scope,ConstEvalFrame? frame,int depth,
+            bool scopeNames=false)
         {
             const int MaxChars=MaxConstTextChars;
             if (operands.Count==0 || EvalConstString(operands[0],scope,frame,depth) is not string format ||
@@ -1602,6 +1603,7 @@ public sealed partial class UhdmElaborator
                 if (format[i]!='%') { output.Append(format[i]); continue; }
                 if (++i==format.Length) return null;
                 if (format[i]=='%') { output.Append('%'); continue; }
+                if (scopeNames && format[i] is ('m' or 'M')) { output.Append(scope.HierPath); continue; }
                 bool minimal=format[i]=='0';
                 if (minimal && ++i==format.Length || next==operands.Count) return null;
                 var arg=operands[next++];

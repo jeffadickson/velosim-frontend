@@ -62,6 +62,8 @@ public sealed record ElaborationOptions
     public IReadOnlyList<string>? LibraryFiles { get; init; }
     /// <summary>Optional mapping from source file paths to logical library names (--work).</summary>
     public IReadOnlyDictionary<string, string>? SourceLibraries { get; init; }
+    /// <summary>Optional library name of each tree, in the order of the trees. It tells apart one file compiled into several libraries.</summary>
+    public IReadOnlyList<string?>? UnitLibraries { get; init; }
     /// <summary>Optional IEEE 1800 §33 library mapping files (-libmap).</summary>
     public IReadOnlyList<string>? LibMapFiles { get; init; }
     /// <summary>Source lines whose delays are off or on (.vlt timing_off and timing_on).</summary>
@@ -1052,9 +1054,9 @@ public sealed partial class UhdmElaborator
         private static IEnumerable<MemberSyntax> UnitMembers(CompilationUnitSyntax unit) =>
             unit.Members.Items.SelectMany(member => member is AnonymousProgramSyntax program ? program.Members.Items : [member]);
 
-        private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName)
+        private void RegisterCompilationUnitMembers(CompilationUnitSyntax cu, SourceManager sm, string sourceName, string? library = null)
         {
-            string cuLib = ResolveSourceLibrary(sm, sourceName);
+            string cuLib = library ?? ResolveSourceLibrary(sm, sourceName);
             // Each source unit starts with an empty list. Snapshot the
             // immutable prefix so a later import cannot affect a module.
             List<PackageImportDeclarationSyntax> imports = [];
@@ -1238,12 +1240,13 @@ public sealed partial class UhdmElaborator
         {
             LoadLibMapFiles();
             LoadLibraryFiles();
-            foreach (var tree in trees)
+            for (int i = 0; i < trees.Count; i++)
             {
+                var tree = trees[i];
                 foreach (var cellMod in tree.Metadata.CellDefineModules)
                     cellDefineModules.Add(cellMod);
                 if (tree.Root is not CompilationUnitSyntax cu) continue;
-                RegisterCompilationUnitMembers(cu, tree.SourceManager, tree.SourceName);
+                RegisterCompilationUnitMembers(cu, tree.SourceManager, tree.SourceName, options.UnitLibraries?.ElementAtOrDefault(i));
                 NumberUnnamedBlocks(cu.Members.Items);
             }
 
