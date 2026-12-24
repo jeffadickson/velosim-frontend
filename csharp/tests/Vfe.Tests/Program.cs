@@ -17025,6 +17025,23 @@ RunTest("packed_array_of_structs_in_a_child_instance_selects_the_member", () =>
     AssertTrue(bounds.Any(b => !b.Item1 && b.Item2.EndsWith(":38") && b.Item3.EndsWith(":26")), "third element");
 });
 
+RunTest("call_with_unknown_constant_argument_is_not_folded", () =>
+{
+    var tree = SyntaxTree.FromText("""
+        module t;
+          typedef enum logic [1:0] {ZERO, ONE, XXX = 2'bxx} num_t;
+          function automatic logic f(input num_t n = XXX); return n == ONE; endfunction
+          logic a, b, c, d;
+          initial begin a = f(ONE); b = f(XXX); c = f(); d = f(num_t'(2'b0x)); end
+        endmodule
+        """, "unknown_argument.sv");
+    var result = UhdmElaborator.Elaborate(tree, new ElaborationOptions { TopModule = "t" });
+    AssertTrue(result.Ok, "elaborates");
+    var values = result.Database.GetFactory(UhdmObjectType.Assignment)
+        .Select(n => n.GetFieldRef("Rhs")!.ObjectType).ToArray();
+    AssertTrue(values is [UhdmObjectType.Constant, UhdmObjectType.FuncCall, UhdmObjectType.FuncCall, UhdmObjectType.FuncCall], string.Join(" ", values));
+});
+
 RunTest("long_inheritance_chain_costs_the_same_for_each_class", () =>
 {
     static long Allocated(int classes)
