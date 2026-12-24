@@ -155,6 +155,22 @@ public sealed partial class UhdmElaborator
             return 0;
         }
 
+        private UhdmNode LowerAssigned(ExpressionSyntax value, ExpressionSyntax target, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            var type = RecordTarget(target, scope);
+            // A record that holds strings or handles keeps each of its arrays as an array.
+            var owner = StripParens(target) switch
+            {
+                MemberAccessExpressionSyntax access => access.Left,
+                ScopedNameSyntax { Separator.Kind: TokenKind.Dot, Right: IdentifierNameSyntax } path => path.Left,
+                _ => null,
+            };
+            if (owner is not null && type is { ObjectType: UhdmObjectType.ArrayTypespec } && StripParens(value) is AssignmentPatternExpressionSyntax pattern &&
+                RecordTarget(owner, scope) is { ObjectType: UhdmObjectType.StructTypespec } record && !IsFlatRecord(record) &&
+                MixedArrayPattern(pattern, type, 0, scope, parent, sm) is { } elements) return elements;
+            return LowerTyped(value, type, scope, parent, sm);
+        }
+
         private UhdmNode LowerTyped(ExpressionSyntax value, UhdmNode? type, ScopeContext scope, UhdmNode parent, SourceManager sm)
         {
             if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed)
@@ -170,7 +186,9 @@ public sealed partial class UhdmElaborator
         {
             type = UnwrapRefTypespec(type);
             if (type is not { ObjectType: UhdmObjectType.StructTypespec or UhdmObjectType.ArrayTypespec }) return null;
-            if (!IsFlatRecord(type)) return type.ObjectType == UhdmObjectType.StructTypespec ? MixedRecordPattern(pattern, type, scope, parent, sm) : null;
+            if (!IsFlatRecord(type))
+                return type.ObjectType == UhdmObjectType.StructTypespec ? MixedRecordPattern(pattern, type, scope, parent, sm)
+                    : MixedArrayPattern(pattern, type, 0, scope, parent, sm);
             List<PatternLeaf> leaves = [];
             if (!PlaceItems(pattern, type, false, scope, leaves)) return null;
             var result = db.Create(UhdmObjectType.Operation);
@@ -203,6 +221,78 @@ public sealed partial class UhdmElaborator
                 result.AddListRef("Operands", cast);
             }
             return result;
+        }
+
+        // A fixed array of strings, handles or other values without a flat layout. The reader
+        // gets one operand for each element of the dimension, from the left bound.
+        private UhdmNode? MixedArrayPattern(AssignmentPatternExpressionSyntax pattern, UhdmNode type, int axis, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            const long maxElements = 4096;
+            var ranges = type.GetFieldList("Ranges");
+            // A dynamic array or queue takes as many elements as the pattern lists.
+            bool resizable = type.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray;
+            long listed = pattern.Pattern switch
+            {
+                SimpleAssignmentPatternSyntax list => list.Items.Nodes.Count(),
+                ReplicatedAssignmentPatternSyntax repeated when EvalConst(repeated.CountExpr, scope) is long times and > 0 and <= maxElements => times * repeated.Items.Nodes.Count(),
+                _ => 0,
+            };
+            (long Left, long Right) bounds = (0, listed - 1);
+            if (pattern.Type is not null || (resizable ? listed is < 1 or > maxElements
+                    : type.GetFieldInt("VpiArrayType") != UhdmVpi.VpiStaticArray || axis >= ranges.Count || !TryReadRangeBounds(ranges[axis], out bounds)) ||
+                Math.Abs(bounds.Left - bounds.Right) >= maxElements) return null;
+            var (left, right) = bounds;
+            var values = new ExpressionSyntax?[Math.Abs(left - right) + 1];
+            ExpressionSyntax? fallback = null;
+            switch (pattern.Pattern)
+            {
+                case SimpleAssignmentPatternSyntax list when list.Items.Nodes.Count() == values.Length:
+                    values = [.. list.Items.Nodes];
+                    break;
+                case ReplicatedAssignmentPatternSyntax repeated when repeated.Items.Nodes.ToArray() is { Length: > 0 } items &&
+                    EvalConst(repeated.CountExpr, scope) is long count && count > 0 && count <= maxElements && count * items.Length == values.Length:
+                    for (int i = 0; i < values.Length; i++) values[i] = items[i % items.Length];
+                    break;
+                case StructuredAssignmentPatternSyntax keyed:
+                    foreach (var item in keyed.Items.Nodes)
+                    {
+                        if (item.Key.Kind == SyntaxKind.DefaultPatternKeyExpression) { fallback = item.Expr; continue; }
+                        if (EvalConst(item.Key, scope) is not long key) return null;
+                        long at = left <= right ? key - left : left - key;
+                        if (at < 0 || at >= values.Length || values[at] is not null) return null;
+                        values[at] = item.Expr;
+                    }
+                    if (fallback is null && values.Contains(null)) return null;
+                    break;
+                default:
+                    return null;
+            }
+            var result = db.Create(UhdmObjectType.Operation);
+            result.Parent = parent;
+            SetLoc(result, pattern, sm);
+            result.SetInt("VpiOpType", UhdmVpi.VpiAssignmentPatternOp);
+            var element = UnwrapRefTypespec(type.GetFieldRef("Elem_typespec"));
+            bool last = resizable || axis + 1 == ranges.Count;
+            bool nested = !last || element is { ObjectType: UhdmObjectType.ArrayTypespec } || RecordOf(element) is not null;
+            foreach (var given in values)
+            {
+                var value = StripParens(given ?? fallback!);
+                // A default reaches every value inside the element.
+                if (nested && given is null && value is not AssignmentPatternExpressionSyntax) value = DefaultOnly((StructuredAssignmentPatternSyntax)pattern.Pattern);
+                var inner = value as AssignmentPatternExpressionSyntax;
+                var item = inner is not null && (!last || element is { ObjectType: UhdmObjectType.ArrayTypespec })
+                    ? MixedArrayPattern(inner, last ? element! : type, last ? 0 : axis + 1, scope, result, sm)
+                    : last ? LowerTyped(value, element, scope, result, sm) : null;
+                if (item is null) return null;
+                result.AddListRef("Operands", item);
+            }
+            return result;
+
+            static AssignmentPatternExpressionSyntax DefaultOnly(StructuredAssignmentPatternSyntax whole)
+            {
+                var rest = whole.Items.Nodes.Last(i => i.Key.Kind == SyntaxKind.DefaultPatternKeyExpression);
+                return new(null, new StructuredAssignmentPatternSyntax(whole.OpenBrace, new SeparatedSyntaxList<AssignmentPatternItemSyntax>([rest]), whole.CloseBrace));
+            }
         }
 
         private bool PlaceItems(ExpressionSyntax value, UhdmNode type, bool isDefault, ScopeContext scope, List<PatternLeaf> leaves)
