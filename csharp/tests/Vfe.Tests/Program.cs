@@ -16769,6 +16769,40 @@ RunTest("wildcard_import_does_not_copy_the_package_per_instance", () =>
     AssertTrue(each < 40_000, $"{each} bytes for each instance");
 });
 
+RunTest("node_fields_set_in_any_order_survive_a_save", () =>
+{
+    string[] ints = ["VpiSize", "VpiDirection", "VpiConstType", "VpiOpType", "VpiArrayType"];
+    string[] texts = ["VpiValue", "VpiFullName", "VpiDefName", "VpiName", "VpiDecompile"];
+    // A class only has some of these fields, and setting one it lacks throws.
+    static bool Set(Action set)
+    {
+        try { set(); return true; }
+        catch (ArgumentException) { return false; }
+    }
+    var db = new UhdmDatabase();
+    var expected = new List<(UhdmNode Node, string Field, string Value)>();
+    foreach (var type in Enum.GetValues<UhdmObjectType>())
+    {
+        UhdmNode? node = null;
+        if (!Set(() => node = db.Create(type)) || node is null) continue;
+        foreach (bool last in (bool[])[false, true])
+        {
+            for (int i = 0; i < ints.Length; i++)
+                if (Set(() => node.SetInt(ints[i], last ? i + 1 : 100)) && last) expected.Add((node, ints[i], $"{i + 1}"));
+            for (int i = 0; i < texts.Length; i++)
+                if (Set(() => node.SetString(texts[i], last ? $"{type}_{i}" : "old")) && last) expected.Add((node, texts[i], $"{type}_{i}"));
+        }
+    }
+    AssertTrue(expected.Count > 300, $"only {expected.Count} fields");
+    var loaded = UhdmDatabase.Load(db.ToPackedBytes());
+    foreach (var (node, field, value) in expected)
+    {
+        bool number = char.IsAsciiDigit(value[0]);
+        foreach (var n in (UhdmNode[])[node, loaded.GetFactory(node.ObjectType).Single()])
+            AssertEq(number ? n.GetFieldInt(field).ToString() : n.GetFieldString(field), value, $"{node.ObjectType}.{field}");
+    }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
