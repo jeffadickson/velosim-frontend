@@ -1520,7 +1520,7 @@ public sealed partial class UhdmElaborator
                         {
                             string name = decl.Name.ValueText;
                             var net = EmitSignalDecl(rootScope, unitPkg, name, ti, isNet: true, decl, isPort: false, sm, netType: netType);
-                            AttachAttributes(net, nd.Attributes, rootScope, sm, out _, out _);
+                            AttachAttributes(net, nd.Attributes, rootScope, sm);
                             AttachDriverDelay(net, nd.Delay, rootScope, sm, true);
                             AttachDriveStrength(net, nd.Strength);
                             if (decl.Initializer?.Expr is { } ie)
@@ -1536,7 +1536,7 @@ public sealed partial class UhdmElaborator
                         {
                             var v = EmitSignalDecl(rootScope, unitPkg, decl.Name.ValueText, ti, isNet: false, decl, isPort: false, sm);
                             MarkConstant(v, dd);
-                            AttachAttributes(v, dd.Attributes, rootScope, sm, out _, out _);
+                            AttachAttributes(v, dd.Attributes, rootScope, sm);
                         }
                     }
                     foreach (var (na, sm) in cuAliases)
@@ -2251,10 +2251,8 @@ public sealed partial class UhdmElaborator
         }
 
         private void AttachAttributes(UhdmNode node, SyntaxList<AttributeInstanceSyntax> attrs, ScopeContext scope,
-            SourceManager sm, out bool sawFullCase, out bool sawParallelCase)
+            SourceManager sm)
         {
-            sawFullCase = false;
-            sawParallelCase = false;
             if (attrs.Items.Length == 0) return;
             foreach (var inst in attrs.Items)
             {
@@ -2262,8 +2260,6 @@ public sealed partial class UhdmElaborator
                 {
                     string aname = spec.Name.ValueText;
                     if (aname.Length == 0) continue;
-                    if (aname == "full_case") sawFullCase = true;
-                    if (aname == "parallel_case") sawParallelCase = true;
                     var attr = db.Create(UhdmObjectType.Attribute);
                     attr.Parent = node;
                     SetLoc(attr, spec, sm);

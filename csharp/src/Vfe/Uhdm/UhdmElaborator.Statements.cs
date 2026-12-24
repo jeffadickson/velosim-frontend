@@ -605,7 +605,7 @@ public sealed partial class UhdmElaborator
                         node.SetInt("VpiQualifier", UhdmVpi.VpiUniqueQualifier);
                     else if (cs.UniqueOrPriority.Kind == TokenKind.PriorityKeyword)
                         node.SetInt("VpiQualifier", UhdmVpi.VpiPriorityQualifier);
-                    AttachAttributes(node, cs.Attributes, scope, sm, out _, out _);
+                    AttachAttributes(node, cs.Attributes, scope, sm);
                     if (cs.UniqueOrPriority.Kind == TokenKind.Unique0Keyword)
                     {
                         var u0 = db.Create(UhdmObjectType.Attribute);
@@ -663,7 +663,7 @@ public sealed partial class UhdmElaborator
                             _ => UhdmVpi.VpiCaseExact,
                         };
                     node.SetInt("VpiCaseType", ctype);
-                    AttachAttributes(node, cs.Attributes, scope, sm, out bool sawFullCase, out bool sawParallelCase);
+                    AttachAttributes(node, cs.Attributes, scope, sm);
                     // Only comment pragmas become synthesis checks. Verilator ignores the
                     // (* full_case *) attribute form, which stays a plain attribute here.
                     bool fullPragma = false, parallelPragma = false;
@@ -713,8 +713,6 @@ public sealed partial class UhdmElaborator
                                 parallelPragma |= !directive.Full;
                             }
                     }
-                    sawFullCase |= fullPragma;
-                    sawParallelCase |= parallelPragma;
                     if (fullPragma)
                     {
                         var fa = db.Create(UhdmObjectType.Attribute);
@@ -742,8 +740,8 @@ public sealed partial class UhdmElaborator
                     {
                         TokenKind.UniqueKeyword or TokenKind.Unique0Keyword => UhdmVpi.VpiUniqueQualifier,
                         TokenKind.PriorityKeyword => UhdmVpi.VpiPriorityQualifier,
-                        _ when sawFullCase && sawParallelCase => UhdmVpi.VpiUniqueQualifier,
-                        _ when sawFullCase => UhdmVpi.VpiPriorityQualifier,
+                        _ when fullPragma && parallelPragma => UhdmVpi.VpiUniqueQualifier,
+                        _ when fullPragma => UhdmVpi.VpiPriorityQualifier,
                         _ => UhdmVpi.VpiNoQualifier,
                     };
                     if (qual != UhdmVpi.VpiNoQualifier)
@@ -1244,7 +1242,7 @@ public sealed partial class UhdmElaborator
                     SetLoc(node, ia, sm);
                     if (ia.Label is not null && !ia.Label.Name.IsEmpty)
                         node.SetString("VpiName", ia.Label.Name.ValueText);
-                    AttachAttributes(node, ia.Attributes, scope, sm, out _, out _);
+                    AttachAttributes(node, ia.Attributes, scope, sm);
                     if (ia.Expr?.Expression is { } ie)
                         node.SetRef("Expr", LowerExpr(ie, scope, node, sm));
                     if (ia.Action is not null)
