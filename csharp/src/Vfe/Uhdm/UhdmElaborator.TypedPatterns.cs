@@ -129,6 +129,8 @@ public sealed partial class UhdmElaborator
                 bool nested=type?.ObjectType==UhdmObjectType.StructTypespec && !type.GetFieldBool("VpiPacked");
                 result.AddListRef("Operands",nested && StripParens(values[i]!) is AssignmentPatternExpressionSyntax {Type:null} inner &&
                     MixedRecordPattern(inner,type!,scope,result,sm) is { } item ? item :
+                    type?.ObjectType==UhdmObjectType.ArrayTypespec && StripParens(values[i]!) is AssignmentPatternExpressionSyntax row &&
+                    MixedArrayPattern(row,type,0,scope,result,sm) is { } elements ? elements :
                     type?.ObjectType==UhdmObjectType.StructTypespec ? LowerTyped(values[i]!,type,scope,result,sm) : LowerExpr(values[i]!,scope,result,sm));
             }
             return result;
