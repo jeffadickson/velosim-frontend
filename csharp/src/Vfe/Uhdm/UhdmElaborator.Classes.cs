@@ -3196,7 +3196,7 @@ public sealed partial class UhdmElaborator
                         {
                             if (call.Name is "push_back" or "push_front" or "insert" && method!=null)
                                 TypePatterns(value,ElementRecord(call.GetFieldRef("Prefix")?.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} own
-                                    ? own : LookupContainer(method.Left,scope)),0);
+                                    ? own : LookupContainer(method.Left,scope)),0,sm);
                             call.AddListRef("Tf_call_args",LowerMethodActual(value));
                         }
                     }

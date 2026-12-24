@@ -176,7 +176,7 @@ public sealed partial class UhdmElaborator
             if (StripParens(value) is AssignmentPatternExpressionSyntax { Type: null } pattern && RecordPattern(pattern, type, scope, parent, sm) is { } typed)
                 return typed;
             var target = UnwrapRefTypespec(type);
-            if (target is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0);
+            if (target is { ObjectType: UhdmObjectType.StructTypespec } record) TypePatterns(value, record, 0, sm);
             return target is { ObjectType: UhdmObjectType.ArrayTypespec } && target.GetFieldInt("VpiArrayType") is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray
                 ? AsSequence(value, () => LowerExpr(value, scope, parent, sm)) : LowerExpr(value, scope, parent, sm);
         }

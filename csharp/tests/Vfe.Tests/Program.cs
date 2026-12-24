@@ -17751,6 +17751,10 @@ RunTest("illegal_library_calls_stay_refused", () =>
     AssertTrue(Refused("module t; int d[]; assign d[0] = 1; endmodule"), "continuous write of a dynamic array element");
     AssertTrue(Refused("module t; class c; int x; endclass c o; assign o.x = 1; endmodule"), "continuous write of a member");
     AssertTrue(!Refused("module t; int q[$], e[$]; logic [3:0] a[2]; initial begin q <= e; a[1] <= 1; end endmodule"), "whole arrays and fixed elements");
+    const string pair = "module t; typedef struct {string a, b;} r; r x, q[$]; function void f(r v); endfunction initial ";
+    foreach (var use in new[] { "x = {\"a\", \"b\"};", "q.push_back({\"a\", \"b\"});", "f({\"a\", \"b\"});", "q = '{{\"a\", \"b\"}};" })
+        AssertTrue(Refused(pair + use + " endmodule"), "a concatenation is not a structure: " + use);
+    AssertTrue(!Refused(pair + "begin x = '{\"a\", \"b\"}; q = {q, x}; q.push_back('{\"a\", \"b\"}); end endmodule"), "patterns and queue concatenations");
     AssertTrue(Refused("module t; task tk(); endtask initial if (tk() == 1) $stop; endmodule"), "a task has no value");
     AssertTrue(Refused("module t; class c extends nothing; endclass c o; initial o = new; endmodule"), "unknown base");
     AssertTrue(Refused("module t; class c; function int f(int a); return a; endfunction endclass c o; int x; initial begin o = new; x = o.f(.b(1)); end endmodule"), "unknown formal");

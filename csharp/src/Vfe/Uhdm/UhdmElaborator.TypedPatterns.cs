@@ -26,19 +26,20 @@ public sealed partial class UhdmElaborator
 
         // Records the structure type of every element pattern below the given number of
         // unpacked levels. A conditional passes its context to both results.
-        private void TypePatterns(ExpressionSyntax value,UhdmNode? record,int levels)
+        private void TypePatterns(ExpressionSyntax value,UhdmNode? record,int levels,SourceManager sm)
         {
             if (record is null) return;
             value=StripParens(value);
             if (value is ConditionalExpressionSyntax choice)
             {
-                TypePatterns(choice.Left,record,levels);
-                TypePatterns(choice.Right,record,levels);
+                TypePatterns(choice.Left,record,levels,sm);
+                TypePatterns(choice.Right,record,levels,sm);
                 return;
             }
             if (levels==0)
             {
                 if (value is AssignmentPatternExpressionSyntax {Type:null} pattern) patternTypes[pattern]=record;
+                RejectConcatenation(value,record,sm);
                 return;
             }
             IEnumerable<ExpressionSyntax> items=value switch
@@ -49,14 +50,21 @@ public sealed partial class UhdmElaborator
                 ConcatenationExpressionSyntax concat => concat.Expressions.Nodes,
                 _ => [],
             };
-            foreach (var item in items) TypePatterns(item,record,levels-1);
+            foreach (var item in items) TypePatterns(item,record,levels-1,sm);
+        }
+
+        // A concatenation is one packed or string value. Only an assignment pattern lists the members of an unpacked structure.
+        private void RejectConcatenation(ExpressionSyntax value,UhdmNode? record,SourceManager sm)
+        {
+            if (StripParens(value) is ConcatenationExpressionSyntax concat && record is {ObjectType:UhdmObjectType.StructTypespec} && !record.GetFieldBool("VpiPacked"))
+                AddError($"VFE_STRUCT_CONCATENATION {sm.GetFileName(concat.OpenBrace.Location)}:{sm.GetLineNumber(concat.OpenBrace.Location)} expected '{{...}} for an unpacked structure");
         }
 
         // The value of a queue or dynamic array. Each item of a pattern or an unpacked
         // concatenation stays one element, also when there is only one.
         private UhdmNode SequenceValue(ExpressionSyntax value,UhdmNode? record,ScopeContext scope,UhdmNode parent,SourceManager sm)
         {
-            TypePatterns(value,record,1);
+            TypePatterns(value,record,1,sm);
             return StripParens(value) switch
             {
                 AssignmentPatternExpressionSyntax {Type:null,Pattern:SimpleAssignmentPatternSyntax} pattern => RowPattern(pattern,scope,parent,sm),
@@ -75,7 +83,7 @@ public sealed partial class UhdmElaborator
             {
                 if (sequenceFormals.Contains(formal) && inner is AssignmentPatternExpressionSyntax or ConcatenationExpressionSyntax or ConditionalExpressionSyntax)
                     return SequenceValue(inner,record,scope,call,sm);
-                TypePatterns(inner,record,Math.Max(1,type.GetFieldList("Ranges").Count));
+                TypePatterns(inner,record,Math.Max(1,type.GetFieldList("Ranges").Count),sm);
             }
             else if (inner is AssignmentPatternExpressionSyntax {Type:null} or ConditionalExpressionSyntax && RecordOf(type) is not null)
                 return LowerTyped(value,type,scope,call,sm);

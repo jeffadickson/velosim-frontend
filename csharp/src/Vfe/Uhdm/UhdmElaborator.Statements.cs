@@ -1679,7 +1679,8 @@ public sealed partial class UhdmElaborator
                 var destination=lhs.ObjectType==UhdmObjectType.RefObj && lhs.GetFieldRef("Actual_group") is {ObjectType:UhdmObjectType.ArrayVar} named
                     ? named : LookupContainer(bin.Left,scope);
                 bool sequential=IsSequence(destination) && !IsFixedArray(destination!) && !sequenceAxes.ContainsKey(destination!);
-                if (sequential) TypePatterns(rhsSyn,ElementRecord(destination),1);
+                if (sequential) TypePatterns(rhsSyn,ElementRecord(destination),1,sm);
+                else if (CompoundAssignOp(bin.Kind)==0 && StripParens(rhsSyn) is ConcatenationExpressionSyntax) RejectConcatenation(rhsSyn,RecordTarget(bin.Left,scope),sm);
                 var rhs = (bin.Kind==SyntaxKind.AssignmentExpression && lhs.ObjectType==UhdmObjectType.RefObj
                     ? ByteLiteral(lhs.GetFieldRef("Actual_group"),rhsSyn,scope,asgn,sm) : null) ??
                     (intraTiming == null ? RecordFieldPattern(bin,scope,asgn,sm) : null) ??
