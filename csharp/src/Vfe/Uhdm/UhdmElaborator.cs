@@ -37,6 +37,11 @@ public sealed record ElaborationOptions
     /// Keep every digit of a time literal, as Verilator does. IEEE 1800-2023 5.8 rounds it to the time precision, which is the default.
     /// </summary>
     public bool UnroundedTimeLiterals { get; init; }
+    /// <summary>
+    /// Subroutines and their last formals that take a format string and its values, as $sformatf does. The source can ask
+    /// for the same with Verilator's <c>/*verilator sformat*/</c> comment after the formal.
+    /// </summary>
+    public IReadOnlySet<(string Subroutine, string Formal)> FormatArguments { get; init; } = new HashSet<(string, string)>();
     /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
     public bool NoTiming { get; init; }
     public int MaxDepth { get; init; } = 64;

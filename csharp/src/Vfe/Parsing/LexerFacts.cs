@@ -42,7 +42,7 @@ public static class LexerFacts
         "1800-2009" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2009),
         "1800-2012" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2012),
         "1800-2017" or "v1800_2017" or "VAMS-2.3" => (LanguageVersion.V1800_2017, KeywordVersion.V1800_2017),
-        "1800-2023" or "v1800_2023" => (LanguageVersion.V1800_2023, KeywordVersion.V1800_2023),
+        "1800-2023" or "v1800_2023" or "1800+VAMS" => (LanguageVersion.V1800_2023, KeywordVersion.V1800_2023),
         _ => null,
     };
 
@@ -66,6 +66,7 @@ public static class LexerFacts
         "1800-2017" => KeywordVersion.V1800_2017,
         "1800-2023" => KeywordVersion.V1800_2023,
         "VAMS-2.3" => KeywordVersion.V1800_2017,
+        "1800+VAMS" => KeywordVersion.V1800_2023,
         _ => null,
     };
 
