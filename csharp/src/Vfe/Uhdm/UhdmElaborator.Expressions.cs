@@ -1526,6 +1526,9 @@ public sealed partial class UhdmElaborator
                         return selectedValue;
                     if (ClassLabel(sc,scope,parent,sm) is { } scopedLabel) return scopedLabel;
                     if (IndexedRecordPath(sc, scope, parent, sm) is { } indexedPath) return indexedPath;
+                    if (sc is { Separator.Kind: TokenKind.Dot, Right: IdentifierSelectNameSyntax propertyRow } &&
+                        ClassArraySelect(new ScopedNameSyntax(sc.Left, sc.Separator, new IdentifierNameSyntax(propertyRow.Identifier)),
+                            [.. propertyRow.Selectors.Items], sc, scope, parent, sm) is { } propertyElement) return propertyElement;
                     if (RecordPath(sc,scope) is { } recordArray)
                     {
                         if (sc.Right is IdentifierSelectNameSyntax select)
@@ -3257,12 +3260,12 @@ public sealed partial class UhdmElaborator
         }
 
         private UhdmNode LowerFlattenedArrayIndex(ArrayDimInfo adi, IReadOnlyList<ElementSelectSyntax> sels,
-            ScopeContext scope, UhdmNode parent, SourceManager sm)
+            ScopeContext scope, UhdmNode parent, SourceManager sm, bool keepAxes = false)
         {
-            bool allConst = true;
+            bool allConst = !keepAxes;
             bool oobConst = false;
             long flatConst = 0;
-            for (int i = 0; i < adi.Dims.Length; i++)
+            for (int i = 0; allConst && i < adi.Dims.Length; i++)
             {
                 var bs = (BitSelectSyntax)sels[i].Selector!;
                 if (EvalConst(bs.Expr, scope) is not long iv) { allConst = false; break; }
@@ -3786,6 +3789,38 @@ public sealed partial class UhdmElaborator
                 child.DeclTypes.TryGetValue(path[^1],out var type) && type.PackedDims is {Length:>=2} ? type : null;
         }
 
+        // An element of a class property with several fixed dimensions of strings, reals, handles,
+        // virtual interfaces or wide vectors, such as item.names[1][i]. It gets one index, like any other array.
+        private UhdmNode? ClassArraySelect(ExpressionSyntax receiver, IReadOnlyList<ElementSelectSyntax> sels,
+            SyntaxNode location, ScopeContext scope, UhdmNode parent, SourceManager sm)
+        {
+            if (!options.FlattenMultidimArrays || sels.Count < 2) return null;
+            List<string> path = [];
+            if (!CollectDottedParts(receiver, path) || path.Count < 2) return null;
+            var owner = scope;
+            foreach (var part in path.Take(path.Count - 1))
+            {
+                if (UnwrapRefTypespec(owner.LookupDecl(part)?.GetFieldRef("Typespec"))?.GetFieldRef("Class_defn") is not { } type ||
+                    !classEnvironments.TryGetValue(type, out var environment)) return null;
+                owner = environment;
+            }
+            if (owner.LookupArrayDims(path[^1]) is not { Dims.Length: >= 2 } shape || sels.Count < shape.Dims.Length ||
+                owner.LookupDecl(path[^1]) is not { ObjectType: UhdmObjectType.ArrayVar } array || sequenceAxes.ContainsKey(array) ||
+                sels.Take(shape.Dims.Length).Any(s => s.Selector is not BitSelectSyntax) ||
+                owner.LookupDeclType(path[^1]) is not { } own) return null;
+            // The reader selects packed elements of up to 64 bits one dimension at a time.
+            if (own.VarKind is not (UhdmObjectType.StringVar or UhdmObjectType.RealVar or UhdmObjectType.ShortRealVar or UhdmObjectType.ClassVar) &&
+                UnwrapRefTypespec(own.Typespec)?.ObjectType != UhdmObjectType.InterfaceTypespec && own.Width <= 64) return null;
+            var element = db.Create(UhdmObjectType.BitSelect);
+            element.Parent = parent;
+            SetLoc(element, location, sm);
+            element.SetString("VpiName", path[^1]);
+            element.SetRef("Actual_group", LowerExpr(receiver, scope, element, sm));
+            element.SetRef("VpiIndex", LowerFlattenedArrayIndex(shape, sels, scope, element, sm, keepAxes: true));
+            var rest = sels.Skip(shape.Dims.Length).ToList();
+            return rest.Count == 0 ? element : LowerSelectorsOnDecl(string.Empty, element, rest, location, scope, parent, sm);
+        }
+
         // Resolve only the array declaration in the child. Select expressions
         // (including dynamic loop indices) are evaluated in the caller.
         private UhdmNode? HierarchicalArraySelect(ExpressionSyntax receiver,
@@ -3793,6 +3828,7 @@ public sealed partial class UhdmElaborator
             UhdmNode parent,SourceManager sm)
         {
             if (receiver is not (MemberAccessExpressionSyntax or ScopedNameSyntax)) return null;
+            if (ClassArraySelect(receiver, sels, location, scope, parent, sm) is { } property) return property;
             var path=new List<string>();
             if (!CollectDottedPartsEval(receiver,scope,path) || path.Count<2) return null;
             var child=scope.LookupChildScope(path[0]);

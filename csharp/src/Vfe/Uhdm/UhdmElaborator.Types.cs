@@ -251,7 +251,7 @@ public sealed partial class UhdmElaborator
                                     tm.SetRef("Typespec", WrapRefTypespec(arrTs, tm));
                                 }
                                 else if (!isUnion && su.Packed.IsEmpty && mti.Typespec is not null &&
-                                    (decl.Dimensions.Count > 0 || mti.AliasKind == UhdmVpi.VpiStaticArray))
+                                    (decl.Dimensions.Count > 0 || mti.AliasKind is UhdmVpi.VpiStaticArray or UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray))
                                 {
                                     List<(long Left, long Right)>? dimRanges = new();
                                     foreach (var dim in decl.Dimensions.Items)
@@ -259,12 +259,17 @@ public sealed partial class UhdmElaborator
                                         if (EvalDimRange(dim, scope, false) is { } dr) dimRanges.Add(dr);
                                         else { dimRanges = null; break; }
                                     }
+                                    if (mti.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray) dimRanges = null;
                                     if (dimRanges is not null && mti.AliasKind == UhdmVpi.VpiStaticArray)
                                     {
                                         if (mti.AliasDims is { Length: > 0 } aDims) dimRanges.AddRange(aDims);
                                         else if (mti.AliasRange is { } aRange) dimRanges.Add(aRange);
                                     }
-                                    if (dimRanges is { Count: > 0 })
+                                    if (dimRanges is null && ResizableMember(tm, decl, mti, scope) is { } rows)
+                                    {
+                                        tm.SetRef("Typespec", WrapRefTypespec(rows, tm));
+                                    }
+                                    else if (dimRanges is { Count: > 0 })
                                     {
                                         UhdmNode curTs = mti.Typespec;
                                         long elemCount = 1;
