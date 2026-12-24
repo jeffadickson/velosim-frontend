@@ -1330,6 +1330,7 @@ public sealed partial class UhdmElaborator
                 }
                 case LiteralExpressionSyntax lit when lit.Kind == SyntaxKind.IntegerLiteralExpression:
                 {
+                    if (TryWideIntLiteral(lit, out var wide)) return MakeWideOrIntConst(in wide, lit, parent, sm);
                     long v = lit.Literal.IntValue?.AsUInt64() is ulong u ? unchecked((long)u) : ParseIntText(lit.Literal.RawText) ?? 0;
                     var c = MakeUIntConst(v, 32, true);
                     c.SetRef("Typespec", GetSignedConstTs());
