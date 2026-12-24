@@ -562,9 +562,12 @@ public sealed partial class UhdmElaborator
             if (depth>256 || callerValues.Contains(node)) return;
             foreach (var (name,field) in node.Spec.FlatFieldIndexByName)
             {
-                if (name is "Actual_group" or "Typespec" or "Function" or "Task" or "Attributes") continue;
+                if (name is "Typespec" or "Function" or "Task" or "Attributes") continue;
                 if (!node.GetSlot(field).HasValue) continue;
                 ref var slot=ref node.AddSlot(field);
+                // A link to a declaration stays. The operand of a selection is an expression.
+                if (name=="Actual_group" && slot.Ref is not UhdmNode { ObjectType: UhdmObjectType.HierPath or UhdmObjectType.BitSelect or
+                        UhdmObjectType.PartSelect or UhdmObjectType.IndexedPartSelect or UhdmObjectType.VarSelect }) continue;
                 if (slot.Ref is UhdmNode child) slot.Ref=Bound(child);
                 else if (slot.Ref is List<UhdmNode> list)
                     for (int i=0;i<list.Count;i++)
