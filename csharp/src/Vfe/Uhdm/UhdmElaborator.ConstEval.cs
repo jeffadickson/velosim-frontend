@@ -1647,15 +1647,19 @@ public sealed partial class UhdmElaborator
                     }
                     else if (arg is IdentifierNameSyntax arrId && scope.LookupConstArray(arrId.Identifier.ValueText) is { } carr)
                     {
-                        output.Append("'{");
+                        // Every dimension has braces of its own. The elements are in declaration order.
+                        List<long> spans = [carr.Elems.Length];
+                        foreach (var dim in carr.Dims.Skip(1).Reverse())
+                            spans.Insert(1, (spans.Count > 1 ? spans[1] : 1) * (Math.Abs(dim.Left - dim.Right) + 1));
+                        if (spans.Any(span => span <= 0 || carr.Elems.Length % span != 0)) return null;
                         for (int idx = 0; idx < carr.Elems.Length; idx++)
                         {
                             if (idx > 0) output.Append(", ");
-                            output.Append("'h");
-                            output.Append(carr.Elems[idx].ToHexString());
+                            foreach (long span in spans) if (idx % span == 0) output.Append("'{");
+                            output.Append("'h").Append(carr.Elems[idx].ToHexString());
+                            foreach (long span in spans) if ((idx + 1) % span == 0) output.Append('}');
                             if (output.Length >= MaxChars) return null;
                         }
-                        output.Append('}');
                     }
                     else if (arg is IdentifierNameSyntax stId &&
                         UnwrapToStructTypespec(scope.LookupDecl(stId.Identifier.ValueText)?.GetFieldRef("Typespec")) is { } structTs &&

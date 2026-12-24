@@ -44,11 +44,26 @@ public sealed partial class UhdmElaborator
             int budget = 4096;
             string first = seq.FirstProduction.ValueText;
             bool valid = true;
+            // IEEE 1800-2023 18.17: every production that a rule names is defined once in the same statement.
+            bool illegal = false;
+            void Illegal(Token at, string reason)
+            {
+                illegal = true;
+                AddError($"VFE_RANDSEQUENCE_PRODUCTION {sm.GetFileName(at.Location)}:{sm.GetLineNumber(at.Location)} {reason}");
+            }
             foreach (var def in seq.Productions.Items)
             {
                 if (string.IsNullOrEmpty(first)) first = def.Name.ValueText;
-                valid &= defs.TryAdd(def.Name.ValueText, def);
+                if (!defs.TryAdd(def.Name.ValueText, def)) Illegal(def.Name, $"production {def.Name.ValueText} is defined twice");
             }
+            if (!seq.FirstProduction.IsEmpty && !defs.ContainsKey(first)) Illegal(seq.FirstProduction, $"production {first} is not defined");
+            foreach (var def in seq.Productions.Items)
+                foreach (var rule in def.Rules.Nodes)
+                    foreach (var part in rule.Prods.Items)
+                        foreach (var call in ProductionCalls(part))
+                            if (!defs.ContainsKey(call.Name.ValueText))
+                                Illegal(call.Name, $"production {call.Name.ValueText} is not defined");
+            valid &= !illegal;
             UhdmNode? Invoke(RsProdItemSyntax call,UhdmNode owner,ScopeContext caller) =>
                 Expand(call.Name.ValueText,owner,caller,call.ArgList);
 
@@ -381,8 +396,29 @@ public sealed partial class UhdmElaborator
             var bad = db.Create(UhdmObjectType.UnsupportedStmt);
             bad.Parent = parent;
             SetLoc(bad, seq, sm);
-            AddError($"VFE_UNSUPPORTED_RANDSEQUENCE {bad.File}:{bad.LineNo} expected finite void productions with positional int inputs and expression actions (depth 32, budget 4096)");
+            if (!illegal) AddError($"VFE_UNSUPPORTED_RANDSEQUENCE {bad.File}:{bad.LineNo} expected finite void productions with positional int inputs and expression actions (depth 32, budget 4096)");
             return bad;
+        }
+
+        static IEnumerable<RsProdItemSyntax> ProductionCalls(RsProdSyntax part)
+        {
+            switch (part)
+            {
+                case RsProdItemSyntax item: yield return item; break;
+                case RsRepeatSyntax repeat: yield return repeat.Item; break;
+                case RsIfElseSyntax choice:
+                    yield return choice.IfItem;
+                    if (choice.ElseClause is { } other) yield return other.Item;
+                    break;
+                case RsCaseSyntax select:
+                    foreach (var arm in select.Items.Items)
+                        yield return arm switch
+                        {
+                            StandardRsCaseItemSyntax listed => listed.Item,
+                            DefaultRsCaseItemSyntax fallback => fallback.Item,
+                        };
+                    break;
+            }
         }
     }
 }

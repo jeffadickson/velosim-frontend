@@ -1282,6 +1282,7 @@ public sealed partial class UhdmElaborator
                     // Discarding a result still executes the call.
                     return LowerExprAsStmt(ignored.Expr, scope, parent, sm);
                 case ExpressionStatementSyntax es:
+                    if (ExpandCoverType(es.Expr, scope, parent, sm) is { Root: StatementSyntax expanded } told) return LowerStmt(expanded, scope, parent, told.SourceManager);
                     return LowerExprAsStmt(es.Expr, scope, parent, sm);
                 case ProceduralAssignStatementSyntax pa:
                 {

@@ -1009,6 +1009,7 @@ public sealed partial class UhdmElaborator
                 {
                     ValidateCovergroupMembers(cg, sm);
                     if (string.IsNullOrEmpty(cg.Name.ValueText)) continue;
+                    WarnUncounted(cg, sm);
                     string cgName = cg.Name.ValueText;
                     if (!scope.Typedefs.ContainsKey(cgName))
                     {
@@ -1670,7 +1671,7 @@ public sealed partial class UhdmElaborator
             }))
             {
                 if (member.Kind==SyntaxKind.EmptyMember) continue;
-                if (member is CovergroupDeclarationSyntax cgMem) { ValidateCovergroupMembers(cgMem, sm); continue; }
+                if (member is CovergroupDeclarationSyntax cgMem) { ValidateCovergroupMembers(cgMem, sm); WarnUncounted(cgMem, sm); continue; }
                 if (member is ForwardTypedefDeclarationSyntax) continue;
                 if (member is ClassDeclarationSyntax nested)
                 {
