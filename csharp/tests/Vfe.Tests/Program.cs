@@ -17509,6 +17509,22 @@ RunTest("constant_real_functions_and_casts_in_dimensions", () =>
     AssertEq(rt.GetFactory(UhdmObjectType.LogicVar).Single(x => x.Name == "v").GetFieldInt("VpiSize"), 8);
 });
 
+RunTest("protected_names_keep_numbered_unnamed_blocks", () =>
+{
+    var res = UhdmElaborator.Elaborate(SyntaxTree.FromText("module top; initial begin int secret_count; secret_count = 1; end endmodule", "hidden.sv"),
+        new ElaborationOptions { TopModule = "top" }).ToResult();
+    AssertTrue(res.TryGetValue(out var db, out var err), err?.Message ?? "protected");
+    string path = Path.Combine(Path.GetTempPath(), "vfe_protected_" + Guid.NewGuid().ToString("N") + ".uhdm");
+    try
+    {
+        AssertTrue(!db!.TrySaveProtected(path, "demo-key").IsError, "saved");
+        var names = UhdmDatabase.Load(File.ReadAllBytes(path));
+        AssertEq(names.GetFactory(UhdmObjectType.Attribute).Single(x => x.Name == "vfe.unnamed_block.1").GetFieldString("VpiValue"), "unnamedblk1");
+        AssertTrue(names.GetFactory(UhdmObjectType.IntVar).All(x => x.Name != "secret_count"), "names from the source are hidden");
+    }
+    finally { File.Delete(path); }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
