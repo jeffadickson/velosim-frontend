@@ -14,6 +14,8 @@ public sealed class LexerOptions
     public LanguageVersion LanguageVersion { get; init; } = LanguageVersion.V1800_2017;
     public bool EnableLegacyProtect { get; init; } = false;
     public bool AllowMacroTrailingSpace { get; init; } = false;
+    /// <summary>Read <c>shortreal</c> as <c>real</c>, as Verilator does. IEEE 1800-2023 6.12 gives it 32 bits, which is the default.</summary>
+    public bool ShortrealAsReal { get; init; } = false;
 }
 
 /// <summary>SystemVerilog lexer using ReadOnlySpan&lt;char&gt;, zero-alloc span interning, cached trivia, and C# 15 labeled loops.</summary>
@@ -593,6 +595,8 @@ public sealed class Lexer
                 _pos = pos;
                 var span = src.AsSpan(_markPos, pos - _markPos);
                 var kw = LexerFacts.LookupKeyword(span, keywordVersion);
+                if (kw is TokenKind.ShortRealKeyword && Options.ShortrealAsReal)
+                    return CreateFixed(TokenKind.RealKeyword, "shortreal");
                 if (kw is TokenKind k)
                     return CreateFixed(k, LexerFacts.GetFixedText(k) ?? span.ToString());
                 return CreateFixed(TokenKind.Identifier, InternSpan(span));
@@ -761,6 +765,8 @@ public sealed class Lexer
         var span = LexemeSpan;
         var sysKw = LexerFacts.GetSystemKeywordKind(span);
         if (sysKw != TokenKind.Unknown) return Create(sysKw);
+        if (Options.ShortrealAsReal && span is "$shortrealtobits" or "$bitstoshortreal")
+            return CreateWithValue(TokenKind.SystemIdentifier, new TextTokenValue(span is "$bitstoshortreal" ? "$bitstoreal" : "$realtobits"));
         return CreateWithValue(TokenKind.SystemIdentifier, new SystemNameTokenValue(KnownSystemName.Parse(span)));
     }
 

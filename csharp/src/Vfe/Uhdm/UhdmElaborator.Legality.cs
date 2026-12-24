@@ -26,6 +26,54 @@ public sealed partial class UhdmElaborator
             if (illegalReported.Add(error)) AddError(error);
         }
 
+        // IEEE 1800-2023 10.6.2: a force or release cannot select its target with an index
+        // that varies. The index is read when the statement runs, so a release could
+        // miss the bit that was forced. Report only an index that reads a variable or
+        // a random number, not every one that this front end cannot fold.
+        private void CheckOverrideSelects(ExpressionSyntax target, Token keyword, ScopeContext scope, SourceManager sm)
+        {
+            void Index(ExpressionSyntax index)
+            {
+                if (TryEvalConstBits(index, scope, null, 0, out _)) return;
+                bool varies = false;
+                SyntaxPrinter.VisitTokens(index, token => varies |= token.Kind switch
+                {
+                    TokenKind.Identifier => scope.LookupDecl(token.ValueText) is not (null or { ObjectType: UhdmObjectType.Parameter }) &&
+                        scope.LookupDeclType(token.ValueText) is not null && scope.LookupParam(token.ValueText) is null,
+                    TokenKind.SystemIdentifier => token.ValueText is "$random" or "$urandom" or "$urandom_range",
+                    _ => false,
+                });
+                if (varies)
+                    ReportIllegal("VFE_FORCE_SELECT", keyword, sm,
+                        $"{keyword.ValueText} must not select its target with a variable index (IEEE 1800-2023 10.6.2)");
+            }
+            void Selector(ElementSelectSyntax select)
+            {
+                if (select.Selector is BitSelectSyntax bit) Index(bit.Expr);
+                else if (select.Selector is RangeSelectSyntax range) { Index(range.Left); Index(range.Right); }
+            }
+            switch (StripParens(target))
+            {
+                case ConcatenationExpressionSyntax parts:
+                    foreach (var part in parts.Expressions.Nodes) CheckOverrideSelects(part, keyword, scope, sm);
+                    break;
+                case IdentifierSelectNameSyntax name:
+                    foreach (var select in name.Selectors.Items) Selector(select);
+                    break;
+                case ElementSelectExpressionSyntax element:
+                    CheckOverrideSelects(element.Left, keyword, scope, sm);
+                    Selector(element.Select);
+                    break;
+                case MemberAccessExpressionSyntax member:
+                    CheckOverrideSelects(member.Left, keyword, scope, sm);
+                    break;
+                case ScopedNameSyntax path:
+                    CheckOverrideSelects(path.Left, keyword, scope, sm);
+                    CheckOverrideSelects(path.Right, keyword, scope, sm);
+                    break;
+            }
+        }
+
         // IEEE 1800-2023 13.5.2: a static subroutine cannot take arguments by
         // reference. Much working code omits "automatic" on subroutines that return
         // at once, where the reference cannot outlive its call. Refuse only those that
