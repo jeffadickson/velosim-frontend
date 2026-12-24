@@ -17266,6 +17266,31 @@ RunTest("tristate_net_array_is_a_vector_when_only_elements_are_used", () =>
     AssertTrue(!Packed("wire n[3:0]", "p x(n[1]);"), "plain wire");
 });
 
+RunTest("force_with_a_variable_select_is_refused", () =>
+{
+    static string[] Errors(string body) => [.. UhdmElaborator.Elaborate(SyntaxTree.FromText(
+        $"module t #(parameter P = 1) (input int port); int i; logic a[4]; logic [7:0] v, w; for (genvar g = 0; g < 2; g++) initial force w[g] = 1;\ninitial begin {body} end endmodule\n", "force.sv"),
+        new ElaborationOptions { TopModule = "t" }).Errors];
+    foreach (string bad in (string[])["force v[i] = 1;", "release v[i];", "force v[i+:2] = 1;", "force a[i] = 1;", "force {v[0], v[i]} = 1;", "force v[$random] = 1;", "force v[port] = 1;"])
+    {
+        string error = Errors(bad).Single();
+        AssertTrue(error.StartsWith("VFE_FORCE_SELECT force.sv:2 ", StringComparison.Ordinal), bad + ": " + error);
+    }
+    AssertEq(Errors("force v[P] = i; force v[P+:2] = 1; force a[P] = 1; force {v[0], v[P+1]} = 1; release v[7:4];").Length, 0, "constant selects");
+});
+
+RunTest("disable_reaches_blocks_that_are_elaborated_later", () =>
+{
+    const string design = "task stop; disable t.init.pair; endtask module t; for (genvar g = 0; g < 2; g++) begin : gen initial begin : run #5; end end\n" +
+        "initial begin : init fork : pair stop(); join disable t.gen[1].run; disable gen[0].run; end endmodule\n";
+    var rt = ElabOk(design, "disable.sv");
+    var targets = rt.GetFactory(UhdmObjectType.Disable).Select(x => x.GetFieldRef("VpiExpr")?.GetFieldRef("Actual_group")).ToArray();
+    AssertEq(targets.Length, 3);
+    AssertTrue(targets.All(x => x is not null) && targets.Distinct().Count() == 3, "each disable names its own block");
+    AssertTrue(UhdmElaborator.Elaborate(SyntaxTree.FromText(design.Replace("gen[1]", "gen[2]"), "disable.sv"), new ElaborationOptions { TopModule = "t" })
+        .Errors.Single().StartsWith("VFE_UNRESOLVED_DISABLE disable.sv:2 ", StringComparison.Ordinal), "an iteration that does not exist");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed (total {passed + failed})");
 return failed == 0 ? 0 : 1;
 
