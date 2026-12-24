@@ -1452,6 +1452,7 @@ public sealed partial class UhdmElaborator
                         access.SetRef("Function",getter);
                         return access;
                     }
+                    CheckCallParentheses(id, scope, sm);
                     var r = MakeRefObj(name, null, parent);
                     SetLoc(r, id, sm);
                     return r;
@@ -1942,6 +1943,7 @@ public sealed partial class UhdmElaborator
                         SetLoc(current,inv,sm);
                         if (inv.Arguments?.Parameters.Count!=0 || inv.Attributes.Count!=0)
                             AddError($"VFE_PROCESS_SELF {current.File}:{current.LineNo} expected process::self()");
+                        if (!scope.TimingOff) RequireTiming(inv.FirstToken(), sm, "process::self()");
                         current.SetString("VpiName","vfe.process.self");
                         current.SetRef("Typespec",WrapRefTypespec(ProcessType().Typespec!,current));
                         return current;
@@ -2477,6 +2479,7 @@ public sealed partial class UhdmElaborator
                     CheckModportWrite(lhs);
                     var rhs = LowerExpr(assign.Right, scope, op, sm);
                     long compOp = CompoundAssignOp(assign.Kind);
+                    if (compOp == 0) CheckStreamWidths(assign.Left, assign.Right, scope, sm);
                     if (compOp != 0)
                     {
                         var comp = db.Create(UhdmObjectType.Operation);

@@ -28,6 +28,8 @@ public sealed record ElaborationOptions
     /// <summary>Optional compatibility formatter. Exceeding the limit always fails elaboration.</summary>
     public Func<ReductionLimitDiagnostic,string>? FormatReductionLimit { get; init; }
     public string TopModule { get; init; } = string.Empty;
+    /// <summary>Refuse constructs that suspend a process, for models built without timing support.</summary>
+    public bool NoTiming { get; init; }
     public int MaxDepth { get; init; } = 64;
     public int MaxGenerateIterations { get; init; } = 4096;
     /// <summary>Auto-elaborate portless IEEE 1800 / OpenTitan / JasperGold bind-wrapper modules (*_bind_fpv) alongside --top.</summary>
@@ -183,6 +185,8 @@ public sealed partial class UhdmElaborator
         // Inherited by sequential blocks. Static class methods also have
         // automatic locals, independently of their receiver convention.
         public bool AutomaticLocals;
+        // Set on the scope of a module, interface, program or package declared automatic.
+        public bool AutomaticUnit;
         public UhdmNode? ScopeNode;
         public SourceManager? ParameterSource;
         public ScopeContext? Parent;
@@ -542,6 +546,7 @@ public sealed partial class UhdmElaborator
         private readonly Dictionary<string, Dictionary<string, ConstBits>> ifaceSpecParams = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IfaceSpecOverride> ifaceSpecOverrides = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ConfigDeclarationSyntax> configs = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SourceManager> configSources = new(StringComparer.Ordinal);
         private readonly HashSet<string> knownNonModules = [];
         private readonly HashSet<string> elaboratedPackages = [];
         // Type names each package declares itself, filled on the first qualified lookup.
@@ -1095,7 +1100,7 @@ public sealed partial class UhdmElaborator
                     else if (member is ConfigDeclarationSyntax cfg)
                     {
                         string cname = cfg.Name.ValueText;
-                        if (cname.Length > 0) configs[cname] = cfg;
+                        if (cname.Length > 0) { configs[cname] = cfg; configSources[cname] = sm; }
                     }
                 }
             }
@@ -1536,6 +1541,7 @@ public sealed partial class UhdmElaborator
                         }
                         if (seenTops.Add(cellName)) tops.Add(cellName);
                     }
+                    CheckConfigInstances(cfg, seenTops, configSources[options.TopModule]);
                     if (tops.Count == 0)
                     {
                         AddError($"top module '{options.TopModule}' not found");

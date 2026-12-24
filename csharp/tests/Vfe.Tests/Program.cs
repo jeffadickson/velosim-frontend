@@ -16768,6 +16768,62 @@ RunTest("null_display_argument_is_a_space", () =>
     AssertEq(string.Join(",", rt.GetFactory(UhdmObjectType.SysTaskCall).Select(c => c.GetFieldList("Tf_call_args").Count).Order()), "0,3");
 });
 
+RunTest("illegal_code_is_refused", () =>
+{
+    static string Errors(string src, bool noTiming = false, string top = "t") =>
+        UhdmElaborator.Elaborate([SyntaxTree.FromText(src, "legal.sv")], new ElaborationOptions { TopModule = top, NoTiming = noTiming }) is var r
+            ? string.Join("\n", r.Errors) : string.Empty;
+    static void Refused(string src, string expected, bool noTiming = false, string top = "t") =>
+        AssertTrue(Errors(src, noTiming, top).Contains(expected, StringComparison.Ordinal), $"expected {expected}, got '{Errors(src, noTiming, top)}' for {src}");
+    static void Accepted(string src, bool noTiming = false) => AssertEq(Errors(src, noTiming), "", $"'{Errors(src, noTiming)}' for {src}");
+
+    // A static subroutine that can suspend cannot hold a reference.
+    Refused("module t; int v; task f(ref int x); x = #1 1; endtask initial f(v); endmodule", "VFE_STATIC_REF_ARGUMENT legal.sv:1");
+    Refused("package p; task f(const ref int x); wait (x == 1); endtask endpackage\nmodule t; int v; initial p::f(v); endmodule", "VFE_STATIC_REF_ARGUMENT legal.sv:1");
+    Refused("module t; int v; event e; task f; ref int x; @e x = 1; endtask initial f(v); endmodule", "VFE_STATIC_REF_ARGUMENT");
+    Refused("module automatic t; int v; task static f(ref int x); #1 x = 1; endtask initial f(v); endmodule", "VFE_STATIC_REF_ARGUMENT");
+    Accepted("module t; int v; task f(ref int x); x = 1; endtask initial f(v); endmodule");
+    Accepted("class C #(int K = 1); static function int g(); return K; endfunction endclass\nmodule t; int v; function void f(ref int x); x = C#(2)::g(); endfunction initial f(v); endmodule");
+    Accepted("module t; int v; task automatic f(ref int x); #1 x = 1; endtask initial f(v); endmodule");
+    Accepted("module automatic t; int v; if (1) begin : g task f(ref int x); #1 x = 1; endtask initial f(v); end endmodule");
+    Accepted("package automatic p; task f(ref int x); #1 x = 1; endtask endpackage\nmodule t; int v; initial p::f(v); endmodule");
+    Accepted("class C; task f(ref int x); #1 x = 1; endtask static task g(ref int x); #1 x = 2; endtask endclass\nmodule t; int v; C c = new; initial begin c.f(v); C::g(v); end endmodule");
+
+    // Only tasks, void functions and class methods can drop the parentheses.
+    Refused("module t; int v; function int f(); return 1; endfunction initial v = f + 1; endmodule", "VFE_CALL_PARENTHESES legal.sv:1");
+    Accepted("module t; int v; function int f(); f = 1; if (f > 0) f = f + 1; endfunction function void g(); endfunction task h; endtask initial begin v = f(); g; h; end endmodule");
+    Accepted("class C; int k; function int get(); return k; endfunction function int two(); return get + get; endfunction endclass\nmodule t; C c = new; int v; initial v = c.two; endmodule");
+
+    // Fixed-size streams must fit. Sizes known only at run time are left alone.
+    Refused("module t; byte a[4]; logic [30:0] n; initial {>>{a}} = n; endmodule", "VFE_STREAM_WIDTH");
+    Refused("module t; byte a[4]; logic [30:0] n; initial n = {>>{a}}; endmodule", "VFE_STREAM_WIDTH");
+    Refused("module t; byte a[4]; logic [30:0] n; assign n = {<<8{a}}; endmodule", "VFE_STREAM_WIDTH");
+    Accepted("module t; byte a[4], q[$], d[]; int w; logic [39:0] m; initial begin {>>{a}} = w; w = {<<8{a}}; m = {>>{a}}; q = {>>{w}}; {>>{q}} = m; w = {>>{q}}; {>>{w}} = m; d = {>>{m}}; end endmodule");
+
+    // Modports name items of their interface.
+    Refused("interface b; logic a; modport m(input a, output nosuch); endinterface\nmodule t; b i(); endmodule", "VFE_MODPORT_NAME legal.sv:1");
+    Refused("interface b; logic a; modport m(input .x(other.a)); endinterface\nmodule t; b i(); endmodule", "VFE_MODPORT_NAME");
+    Accepted("interface c; logic q; endinterface\ninterface b(input logic clk); parameter W = 2; logic [W-1:0] d; struct packed {logic a;} s; c sub(); assign late = 1; for (genvar g = 0; g < 2; g++) begin : gb logic z; end modport m(input clk, late, output d, input .x(d[0]), .y(s.a), .z(~d), .w(W)); endinterface\nmodule t; logic clk; b i(clk); endmodule");
+
+    // Severity tasks stop elaboration only where they are elaborated.
+    Refused("module t; parameter W = 3; if (W < 4) $error(\"W is %0d\", W); endmodule", "VFE_USER_ERROR legal.sv:1 $error: W is 3");
+    Refused("module t; $fatal(1, \"stop\"); endmodule", "VFE_USER_ERROR legal.sv:1 $fatal: stop");
+    Refused("module t; function int f(int k); if (k > 2) $fatal(1, \"k=%0d\", k); return k; endfunction localparam X = f(7); endmodule", "VFE_USER_FATAL legal.sv:1 f called $fatal: \"k=7\"");
+    Accepted("module t; parameter W = 4; if (W < 4) $error(\"W\"); $info(\"ok\"); $warning(\"hm\"); function int f(int k); if (k > 2) $fatal(1, \"k\"); return k; endfunction localparam X = f(1); endmodule");
+
+    Refused("module t; endmodule\nconfig c; design t; instance u.x liblist work; endconfig", "VFE_CONFIG_INSTANCE legal.sv:2", top: "c");
+
+    // Without timing support nothing may suspend. Clocked logic and plain delays still build.
+    foreach (var body in new[] { "@e;", "wait (k == 1);", "fork k = 1; k = 2; join", "fork k = 1; join_none", "wait fork;", "m.put(1);", "s.get();", "p.kill();", "p = process::self();" })
+    {
+        string src = $"module t; event e; int k; mailbox #(int) m = new; semaphore s = new; process p; initial begin {body} end endmodule";
+        Refused(src, "VFE_NO_TIMING legal.sv:1", noTiming: true);
+        Accepted(src);
+    }
+    Refused("module t(input clk, a); assert property (@(posedge clk) s_eventually a); endmodule", "VFE_NO_TIMING", noTiming: true);
+    Accepted("module t(input clk, input [3:0] d, output logic [3:0] q); int k; mailbox #(int) m = new; always @(posedge clk) q <= #1 d; always_ff @(posedge clk) fork k <= 1; join initial begin #1 k = 2; void'(m.try_put(1)); end\n// verilator timing_off\ninitial begin @(posedge clk); wait (k == 1); end\n// verilator timing_on\nendmodule", noTiming: true);
+});
+
 RunTest("wide_constant_loop_frees_intermediate_values", () =>
 {
     // Each iteration makes two 8,192-byte values. An evaluator that keeps them all holds 80 MB.

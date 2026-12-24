@@ -109,7 +109,8 @@ public sealed partial class UhdmElaborator
             }
 
             var scope = new ScopeContext { ScopeNode = inst, Parent = ModuleTypeParent(def), HierPath = hierPath,
-                Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
+                Library = modLib, ActiveLiblist = activeLiblist, AutomaticLocals = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword,
+                AutomaticUnit = mod.Header.Lifetime.Kind==TokenKind.AutomaticKeyword };
             {
                 bool hdrTracingOff = false;
                 ScanTracingPragmasFromToken(mod.Header.ModuleKeyword, ref hdrTracingOff);
@@ -1283,6 +1284,7 @@ public sealed partial class UhdmElaborator
             }
             if (callerScope!=null) callerScope.ChildScopes[instName]=scope;
 
+            if (mod.Kind == SyntaxKind.InterfaceDeclaration) CheckModportNames(mod, scope, sm);
             return inst;
         }
 
@@ -1593,6 +1595,9 @@ public sealed partial class UhdmElaborator
                 }
                 switch (m)
                 {
+                    case ElabSystemTaskSyntax severity:
+                        ElaborateSeverityTask(severity, scope, sm);
+                        break;
                     case CheckerDeclarationSyntax chkDecl:
                         if (!string.IsNullOrEmpty(chkDecl.Name.ValueText))
                             scope.Checkers.Add(chkDecl.Name.ValueText);
@@ -1658,6 +1663,7 @@ public sealed partial class UhdmElaborator
                                     ? LowerStreamLhs(lhsSt, scope, ca, sm)
                                     : LowerExpr(bin.Left, scope, ca, sm);
                                 CheckModportWrite(target);
+                                CheckStreamWidths(bin.Left, bin.Right, scope, sm);
                                 ca.SetRef("Lhs",target);
                                 bool isFixed1dUnpackedTarget =
                                     (target.ObjectType == UhdmObjectType.RefObj &&
@@ -2280,6 +2286,7 @@ public sealed partial class UhdmElaborator
             fnScope.AutomaticLocals = member || fd.Prototype.Lifetime.Kind == TokenKind.AutomaticKeyword ||
                 fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
             if (!member) tf.SetBool("VpiAutomatic", fnScope.AutomaticLocals);
+            CheckReferenceLifetime(fd, member, parentScope, sm);
             var implicitFormals = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in fd.Items.Items)
             {
@@ -2320,6 +2327,7 @@ public sealed partial class UhdmElaborator
                 fnScope.AutomaticLocals=member || fd.Prototype.Lifetime.Kind==TokenKind.AutomaticKeyword ||
                     fd.Prototype.Lifetime.IsEmpty && parentScope.AutomaticLocals;
                 if (!member) tf.SetBool("VpiAutomatic",fnScope.AutomaticLocals);
+                CheckReferenceLifetime(fd,member,parentScope,sm);
                 foreach (var item in fd.Items.Items)
                     if (item is PortDeclarationSyntax pdPre)
                         AddFunctionNonAnsiPorts(pdPre, fnScope, tf, sm, implicitFormals);

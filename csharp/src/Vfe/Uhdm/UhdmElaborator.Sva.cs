@@ -529,6 +529,8 @@ public sealed partial class UhdmElaborator
                         TokenKind.SUntilWithKeyword => UhdmVpi.VpiSUntilWithOp,
                         _ => UhdmVpi.VpiLogAndOp,
                     };
+                    if (opType is UhdmVpi.VpiSUntilOp or UhdmVpi.VpiSUntilWithOp)
+                        RequireTiming(bp.Op, sm, bp.Op.ValueText);
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, expr, sm);
@@ -594,6 +596,7 @@ public sealed partial class UhdmElaborator
                         TokenKind.SEventuallyKeyword => UhdmVpi.VpiSEventuallyOp,
                         _ => UhdmVpi.VpiNotOp,
                     };
+                    if (opType == UhdmVpi.VpiSEventuallyOp) RequireTiming(up.Op, sm, "s_eventually");
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, expr, sm);
@@ -613,6 +616,7 @@ public sealed partial class UhdmElaborator
                         TokenKind.SEventuallyKeyword => UhdmVpi.VpiSEventuallyOp,
                         _ => UhdmVpi.VpiAlwaysOp,
                     };
+                    if (opType == UhdmVpi.VpiSEventuallyOp) RequireTiming(usp.Op, sm, "s_eventually");
                     var op = db.Create(UhdmObjectType.Operation);
                     op.Parent = parent;
                     SetLoc(op, expr, sm);

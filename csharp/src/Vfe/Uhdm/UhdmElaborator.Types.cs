@@ -1993,7 +1993,8 @@ public sealed partial class UhdmElaborator
             pnode.SetString("VpiFullName", pkgName);
             designNode?.AddListRef("AllPackages", pnode);
 
-            var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName };
+            var pscope = new ScopeContext { ScopeNode = pnode, Parent = rootScope, HierPath = pkgName,
+                AutomaticUnit = def.Syntax.Header.Lifetime.Kind == TokenKind.AutomaticKeyword };
             ExtractLocalTimeUnits(def.Syntax.Members.Items, out var pkgLocalTu, out var pkgLocalTp);
             var (pkgTu, pkgTp) = ResolveEffectiveTimeScale(pkgLocalTu, pkgLocalTp, def.CuUnitExp, def.CuPrecExp, def.DirUnitExp, def.DirPrecExp);
             if (pkgTu.HasValue || pkgTp.HasValue)
