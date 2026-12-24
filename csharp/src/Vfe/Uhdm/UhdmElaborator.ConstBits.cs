@@ -61,7 +61,7 @@ public sealed partial class UhdmElaborator
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ConstBits FromWords(ulong[] words, uint w, bool s)
+        public static ConstBits FromWords(ulong[] words, uint w, bool s)
         {
             uint rem = w & 63u;
             if (rem != 0 && words.Length > 0) words[^1] &= (1UL << (int)rem) - 1UL;
