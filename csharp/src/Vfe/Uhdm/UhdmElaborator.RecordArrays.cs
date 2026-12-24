@@ -128,6 +128,38 @@ public sealed partial class UhdmElaborator
             return true;
         }
 
+        // A member with dynamic or queue dimensions, on their own or inside fixed ones. Null when a
+        // dimension is of another kind.
+        private UhdmNode? ResizableMember(UhdmNode member,DeclaratorSyntax declaration,TypeInfo leaf,ScopeContext scope)
+        {
+            var axes=new List<(long Kind,(long Left,long Right) Range)>();
+            foreach (var dimension in declaration.Dimensions.Items)
+            {
+                if (dimension.Specifier is null) axes.Add((UhdmVpi.VpiDynamicArray,default));
+                else if (dimension.Specifier is QueueDimensionSpecifierSyntax { MaxSizeClause: null }) axes.Add((UhdmVpi.VpiQueueArray,default));
+                else if (EvalDimRange(dimension,scope,false) is { } range) axes.Add((UhdmVpi.VpiStaticArray,range));
+                else return null;
+            }
+            if (leaf.AliasKind is UhdmVpi.VpiDynamicArray or UhdmVpi.VpiQueueArray)
+            {
+                if (leaf.AliasDims is { Length: >0 }) return null;
+                axes.Add((leaf.AliasKind.Value,default));
+            }
+            else if (leaf.AliasKind is not null) return null;
+            var type=leaf.Typespec!;
+            for (int i=axes.Count-1;i>=0;i--)
+            {
+                var array=db.Create(UhdmObjectType.ArrayTypespec);
+                array.Parent=member;
+                array.SetInt("VpiArrayType",axes[i].Kind);
+                if (axes[i].Kind==UhdmVpi.VpiStaticArray) array.AddListRef("Ranges",MakeRange(axes[i].Range.Left,axes[i].Range.Right,array));
+                if (i+1<axes.Count) type.Parent=array;
+                array.SetRef("Elem_typespec",WrapRefTypespec(type,array));
+                type=array;
+            }
+            return type;
+        }
+
         // Resolve the receiver in the caller, then resolve both the array
         // layout and its constant value in that same specialized instance.
         private LocalConstArray? RecordArrayValue(ExpressionSyntax expression,ScopeContext scope)
