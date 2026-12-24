@@ -525,6 +525,7 @@ public sealed partial class UhdmElaborator
         // placeholder that only lets elaboration continue to later errors.
         private long ReportUnresolvedParameter(DeclaratorSyntax decl, string name, SourceManager sm)
         {
+            if (ReportConstantFatal(decl, sm)) return 0;
             AddError($"VFE_UNRESOLVED_PARAMETER {sm.GetFileName(decl.Name.Location)}:{sm.GetLineNumber(decl.Name.Location)} cannot evaluate the value of {name}");
             return 0;
         }

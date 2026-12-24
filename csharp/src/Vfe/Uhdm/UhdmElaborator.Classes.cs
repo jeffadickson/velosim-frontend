@@ -2957,6 +2957,7 @@ public sealed partial class UhdmElaborator
                 result.SetRef("Elem_typespec",WrapRefTypespec(element,result));
                 call.SetRef("Typespec",WrapRefTypespec(result,call));
             }
+            if (options.NoTiming && !scope.TimingOff) CheckBuiltinTiming(call, scope);
             UhdmNode? targetMethod = null;
             if (method != null && call.Name is not ("randomize" or "srandom" or "get_randstate" or "set_randstate" or
                 "rand_mode" or "constraint_mode" or "pre_randomize" or "post_randomize"))

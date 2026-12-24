@@ -1564,6 +1564,11 @@ public sealed partial class UhdmElaborator
                 if (arg is not OrderedArgumentSyntax oa || UnwrapPropExpr(oa.Expr) is not { } operand) return null;
                 operands.Add(operand);
             }
+            return FormatConstText(operands,scope,frame,depth);
+        }
+
+        private string? FormatConstText(List<ExpressionSyntax> operands,ScopeContext scope,ConstEvalFrame? frame,int depth)
+        {
             const int MaxChars=MaxConstTextChars;
             if (operands.Count==0 || EvalConstString(operands[0],scope,frame,depth) is not string format ||
                 format.Length>MaxChars) return null;
@@ -5032,6 +5037,8 @@ public sealed partial class UhdmElaborator
                         if (es.Expr is InvocationExpressionSyntax { Left: SystemNameSyntax sys } &&
                             sys.SystemIdentifier.ValueText is "$info" or "$warning")
                             return ConstFlow.Normal;
+                        if (es.Expr is InvocationExpressionSyntax { Left: SystemNameSyntax { SystemIdentifier.ValueText: "$fatal" } } fatalCall)
+                            constantFatal = (ExtractNameText(fd.Prototype.Name), SeverityText(fatalCall.Arguments, true, fscope, frame, depth + 1));
                         if (!ExecAssignExpr(es.Expr)) { aborted = true; return ConstFlow.Abort; }
                         return ConstFlow.Normal;
                     }
